@@ -1,0 +1,1425 @@
+#include "app.hpp"
+#include <algorithm>
+#include <cstdio>
+
+namespace retas::studio {
+namespace {
+using ui::Id;
+using ui::Kind;
+using ui::Widget;
+using Box = ui::Rect;
+constexpr Id body = 901, recorder = 909, keyList = 910, feedback = 908;
+std::string title(const InputProfile& keys, const Binding& b) {
+    if (b.name=="WINDOW_BATCH")return tr("key_manager.batch");
+    if (b.name=="STUDIO_BATCH_LINES")return tr("batch.lines");
+    if (b.name=="STUDIO_CHART")return tr("chart.title");
+    if (b.name.starts_with("XS_"))
+        return tr("xsheet.bind." + b.name.substr(3));
+    if (b.name=="POPUP/HOVER_PICKER")return tr("hover.title");
+    if (b.name=="FILTER_DUST")return tr("key_manager.remove_dust");
+    if(auto tool=native_tool(b.name))return tool_name(*tool);
+    if (b.name == "STUDIO_RESET_ALIGNMENT")
+        return tr("align.reset");
+    if (b.name == "STUDIO_EXAMPLE")
+        return tr("cut.example");
+    if(b.name=="CEL_LAYER_DELETE")return tr("layers.delete");
+    if(b.name=="CEL_PLANE_DELETE")return tr("layers.delete_plane");
+    if (b.name == "CEL_PLANE_NEW")
+        return tr("layers.new_plane");
+    if(b.name=="STUDIO_NEW_RASTER")return tr("layers.new_raster");
+    if (b.name == "CEL_LAYER_NEW")
+        return tr("layers.new");
+    if (b.name == "STUDIO_LAYER")
+        return tr("layers.properties");
+    if (b.name == "STUDIO_PLANE")
+        return tr("layers.plane");
+    if (b.name == "STUDIO_USE_PLANE_INK")
+        return tr("layers.use_ink");
+    if (b.name == "STUDIO_LAYER_UP")
+        return tr("layers.up");
+    if (b.name == "STUDIO_LAYER_DOWN")
+        return tr("layers.down");
+    if (b.name == "STUDIO_COPY_PLANE")
+        return tr("layers.copy_plane");
+    if (b.name == "STUDIO_CUT")
+        return tr("cut.project");
+    if (b.name == "STUDIO_EXPORT_CUT")
+        return tr("cut.export");
+    if (b.name == "STUDIO_ADD_DRAWING")
+        return tr("cut.add");
+    if (b.name == "STUDIO_XSHEET")
+        return tr("xsheet.on_canvas");
+    if (b.name == "STUDIO_BETWEEN")
+        return tr("xsheet.between");
+    if (b.name == "STUDIO_REPEAT")
+        return tr("xsheet.repeat");
+    if (b.name == "STUDIO_TRANSFER")
+        return tr("xsheet.transfer");
+    if (b.name == "STUDIO_DRAWINGS")
+        return tr("xsheet.make");
+    if (b.name == "STUDIO_XDTS")
+        return tr("inspector.export_xdts");
+    if (b.name == "STUDIO_FILL")
+        return tr("xsheet.batch");
+    if (b.name == "STUDIO_COMPACT")
+        return tr("liquid.toggleView");
+    if (b.name == "STUDIO_TOP_MENU")
+        return tr("liquid.top");
+    if (b.name == "STUDIO_COLOR")
+        return tr("icc.settings");
+    if (b.name == "STUDIO_PROOF")
+        return tr("icc.preview");
+    if (b.name.starts_with("AUTO_"))
+        for (auto& a : keys.actions)
+            if (a.id == b.name)
+                return display_title(a.title);
+    if (b.name.starts_with("POPUP/"))
+        for (auto& t : panel_types())
+            if (std::string_view(b.name).substr(6) == t.key)
+                return t.title();
+    if (!b.subtool.empty())
+        if (auto* s = keys.slot(b.subtool))
+            return tool_name(s->tool) + "  /  " + display_title(s->title);
+    if (auto t = native_tool(b.name))
+        return tool_name(*t);
+    static const std::map<std::string_view, std::string_view> labels = {
+        {"OPTION_SMALLER", "key_manager.decrease_brush_size"},
+        {"OPTION_LARGER", "key_manager.increase_brush_size"},
+        {"OPTION_PRESSURE", "key_manager.toggle_size_pressure"},
+        {"OPTION_SYNC_SIZE", "key_manager.set_eraser_size_in_screen_units"},
+        {"OPTION_OPACITY_DOWN", "key_manager.decrease_opacity"},
+        {"OPTION_OPACITY_UP", "key_manager.increase_opacity"},
+        {"OPTION_STABILIZE", "key_manager.toggle_stabilization"},
+        {"OPTION_MAGNET", "key_manager.toggle_magnet"},
+        {"OPTION_TAPER_IN", "key_manager.toggle_taper_at_start"},
+        {"OPTION_TAPER_OUT", "key_manager.toggle_taper_at_end"},
+        {"OPTION_ERASE_POINT", "inspector.erase_touched_portion"},
+        {"OPTION_ERASE_TRIM", "inspector.erase_to_intersection"},
+        {"OPTION_ERASE_WHOLE", "inspector.erase_whole_line"},
+        {"OPTION_ERASER_CIRCLE", "key_manager.switch_round_and_square_erasers"},
+        {"OPTION_COLOR_PREVIOUS", "key_manager.previous_drawing_color"},
+        {"STUDIO_REPLACE", "reference.replace"},
+        {"STUDIO_FILES","files.title"},
+        {"STUDIO_FILM_NUMBER","files.edit_number"},
+        {"STUDIO_HOME","home.title"},
+        {"STUDIO_EXPORT_MOVIE", "movie.title"},
+        {"STUDIO_MEDIA", "media.title"},
+        {"STUDIO_SELECTION_IN", "timeline.in"},
+        {"STUDIO_SELECTION_OUT", "timeline.out"},
+        {"STUDIO_RANGE_BEGIN", "key_manager.set_playback_start"},
+        {"STUDIO_RANGE_END", "key_manager.set_playback_end"},
+        {"STUDIO_FOCUS", "key_manager.focus_canvas"},
+        {"STUDIO_LAYOUT", "key_manager.manage_workspaces"},
+        {"STUDIO_SHEET", "key_manager.timing_sheet_panel"},
+        {"STUDIO_TIMELINE", "key_manager.main_timeline"},
+        {"STUDIO_SUBVIEW", "key_manager.sub_view"},
+        {"STUDIO_ONION", "key_manager.adjacent_exposures"},
+        {"STUDIO_SAVE_PACKAGE","star.save_as"},
+        {"STUDIO_LIGHT_TABLE", "key_manager.light_table_panel"},
+        {"STUDIO_NEXT_FRAME", "key_manager.next_frame"},
+        {"STUDIO_PREVIOUS_FRAME", "key_manager.previous_frame"},
+        {"STUDIO_NEXT_SECOND", "key_manager.next_second"},
+        {"STUDIO_PREVIOUS_SECOND", "key_manager.previous_second"},
+        {"STUDIO_FIRST", "key_manager.first_drawing"},
+        {"STUDIO_LAST", "key_manager.last_drawing"},
+        {"STUDIO_SHEET_UNDO", "key_manager.undo_timing_sheet_edit"},
+        {"STUDIO_SHEET_REDO", "key_manager.redo_timing_sheet_edit"},
+        {"STUDIO_SHEET_SAVE", "key_manager.save_timing_sheet"},
+        {"STUDIO_SAVE_ALL", "key_manager.save_all_changes"},
+        {"STUDIO_DISPLAY_FILM", "key_manager.filmstrip_panel"},
+        {"STUDIO_REGISTER_LIGHT", "key_manager.register_selected_drawings_on_light_table"},
+        {"STUDIO_CANCEL", "key_manager.cancel_current_operation"},
+        {"STUDIO_TOGGLE_PAGING", "key_manager.toggle_light_table_paging"},
+        {"STUDIO_MODIFIERS", "key_manager.modifier_keys"},
+        {"STUDIO_PLAY_PAUSE", "key_manager.playback_pause_or_resume"},
+        {"STUDIO_PLAY_NEXT", "key_manager.playback_next_exposure"},
+        {"STUDIO_PLAY_PREV", "key_manager.playback_previous_exposure"},
+        {"STUDIO_PLAY_FRAME_NEXT", "key_manager.playback_next_frame"},
+        {"STUDIO_PLAY_FRAME_PREV", "key_manager.playback_previous_frame"},
+        {"STUDIO_PLAY_HUD", "key_manager.playback_toggle_timeline"},
+        {"STUDIO_PLAY_STOP", "key_manager.playback_exit"},
+        {"STUDIO_LIGHT_PREV", "key_manager.light_table_previous_drawing"},
+        {"STUDIO_LIGHT_NEXT", "key_manager.light_table_next_drawing"},
+        {"STUDIO_LIGHT_EXIT", "key_manager.light_table_exit"},
+        {"STUDIO_NEW_VIEW", "views.new"},
+        {"STUDIO_FLOAT_VIEW", "views.float"},
+        {"STUDIO_CUES","cue.title"},
+        {"STUDIO_COMPLETE", "work.toggle"},
+        {"STUDIO_ASSIGNMENTS", "work.title"},
+        {"STUDIO_TASKS", "tasks.title"},
+        {"STUDIO_OPEN_LIGHT", "light.title"},
+        {"STUDIO_FINISH_PATH", "pointEntry.finish"},
+        {"STUDIO_CLOSE_PATH", "pointEntry.close"},
+        {"STUDIO_BACK_POINT", "correction.back"},
+        {"STUDIO_TOOL_IO", "toolIO.title"},
+        {"STUDIO_BRUSHES", "brush.library"},
+        {"STUDIO_TILT", "tilt.title"},
+        {"STUDIO_PRESSURE", "pressure.title"},
+        {"STUDIO_SHORTCUTS", "key_manager.keyboard_shortcuts"},
+        {"FILE_NEW_CEL", "key_manager.new_drawing"},
+        {"FILE_NEW_CUTFOLDER", "cut.new"},
+        {"FILE_OPEN_CEL", "key_manager.open_file"},
+        {"FILE_OPEN_CUTFOLDER", "key_manager.open_project"},
+        {"FILE_REVERT", "key_manager.revert"},
+        {"FILE_LAYERREVERT", "key_manager.revert_layer"},
+        {"EDIT_CONVERTPASTE", "key_manager.convert_paste"},
+        {"FILE_PAGE_SETTING", "key_manager.page_setup"},
+        {"FILE_PRINT_SETTING", "key_manager.print_setup"},
+        {"FILE_PRINT", "key_manager.print"},
+        {"FILE_SAVE", "key_manager.save_drawing"},
+        {"FILE_SAVEAS", "key_manager.save_drawing_as"},
+        {"FILE_EXPORT_FINISH", "key_manager.export_finished_image"},
+        {"STUDIO_EXPORT_PNG", "inspector.export_png"},
+        {"FILE_CLOSE", "tabs.close"},
+        {"STUDIO_CLOSE_CUT", "cut.close_current"},
+        {"FILE_QUIT", "key_manager.quit"},
+        {"EDIT_UNDO", "key_manager.undo_drawing_edit"},
+        {"EDIT_REDO", "key_manager.redo_drawing_edit"},
+        {"EDIT_UNDOANDREDO", "key_manager.alternate_undo_and_redo"},
+        {"EDIT_COPY", "key_manager.copy"},
+        {"EDIT_PASTE", "drawing_tools.paste"},
+        {"EDIT_SELECTPASTE", "key_manager.paste_selection"},
+        {"EDIT_CUT", "drawing_tools.cut"},
+        {"EDIT_SELECTALL", "drawing_tools.select_all"},
+        {"EDIT_CLEAR", "key_manager.clear_selected_area"},
+        {"EDIT_SELECTINVERT", "drawing_tools.invert_selection"},
+        {"STUDIO_FREE_TRANSFORM", "transform.free"},
+        {"EDIT_DESELECT", "drawing_tools.deselect"},
+        {"EDIT_PREFERENCE", "key_manager.settings"},
+        {"EDIT_SHORTCUT", "key_manager.keyboard_shortcuts"},
+        {"EDIT_JOINTLINE", "key_manager.connect_selected_lines"},
+        {"EDIT_PLUGIN_MANAGER", "dialogs.extensions"},
+        {"CEL_FIRSTCEL", "key_manager.first_drawing"},
+        {"CEL_LASTCEL", "key_manager.last_cel"},
+        {"CEL_PREVCEL", "key_manager.previous_cel"},
+        {"CEL_NEXTCEL", "key_manager.next_cel"},
+        {"CEL_CHANGEMODE", "key_manager.switch_drawing_and_painting"},
+        {"SCORE_MOTIONCHECK", "key_manager.start_playback"},
+        {"SCORE_MOTIONCHECK_SETTING", "key_manager.playback_settings"},
+        {"SCORE_SET_GENERAL", "key_manager.timing_sheet_settings"},
+        {"SCORE_SET_DIRECTION", "key_manager.switch_timeline_orientation"},
+        {"LIGHTTABLEPALETTE_NEXT", "key_manager.next_drawing"},
+        {"LIGHTTABLEPALETTE_PREV", "key_manager.previous_drawing"},
+        {"LIGHTTABLEPALETTE_SHOWALL", "key_manager.show_light_table"},
+        {"LIGHTTABLEPALETTE_HIDEALL", "key_manager.hide_light_table"},
+        {"LIGHTTABLEPALETTE_SETTING","light.settings"},
+        {"LIGHTTABLEPALETTE_DELETE","light.release"},
+        {"LIGHTTABLEPALETTE_DELETEALL","light.remove_all"},
+        {"STUDIO_LIGHT_ORIGINAL","light.show_original"},
+        {"SHADOW_CREATE", "shadow.apply"},
+        {"STUDIO_AUTO_SHADOW", "shadow.auto"},
+        {"STUDIO_LIGHT_TRANSFORM", "transform.lights"},
+        {"STUDIO_TRACK_ORIGINAL","light.original"},
+        {"STUDIO_REF_PREV","light.prev"},
+        {"STUDIO_REF_NEXT","light.next"},
+        {"LIGHTTABLEPALETTE_REGIST_SEQUENCEIMAGE", "light.neighbors"},
+        {"LIGHTTABLEPALETTE_ALIGNMENT_MOVECENTER", "key_manager.align_inbetween_references"},
+        {"CEL_PREVIEW", "key_manager.cel_preview"},
+        {"VIEW_LAYER_DRAW", "key_manager.show_drawing"},
+        {"VIEW_LAYER_DRAFT", "key_manager.show_draft"},
+        {"VIEW_LAYER_INDICATE", "key_manager.show_guides"},
+        {"VIEW_LAYER_CAMERAFRAME", "key_manager.show_camera"},
+        {"VIEW_LAYER_VANISHINGPOINT", "key_manager.show_vanishing"},
+        {"VIEW_WHOLE", "key_manager.fit_to_window"},
+        {"VIEW_DEFAULT", "key_manager.actual_size"},
+        {"VIEW_REVERSE_HORZ", "key_manager.flip_horizontally"},
+        {"VIEW_REVERSE_VERT", "key_manager.flip_vertically"},
+        {"VIEW_ROTATE_0", "key_manager.reset_rotation"},
+        {"VIEW_ROTATE_LEFT_5", "key_manager.rotate_left_5"},
+        {"VIEW_ROTATE_RIGHT_5", "key_manager.rotate_right_5"},
+        {"VIEW_ZOOMIN", "key_manager.zoom_in"},
+        {"VIEW_ZOOMOUT", "key_manager.zoom_out"},
+        {"VIEW_SELECTEDGE", "key_manager.show_selection_edges"},
+        {"VIEW_MOTIONCHECK", "key_manager.playback"},
+        {"WINDOW_TOOL", "key_manager.tools_panel"},
+        {"WINDOW_TOOLOPTION", "key_manager.tool_properties_panel"},
+        {"WINDOW_LAYER", "key_manager.layers_panel"},
+        {"WINDOW_LIGHTTABLE", "key_manager.light_table"},
+        {"WINDOW_FILEPREPAL", "key_manager.file_preview"},
+        {"WINDOW_BROWSER", "key_manager.browse_project"}};
+    if (auto it = labels.find(b.name); it != labels.end())
+        return tr(it->second);
+    if (b.name.starts_with("STUDIO_DIGIT_"))
+        return tr("key_manager.go_to_drawing") + b.name.substr(13);
+    if (b.name.starts_with("VIEW_LAYER_MODIFY_"))
+        return tr("key_manager.show_correction") + b.name.substr(18);
+    if (b.name.starts_with("VIEW_QUICKMOTION_"))
+        return tr("key_manager.quick_playback") + b.name.substr(17);
+    return b.name;
+}
+std::string section(const Binding& b) {
+    const auto& s = b.name;
+    if (s.starts_with("XS_"))
+        return tr("xsheet.on_canvas");
+    if (s.starts_with("OPTION_")) {
+        if (s == "OPTION_SMALLER" || s == "OPTION_LARGER" || s == "OPTION_PRESSURE" || s == "OPTION_SYNC_SIZE")
+            return tr("key_manager.tool_properties_brush_size");
+        if (s.starts_with("OPTION_OPACITY"))
+            return tr("key_manager.tool_properties_ink_opacity");
+        if (s.starts_with("OPTION_ERASE"))
+            return tr("key_manager.tool_properties_eraser");
+        if (s == "OPTION_COLOR_PREVIOUS")
+            return tr("key_manager.drawing_colors");
+        return tr("key_manager.tool_properties_pen");
+    }
+    if (s.starts_with("POPUP/"))
+        return tr("key_manager.show_a_temporary_panel_near_the_pointer");
+    if (s.starts_with("AUTO_"))
+        return tr("key_manager.my_auto_actions");
+    if (s.starts_with("FILE_"))
+        return tr("key_manager.file");
+    if (s.starts_with("EDIT_"))
+        return tr("key_manager.edit");
+    if (s.starts_with("CEL_"))
+        return tr("key_manager.drawing");
+    if (b.scope=="path")return tr("pointEntry.scope");
+    if (b.scope == "timeline" || s.starts_with("SCORE_") || s.starts_with("STUDIO_RANGE_") || s == "STUDIO_TIMELINE" ||
+        s.starts_with("STUDIO_SHEET"))
+        return tr("key_manager.timing_sheet_timeline");
+    if (s.starts_with("LIGHTTABLE") || s == "STUDIO_TOGGLE_PAGING" || s == "STUDIO_REGISTER_LIGHT")
+        return tr("key_manager.light_table");
+    if (s.starts_with("VIEW_") || s=="STUDIO_FOCUS" || s=="STUDIO_COMPACT" || s=="STUDIO_TOP_MENU")
+        return tr("key_manager.view");
+    if (s.starts_with("FILTER_"))
+        return tr("key_manager.filter_group");
+    if (s.starts_with("WINDOW_"))
+        return tr("key_manager.window");
+    if (s.starts_with("STUDIO_DIGIT_"))
+        return tr("key_manager.drawing_numbers");
+    if (b.scope == "motion")
+        return tr("key_manager.during_playback");
+    if (b.scope == "paging")
+        return tr("key_manager.light_table_paging");
+    return tr("key_manager.studio");
+}
+bool tool_category(std::size_t category) {
+    return category == 3;
+}
+bool has_pen_group(const InputProfile& profile) {
+    return std::ranges::any_of(
+        profile.tools, [](const Binding& b) { return b.subtool.empty() && native_tool(b.name) == Tool::Pen; });
+}
+std::vector<std::size_t> visible(const InputEditor& e) {
+    const auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
+    const bool join = tool_category(e.category) && has_pen_group(e.profile);
+    std::vector<std::size_t> items;
+    std::set<std::string> groups;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& b = entries[i];
+        if (tool_category(e.category)) {
+            if (!b.subtool.empty() || (join && native_tool(b.name) == Tool::Ink))
+                continue;
+            if (!groups.insert(b.name).second)
+                continue;
+            for (std::size_t n = i; n < entries.size(); ++n)
+                if (entries[n].name == b.name && entries[n].subtool.empty())
+                    items.push_back(n);
+            if (e.expanded.contains(b.name)) {
+                for (std::size_t n = 0; n < entries.size(); ++n)
+                    if (entries[n].name == b.name && !entries[n].subtool.empty())
+                        items.push_back(n);
+                // Preserve the material-only binding as a shortcut target
+                // inside the same tool group, including older user profiles.
+                if (join && native_tool(b.name) == Tool::Pen)
+                    for (std::size_t n = 0; n < entries.size(); ++n)
+                        if (native_tool(entries[n].name) == Tool::Ink)
+                            items.push_back(n);
+            }
+        } else {
+            const auto group = b.name.starts_with("AUTO_")     ? 4
+                               : b.name.starts_with("OPTION_") ? 2
+                               : b.name.starts_with("POPUP/")  ? 1
+                                                               : 0;
+            if (e.category == std::size_t(group))
+                items.push_back(i);
+        }
+    }
+    if (!tool_category(e.category)) {
+        std::vector<std::string> labels;
+        std::map<std::string, std::vector<std::size_t>> grouped;
+        for (auto index : items) {
+            auto group = section(entries[index]);
+            if (!grouped.contains(group))
+                labels.push_back(group);
+            grouped[group].push_back(index);
+        }
+        items.clear();
+        for (auto& name : labels)
+            items.insert(items.end(), grouped[name].begin(), grouped[name].end());
+    }
+    return items;
+}
+Binding& chosen(InputEditor& editor) {
+    auto& items = tool_category(editor.category) ? editor.profile.tools : editor.profile.menu;
+    return items.at(visible(editor).at(editor.chosen));
+}
+std::vector<Binding*> conflicts(InputEditor& editor) {
+    auto& dest = chosen(editor);
+    const auto& candidate = editor.chord;
+    std::vector<Binding*> result;
+    if (!candidate.key)
+        return result;
+    auto check = [&](Binding& b) {
+        if ((&dest != &b || editor.adding) && b.scope == dest.scope && b.key == candidate.key &&
+            b.modifiers == candidate.modifiers)
+            result.push_back(&b);
+    };
+    for (auto& b : editor.profile.menu)
+        check(b);
+    for (auto& b : editor.profile.tools)
+        check(b);
+    return result;
+}
+void record(InputEditor& e) {
+    auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
+    auto at = visible(e).at(e.chosen);
+    if (e.adding && entries.at(at).key) {
+        entries.insert(entries.begin() + std::ptrdiff_t(at + 1), e.chord);
+        ++e.chosen;
+    } else
+        entries[at] = e.chord;
+    e.dirty = true;
+    e.adding = false;
+    e.replace = false;
+}
+std::string layer_name(unsigned code) {
+    switch (code) {
+    case 0x22100000:
+        return tr("key_manager.vector_drawing");
+    case 0x24400000:
+        return tr("key_manager.vector_correction");
+    case 0x14002000:
+        return tr("layers.raster_correction");
+    case 0x12000200:
+        return tr("key_manager.raster_drawing");
+    case 0x10040000:
+        return tr("key_manager.shadow_guides");
+    case 0x10000100:
+        return tr("inspector.raster");
+    case 0:
+        return tr("key_manager.all_layers");
+    default: {
+        char s[20];
+        std::snprintf(s, sizeof(s), "0x%08X", code);
+        return s;
+    }
+    }
+}
+struct Action {
+    unsigned id{};
+    std::string title, target;
+};
+std::vector<Action> actions(const InputProfile& p) {
+    std::vector<Action> result{{Native, tr("key_manager.use_original_tool_behavior")},
+                               {Disable, tr("key_manager.no_action")},
+                               {BrushSize, tr("key_manager.drag_to_resize_brush")},
+                               {DragZoom, tr("key_manager.drag_to_zoom")},
+                               {DragRotate, tr("key_manager.drag_to_rotate")},
+                               {InspectLight, tr("key_manager.hold_with_number_to_inspect_light_table")},
+                               {AuxCtrl, tr("key_manager.tool_s_ctrl_action")},
+                               {AuxShift, tr("key_manager.tool_s_shift_action")},
+                               {AuxAlt, tr("key_manager.tool_s_alt_action")},
+                               {AuxSpace, tr("key_manager.tool_s_space_action")},
+                               {ToolParent, tr("key_manager.use_tool_rule")},
+                               {LayerParent, tr("key_manager.use_layer_rule")},
+                               {Common, tr("key_manager.use_common_rule")}};
+    for (unsigned n = 0; n <= unsigned(Tool::Last); ++n) {
+        auto t = Tool(n);
+        result.push_back({tool_tag(t), tr("key_manager.temporary") + tool_name(t)});
+        for (auto& s : p.subtools)
+            if (s.tool == t)
+                result.push_back({tool_tag(t),
+                                  tr("key_manager.temporary") + tool_name(t) + " / " + display_title(s.title),
+                                  s.id});
+    }
+    return result;
+}
+std::string source(const InputProfile& p, const ModifierRule* r) {
+    if (!r)
+        return tr("key_manager.original_tool");
+    std::string s;
+    if (!r->subtool.empty())
+        s = display_title(p.slot(r->subtool)->title);
+    else if (r->tool)
+        s = tool_name(native_tool(r->tool).value_or(Tool::Pen));
+    if (r->layer) {
+        if (!s.empty())
+            s += " ＋ ";
+        s += layer_name(r->layer);
+    }
+    return s.empty() ? tr("key_manager.common") : s;
+}
+std::string effect_label(const InputProfile& p, const ModifierRule* r) {
+    if (!r)
+        return tr("key_manager.use_original_tool_behavior");
+    for (auto& a : actions(p))
+        if (a.id == r->action && a.target == r->target)
+            return a.title;
+    return tr("key_manager.imported_action") + std::to_string(r->action);
+}
+} // namespace
+fs::path App::binding_path() const {
+    if (opts.settings.empty())
+        return {};
+    auto result = opts.settings;
+    result.replace_extension(".input.json");
+    return result;
+}
+void App::queue_input_settings() {
+    if(opts.startup_check || input_error || settings_error || opts.settings.empty() || !opts.capture.empty())return;
+    input_save_due=Clock::now()+std::chrono::milliseconds(350);
+}
+void App::write_input_settings(const InputProfile& profile,const StrokeOptions& values) {
+    // An explicit OK supersedes earlier edits. Ensure that an already
+    // running writer cannot publish its older snapshot after this save.
+    if(input_save.valid()) {
+        input_save.wait();
+        input_save={};
+    }
+    profile.save(binding_path(),values);
+    input_save_due.reset();
+}
+void App::poll_input_settings(bool flush) {
+    using namespace std::chrono_literals;
+    try {
+        if(input_save.valid()) {
+            if(!flush && input_save.wait_for(0ms)!=std::future_status::ready)return;
+            try {input_save.get();}
+            catch(const std::exception&) {
+                if(!input_save_due)message(tr("toolIO.failed"));
+            }
+        }
+        if(!input_save_due)return;
+        if(!flush && (Clock::now()<*input_save_due || gesture || dragging || helper_drag ||
+                      scene().captured() || shortcuts_open))return;
+        input_save_due.reset();
+        if(input_error || settings_error || opts.settings.empty())return;
+        if(flush)keys.save(binding_path(),options);
+        else input_save=std::async(std::launch::async,[file=binding_path(),profile=keys,state=options]{
+            profile.save(file,state);
+        });
+    } catch(const std::exception&) {
+        message(tr("toolIO.failed"));
+    }
+}
+void App::open_shortcuts(bool modifiers) {
+    if (gesture || dragging)
+        return;
+    keys.store_tools(options);
+    auto& e = key_editor.emplace();
+    e.editing_group=options.tool;
+    e.editing_subtool=keys.current(options.tool);
+    e.tool_options=options;
+    e.profile = keys;
+    e.expanded.insert(tool_code(options.tool));
+    e.expanded.insert(tool_code(Tool::Pen));
+    auto items = visible(e);
+    const auto selected = keys.current(options.tool);
+    for (std::size_t i = 0; i < items.size(); ++i)
+        if (const auto& b = e.profile.tools.at(items[i]);
+            b.name == tool_code(options.tool) &&
+            (options.tool != Tool::Ink || selected.empty() || b.subtool == selected)) {
+            e.chosen = i;
+            e.scroll = i > 1 ? float(i - 1) * 29 : 0;
+            break;
+        }
+    auto slots = std::ranges::find(e.profile.subtools, keys.current(options.tool), &Subtool::id);
+    if (slots != e.profile.subtools.end())
+        e.source_slot = std::size_t(slots - e.profile.subtools.begin());
+    e.source_tool = std::size_t(options.tool);
+    e.scope = 1;
+    if (project.active_id() && project.active().document->data.active_plane())
+        e.layer_code =
+            project.active().document->data.layers.at(project.active().document->data.current_layer).family;
+    if (!e.layer_code)
+        e.layer_code = 0x22100000;
+    shortcuts_open = rebuild = true;
+    show_modifiers = modifiers;
+}
+void App::commit_bindings() {
+    auto& edit = *key_editor;
+    auto next = edit.profile;
+    auto updated = options;
+    // Presets can finish loading while this dialog is open. Preserve the
+    // new material without overwriting the draft routing or shortcuts.
+    for(const auto& item:keys.subtools)
+        if(item.owns_tip() && item.options.ink_style) {
+            const auto* previous=next.slot(item.id);
+            if(!previous || previous->options.ink_style!=item.options.ink_style)
+                next.add_brush(item.as_preset(),updated);
+        }
+    brush::Library additions;
+    for(auto& id:edit.new_brushes) {
+        auto* item=next.slot(id);
+        if(!brush_book.ready || brush_book.protected_file || !item || !item->options.ink_style || keys.slot(id))
+            throw std::invalid_argument("brush.invalid");
+        item->options.ink_style->validate();
+        additions.push_back(item->as_preset());
+    }
+    for (auto& [_, id] : next.selected)
+        next.project(id, updated);
+    if (!opts.settings.empty())
+        write_input_settings(next,updated);
+    options = std::move(updated);
+    keys = std::move(next);
+    for(auto& item:additions)write_brush_override(std::move(item));
+    if(!additions.empty())brush_book.save();
+    cancel_helpers();
+    shortcuts_open = false;
+    key_editor.reset();
+    input_error = false;
+    rebuild = true;
+    message(tr("key_manager.shortcuts_and_modifiers_applied"));
+}
+bool App::key_capture(const ui::Event& e) {
+    if (!key_editor || !key_editor->listening || e.type != ui::Input::KeyDown || e.repeat)
+        return false;
+    auto& edit = *key_editor;
+    if (e.key == ui::Key::None || e.key == ui::Key::Shift || e.key == ui::Key::Control || e.key == ui::Key::Alt ||
+        e.key == ui::Key::Command)
+        return true;
+    auto& p = edit.profile;
+    edit.listening = false;
+    edit.chord = chosen(edit);
+    edit.chord.key = native_key(e.key);
+    edit.chord.modifiers = p.modifiers(e.modifiers);
+    auto conflict = conflicts(edit);
+    if (std::ranges::any_of(
+            conflict, [&](auto* b) { return b->name == edit.chord.name && b->subtool == edit.chord.subtool; })) {
+        edit.hint = tr("key_manager.this_shortcut_is_already_assigned_to_the_command");
+        edit.adding = false;
+    } else if (conflict.empty()) {
+        record(edit);
+        edit.hint = tr("key_manager.recorded") + p.describe(edit.chord.key, edit.chord.modifiers) +
+                    tr("key_manager.save_to_apply");
+    } else {
+        edit.hint = p.describe(edit.chord.key, edit.chord.modifiers) + tr("key_manager.is_assigned_to") +
+                    title(p, *conflict[0]);
+        if (conflict.size() > 1)
+            edit.hint += tr("key_manager.and_others") + std::to_string(conflict.size()) + tr("key_manager.total");
+        edit.replace = true;
+    }
+    rebuild = true;
+    return true;
+}
+void App::key_manager(Id parent, Box b) {
+    auto& e = *key_editor;
+    auto& p = e.profile;
+    auto reset = [this] {
+        auto& edit = *key_editor;
+        edit.adding = edit.listening = edit.replace = false;
+        edit.hint.clear();
+        rebuild = true;
+    };
+    auto items = visible(e);
+    if (items.empty()) {
+        label(913, parent, {10, 22, b.w - 20, 28}, tr("key_manager.no_commands_to_assign"));
+        return;
+    }
+    e.chosen = std::min(e.chosen, items.size() - 1);
+    auto& list = tool_category(e.category) ? p.tools : p.menu;
+    const float actions = b.w >= 440 ? 134.f : 108.f;
+    const float w = b.w - actions - 14;
+    Widget rows{keyList, parent, Kind::Panel, {4, 4, w, b.h - 84}};
+    rows.radius = 5;
+    put(rows);
+    const bool joined = tool_category(e.category) && has_pen_group(p);
+    const float rowHeight = 29;
+    float cursor = 0;
+    std::string previous_group;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& binding = list.at(items.at(i));
+        const bool material = joined && native_tool(binding.name) == Tool::Ink;
+        const bool pen = joined && native_tool(binding.name) == Tool::Pen;
+        const bool child = !binding.subtool.empty() || material;
+        const bool expandable =
+            tool_category(e.category) && !child && std::ranges::any_of(list, [&](const Binding& b) {
+                return (b.name == binding.name && !b.subtool.empty()) || (pen && native_tool(b.name) == Tool::Ink);
+            });
+        if (!tool_category(e.category)) {
+            auto group = section(binding);
+            bool collapsed = e.collapsed_groups.contains(group);
+            if (group != previous_group) {
+                Widget head{dynamic_id++, keyList, Kind::Button, {1, cursor, w - 12, rowHeight - 1}};
+                head.plain = true;
+                head.radius = 5;
+                head.paint = [this, group, collapsed](auto& p, Box r) {
+                    auto c = ui::palette(scene().theme());
+                    p.box(r, c.elevated, 4);
+                    p.text({r.x + 22, r.y, r.w - 25, r.h}, group, c.ink, 12);
+                    float x = r.x + 12, y = r.y + r.h / 2;
+                    if (collapsed) {
+                        p.line({x - 2, y - 4}, {x + 2, y}, c.ink, 1.4f);
+                        p.line({x + 2, y}, {x - 2, y + 4}, c.ink, 1.4f);
+                    } else {
+                        p.line({x - 4, y - 2}, {x, y + 2}, c.ink, 1.4f);
+                        p.line({x, y + 2}, {x + 4, y - 2}, c.ink, 1.4f);
+                    }
+                };
+                head.on_event = [this, group, reset](auto& s, auto, const auto& ev) {
+                    if (ev.type == ui::Input::Action) {
+                        auto& edit = *key_editor;
+                        edit.scroll = s.scroll_y(keyList);
+                        if (!edit.collapsed_groups.erase(group))
+                            edit.collapsed_groups.insert(group);
+                        reset();
+                    }
+                };
+                put(head);
+                previous_group = group;
+                cursor += rowHeight;
+            }
+            if (collapsed)
+                continue;
+        }
+        const float y = cursor;
+        cursor += rowHeight;
+        const auto margin = child ? 36.f : 24.f;
+        const auto id = dynamic_id++;
+        Widget row{id, keyList, Kind::Button, {1, y, w - 12, rowHeight - 1}};
+        row.plain = true;
+        row.selected = i == e.chosen;
+        row.radius = 4;
+        const auto* preset = binding.subtool.empty() ? nullptr : p.slot(binding.subtool);
+        auto text = preset                     ? display_title(preset->title)
+                    : !binding.subtool.empty() ? binding.subtool
+                    : material                 ? tr("brush.last_material")
+                    : pen                      ? tr("brush.unified")
+                                               : title(p, binding);
+        auto key = binding.key ? p.describe(binding.key, binding.modifiers) : std::string{};
+        row.tip = text + "   " + key;
+        row.paint = [this, text, key, margin, on = row.selected](auto& p, Box r) {
+            const auto c = ui::palette(scene().theme());
+            const auto ink = on ? c.on_accent : c.ink;
+            const float suffix = std::min(r.w * .52f, std::max(43.f, float(key.size()) * 7 + 12));
+            p.text({r.x + margin, r.y, r.w - margin - suffix, r.h}, text, ink, 12);
+            p.text({r.x + r.w - suffix, r.y, suffix - 9, r.h}, key, ink, 12, ui::Align::Right);
+            p.box({r.x + margin - 6, r.y + r.h - 1, r.w - margin + 4, .7f}, c.edge);
+        };
+        row.on_event = [this, i, reset](auto& s, auto, const auto& ev) {
+            if (ev.type == ui::Input::Action) {
+                auto& e = *key_editor;
+                e.chosen = i;
+                e.scroll = s.scroll_y(keyList);
+                reset();
+            }
+        };
+        put(std::move(row));
+        if (expandable) {
+            auto tag = binding.name;
+            auto opened = e.expanded.contains(tag);
+            Widget toggle{dynamic_id++, keyList, Kind::Button, {2, y + 2, 21, rowHeight - 4}};
+            toggle.plain = true;
+            toggle.tip = opened ? tr("key_manager.collapse_sub_tools") : tr("key_manager.expand_sub_tools");
+            toggle.paint = [this, opened, on = i == e.chosen](auto& p, Box r) {
+                auto c = ui::palette(scene().theme());
+                auto ink = on ? c.on_accent : c.ink;
+                float x = r.x + r.w / 2, y = r.y + r.h / 2;
+                if (opened) {
+                    p.line({x - 4, y - 2}, {x, y + 2}, ink, 1.4f);
+                    p.line({x, y + 2}, {x + 4, y - 2}, ink, 1.4f);
+                } else {
+                    p.line({x - 2, y - 4}, {x + 2, y}, ink, 1.4f);
+                    p.line({x + 2, y}, {x - 2, y + 4}, ink, 1.4f);
+                }
+            };
+            toggle.on_event = [this, i, tag, reset](auto& s, auto, const auto& ev) {
+                if (ev.type != ui::Input::Action)
+                    return;
+                auto& edit = *key_editor;
+                edit.scroll = s.scroll_y(keyList);
+                edit.chosen = i;
+                if (!edit.expanded.erase(tag))
+                    edit.expanded.insert(tag);
+                reset();
+            };
+            put(toggle);
+        }
+    }
+    scene().set_vertical_scroll(keyList, cursor, e.scroll, rowHeight);
+    auto& current = chosen(e);
+    const float x = w + 11;
+    auto start = [this, reset](bool add) {
+        auto& edit = *key_editor;
+        edit.scroll = scene().scroll_y(keyList);
+        auto cancel = edit.listening && edit.adding == add;
+        reset();
+        edit.listening = !cancel;
+        edit.adding = add;
+    };
+    Widget capture{recorder,
+                   parent,
+                   Kind::Button,
+                   {x, 4, actions - 3, 31},
+                   0,
+                   e.listening && !e.adding ? tr("key_manager.press_keys") : tr("key_manager.edit_shortcut")};
+    capture.selected = e.listening && !e.adding;
+    capture.capture_keys = true;
+    capture.on_event = [this, start](auto&, auto, const auto& ev) {
+        if (ev.type == ui::Input::Action)
+            start(false);
+        else if (ev.type == ui::Input::KeyDown)
+            key_capture(ev);
+    };
+    put(capture);
+    button(
+        914,
+        parent,
+        {x, 42, actions - 3, 31},
+        e.adding && e.listening ? tr("key_manager.press_keys") : tr("key_manager.add_shortcut"),
+        [start] { start(true); },
+        e.adding && e.listening);
+    if (e.listening)
+        scene().focus(recorder);
+    button(
+        915,
+        parent,
+        {x, 80, actions - 3, 31},
+        tr("key_manager.remove_shortcut"),
+        [this, reset] {
+            auto& e = *key_editor;
+            auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
+            auto& b = chosen(e);
+            if (std::ranges::count_if(entries, [&](auto& it) {
+                    return it.name == b.name && it.scope == b.scope && it.subtool == b.subtool;
+                }) > 1) {
+                entries.erase(entries.begin() + std::ptrdiff_t(visible(e).at(e.chosen)));
+                if (e.chosen)
+                    --e.chosen;
+            } else
+                b.key = b.modifiers = 0;
+            e.dirty = true;
+            reset();
+        },
+        false,
+        current.key != 0);
+    if (e.replace) {
+        button(
+            916,
+            parent,
+            {x, 129, actions - 3, 30},
+            tr("key_manager.reassign"),
+            [this, reset] {
+                auto& edit = *key_editor;
+                for (auto* item : conflicts(edit))
+                    item->key = item->modifiers = 0;
+                record(edit);
+                reset();
+            },
+            true);
+        auto linked = conflicts(e);
+        const bool grouped = tool_category(e.category) &&
+                             std::ranges::all_of(linked, [](auto b) { return native_tool(b->name).has_value(); });
+        if (grouped)
+            button(917, parent, {x, 166, actions - 3, 30}, tr("key_manager.share_and_cycle"), [this, reset] {
+                record(*key_editor);
+                reset();
+            });
+        button(918, parent, {x, 203, actions - 3, 30}, tr("key_manager.stop_recording"), reset);
+    }
+    if(tool_category(e.category) && !e.replace && !e.listening) {
+        auto group=native_tool(current.name);
+        auto* slot=p.slot(current.subtool);
+        if(group && (slot?slot->original():native_output(*group)))
+            button(25800,parent,{x,130,actions-3,33},tr("toolIO.short"),[this,tool=*group,key=current.subtool]{
+                auto& edit=*key_editor;
+                edit.scroll=scene().scroll_y(keyList);
+                edit.editing_group=tool;
+                edit.editing_subtool=key.empty()?std::string(edit.profile.current(tool)):key;
+                edit.search_text.clear();edit.applied_search.clear();edit.tool_name.clear();
+                edit.target=3;edit.hint.clear();
+                rebuild=true;
+            });
+    }
+    if (e.category == 4 && !e.replace) {
+        button(959, parent, {x, 130, actions - 3, 30}, tr("key_manager.edit_action"), [this] {
+            auto& e = *key_editor;
+            auto& cmd = chosen(e);
+            auto it = std::ranges::find(e.profile.actions, cmd.name, &AutoAction::id);
+            if (it == e.profile.actions.end())
+                return;
+            e.editing_action = *it;
+            e.step_index = 0;
+            e.hint.clear();
+            rebuild = true;
+        });
+        button(960, parent, {x, 166, actions - 3, 30}, tr("key_manager.new_action"), [this] {
+            auto& e = *key_editor;
+            unsigned n = 1;
+            while (std::ranges::find(e.profile.actions, "AUTO_CUSTOM_" + std::to_string(n), &AutoAction::id) !=
+                   e.profile.actions.end())
+                ++n;
+            e.editing_action =
+                AutoAction{"AUTO_CUSTOM_" + std::to_string(n), tr("key_manager.action") + std::to_string(n)};
+            e.step_index = 0;
+            e.hint.clear();
+            rebuild = true;
+        });
+        button(
+            961,
+            parent,
+            {x, 202, actions - 3, 30},
+            tr("key_manager.run_action"),
+            [this, id = current.name] { execute_action(id); },
+            false,
+            std::ranges::find(keys.actions, current.name, &AutoAction::id) != keys.actions.end());
+    }
+    label(912,
+          parent,
+          {9, b.h - 72, b.w - 16, 22},
+          title(p, current) + "    " + p.describe(current.key, current.modifiers),
+          13);
+    label(913,
+          parent,
+          {9, b.h - 48, b.w - 16, 23},
+          e.listening       ? tr("key_manager.press_a_key_or_chord_click_the_same")
+          : e.category == 3 ? tr("key_manager.expand_a_tool_to_bind_each_preset_or")
+                            : tr("key_manager.choose_a_command_click_edit_then_press_a"),
+          12);
+}
+void App::edit_action(Id parent, Box b) {
+    auto& editor = *key_editor;
+    auto& action = *editor.editing_action;
+    auto& p = editor.profile;
+    auto w = b.w - 28;
+    label(962, parent, {14, 2, 64, 30}, tr("key_manager.name"));
+    Widget name{963, parent, Kind::TextField, {81, 2, w - 68, 31}, 0, display_title(action.title)};
+    name.on_event = [this](auto& s, auto id, const auto& e) {
+        if (e.type == ui::Input::Change)
+            key_editor->editing_action->title = s.get(id).text;
+    };
+    put(name);
+    std::vector<std::string> names, steps;
+    for (auto& b : p.tools) {
+        if (!native_tool(b.name))
+            continue;
+        auto code = b.subtool.empty() ? "TOOL/" + b.name : "BRUSH/" + b.subtool;
+        if (std::ranges::find(steps, code) == steps.end()) {
+            steps.push_back(code);
+            names.push_back(title(p, b));
+        }
+    }
+    for (auto& b : p.menu)
+        if (action_allowed(b.name) && std::ranges::find(steps, b.name) == steps.end()) {
+            names.push_back(title(p, b));
+            steps.push_back(b.name);
+        }
+    auto changed = [this] {
+        key_editor->dirty = true;
+        key_editor->hint.clear();
+        rebuild = true;
+    };
+    editor.add_step = std::min(editor.add_step, steps.size() - 1);
+    dropdown(
+        964, parent, {14, 43, w - 106, 31}, names, editor.add_step, [this](auto i) { key_editor->add_step = i; });
+    button(965, parent, {w - 85, 43, 98, 31}, tr("key_manager.add_step"), [this, steps, changed] {
+        auto& e = *key_editor;
+        e.editing_action->steps.push_back(steps.at(e.add_step));
+        e.step_index = e.editing_action->steps.size() - 1;
+        changed();
+    });
+    float listH = b.h - 190;
+    put({966, parent, Kind::Panel, {14, 85, w, listH}});
+    if (action.steps.empty())
+        label(967, 966, {12, 6, w - 24, 28}, tr("key_manager.choose_a_step_and_append_it_to_the"), 12);
+    float y = 4;
+    for (std::size_t i = 0; i < action.steps.size(); ++i) {
+        auto it = std::ranges::find(steps, action.steps[i]);
+        auto caption = it == steps.end() ? action.steps[i] : names.at(it - steps.begin());
+        button(
+            dynamic_id++,
+            966,
+            {5, y, w - 20, 29},
+            std::to_string(i + 1) + "     " + caption,
+            [this, i] {
+                key_editor->step_index = i;
+                rebuild = true;
+            },
+            editor.step_index == i);
+        y += 32;
+    }
+    scene().set_vertical_scroll(966, y + 5, std::max(0.f, 32.f * (editor.step_index + 1) - listH + 5), 32);
+    y = 91 + listH;
+    auto move = [this, changed](int direction) {
+        auto& e = *key_editor;
+        auto& steps = e.editing_action->steps;
+        if (!direction) {
+            steps.erase(steps.begin() + std::ptrdiff_t(e.step_index));
+            if (e.step_index)
+                --e.step_index;
+        } else {
+            std::swap(steps[e.step_index], steps[e.step_index + direction]);
+            e.step_index += direction;
+        }
+        changed();
+    };
+    auto step = (w + 6) / 3;
+    button(
+        968,
+        parent,
+        {14, y, step - 6, 28},
+        tr("key_manager.move_up"),
+        [move] { move(-1); },
+        false,
+        editor.step_index > 0);
+    button(
+        969,
+        parent,
+        {14 + step, y, step - 6, 28},
+        tr("key_manager.move_down"),
+        [move] { move(1); },
+        false,
+        editor.step_index + 1 < action.steps.size());
+    button(
+        970,
+        parent,
+        {14 + step * 2, y, step - 6, 28},
+        tr("key_manager.remove_step"),
+        [move] { move(0); },
+        false,
+        !action.steps.empty());
+    button(971, parent, {14, y + 39, w / 2 - 4, 30}, tr("dialogs.back"), [this] {
+        key_editor->editing_action.reset();
+        rebuild = true;
+    });
+    button(
+        972,
+        parent,
+        {18 + w / 2, y + 39, w / 2 - 4, 30},
+        tr("key_manager.done_editing"),
+        [this, changed] {
+            auto& edit = *key_editor;
+            auto& p = edit.profile;
+            auto& action = *edit.editing_action;
+            if (action.title.find_first_not_of(" ") == std::string::npos) {
+                scene().set_text(feedback, tr("key_manager.enter_an_action_name"));
+                return;
+            }
+            auto it = std::ranges::find(p.actions, action.id, &AutoAction::id);
+            if (it == p.actions.end()) {
+                p.actions.push_back(action);
+                p.menu.push_back({action.id});
+                edit.chosen = visible(edit).size() - 1;
+            } else
+                *it = action;
+            edit.editing_action.reset();
+            changed();
+        },
+        true,
+        !action.steps.empty());
+}
+void App::modifier_manager(Id parent, Box b) {
+    auto& e = *key_editor;
+    auto& p = e.profile;
+    const auto w = b.w - 28;
+    auto changed = [this] {
+        key_editor->hint.clear();
+        rebuild = true;
+    };
+    dropdown(920,
+             parent,
+             {14, 5, w, 31},
+             {tr("key_manager.common"),
+              tr("key_manager.tools"),
+              tr("key_manager.sub_tool"),
+              tr("key_manager.layers"),
+              tr("key_manager.tool_layer"),
+              tr("key_manager.sub_tool_layer")},
+             e.scope,
+             [this, changed](auto i) {
+                 key_editor->scope = i;
+                 changed();
+             });
+    const bool slot = e.scope == 2 || e.scope == 5;
+    unsigned tool = 0, layer = 0;
+    std::string sub;
+    float y = 46;
+    if (slot) {
+        std::vector<std::string> names;
+        for (auto& s : p.subtools)
+            names.push_back(tool_name(s.tool) + "  /  " + display_title(s.title));
+        if (names.empty()) {
+            label(921, parent, {14, y, w, 31}, tr("key_manager.no_sub_tools_available"));
+            return;
+        }
+        e.source_slot = std::min(e.source_slot, names.size() - 1);
+        dropdown(921, parent, {14, y, w, 30}, names, e.source_slot, [this, changed](auto i) {
+            key_editor->source_slot = i;
+            changed();
+        });
+        auto& source = p.subtools[e.source_slot];
+        tool = tool_tag(source.tool);
+        sub = source.id;
+        y += 38;
+    } else if (e.scope == 1 || e.scope == 4) {
+        std::vector<std::string> names;
+        for (unsigned i = 0; i <= unsigned(Tool::Last); ++i)
+            names.push_back(tool_name(Tool(i)));
+        dropdown(922, parent, {14, y, w, 30}, std::move(names), e.source_tool, [this, changed](auto i) {
+            key_editor->source_tool = i;
+            changed();
+        });
+        tool = tool_tag(Tool(e.source_tool));
+        y += 38;
+    }
+    if (e.scope >= 3) {
+        std::vector<unsigned> codes{0x22100000, 0x24400000, 0x12000200, 0x14002000, 0x10040000, 0x10000100};
+        auto add = [&](unsigned n) {
+            if (n && std::ranges::find(codes, n) == codes.end())
+                codes.push_back(n);
+        };
+        if (project.active_id())
+            for (auto& l : project.active().document->data.layers)
+                add(l.family);
+        for (auto& r : p.rules)
+            add(r.layer);
+        add(e.layer_code);
+        std::vector<std::string> names;
+        for (auto n : codes)
+            names.push_back(layer_name(n));
+        auto index = std::size_t(std::ranges::find(codes, e.layer_code) - codes.begin());
+        dropdown(923, parent, {14, y, w, 30}, names, index, [this, changed, codes](auto i) {
+            key_editor->layer_code = codes.at(i);
+            changed();
+        });
+        layer = e.layer_code;
+        y += 38;
+    }
+    label(924, parent, {15, y, w, 24}, tr("key_manager.hold_these_keys"), 13);
+    y += 27;
+    constexpr unsigned masks[]{1, 2, 4, 8, 32, 16};
+    float step = (w + 5) / std::size(masks);
+    int n = 0;
+    for (auto flag : masks) {
+        auto name = p.modifier_name(flag);
+        bool allowed = !(flag == 8 && !(p.flags & 16)) && !(flag == 32 && p.command_control);
+        button(
+            925 + n,
+            parent,
+            {14 + step * n, y, step - 5, 30},
+            name,
+            [this, changed, flag] {
+                key_editor->mask ^= flag;
+                changed();
+            },
+            e.mask & flag,
+            allowed);
+        ++n;
+    }
+    y += 41;
+    const auto mask = e.mask;
+    if (!(mask & ~16u)) {
+        label(932, parent, {14, y, w, 26}, tr("key_manager.choose_a_modifier_or_a_combination"));
+        return;
+    }
+    auto rule = p.resolve(tool, layer, mask, sub);
+    auto here = std::ranges::find_if(
+        p.rules, [&](auto& r) { return r.tool == tool && r.layer == layer && r.mask == mask && r.subtool == sub; });
+    bool local = here != p.rules.end();
+    std::vector<std::string> labels;
+    std::vector<Action> list;
+    std::size_t which = 0;
+    for (auto& a : actions(p)) {
+        if (mask & 16) {
+            if (a.id != InspectLight && a.id != Disable)
+                continue;
+        } else if (a.id == InspectLight)
+            continue;
+        if ((a.id == LayerParent || a.id == ToolParent) && (!tool || !layer))
+            continue;
+        if (a.id == Common && !tool && !layer)
+            continue;
+        if (local && a.id == here->action && a.target == here->target)
+            which = list.size();
+        list.push_back(a);
+        labels.push_back(a.title);
+    }
+    labels.insert(labels.begin(), tr("key_manager.inherit"));
+    dropdown(933,
+             parent,
+             {14, y, w, 33},
+             std::move(labels),
+             local ? which + 1 : 0,
+             [this, mask, tool, layer, sub, list, changed](auto i) {
+                 auto& edit = *key_editor;
+                 if (!i)
+                     edit.profile.inherit(tool, layer, mask, sub);
+                 else {
+                     auto& a = list.at(i - 1);
+                     edit.profile.assign({tool, layer, mask, a.id, sub, a.target});
+                 }
+                 edit.dirty = true;
+                 changed();
+             });
+    y += 40;
+    label(934, parent, {14, y, w, 26}, tr("key_manager.effective_action") + effect_label(p, rule), 13);
+    y += 26;
+    label(935,
+          parent,
+          {14, y, w, 26},
+          tr("key_manager.rule_from") + source(p, rule) +
+              (local ? tr("key_manager.override") : tr("key_manager.inherited")),
+          13);
+    y += 34;
+    button(
+        936,
+        parent,
+        {14, y, 139, 30},
+        tr("key_manager.inherit_again"),
+        [this, tool, layer, mask, sub, changed] {
+            key_editor->profile.inherit(tool, layer, mask, sub);
+            key_editor->dirty = true;
+            changed();
+        },
+        false,
+        local);
+    label(937, parent, {165, y, w - 150, 30}, tr("key_manager.removes_only_this_override"), 12);
+}
+void App::binding_options(Id parent, Box b) {
+    auto& p = key_editor->profile;
+    const auto w = b.w - 28;
+    auto dirty = [this] {
+        if (scene().contains(body)) key_editor->mapping_scroll = scene().scroll_y(body);
+        key_editor->dirty = true;
+        rebuild = true;
+    };
+    label(940, parent, {14, 4, w, 25}, tr("key_manager.mac_modifier_mapping"), 14);
+    dropdown(
+        941,
+        parent,
+        {14, 33, w, 32},
+        {tr("key_manager.as_alt_separate"), tr("key_manager.as_alt_as_ctrl"), tr("key_manager.as_alt_separate_2")},
+        p.command_alt       ? 0
+        : p.command_control ? 1
+                            : 2,
+        [&p, dirty](auto n) {
+            const auto old_alt = p.modifiers(ui::Alt), old_command = p.modifiers(ui::Command);
+            p.command_alt = n == 0;
+            p.command_control = n == 1;
+            // Preserve a physical Option or Command assignment across a
+            // switch to/from the legacy Command-as-Alt profile.
+            for (auto* mask : {&p.transform_frame_mask, &p.transform_points_mask, &p.transform_ring_mask}) {
+                if (*mask == old_alt) *mask = p.modifiers(ui::Alt);
+                else if (*mask == old_command && old_command != 1) *mask = p.modifiers(ui::Command);
+            }
+            dirty();
+        });
+    button(
+        942,
+        parent,
+        {14, 78, w, 32},
+        tr("key_manager.use_space_as_a_modifier"),
+        [&p, dirty] {
+            p.flags ^= 16;
+            dirty();
+        },
+        p.flags & 16);
+    button(
+        943,
+        parent,
+        {14, 118, w, 32},
+        tr("key_manager.number_keys_page_through_light_table"),
+        [&p, dirty] {
+            p.paging_enabled = !p.paging_enabled;
+            dirty();
+        },
+        p.paging_enabled);
+    button(
+        944,
+        parent,
+        {14, 158, w, 32},
+        tr("key_manager.number_keys_switch_drawings"),
+        [&p, dirty] {
+            p.ordinary_digits = !p.ordinary_digits;
+            dirty();
+        },
+        p.ordinary_digits);
+    auto choice = [&](Id id, float y, std::string title, unsigned& mask) {
+        std::vector<unsigned> masks{0, 1, 2, 4};
+        if (!p.command_control || mask == 32)
+            masks.push_back(32);
+        std::vector<std::string> names;
+        for (auto flag : masks)
+            names.push_back(p.modifier_name(flag));
+        auto at = std::ranges::find(masks, mask);
+        label(id, parent, {15, y, 150, 30}, std::move(title));
+        dropdown(id + 1,
+                 parent,
+                 {165, y, w - 150, 30},
+                 std::move(names),
+                 std::size_t(at - masks.begin()),
+                 [&mask, masks, dirty](auto n) {
+                     mask = masks.at(n);
+                     dirty();
+                 });
+    };
+    choice(945, 204, tr("key_manager.drag_to_duplicate"), p.clone_mask);
+    choice(947, 243, tr("key_manager.drag_to_float"), p.float_mask);
+    choice(949, 282, tr("key_manager.select_multiple_cels"), p.select_mask);
+    choice(14720, 321, tr("key_manager.snap_rotation"), p.rotate_mask);
+    choice(14722, 360, tr("key_manager.zoom_out"), p.zoom_out_mask);
+    choice(14724, 399, tr("key_manager.stroke_alternate"), p.shift_ink_mask);
+    choice(14726, 438, tr("key_manager.scroll_tracks"), p.track_scroll_mask);
+    choice(14728, 477, tr("key_manager.extend_range"), p.range_mask);
+    choice(14730, 516, tr("key_manager.transform_frame"), p.transform_frame_mask);
+    choice(14732, 555, tr("key_manager.transform_points"), p.transform_points_mask);
+    choice(14734, 594, tr("key_manager.transform_ring"), p.transform_ring_mask);
+    label(952,
+          parent,
+          {14, 633, w, 24},
+          tr("key_manager.edit_playback_modifier_and_paging_commands_in_shortcuts"),
+          12);
+}
+void App::shortcut_panel(Box screen) {
+    if (!key_editor)
+        open_shortcuts();
+    auto& e = *key_editor;
+    float w = std::min(752.f, screen.w - 20), h = std::min(530.f, screen.h - 20);
+    auto close = [this] {
+        key_editor.reset();
+        shortcuts_open = false;
+        rebuild = true;
+    };
+    Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 30};
+    modal.radius = 16;
+    modal.translucent = preferences_.placement != GlassPlacement::Off;
+    modal.on_event = [close](auto&, auto, const auto& ev) {
+        if (ev.type == ui::Input::Dismiss)
+            close();
+    };
+    put(modal);
+    const float rail = w < 570 ? 84 : 103;
+    const float left = w - rail - 38;
+    label(902,
+          Dlg,
+          {14, 5, w - 28, 34},
+          e.target==3 ? tr("toolIO.title") : show_modifiers ? tr("key_manager.modifier_keys") : tr("key_manager.keyboard_shortcuts"),
+          16,
+          ui::Align::Center);
+    if(e.target!=3)label(903, Dlg, {18, 48, 74, 30}, tr("key_manager.category"), 13);
+    if (!show_modifiers && e.target == 0)
+        dropdown(911,
+                 Dlg,
+                 {92, 47, std::min(290.f, left - 80), 31},
+                 {tr("key_manager.main_menu"),
+                  tr("key_manager.pop_up_panels"),
+                  tr("key_manager.tool_options"),
+                  tr("key_manager.tools_2"),
+                  tr("key_manager.auto_actions")},
+                 e.category,
+                 [this](auto n) {
+                     auto& edit = *key_editor;
+                     edit.replace = edit.listening = edit.adding = false;
+                     edit.hint.clear();
+                     edit.target = 0;
+                     show_modifiers = false;
+                     edit.category = n;
+                     edit.editing_action.reset();
+                     edit.scroll = 0;
+                     edit.chosen = 0;
+                     rebuild = true;
+                 });
+    auto switch_page = [this](int target) {
+        auto& e = *key_editor;
+        e.target = target;
+        show_modifiers = target == 1;
+        e.editing_action.reset();
+        e.replace = e.listening = e.adding = false;
+        e.hint.clear();
+        rebuild = true;
+    };
+    if (show_modifiers || e.target == 2)
+        label(904,
+              Dlg,
+              {92, 48, left - 80, 31},
+              show_modifiers ? tr("key_manager.modifiers") : tr("key_manager.keys_gestures"));
+    Box inner{0, 0, left - 8, std::max(h - 136, 366.f)};
+    put({body, Dlg, Kind::Group, {12, 88, left, h - 128}});
+    scene().set_vertical_scroll(body, e.target == 2 ? 663.f : inner.h, e.target == 2 ? e.mapping_scroll : 0);
+    if (show_modifiers)
+        modifier_manager(body, inner);
+    else if (e.target == 2)
+        binding_options(body, inner);
+    else if(e.target==3)
+        tool_manager(body,inner);
+    else if (e.editing_action)
+        edit_action(body, inner);
+    else
+        key_manager(body, inner);
+    label(feedback,
+          Dlg,
+          {20, h - 42, w - 42, 31},
+          e.hint.empty() ? (e.target==3?tr("toolIO.apply"):e.profile.imported ? tr("key_manager.personal_preset_changes_are_saved_to_rebuild_only")
+                                               : tr("key_manager.local_settings_saved_choices_apply_at_the_next"))
+                         : e.hint,
+          12);
+    const float x = w - rail - 15;
+    button(
+        919,
+        Dlg,
+        {x, 47, rail, 32},
+        tr("key_manager.ok"),
+        [this] {
+            try {
+                commit_bindings();
+            } catch (const std::exception& ex) {
+                scene().set_text(feedback, tr(ex.what()));
+            }
+        },
+        true,
+        !e.listening && !e.replace && !e.editing_action);
+    button(907, Dlg, {x, 86, rail, 32}, tr("dialogs.cancel"), close);
+    button(956,
+           Dlg,
+           {x, 202, rail, 31},
+           e.target ? tr("key_manager.shortcuts") : tr("key_manager.modifiers"),
+           [switch_page, mode = e.target!=0] { switch_page(mode ? 0 : 1); });
+    button(957,
+           Dlg,
+           {x, 240, rail, 31},
+           e.target == 2 ? tr("key_manager.modifiers") : tr("key_manager.key_mapping"),
+           [switch_page, mode = e.target == 2] { switch_page(mode ? 1 : 2); });
+    button(25806,Dlg,{x,316,rail,32},tr("toolIO.short"),
+           [switch_page]{switch_page(3);},e.target==3,!e.listening && !e.replace && !e.editing_action);
+    if(e.target!=3)button(20916,Dlg,{x,278,rail,32},tr("keys.import"),[this]{
+        if(dialog||!key_editor)return;
+        dialog=true;
+        window->open_file([this](std::string file){
+            dialog=false;
+            if(file.empty()||!key_editor)return;
+            auto& e=*key_editor;
+            try{
+#ifdef __APPLE__
+                constexpr bool apple=true;
+#else
+                constexpr bool apple=false;
+#endif
+                auto result=e.profile.import_stylos(read_file(path_of(file)),apple);
+                e.dirty=true;
+                e.chosen=0;e.scroll=0;e.target=0;
+                e.listening=e.replace=e.adding=false;
+                e.editing_action.reset();
+                show_modifiers=false;
+                e.hint=tr("keys.imported")+std::to_string(result.commands)+" / "+std::to_string(result.tools)+
+                    tr("keys.skipped")+std::to_string(result.unavailable+result.conflicts)+tr("keys.confirm");
+            }catch(const std::exception&){e.hint=tr("keys.bad_rac");}
+            rebuild=true;
+        });
+    },false,!e.listening&&!e.replace,tr("keys.import_tip"));
+    if(e.target!=3)button(906, Dlg, {x, 141, rail, 32}, tr("key_manager.reset"), [this] {
+        auto sample = options;
+        auto original = InputProfile::read(opts.input, sample);
+        for (auto& slot : keys.subtools)
+            if (slot.owns_tip() && slot.options.ink_style)
+                original.add_brush(slot.as_preset(), sample);
+        auto& edit = *key_editor;
+        edit = InputEditor{};
+        edit.tool_options=options;
+        edit.profile = std::move(original);
+        edit.expanded.insert(tool_code(Tool::Pen));
+        edit.dirty = true;
+        edit.hint = tr("key_manager.restored_in_the_editor_click_ok_to_apply");
+        rebuild = true;
+    });
+}
+} // namespace retas::studio

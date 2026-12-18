@@ -1,0 +1,262 @@
+add_executable(paintman_contracts tests/contracts.cpp)
+target_link_libraries(paintman_contracts PRIVATE retas_core)
+target_compile_definitions(paintman_contracts PRIVATE PAINTMAN_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME paintman_contracts COMMAND paintman_contracts)
+
+add_executable(paintman_vector_exact_integer_contracts tests/vector_exact_integer_contracts.cpp)
+add_test(NAME paintman_vector_exact_integer_contracts COMMAND paintman_vector_exact_integer_contracts)
+
+foreach(contract
+    adjust_render
+    airbrush_effect
+    airbrush_effect_tool
+    application_preferences
+    batch_driver
+    batch_operation
+    batch_set
+    batch_set_archive
+    clear_menu
+    clipboard
+    color_chart
+    color_replace
+    color_workflow
+    consecutive_fill
+    consecutive_fill_archive
+    document_geometry
+    document_history
+    document_render
+    document_resolution
+    eps_export
+    eraser_pixels
+    eraser_stroke
+    fill
+    filter
+    filter_auto_contrast
+    filter_auto_contrast_document
+    filter_color_balance
+    filter_color_document
+    filter_contrast_document
+    filter_convolution_document
+    filter_convolution_low
+    filter_dust
+    filter_dust_document
+    filter_dust_history
+    filter_dust_preview
+    filter_dust_tool
+    filter_gaussian_document
+    filter_gaussian_low
+    filter_hsv
+    filter_hsv_document
+    filter_level_document
+    filter_rgb24
+    filter_selection
+    filter_tone_curve_document
+    filter_tool
+    filter_unsharp
+    floating
+    floating_paint_capture
+    floating_transform
+    frame_move
+    gradation_tool
+    gradation_tool_preferences
+    grid
+    guide
+    guide_tool
+    image_codec
+    joint_line
+    layer_move
+    layer_plane
+    layer_selection_bridge
+    legacy_image
+    light_table_render
+    line_color
+    line_curve_tool
+    line_smooth_tool_preferences
+    line_tool_preferences
+    line_volume
+    motion_vector_capacity
+    native_cel_interop
+    native_storage
+    numeric
+    operations_mask
+    page_geometry
+    palette
+    paste_content
+    pencil_stroke
+    pict
+    plane_operation
+    png_codec
+    polyline_tool
+    preference_archive
+    pressure_setting
+    preview
+    raster_clear_menu
+    raster_export
+    raster_stroke
+    raster_stroke_constraints
+    raster_stroke_pixels
+    raster_stroke_session
+    resolution_raster
+    retas_resource
+    ruler
+    score_codec
+    score_csv
+    score_document
+    score_motion_check
+    score_objects
+    score_sound
+    score_sound_playback
+    selection
+    selection_carrier
+    selection_clipboard_workflow
+    selection_color
+    selection_color_command
+    selection_copy
+    selection_copy_paint
+    selection_indication_history
+    selection_invert
+    selection_layer_bridge
+    selection_morphology
+    selection_target
+    selection_tools
+    selection_trace
+    selection_trace_stroke
+    selection_vector_color
+    selection_vector_primitive
+    selection_wand
+    shape_tool
+    snap
+    spuit
+    stamp_tool
+    stamp_tool_preferences
+    stylos_line_push
+    stylos_pen
+    svd_import
+    swf_export
+    tga
+    tool_preferences
+    tool_shortcut
+    tsf
+    vanishing_point_move
+    vector_affine_context
+    vector_airbrush_effect
+    vector_bit_mask_render
+    vector_boundary_gap
+    vector_boundary_graph_helpers
+    vector_boundary_integrate
+    vector_boundary_intersections
+    vector_boundary_source_copy
+    vector_brush_stroke
+    vector_canonical_save
+    vector_clear_menu
+    vector_color_metadata
+    vector_combined_clear
+    vector_coordinate_routes
+    vector_curve_obstacle
+    vector_curve_path_builder
+    vector_document
+    vector_document_geometry
+    vector_edit_profile
+    vector_eraser_admission
+    vector_eraser_group
+    vector_eraser_point_trim
+    vector_eraser_stroke
+    vector_eraser_tool
+    vector_extension_archive
+    vector_face_archive
+    vector_face_latent_color
+    vector_face_render
+    vector_fill_boundary
+    vector_fill_menu
+    vector_geometry
+    vector_gradation
+    vector_gradation_tool
+    vector_gray_line_direct
+    vector_gray_line_spatial
+    vector_indication
+    vector_integer_render
+    vector_joint_line
+    vector_joint_line_menu
+    vector_joint_region
+    vector_line_cache
+    vector_line_color_tool
+    vector_line_curve_path_builder
+    vector_line_curve_tool
+    vector_line_detach
+    vector_line_fullplane_reset
+    vector_line_output
+    vector_line_paint_convert
+    vector_line_selected_copy
+    vector_line_selection
+    vector_line_smooth
+    vector_line_smooth_command
+    vector_mask_contour
+    vector_mask_region
+    vector_material_geometry
+    vector_menu_combined_clear
+    vector_menu_line
+    vector_menu_pure_clear
+    vector_menu_vert_clear
+    vector_mixed_hole
+    vector_native_face_topology
+    vector_node_flags
+    vector_ordinary_vert_clear
+    vector_ordinary_vert_trim
+    vector_paint_document
+    vector_paint_history
+    vector_paint_image
+    vector_path_fill_builder
+    vector_polyline_line_selection
+    vector_polyline_minimum
+    vector_polyline_outline
+    vector_polyline_paint
+    vector_polyline_selection
+    vector_probe
+    vector_pure_contained_clear
+    vector_pure_fullplane_clear
+    vector_pure_line_clear
+    vector_pure_marked_trim_clear
+    vector_region_probe
+    vector_render
+    vector_ruler_render
+    vector_select_active_paint_clear
+    vector_select_fullplane_clear
+    vector_select_point_clear
+    vector_select_trim_clear
+    vector_select_whole_clear
+    vector_shape_gradation
+    vector_shape_line
+    vector_shape_line_selection
+    vector_shape_outline
+    vector_shape_paint
+    vector_shape_render
+    vector_shape_selection
+    vector_square_mask_render
+    vector_stored_line
+    vector_stored_line_output
+    vector_stored_render_costs
+    vector_texture
+    vector_thin_render
+    vector_tool_selection
+    vector_tool_selection_binding
+    vector_width_region
+    vector_zero_area_line_hole
+    viewport
+)
+  add_executable(paintman_${contract}_contracts tests/${contract}_contracts.cpp)
+  target_link_libraries(paintman_${contract}_contracts PRIVATE retas_core)
+  add_test(NAME paintman_${contract}_contracts COMMAND paintman_${contract}_contracts)
+endforeach()
+
+add_test(NAME paintman_vector_mixed_full_clear_contracts COMMAND paintman_vector_menu_line_contracts --mixed-full)
+target_sources(paintman_swf_export_contracts PRIVATE tests/swf_export_fixture.cpp)
+target_compile_definitions(paintman_tga_contracts PRIVATE PAINTMAN_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+target_link_libraries(paintman_layer_plane_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_vector_line_output_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_vector_face_archive_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_swf_export_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_eps_export_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_png_codec_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_legacy_image_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_svd_import_contracts PRIVATE ZLIB::ZLIB)
+target_link_libraries(paintman_image_codec_contracts PRIVATE ZLIB::ZLIB)

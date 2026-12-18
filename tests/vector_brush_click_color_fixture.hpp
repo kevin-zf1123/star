@@ -1,0 +1,33 @@
+#include "native_live_fixture.hpp"
+#pragma once
+//Independent positional primitive graphs. Codecs frame these fields only;
+//no Brush/edit/transfer/render producer creates source or expected values.
+#include "vector_brush_stroke_fixture.hpp"
+#include "vector_brush_sampling_fixture.hpp"
+#include <zlib.h>
+namespace brsh_click_oracle {
+using namespace retas;
+inline constexpr std::uint64_t black=0xffff000000000000ull,blue=0xffffffff00000000ull;
+inline Bytes texture_image(){Bytes backing(256*256*4);for(std::size_t i=0;i<backing.size();i+=4){backing[i]=255;backing[i+3]=255;}uLongf n=compressBound(backing.size());Bytes packed(n);if(compress2(packed.data(),&n,backing.data(),backing.size(),Z_DEFAULT_COMPRESSION)!=Z_OK)throw std::runtime_error("literal image compression");packed.resize(n);Writer header,box,blocks,raw,outer;header.u16(0x100);header.u32(1);header.u32(1);header.u32(32);header.f64(144);header.u32(1);header.u8(3);for(int v:{0,0,1,1})box.i32(v);box.u8(1);blocks.u8(1);blocks.u32(backing.size());blocks.u32(packed.size());blocks.raw(packed);raw.section(header.data);raw.section(box.data);raw.section(blocks.data);outer.section(raw.data);return outer.data;}
+inline void material(VectorPaintArchive& a,unsigned kind,int face){
+ if(kind==2){Writer first,last,gradient;first.u64(blue);first.u32(0);last.u64(blue);last.u32(0x3f800000);a.gradnodes={{0,first.data,{}},{1,last.data,{}}};gradient.u32(1);brsh_oracle::refs(gradient,{0,1});brsh_oracle::refs(gradient,{face});for(int v:{0,0,16,0})gradient.i32(v);gradient.u32(0x3f800000);a.gradations={{0,gradient.data,{}}};a.face_high_water[3]=1;a.face_high_water[4]=0;}
+ if(kind==4){Writer texture;texture.raw(texture_image());texture.string("");texture.u32(1);brsh_oracle::refs(texture,{face});texture.i32(0);texture.i32(0);texture.u32(0x3f800000);texture.u32(0x3f800000);texture.u32(0);texture.u32(0);a.textures={{0,texture.data,{}}};a.face_high_water[5]=0;}
+}
+inline void paint_list(Plane& p,std::initializer_list<int> faces,unsigned kind=1){Writer w;brsh_oracle::refs(w,faces);if(kind==2)brsh_oracle::refs(w,{0});else brsh_oracle::refs(w,{});if(kind==4)brsh_oracle::refs(w,{0});else brsh_oracle::refs(w,{});w.u8(0xc1);p.specific=w.data;}
+inline DocumentData exterior(unsigned kind,std::uint64_t color,int depth=32,unsigned family=0x21200000,unsigned child=0x22100001){auto d=brsh_sampling_oracle::input(depth,family,child);auto& l=d.layers[0];auto a=decode_vector_paint_archive(l);a.regions[0].value.faces={0};a.faces={{0,{0,kind,color,kind==1?-1:0},{}}};a.face_high_water[2]=0;material(a,kind,0);l.specific=encode_vector_paint_archive(a);paint_list(l.planes[0],{0},kind);return d;}
+inline DocumentData exterior_expected(DocumentData source,const Bytes& golden,unsigned kind){auto wanted=retas_test::live_vector_literal(golden);auto& l=wanted.layers[0];auto a=decode_vector_paint_archive(l);const auto old=decode_vector_paint_archive(source.layers[0]);a.faces[0].index=1;a.faces.insert(a.faces.begin(),old.faces[0]);a.regions[0].value.faces={0};a.regions[1].value.faces={1};a.face_high_water[2]=1;a.gradnodes=old.gradnodes;a.gradations=old.gradations;a.textures=old.textures;for(int k:{3,4,5})a.face_high_water[std::size_t(k)]=old.face_high_water[std::size_t(k)];l.specific=encode_vector_paint_archive(a);paint_list(l.planes[0],{0,1},kind);return wanted;}
+//One exact pixel square at[5,4], with native +1 saved MC boxes. Brush input
+//Down hits this square; all accepted geometry is far to its right. Therefore
+//opaque frozen64 rejects the blank destination but cannot suppress copy/H/history.
+inline DocumentData tiny(int depth=32){auto d=brsh_oracle::input(depth);auto& l=d.layers[0];auto a=decode_vector_paint_archive(l);a.base.high_water={3,-1,3,3,-1,-1};a.face_high_water={0,1,0,-1,-1,-1};const std::array<VectorFaceVertex,4> v{{{80,64},{96,64},{96,80},{80,80}}};
+ for(int i=0;i<4;++i){const int j=(i+1)%4;const auto p=v[std::size_t(i)],q=v[std::size_t(j)];a.base.vertices.push_back({i,{p.x,p.y,{(i+3)%4,i}},{}});a.base.subcurves.push_back({i,{i,j,(p.x+q.x)/2,(p.y+q.y)/2,i,{}},{}});VectorModelCurve m;m.subcurves={i};m.flags=3;m.line=-1;m.target_kinds={0,1};m.targets={0,1};m.crosspoints={-1,-1};m.scalars={std::min(p.x,q.x),std::min(p.y,q.y),std::max(p.x,q.x)+1,std::max(p.y,q.y)+1,0,0,0,0};a.base.models.push_back({i,m,{}});}
+ a.loops={{0,{{{0,0},{3,0},{2,0},{1,0}},0,{80,64,97,81},{}},{}}};a.regions[0].value.holes={0};VectorArchiveRegion inside;inside.outer={{{0,1},{1,1},{2,1},{3,1}},1,{80,64,97,81},{}};inside.faces={0};a.regions.push_back({1,inside,{}});a.faces={{0,{1,1,black,-1},{}}};a.border.vertices={0,1,2,3};a.border.models={0,1,2,3};a.border.regions={0,1};l.specific=encode_vector_paint_archive(a);paint_list(l.planes[0],{0});return d;
+}
+//Two independent rectangles cross at raw x0: three bounded cells plus exterior.
+inline VectorPaintArchive crossing(){VectorPaintArchive a;a.border.common.depth=0;a.border.common.resolution=2304;a.base.high_water={7,-1,7,1,-1,-1};a.face_high_water={1,3,1,-1,-1,-1};
+ for(int group=0;group<2;++group){const VectorBounds box=group?VectorBounds{0,0,65,65}:VectorBounds{-16,16,33,49};const int inside=group?2:1,outside=group?3:0;const std::array<VectorFaceVertex,4> points{{{box.left,box.top},{box.right-1,box.top},{box.right-1,box.bottom-1},{box.left,box.bottom-1}}};VectorModelCurve m;m.flags=3;m.line=-1;m.target_kinds={0,1};m.targets={group,inside};m.crosspoints={-1,-1};m.scalars={box.left,box.top,box.right,box.bottom,0,0,0,0};for(int k=0;k<4;++k){const int id=group*4+k,next=group*4+(k+1)%4;const auto p=points[std::size_t(k)],q=points[std::size_t((k+1)%4)];a.base.vertices.push_back({id,{p.x,p.y,{group*4+(k+3)%4,id}},{}});a.base.subcurves.push_back({id,{id,next,(p.x+q.x)/2,(p.y+q.y)/2,group,{}},{}});a.border.vertices.push_back(id);m.subcurves.push_back(id);}a.base.models.push_back({group,m,{}});a.border.models.push_back(group);a.loops.push_back({group,{{{group,0}},outside,box,{}},{}});VectorArchiveRegion outer;outer.outer.region=outside;outer.holes={group};VectorArchiveRegion inner;inner.outer={{{group,1}},inside,box,{}};inner.faces={group};a.regions.push_back({outside,outer,{}});a.regions.push_back({inside,inner,{}});}
+ std::sort(a.regions.begin(),a.regions.end(),[](const auto& x,const auto& y){return x.index<y.index;});a.border.regions={0,1,2,3};a.faces={{0,{1,0x80001,brsh_oracle::red,-1},{}},{1,{2,0x10001,blue,-1},{}}};return a;
+}
+inline Layer crossing_owner(const VectorPaintArchive& a){auto l=brsh_oracle::input().layers[0];l.specific=encode_vector_paint_archive(a);paint_list(l.planes[0],{0,1});return l;}
+inline constexpr std::array<VectorBrushStrokeSample,5> rejected_gesture{{{{5.25,4.25},1},{{8,4},1},{{10,4},1},{{12,4},1},{{14,4},1}}};
+}

@@ -1,0 +1,7 @@
+[submodule "photospider"]
+	path = external/photospider
+	url = https://github.com/kevin-zf1123/photospider.git
+	branch = ops-specs
+[submodule "spiderUI"]
+	path = external/spiderUI
+	url = https://github.com/kevin-zf1123/spiderUI.git

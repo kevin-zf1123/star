@@ -1,0 +1,56 @@
+#version 450
+// RGBA8 words are little endian. RGB records the remaining white, not
+// straight colour. All intermediate products fit uint32 for admitted bands.
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=2, binding=0, std140) uniform Grid {
+    uvec4 size;  // source W,H then output W,H
+    uvec4 band;  // first output row, row count, input count, transparent
+} grid;
+layout(set=0, binding=0, std430) readonly buffer Unpack { uint convert[]; } straight;
+layout(set=0, binding=1, std430) readonly buffer Sources { uint pixel[]; } layers;
+layout(set=1, binding=0, std430) writeonly buffer Display { uint pixel[]; } dest;
+
+uvec4 behind(uvec4 prev, uint packed) {
+    uint a=packed>>24;
+    if(a==0u || prev.a==255u)return prev;
+    uint slot=a<<8;
+    uvec3 ink=uvec3(straight.convert[slot|(packed&255u)],
+                    straight.convert[slot|((packed>>8)&255u)],
+                    straight.convert[slot|((packed>>16)&255u)]);
+    if(a==255u && prev.a==0u)return uvec4(ink,a);
+    uint freeSpace=255u-prev.a;
+    uint weight=(a+1u)*freeSpace>>8;
+    uvec3 take=((255u-ink)*weight)>>8;
+    return uvec4(prev.rgb-min(prev.rgb,take),255u-((255u-a)*freeSpace>>8));
+}
+void main() {
+    uvec2 at=gl_GlobalInvocationID.xy;
+    if(at.x>=grid.size.z || at.y>=grid.band.y)return;
+    uvec2 p=at+uvec2(0,grid.band.x);
+    uvec2 low=p*grid.size.xy/grid.size.zw;
+    uvec2 high=(p+1u)*grid.size.xy/grid.size.zw;
+    uvec4 sum=uvec4(0);
+    for(uint y=low.y;y<high.y;++y)
+        for(uint x=low.x;x<high.x;++x){
+            uvec4 d=uvec4(255,255,255,0);
+            for(uint i=0;i<grid.band.z && d.a<255u;++i){
+                uint addr=i*4u;
+                uint w=layers.pixel[addr],h=layers.pixel[addr+1u];
+                if(x<w && y<h){
+                    uint source=layers.pixel[addr+2u]+(y-layers.pixel[addr+3u])*w+x;
+                    d=behind(d,layers.pixel[source]);
+                }
+            }
+            sum+=d;
+        }
+    uint count=(high.x-low.x)*(high.y-low.y);
+    uvec4 result;
+    if(grid.band.w!=0u){
+        uvec3 paint=min(uvec3(sum.a),uvec3(count*255u)-sum.rgb);
+        result.rgb=uvec3(255u)-(paint*255u+sum.a/2u)/max(sum.a,1u);
+        result.a=(sum.a+count/2u)/count;
+    } else {
+        result=uvec4(sum.rgb/count,255u);
+    }
+    dest.pixel[at.y*grid.size.z+at.x]=result.r|(result.g<<8)|(result.b<<16)|(result.a<<24);
+}

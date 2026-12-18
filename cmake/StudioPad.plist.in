@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>STAR</string>
+  <key>CFBundleName</key><string>STAR</string>
+  <key>CFBundleDisplayName</key><string>STAR</string>
+  <key>CFBundleIdentifier</key><string>org.retas-rebuild.studio.pad</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${RETAS_STUDIO_MARKETING_VERSION}</string>
+  <key>CFBundleVersion</key><string>${RETAS_STUDIO_BUILD_NUMBER}</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>ITSAppUsesNonExemptEncryption</key><false/>
+  ${STUDIO_PAD_DEVICE_FAMILY}
+  <key>UILaunchScreen</key><dict/>
+  <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+  <key>UIStatusBarHidden</key><true/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+  <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>ja</string><string>en</string></array>
+  <key>UTExportedTypeDeclarations</key>
+  <array><dict>
+    <key>UTTypeIdentifier</key><string>org.retas-rebuild.star-project</string>
+    <key>UTTypeDescription</key><string>STAR Project</string>
+    <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+    <key>UTTypeTagSpecification</key>
+    <dict><key>public.filename-extension</key><array><string>star</string></array></dict>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>STAR Project</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>org.retas-rebuild.star-project</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Zipped STAR Cut</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.zip-archive</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>RETAS Studio</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key><array><string>org.retas-rebuild.document</string></array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array><dict>
+    <key>UTTypeIdentifier</key><string>org.retas-rebuild.document</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key>
+    <dict><key>public.filename-extension</key><array>
+      <string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string>
+    </array></dict>
+  </dict></array>
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+</dict></plist>

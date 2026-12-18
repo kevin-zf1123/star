@@ -1,0 +1,981 @@
+#include "app.hpp"
+#include "../project/labels.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cctype>
+#include <set>
+
+namespace retas::studio {
+namespace {
+using ui::Id;
+using Box=ui::Rect;
+using P=ui::Point;
+using namespace std::chrono_literals;
+constexpr std::array<const char*,8> stages{"film.lo","film.key","pager.correction","pager.chief",
+    "pager.direction","film.inbetween","light.title","film.bg"};
+std::string name_of(const Drawing& d) { return ascii_lower(utf8(path_of(d.name).stem())); }
+std::vector<std::string> split(const std::string& input) {
+    std::vector<std::string> values;
+    for(std::size_t start=0;start<input.size();) {
+        auto end=input.find_first_of(",; \t",start);
+        if(end==std::string::npos)end=input.size();
+        if(end>start)values.push_back(ascii_lower(input.substr(start,end-start)));
+        start=end+1;
+    }
+    return values;
+}
+std::string suffix(std::string_view stem,bool retake) {
+    auto last=stem.find_last_of("0123456789");
+    if(last==stem.npos)return {};
+    stem.remove_prefix(last+1);
+    // A trailing retake marker is orthogonal to the drawing's stage.
+    // A2r, A2_sR and A2_ss_r keep their original file and exposure labels.
+    if(retake && (stem.ends_with('r') || stem.ends_with('R'))) {
+        stem.remove_suffix(1);
+        while(!stem.empty() && (stem.back()=='_'||stem.back()=='-'||stem.back()=='.'))stem.remove_suffix(1);
+    }
+    while(!stem.empty() && (stem.front()=='_' || stem.front()=='-' || stem.front()=='.'))stem.remove_prefix(1);
+    return std::string(stem);
+}
+std::string number_of(const Drawing& d) {
+    // Exposure labels are independent of file names (1.jpg can be A0.5).
+    auto text=d.number.find_first_of("0123456789")!=std::string::npos?ascii_lower(d.number):name_of(d);
+    auto last=text.find_last_of("0123456789");
+    if(last==text.npos)return d.number;
+    auto first=text.find_last_not_of("0123456789",last)+1;
+    if(first>1 && text[first-1]=='.' && std::isdigit(static_cast<unsigned char>(text[first-2])))
+        first=text.find_last_not_of("0123456789",first-2)+1;
+    while(first<last && text[first]=='0' && text[first+1]!='.')++first;
+    return text.substr(first,last-first+1);
+}
+std::size_t nearest(const std::vector<PagerPage>& pages,DrawingId active,std::size_t frame) {
+    std::size_t selected=0,distance=SIZE_MAX;
+    for(std::size_t i=0;i<pages.size();++i) {
+        if(pages[i].id!=active)continue;
+        if(!pages[i].place)return i;
+        auto f=pages[i].place->frame;
+        auto delta=f>frame?f-frame:frame-f;
+        if(delta<distance){distance=delta;selected=i;}
+    }
+    return selected;
+}
+std::pair<std::size_t,std::size_t> position(const std::vector<PagerLane>& rows,DrawingId id,std::size_t frame,
+                                              const FilmDisplay* selected,const PagerPage* alternate) {
+    // The same image can be both an original and a substitution on one or
+    // several inbetween holds. Locate by the timeline interval first.
+    if(selected && selected->image==id) {
+        for(std::size_t i=0;i<rows.size();++i)if(rows[i].stage==FilmStage::Animation)
+            for(std::size_t j=0;j<rows[i].frames.size();++j) {
+                auto& page=rows[i].frames[j];
+                if(page.place && page.place->track==selected->track && page.place->frame==selected->first &&
+                   page.owner==selected->owner)return {i,j};
+            }
+    }
+    if(alternate && alternate->choice && id==alternate->id)
+        for(std::size_t i=0;i<rows.size();++i)if(rows[i].stage==alternate->choice->stage)
+            for(std::size_t j=0;j<rows[i].frames.size();++j)
+                if(rows[i].frames[j].owner==alternate->owner && rows[i].frames[j].id==id)return {i,j};
+
+    for(std::size_t i=0;i<rows.size();++i) {
+        auto index=nearest(rows[i].frames,id,frame);
+        if(!rows[i].frames.empty() && rows[i].frames[index].id==id)return {i,index};
+    }
+    return {};
+}
+Box centered(P p,Box safe,float w,float h) {
+    w=std::min(safe.w,w);h=std::min(safe.h,h);
+    return {std::clamp(p.x-w*.5f,safe.x,std::max(safe.x,safe.x+safe.w-w)),
+            std::clamp(p.y-h*.5f,safe.y,std::max(safe.y,safe.y+safe.h-h)),w,h};
+}
+struct Strip {
+    Box box;
+    bool vertical;
+    float top() const {return 36;}
+    float bottom() const {return 34;}
+    Box rail() const {
+        return {box.x+5,box.y+top(),box.w-10,std::max(1.f,box.h-top()-bottom())};
+    }
+    float extent() const {auto area=rail();return vertical?area.h:area.w;}
+    float cross() const {auto area=rail();return vertical?area.w:area.h;}
+    float pitch() const {return std::max(1.f,extent()/3.f);}
+    float cross_pitch() const {return cross()+5;}
+    P local(P at)const{return vertical?P{at.y-box.y,at.x-box.x}:P{at.x-box.x,at.y-box.y};}
+    Box grip() const {return {box.x,box.y,box.w-146,top()};}
+    Box rotate() const {return {box.x+box.w-76,box.y,38,top()};}
+    Box close() const {return {box.x+box.w-38,box.y,38,top()};}
+    Box foot(float index,float width)const{return {box.x+index,box.y+box.h-bottom(),width,bottom()};}
+    float cell()const{return std::min(42.f,box.w/4);}
+    Box previous() const {return foot(0,cell());}
+    Box next() const {return foot(cell(),cell());}
+    Box through() const {return foot(box.w-cell()*2,cell());}
+    Box extra() const {return foot(box.w-cell(),cell());}
+    Box image(float offset,float across=0) const {
+        const auto area=rail();
+        const auto focus=std::max(0.f,1.f-std::abs(offset));
+        const auto length=pitch()*(.78f+.25f*focus);
+        const auto depth=(cross()-3)*(.85f+.15f*focus);
+        const auto x=(extent()-length)*.5f+offset*pitch();
+        const auto y=(cross()-depth)*.5f+across*cross_pitch();
+        return vertical?Box{area.x+y,area.y+x,depth,length}:Box{area.x+x,area.y+y,length,depth};
+    }
+    PageDrag::Button hit(P at,bool light) const {
+        if(rotate().contains(at))return PageDrag::Rotate;
+        if(close().contains(at))return PageDrag::Close;
+        if(previous().contains(at))return PageDrag::Previous;
+        if(next().contains(at))return PageDrag::Next;
+        if(through().contains(at))return light?PageDrag::Through:PageDrag::Single;
+        if(extra().contains(at))return PageDrag::Extra;
+        return PageDrag::None;
+    }
+};
+std::optional<std::size_t> column_of(const Project& p,ScoreBank bank,std::size_t track,const std::string& name) {
+    if(!p.sheet())return {};
+    const auto& slots=layers(p.sheet()->data(),bank);
+    auto match=[&](std::size_t i){
+        auto n=decode_native_preference_text(slots[i].name,p.encoding());
+        if(auto production=p.production())n=production->catalog_track(i,n);
+        return ascii_lower(n)==name;
+    };
+    if(track<slots.size() && match(track))return track;
+    for(std::size_t i=0;i<slots.size();++i)if(match(i))return i;
+    return {};
+}
+std::optional<PageDrag::Target> stage_target(const Project& p,const PagerLane& row,
+        std::optional<Placement> source,DrawingId start,std::size_t index) {
+    using Target=PageDrag::Target;
+    auto id=start;
+    auto stage=row.stage;
+    const auto from_binding=[&](DrawingId target)->std::optional<Target>{
+        if(!target || !p.main_version(target,stage))return {};
+        for(std::size_t i=0;i<row.frames.size();++i) {
+            auto page=row.frames[i];
+            if(page.owner!=target || !page.choice || page.choice->stage!=stage || !page.choice->main)continue;
+            if(source)page.place=source;
+            return Target{i,std::move(page)};
+        }
+        return {};
+    };
+    if(auto t=from_binding(start))return t;
+    if(source && p.sheet()) {
+        const auto [bank,track,f]=*source;
+        const bool key=stage==FilmStage::Key;
+        const bool primary=key || stage==FilmStage::Supervisor || stage==FilmStage::Chief || stage==FilmStage::Direction;
+        const auto dest=primary?ScoreBank::Primary:ScoreBank::Derived;
+        const auto& columns=layers(p.sheet()->data(),dest);
+        if(track>=columns.size() || f>=columns[track].cells.size())return {};
+        auto requested=p.resolve(dest,track,f);
+        if(primary && !requested && bank==ScoreBank::Derived && p.production())
+            requested=p.original_at(track,f).id;
+        if(requested)if(auto t=from_binding(*requested))return t;
+        if(key || stage==FilmStage::Animation) {
+            if(stage==FilmStage::Animation && requested)
+                if(auto selected=p.display_at(dest,track,f))requested=selected->image;
+            if(requested) {
+                auto j=nearest(row.frames,*requested,f);
+                if(j<row.frames.size() && row.frames[j].id==*requested) {
+                    auto result=row.frames[j];
+                    if(p.resolve(dest,track,f)==requested)result.place=Placement{dest,track,f};
+                    return Target{j,result};
+                }
+            }
+            // A blank or unassigned Xsheet cell cannot be resolved by
+            // guessing that the same number occurs in the other bank.
+            return {};
+        }
+        if(requested)id=*requested;
+    }
+    const auto number=number_of(p.drawing(id));
+    if(!number.empty())for(std::size_t i=0;i<row.frames.size();++i)
+        if(!row.frames[i].owner && number_of(p.drawing(row.frames[i].id))==number)return Target{i,row.frames[i]};
+    if(source && stage!=FilmStage::Layout)return {};
+    auto i=std::min(index,row.frames.size()-1);
+    return Target{i,row.frames[i]};
+}
+} // namespace
+
+std::string stage_title(FilmStage stage) {return tr(stages.at(unsigned(stage)));}
+FilmStage film_stage(const Drawing& item,const LiquidSettings& prefs) {
+    const auto folder=item.document->path.parent_path();
+    bool lo=false;
+    for(auto name:{utf8(folder.filename()),utf8(folder.parent_path().filename()),item.track}) {
+        name=ascii_lower(name);
+        if(name=="bg"||name=="-bg"||name=="background"||name=="背景")return FilmStage::Background;
+        if(name=="layout"||name=="-lo"||name=="_lo"||name=="lo"||name=="レイアウト")lo=true;
+    }
+    const auto stem=name_of(item);
+    for(bool retake:{false,true}) {
+        const auto token=suffix(stem,retake);
+        if(token.empty() || token=="r")break;
+        for(unsigned n=0;n<prefs.suffixes.size();++n)
+            for(const auto& value:split(prefs.suffixes[n]))
+                if(token==value)return FilmStage(unsigned(FilmStage::Supervisor)+n);
+        if(!stem.ends_with('r'))break;
+    }
+    if(lo)return FilmStage::Layout;
+    return item.bank==ScoreBank::Primary?FilmStage::Key:FilmStage::Animation;
+}
+std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
+    using Lanes=std::vector<PagerLane>;
+    if(!project.active_id())return std::make_shared<const Lanes>();
+    auto& state=liquid.pages;
+    if(light) {
+        if(paging_source && !light_refs.empty() && *paging_source!=project.active_id() &&
+           (*paging_source!=state.owner || state.light_pages.empty())) {
+            std::set<DrawingId> ids;
+            std::vector<PagerPage> frames;
+            for(auto id:light_refs)if(ids.insert(id).second)
+                frames.push_back({id,{},id!=*paging_source});
+            return std::make_shared<const Lanes>(Lanes{{FilmStage::Table,{},std::move(frames)}});
+        }
+        if(state.serial==project_serial && paging_source==state.owner && !state.light_pages.empty() &&
+           std::ranges::find(state.light_pages,project.active_id(),&PagerPage::id)!=state.light_pages.end() &&
+           state.owner!=project.active_id())
+            return std::make_shared<const Lanes>(Lanes{{FilmStage::Table,{},state.light_pages}});
+        std::vector<PagerPage> list;
+        auto cur=project.active_id();
+        std::set<DrawingId> added{cur};
+        std::vector<PagerPage> right;
+        const auto prev=adjacent(-1);
+        for(auto& ref:project.references()) {
+            if(!added.insert(ref.id).second)continue;
+            auto& film=project.drawing(ref.id);
+            bool prior=ref.id==prev || (film.track==project.active().track &&
+                film.bank==project.active().bank && &film<&project.active());
+            (prior?list:right).push_back({ref.id,{},true});
+        }
+        list.push_back({cur,unbound?std::nullopt:std::optional(Placement{bank,track,frame}),false,project.blank()});
+        list.insert(list.end(),right.begin(),right.end());
+        return std::make_shared<const Lanes>(Lanes{{FilmStage::Table,{},std::move(list)}});
+    }
+    std::array<std::vector<PagerPage>,6> groups;
+    auto current_id=project.active_id();
+    if(!unbound)if(auto* item=project.display_at(bank,track,frame);item && item->image==current_id)
+        current_id=item->owner;
+    const auto& current=project.drawing(current_id);
+    const auto anchor=state.serial==project_serial && state.track_anchor==current.id;
+    auto name=anchor && !state.original_track.empty()?state.original_track:current.track;
+    const auto match=ascii_lower(name);
+    std::optional<std::size_t> column;
+    if(project.sheet()) {
+        if(!unbound)column=track;
+        else if(anchor && state.sheet_anchor)column=state.sheet_anchor->track;
+        else column=column_of(project,current.bank.value_or(bank),track,match);
+    }
+    PagerKey key{project_serial,project.sheet()?project.sheet()->content_revision():0,
+                 project.mapping_revision(),project.version_revision(),project.display_revision(),
+                 project.drawings().size(),name,preferences_.liquid.suffixes,column};
+    if(state.tracks && state.tracks_key==key)return state.tracks;
+    std::set<DrawingId> exposed;
+    std::map<DrawingId,FilmStage> classification;
+    std::set<std::string> names{match};
+    if(auto sheet=project.sheet();sheet && column) {
+        for(auto b:{ScoreBank::Primary,ScoreBank::Derived}) {
+            const auto& rows=layers(sheet->data(),b);
+            if(*column>=rows.size())continue;
+            auto n=decode_native_preference_text(rows[*column].name,project.encoding());
+            if(auto ats=project.production())n=ats->catalog_track(*column,n);
+            names.insert(ascii_lower(n));
+        }
+    }
+    for(const auto& item:project.drawings()) {
+        if(item.pinned)continue;
+        auto stage=film_stage(item,preferences_.liquid);
+        if(stage==FilmStage::Background || (stage!=FilmStage::Layout && item.id!=current.id &&
+            !names.contains(ascii_lower(item.track))))continue;
+        classification.emplace(item.id,stage);
+    }
+    // Pair the banks by Xsheet column. A drawing's registered number, its
+    // physical folder and the label in the other bank can all be different.
+    if(auto sheet=project.sheet();sheet && column) {
+        for(auto b:{ScoreBank::Primary,ScoreBank::Derived}) {
+            const auto& rows=layers(sheet->data(),b);
+            if(*column>=rows.size())continue;
+            const auto& cells=rows[*column].cells;
+            DrawingId prior{};
+            for(std::size_t f=0;f<cells.size();++f) {
+                if(cells[f].marker&8)prior=0;
+                if(!(cells[f].marker&1))continue;
+                auto id=project.resolve(b,*column,f);
+                if(!id){prior=0;continue;}
+                auto stage=classification.find(*id);
+                if(stage==classification.end()) {
+                    const auto& page=project.drawing(*id);
+                    if(page.pinned)continue;
+                    auto type=film_stage(page,preferences_.liquid);
+                    if(type==FilmStage::Background)continue;
+                    stage=classification.emplace(*id,type).first;
+                }
+                if(prior==*id)continue;
+                prior=*id;
+                auto& lane=groups[unsigned(stage->second)];
+                if(!project.drawing(*id).bank && b==ScoreBank::Primary)continue;
+                PagerPage page{*id,Placement{b,*column,f}};
+                if(auto shown=project.display_at(b,*column,f)) {
+                    page.owner=*id;
+                    page.id=shown->image;
+                    page.choice=FilmOption{shown->stage,shown->image,shown->version};
+                }
+                lane.push_back(std::move(page));
+                exposed.insert(*id);
+            }
+        }
+    }
+    for(const auto& item:project.drawings())
+        if(classification.contains(item.id) && !exposed.contains(item.id))
+            groups[unsigned(classification.at(item.id))].push_back({item.id,{}});
+    // A preferred revision is an additional stage of this film, not a
+    // replacement registration or an extra page on the animation track.
+    for(const auto& version:project.film_versions()) {
+        if(!version.primary || !classification.contains(version.owner))continue;
+        auto& source=groups[unsigned(classification.at(version.owner))];
+        auto owner=std::ranges::find_if(source,[&](auto& page){
+            return page.id==version.owner || page.owner==version.owner;
+        });
+        auto where=owner!=source.end()?owner->place:std::nullopt;
+        auto& lane=groups[unsigned(version.stage)];
+        if(version.stage==classification.at(version.owner))continue;
+        lane.push_back({version.image,where,false,false,version.owner,
+                        FilmOption{version.stage,version.image,version.id,true}});
+    }
+    if(!project.film_versions().empty())for(auto& pages:groups)
+        std::stable_sort(pages.begin(),pages.end(),[](const auto& a,const auto& b){
+            return (a.place?a.place->frame:SIZE_MAX)<(b.place?b.place->frame:SIZE_MAX);
+        });
+    std::vector<PagerLane> active;
+    for(std::size_t i=0;i<groups.size();++i)
+        if(!groups[i].empty())active.push_back({FilmStage(i),name,std::move(groups[i])});
+    state.tracks_key=std::move(key);
+    state.tracks=std::make_shared<const Lanes>(std::move(active));
+    return state.tracks;
+}
+std::optional<DrawingId> App::background_plate() const {
+    if(!preferences_.liquid.show_background || !project.active_id() || motion || in_light_page())return {};
+    std::optional<DrawingId> single,matching;
+    std::size_t count=0;
+    const auto n=std::to_string(frame+1);
+    for(auto& d:project.drawings()) {
+        if(d.id==project.active_id()||d.pinned||film_stage(d,preferences_.liquid)!=FilmStage::Background)continue;
+        if(d.id==liquid.pages.background)return d.id;
+        ++count;
+        single=d.id;
+        if(number_of(d)==n)matching=d.id;
+    }
+    return matching?matching:count==1?single:std::nullopt;
+}
+void App::toggle_background() {
+    auto& on=preferences_.liquid.show_background;
+    on=!on;
+    if(on) {
+        if(auto id=background_plate())request(*id,true);
+        else message(tr("pager.bg_missing"));
+    }
+    composition.clear();
+    rebuild=true;
+    if(scene().contains(Canvas))scene().invalidate(Canvas);
+}
+
+void App::pager_activate(const PagerPage& p) {
+    if(!p.id || !project.active_id() || opening.valid() || motion || gesture || helper_drag || dragging)return;
+    if(std::ranges::find(project.drawings(),p.id,&Drawing::id)==project.drawings().end())return;
+    auto& state=liquid.pages;
+    draft_row.reset();
+    if(p.reference) {
+        // Retain the original table across a sequence of editable reference
+        // drawings. Its references need not be registered on those drawings.
+        paging_source=state.owner;
+        light_refs.clear();
+        for(const auto& page:state.light_pages)light_refs.push_back(page.id);
+        auto at=std::ranges::find(light_refs,p.id);
+        light_index=at==light_refs.end()?0:std::size_t(at-light_refs.begin());
+    } else {
+        paging_source.reset();
+        light_refs.clear();
+    }
+    bool bound=false;
+    state.alternate.reset();
+    if(p.place && project.sheet()) {
+        auto at=*p.place;
+        if(at.track<layers(project.sheet()->data(),at.bank).size() &&
+           at.frame<std::size_t(project.sheet()->data().general.frame_count)) {
+            if(p.apply_choice && p.choice && at.bank==ScoreBank::Derived &&
+               project.resolve(at.bank,at.track,at.frame)==p.owner) {
+                if(project.display_as(at.track,at.frame,p.choice->stage,p.id,p.choice->version)) {
+                    clear_exposures();preloaded_at.reset();
+                }
+            }
+            if(p.blank || project.displayed(at.bank,at.track,at.frame)==p.id) {
+                bank=at.bank;track=at.track;frame=at.frame;
+                project.seek_display(bank,track,frame);
+                state.sheet_anchor=at;
+                bound=true;
+            } else if(p.owner && p.choice) {
+                state.sheet_anchor=at;
+                state.alternate=p;
+                frame=at.frame;
+            }
+        }
+    } else if(p.owner && p.choice)state.alternate=p;
+    if(!bound)project.activate(p.id);
+    unbound=!bound;
+    playing=false;
+    if(!p.reference) {
+        state.track_anchor=p.id;
+        timeline_selection.clear();
+        timeline_anchor.reset();
+    }
+    resolve_tool();
+    composition.clear();
+    refresh();
+    for(const auto& [_,widget]:state.handles)
+        if(scene().contains(widget))scene().invalidate(widget);
+}
+float PagerMotion::remaining(Clock::time_point now) const {
+    if(duration.count()<=0)return 0;
+    const auto u=std::clamp(std::chrono::duration<float>(now-start)/duration,0.f,1.f);
+    return (1-u)*(1-u)*(1+2*u);
+}
+
+void App::pager_tick(Clock::time_point now) {
+    auto& state=liquid.pages;
+    if(state.serial!=project_serial || home.visible || motion || opening.valid() ||
+       !panels.layout.liquid || xview.open || file_view.open) {
+        state.back.clear();state.pending.reset();state.drag.reset();state.slides.clear();
+        return;
+    }
+    auto invalidate=[&](Id view){
+        auto found=state.handles.find(view);
+        if(found!=state.handles.end() && scene().contains(found->second))
+            scene().invalidate(found->second);
+    };
+    std::erase_if(state.slides,[&](const auto& it) {
+        invalidate(it.first);
+        return !it.second.remaining(now) || !state.handles.contains(it.first);
+    });
+    if(gesture || dragging || helper_drag || releasing())return;
+    if(state.pending) {
+        auto next=*std::exchange(state.pending,{});
+        pager_activate(next);
+    }
+    if(state.drag && state.drag->finish) {
+        auto hold=std::move(*state.drag);
+        state.drag.reset();
+        const bool spring=hold.return_on_release && hold.index!=hold.start_index;
+        if(!preferences_.liquid.reduce_motion && (hold.offset!=0 || hold.across!=0)) {
+            state.slides[hold.view]={hold.offset,hold.across,now,130ms,std::move(hold.targets)};
+            invalidate(hold.view);
+        }
+        if(spring) {
+            // The interval is defined by where the pen stopped and where it
+            // started. Changes in direction during the drag do not add pages.
+            state.returning=hold.view;
+            state.return_step=hold.index>hold.start_index?-1.f:1.f;
+            state.back.push_back(hold.origin);
+            if(state.policy==PageReturn::Sequential) {
+                const auto& frames=hold.lanes->at(hold.start_row).frames;
+                for(auto i=long(hold.start_index)-long(state.return_step);i!=long(hold.index);i-=long(state.return_step))
+                    state.back.push_back(frames.at(std::size_t(i)));
+            }
+            state.next=now;
+        }
+        rebuild=true;
+    }
+    if(!state.back.empty() && now>=state.next) {
+        const auto view=state.returning;
+        auto page=state.back.back();
+        state.back.pop_back();
+        const int rate=project.sheet()?project.sheet()->data().general.fps:0;
+        const auto step=std::chrono::microseconds(1000000/std::clamp(rate>0?rate:24,8,60));
+        if(!preferences_.liquid.reduce_motion && state.policy==PageReturn::Sequential) {
+            auto& move=state.slides[view];
+            const auto offset=move.along*move.remaining(now);
+            move={state.return_step+offset,0,now,step,{}};
+        } else state.slides.erase(view);
+        pager_activate(page);
+        invalidate(view);
+        state.next=now+step;
+    }
+}
+
+void App::pager_input(Id view,const ui::Event& e) {
+    using enum ui::Input;
+    auto& state=liquid.pages;
+    auto& desk=panels.layout;
+    if(!desk.orbs.contains(view) || !state.handles.contains(view))return;
+    const auto id=state.handles.at(view);
+    auto& orb=desk.orbs.at(view);
+    const bool light=orb.role==OrbRole::LightPager;
+    const auto now=Clock::now();
+    if(e.type==Down) {
+        if(gesture || helper_drag || dragging || motion || opening.valid() || free_transform || state.drag)return;
+        state.back.clear();state.pending.reset();state.slides.erase(view);
+        state.serial=project_serial;
+        state.policy=preferences_.liquid.page_return;
+        auto& drag=state.drag.emplace();
+        drag.view=view;drag.serial=project_serial;drag.press=e.position;drag.began=now;
+        drag.initial_box=scene().bounds(id);
+        drag.vertical=orb.pager_vertical;
+        const Strip strip{drag.initial_box,drag.vertical};
+        if(strip.grip().contains(e.position)) {
+            drag.axis=PageDrag::Move;
+            drag.moving_box=drag.initial_box;
+            show_pager_snap(0);
+            return;
+        }
+        if(!strip.rail().contains(e.position)) {
+            drag.axis=PageDrag::Control;
+            drag.button=strip.hit(e.position,light);
+            if(drag.button==PageDrag::Rotate || drag.button==PageDrag::Close || drag.button==PageDrag::None)return;
+        }
+        drag.lanes=pager_lanes(light);
+        if(drag.lanes->empty())return;
+        const auto* shown=light || unbound?nullptr:project.display_at(bank,track,frame);
+        const auto [row,index]=position(*drag.lanes,project.active_id(),frame,shown,
+                                           !light && state.alternate?&*state.alternate:nullptr);
+        drag.row=drag.start_row=row;
+        drag.index=drag.start_index=index;
+        const auto& lane=drag.lanes->at(row);
+        if(light) {
+            if(paging_source && *paging_source!=project.active_id())state.owner=*paging_source;
+            else if(!state.owner || state.owner==project.active_id() ||
+               std::ranges::find(state.light_pages,project.active_id(),&PagerPage::id)==state.light_pages.end())
+                state.owner=project.active_id();
+            state.light_pages=lane.frames;
+        } else {
+            if(!unbound)state.sheet_anchor=Placement{bank,track,frame};
+            else if(state.track_anchor!=project.active_id())
+                state.sheet_anchor=lane.frames[index].place;
+            state.track_anchor=project.active_id();
+            state.original_track=lane.track;
+        }
+        drag.origin={project.active_id(),unbound?std::nullopt:std::optional(Placement{bank,track,frame}),
+                     light && project.active_id()!=state.owner,project.blank()};
+        if(!light && unbound && state.alternate && state.alternate->id==project.active_id())
+            drag.origin=*state.alternate;
+        if(!light && !unbound && bank==ScoreBank::Derived && project.sheet() && !project.blank() &&
+           lane.stage==FilmStage::Animation && preferences_.liquid.single_stage) {
+            drag.single=true;
+            drag.origin.owner=shown?shown->owner:project.active_id();
+            drag.origin.choice=shown?FilmOption{shown->stage,shown->image,shown->version}:
+                                     FilmOption{FilmStage::Animation,project.active_id()};
+        }
+        for(int d=-1;d<=1;++d) {
+            auto pos=long(index)+d;
+            if(pos>=0 && pos<long(lane.frames.size()) && strip.image(float(d)).contains(e.position))
+                drag.dragged=lane.frames[std::size_t(pos)].id;
+        }
+        return;
+    }
+    if(!state.drag || state.drag->view!=view || state.drag->finish)return;
+    auto& drag=*state.drag;
+    if(e.type==Cancel || e.type==Blur || state.serial!=project_serial) {
+        if(drag.origin.id && state.serial==project_serial &&
+           (drag.row!=drag.start_row || drag.index!=drag.start_index || drag.level!=drag.first_level)) {
+            drag.origin.apply_choice=drag.single && drag.axis==PageDrag::Lane;
+            state.pending=drag.origin;
+        }
+        show_pager_snap(0);
+        state.drag.reset();clear_film_drop();rebuild=true;
+        return;
+    }
+    if(e.type!=Move && e.type!=Up)return;
+    const bool up=e.type==Up;
+    const Strip strip{drag.initial_box,drag.vertical};
+    const auto from=strip.local(drag.press),to=strip.local(e.position);
+    const float dx=to.x-from.x,dy=to.y-from.y;
+    const auto travel=std::hypot(dx,dy);
+    const auto threshold=ui::TapOptions{}.travel;
+    if(drag.axis==PageDrag::Move) {
+        auto center=P{strip.box.x+strip.box.w/2+e.position.x-drag.press.x,
+                      strip.box.y+strip.box.h/2+e.position.y-drag.press.y};
+        auto next=centered(center,liquid.free,strip.box.w,strip.box.h);
+        drag.moving_box=next;
+        scene().set_bounds(id,next);
+        const auto nearby=travel>threshold?pager_snap(view,e.position,next):0;
+        show_pager_snap(nearby);
+        scene().invalidate(id);
+        if(up) {
+            if(travel>threshold)finish_timing_drag(view,{next.x+next.w*.5f,next.y+next.h*.5f},drag.vertical,nearby);
+            else open_pager_settings();
+            state.drag.reset();
+            rebuild=true;
+        }
+        return;
+    }
+    if(drag.axis==PageDrag::Control) {
+        if(!up)return;
+        const auto hit=travel<=threshold?strip.hit(e.position,light):PageDrag::None;
+        if(drag.button!=hit || hit==PageDrag::None) {
+            state.drag.reset();return;
+        }
+        if(hit!=PageDrag::Previous && hit!=PageDrag::Next) {
+            state.drag.reset();
+            if(hit==PageDrag::Rotate)orb.pager_vertical=!orb.pager_vertical;
+            else if(hit==PageDrag::Close) {
+                // An attached strip can be reopened from its parent. A free
+                // strip has no collapsed ball and is removed from the layout.
+                liquid.active=orb.attached;
+                if(orb.attached)orb.open=false;
+                else {
+                    liquid.floating.forget(view);
+                    desk.close(view);
+                }
+                state.handles.erase(view);
+                state.slides.erase(view);
+            } else if(hit==PageDrag::Through)toggle_page_others();
+            else if(hit==PageDrag::Single)toggle_single_stage();
+            else if(light)register_neighbors();
+            else toggle_background();
+            panels.changed=rebuild=true;
+            return;
+        }
+    }
+    if(!drag.lanes || drag.lanes->empty()) {
+        if(up)state.drag.reset();
+        return;
+    }
+    if(drag.axis==PageDrag::Pending && travel>threshold)
+        drag.axis=std::abs(dx)>=std::abs(dy)?PageDrag::Page:PageDrag::Lane;
+    auto page=[&](std::size_t row,std::size_t index,const PagerPage& next) {
+        if(row==drag.row && index==drag.index)return;
+        drag.row=row;drag.index=index;
+        if(gesture||dragging||helper_drag||releasing())state.pending=next;
+        else pager_activate(next);
+    };
+    auto step=[&](long relative) {
+        auto& frames=drag.lanes->at(drag.start_row).frames;
+        const auto at=std::size_t(std::clamp<long>(long(drag.start_index)+relative,0,long(frames.size()-1)));
+        page(drag.start_row,at,at==drag.start_index?drag.origin:frames[at]);
+    };
+    auto rubber=[](float over){return over/(1.f+4*std::abs(over));};
+    if((drag.axis==PageDrag::Pending || drag.axis==PageDrag::Control) && up) {
+        if(drag.button==PageDrag::Previous||strip.image(-1).contains(e.position))step(-1);
+        else if(drag.button==PageDrag::Next||strip.image(1).contains(e.position))step(1);
+        else if(light && drag.lanes->front().frames.size()==1)register_neighbors();
+        drag.offset=float(long(drag.index)-long(drag.start_index));
+    } else if(drag.axis==PageDrag::Page) {
+        auto amount=dx/strip.pitch();
+        long n=std::lround(-amount);
+        if(up && !n && now-drag.began<ui::TapOptions{}.duration && std::abs(dx)>threshold)
+            n=dx<0?1:-1;
+        step(n);
+        drag.offset=amount+float(long(drag.index)-long(drag.start_index));
+        if(long(drag.index)!=long(drag.start_index)+n)drag.offset=rubber(drag.offset);
+    } else if(drag.axis==PageDrag::Lane && drag.single) {
+        if(drag.levels.empty()) {
+            const auto source=*drag.origin.place;
+            for(const auto& option:stage_choices(source.track,source.frame)) {
+                if(!drag.levels.empty() && option.stage==drag.levels.back().stage)continue;
+                if(option.stage==drag.origin.choice->stage) {
+                    drag.first_level=drag.level=drag.levels.size();
+                    drag.levels.push_back(*drag.origin.choice);
+                } else drag.levels.push_back(option);
+            }
+        }
+        if(!drag.levels.empty()) {
+            const auto distance=dy/strip.cross_pitch();
+            auto n=std::lround(-distance);
+            if(up && !n && now-drag.began<ui::TapOptions{}.duration && std::abs(dy)>threshold)n=dy<0?1:-1;
+            const auto target=std::size_t(std::clamp<long>(long(drag.first_level)+n,0,long(drag.levels.size()-1)));
+            if(drag.level!=target) {
+                drag.level=target;
+                const auto& option=drag.levels[target];
+                auto next=drag.origin;
+                next.id=option.image;next.choice=option;next.apply_choice=true;
+                if(gesture||dragging||helper_drag||releasing())state.pending=next;
+                else pager_activate(next);
+            }
+            drag.across=distance+float(long(drag.level)-long(drag.first_level));
+            if(long(drag.level)!=long(drag.first_level)+n)drag.across=rubber(drag.across);
+        }
+    } else if(drag.axis==PageDrag::Lane && !light) {
+        if(drag.targets.empty()) {
+            // Freeze the correspondence during this swipe. Changing the
+            // displayed bank must not move the time anchor to an earlier key.
+            for(const auto& lane:*drag.lanes)
+                drag.targets.push_back(stage_target(project,lane,state.sheet_anchor,drag.origin.owner?drag.origin.owner:drag.origin.id,drag.start_index));
+            drag.targets[drag.start_row]=PageDrag::Target{drag.start_index,drag.origin};
+        }
+        const auto distance=dy/strip.cross_pitch();
+        auto n=std::lround(-distance);
+        if(up && !n && now-drag.began<ui::TapOptions{}.duration && std::abs(dy)>threshold)
+            n=dy<0?1:-1;
+        auto row=std::size_t(std::clamp<long>(long(drag.start_row)+n,0,long(drag.targets.size()-1)));
+        if(const auto& dest=drag.targets[row])page(row,dest->index,dest->page);
+        else if(up)message(tr("pager.noExposure"));
+        drag.across=distance+float(long(drag.row)-long(drag.start_row));
+        if(long(drag.row)!=long(drag.start_row)+n)drag.across=rubber(drag.across);
+    }
+    scene().invalidate(id);
+    if(!light && drag.dragged && !strip.box.contains(e.position) && !gesture && !drag.drew) {
+        auto hit=scene().hit(e.position,e.surface);
+        bool over_light=false;
+        for(;hit;hit=scene().get(hit).parent)
+            if(light_drop_targets.contains(hit)){over_light=true;break;}
+        if(over_light && drag.dragged!=drag.origin.id) {
+            if(up){
+                auto original=drag.origin;
+                const auto source=drag.dragged;
+                state.drag.reset();
+                pager_activate(original);
+                move_film(source,e,true);
+                return;
+            }
+            move_film(drag.dragged,e,false);
+        } else clear_film_drop();
+    } else if(film_drop)clear_film_drop();
+    if(!up)return;
+    drag.finish=true;
+    const bool slow=drag.drew || now-drag.began>=ui::TapOptions{}.duration;
+    drag.return_on_release=drag.axis==PageDrag::Page && slow && state.policy!=PageReturn::Stay;
+    pager_tick(now);
+}
+ui::Rect App::pager_bounds(Id view) const {
+    const auto& desk=panels.layout;
+    const auto placement=displayed_orb(view);
+    const bool vertical=placement.pager_vertical;
+    const float zoom=std::clamp(placement.radius/32,.8f,1.6f);
+    const float length=std::min(274*zoom,std::min(liquid.free.w,liquid.free.h));
+    const float depth=std::min(length,std::max(vertical?200.f:144.f,148*zoom));
+    auto middle=orb_point(liquid.free,placement);
+    if(placement.attached && desk.orbs.contains(placement.attached)) {
+        const auto parent=displayed_orb(placement.attached);
+        const auto at=orb_point(liquid.free,parent);
+        const float y=at.y<liquid.free.y+liquid.free.h/2?1.f:-1.f;
+        const float x=at.x<liquid.free.x+liquid.free.w/2?1.f:-1.f;
+        float reach=parent.radius;
+        for(auto r:satellite_bounds(liquid.free,parent,2,{},&desk))
+            reach=std::max(reach,(r.x+r.w*.5f-at.x)*x+r.w*.5f);
+        middle={at.x+x*(reach+length*.5f+9),at.y+y*46.f};
+    }
+    // Both orientations use the same admissible center, including on an
+    // attached light table. Switching direction must never move the grip.
+    auto anchor=centered(middle,liquid.free,length,length);
+    middle={anchor.x+anchor.w/2,anchor.y+anchor.h/2};
+    return centered(middle,liquid.free,vertical?depth:length,vertical?length:depth);
+}
+void App::pager_control(Id view,int& z) {
+    const auto& placement=panels.layout.orbs.at(view);
+    const bool light=placement.role==OrbRole::LightPager;
+    const bool vertical=placement.pager_vertical;
+    const auto& drag=liquid.pages.drag;
+    const auto box=drag && drag->view==view && drag->axis==PageDrag::Move ?
+        drag->moving_box : pager_bounds(view);
+    auto data=pager_lanes(light);
+    auto id=Id(light?14511:14510);
+    if(scene().contains(id))id=dynamic_id++;
+    liquid.pages.handles[view]=id;
+    ui::Widget w{id,0,ui::Kind::Canvas,box,z++};
+    w.independent_touch=true;
+    w.tip=tr("pager.motion_hint");
+    w.accessible_name=tr(light?"pager.light":"pager.track");
+    w.on_event=[this,view](auto&,Id,const auto& event){pager_input(view,event);};
+    w.paint=[this,view,light,vertical,data](auto& p,Box b){
+        auto c=ui::palette(scene().theme());
+        auto surface=c.panel;
+        if(preferences_.placement==GlassPlacement::Off)p.box(b,surface,18,c.edge,1);
+        else {
+            surface.a=.76f;
+            p.glass(b,surface,18,scene().glass());
+            p.box(b,ui::Color::rgb(0,0),18,ui::Color::rgb(0xe1ebff,.46f),1);
+        }
+        Strip strip{b,vertical};
+        auto& state=liquid.pages;
+        auto* held=state.drag && state.drag->view==view?&*state.drag:nullptr;
+        const auto& rows=held && held->lanes?*held->lanes:*data;
+        const auto* shown=light || unbound?nullptr:project.display_at(bank,track,frame);
+        auto [row,index]=position(rows,project.active_id(),frame,shown,
+                                  !light && state.alternate?&*state.alternate:nullptr);
+        if(held && held->lanes){row=held->row;index=held->index;}
+        auto grip=strip.grip();
+        const auto text=rows.empty()?tr(light?"pager.light":"pager.track"):stage_title(shown?shown->stage:rows[row].stage);
+        const bool moving=held && held->axis==PageDrag::Move;
+        const Box handle{grip.x+7,grip.y+5,grip.w-10,grip.h-10};
+        p.box(handle,moving?c.accent:ui::Color::rgb(0x8093a5,.20f),10);
+        glyph(p,{handle.x+1,handle.y,23,handle.h},Glyph::Drag,moving?c.on_accent:c.ink,16);
+        if(handle.w>67)p.text({handle.x+23,handle.y,handle.w-26,handle.h},
+               text+(vertical||rows.empty()||light?"":" · "+rows[row].track),
+               moving?c.on_accent:c.ink,vertical?10:12,ui::Align::Left);
+        glyph(p,strip.rotate(),Glyph::Orientation,c.ink,18);
+        glyph(p,strip.close(),Glyph::Collapse,c.secondary,16);
+        auto snap=[&] {
+            if(!moving || !state.snap_target || !panels.layout.panels.contains(state.snap_target))return;
+            const bool onto_light=panels.layout.panels.at(state.snap_target).kind==Panel::LightTable;
+            auto ink=onto_light?ui::Color::rgb(0xffa07b):c.accent;
+            p.box(b.inset(1.5f),ui::Color::rgb(0,0),17,ink,3);
+            auto hint=strip.rail().inset(4);
+            hint.y+=hint.h*.5f-15;hint.h=30;
+            p.box(hint,ink,15);
+            p.text(hint,tr(onto_light?"pager.attach_tip":"pager.track_tip"),
+                   ui::Color::rgb(0x142033),12,ui::Align::Center);
+        };
+        if(rows.empty()) {
+            p.text(strip.rail().inset(6),tr(light?"pager.drop_here":"pager.track"),c.secondary,12,ui::Align::Center);
+            snap();
+            return;
+        }
+        const auto& line=rows.at(row).frames;
+        float offset=0,across=0;
+        const std::vector<std::optional<PageDrag::Target>>* targets=nullptr;
+        if(held && held->lanes) {
+            offset=held->offset;across=held->across;targets=&held->targets;
+        } else if(auto at=state.slides.find(view);at!=state.slides.end()) {
+            const auto weight=at->second.remaining(Clock::now());
+            offset=at->second.along*weight;
+            across=at->second.across*weight;
+            targets=&at->second.targets;
+        }
+        auto clip=p.clipped(strip.rail());
+        const auto accent=light?ui::Color::rgb(0xf17960):c.accent;
+        auto draw_row=[&](std::size_t lane,std::size_t active,float shift,
+                          const FilmOption* flip=nullptr) {
+            const auto& pages=rows[lane].frames;
+            for(int d=-2;d<=2;++d) {
+                const auto pos=long(active)+d;
+                const bool single=held && held->single && !held->levels.empty();
+                if(flip && d)continue;
+                const auto rect=strip.image(d+offset,single && d?0:shift);
+                if(rect.clipped(strip.rail()).empty())continue;
+                if(pos<0 || pos>=long(pages.size())) {
+                    clip.box(rect,ui::Color::rgb(0x7e8995,.14f),7,c.edge,1);
+                    continue;
+                }
+                const auto& page=pages[std::size_t(pos)];
+                const FilmOption* choice=flip?flip:(!d && single?&held->levels[held->level]:
+                    page.choice?&*page.choice:nullptr);
+                const auto page_id=choice?choice->image:page.id;
+                const auto& film=project.drawing(page_id);
+                auto image=preview_hint(page_id);
+                if(!image)if(auto it=cache.find(page_id);it!=cache.end())image=it->second.picture;
+                const bool current=!d && row==lane;
+                auto tone=choice && choice->stage!=FilmStage::Animation?
+                    ui::Color::rgb(stage_color(choice->stage)):current?accent:c.edge;
+                clip.box(rect,c.background,8,tone,current||choice?2:1);
+                if(image && image->width && image->height) {
+                    const auto dst=fit(rect.inset(3),float(image->width),float(image->height));
+                    const auto dim=std::min(1.f,std::abs(d+offset)+std::abs(shift));
+                    clip.image(dst,image,1-.39f*dim);
+                }
+                auto code=film.number.empty()?utf8(path_of(film.name).stem()):film.number;
+                auto width=std::min(rect.w-6,std::max(24.f,9+7.f*code.size()));
+                const auto tag=Box{rect.x+rect.w-width-3,rect.y+rect.h-19,width,16};
+                const bool special=choice && choice->stage!=FilmStage::Animation;
+                clip.box(tag,special || current?tone:ui::Color::rgb(0x1b2230,.76f),5);
+                clip.text(tag,code,special?ui::Color::rgb(0x17202b):current?(light?ui::Color::rgb(0x26110c):c.on_accent):
+                          ui::Color::rgb(0xffffff),11,ui::Align::Center);
+            }
+        };
+        draw_row(row,index,across);
+        if(across && held && held->single && !held->levels.empty()) {
+            const long other=long(held->level)+(across<0?1:-1);
+            if(other>=0 && other<long(held->levels.size()))
+                draw_row(row,index,across+(across<0?1.f:-1.f),&held->levels[std::size_t(other)]);
+        }
+        if(across && targets && targets->size()==rows.size()) {
+            const long other=long(row)+(across<0?1:-1);
+            if(other>=0 && other<long(rows.size()) && targets->at(other))
+                draw_row(std::size_t(other),targets->at(other)->index,across+(across<0?1.f:-1.f));
+        }
+        glyph(p,strip.previous(),vertical?Glyph::Up:Glyph::Back,index?c.ink:c.edge,15);
+        glyph(p,strip.next(),vertical?Glyph::Down:Glyph::Forward,index+1<line.size()?c.ink:c.edge,15);
+        const auto counter=std::to_string(index+1)+" / "+std::to_string(line.size());
+        if(vertical) {
+            const auto area=strip.rail();
+            Box marker{area.x+3,area.y+area.h-20,std::min(72.f,area.w-6),18};
+            p.box(marker,ui::Color::rgb(0x1b2230,.8f),5);
+            p.text(marker,counter,ui::Color::rgb(0xffffff),10,ui::Align::Center);
+        } else {
+            auto width=b.w-strip.cell()*4;
+            p.text(strip.foot(2*strip.cell(),width),counter,c.ink,12,ui::Align::Center);
+        }
+        if(light)glyph(p,strip.extra(),Glyph::Add,c.ink,17);
+        snap();
+    };
+    put(std::move(w));
+    if(light)light_drop_targets[id]={view,ReferenceScope::Drawing};
+    const auto a=scene().contains(14512)?dynamic_id++:Id{14512};
+    const auto b=scene().contains(14513)?dynamic_id++:Id{14513};
+    switch_row(14512,id,{box.w-146,0,70,36},{
+        {a,tr("pager.track"),[this,view,light]{if(light)switch_pager(view);},Glyph::Timeline},
+        {b,tr("pager.light"),[this,view,light]{if(!light)switch_pager(view);},Glyph::Light}
+    },light?1:0,view);
+    const Strip local{{0,0,box.w,box.h},vertical};
+    if(!light)glass_toggle(14516,id,local.extra().inset(1),tr("film.bg"),preferences_.liquid.show_background,
+                           [this]{toggle_background();},true,tr("pager.bg"),view);
+    const auto label=tr(light?"pager.through":"versions.single");
+    glass_toggle(light?14515:14514,id,local.through().inset(1),label,
+                 light?project.light_display().show_all:preferences_.liquid.single_stage,
+                 [this,light]{if(light)toggle_page_others();else toggle_single_stage();},
+                 true,tr(light?"pager.through_hint":"versions.singleOn"),view,
+                 light?Glyph::Layers:Glyph::File);
+}
+void App::open_pager_settings() {
+    liquid.pages.suffix_fields=preferences_.liquid.suffixes;
+    liquid.pages.policy=preferences_.liquid.page_return;
+    liquid.pages.notice.clear();
+    liquid.pages.show_background_draft=preferences_.liquid.show_background;
+    liquid.pages.background_draft=liquid.pages.background;
+    liquid.pager_settings=rebuild=true;
+}
+void App::pager_settings(Box area) {
+    auto& state=liquid.pages;
+    const auto w=std::min(502.f,area.w-18),h=std::min(429.f,area.h-14);
+    auto close=[this]{liquid.pager_settings=false;rebuild=true;};
+    ui::Widget modal{Dlg,0,ui::Kind::Modal,centered({area.x+area.w/2,area.y+area.h/2},area,w,h),45};
+    modal.translucent=preferences_.placement!=GlassPlacement::Off;
+    modal.radius=18;
+    modal.on_event=[close](auto&,Id,const auto& e){if(e.type==ui::Input::Dismiss)close();};
+    put(std::move(modal));
+    label(25200,Dlg,{20,9,w-38,31},tr("pager.settings"),17);
+    label(25201,Dlg,{20,50,145,34},tr("pager.rest"),13);
+    dropdown(25202,Dlg,{166,50,w-186,34},{tr("pager.path"),tr("pager.direct"),tr("pager.stay")},
+        unsigned(state.policy),[this](auto i){liquid.pages.policy=PageReturn(i);});
+    for(unsigned i=0;i<3;++i) {
+        auto y=95+41.f*i;
+        label(25203+i,Dlg,{20,y,136,32},tr(stages[2+i]),13);
+        ui::Widget field{25206+i,Dlg,ui::Kind::TextField,{166,y,w-186,32},0,state.suffix_fields[i]};
+        field.on_event=[this,i](auto& s,Id id,const auto& e){
+            if(e.type==ui::Input::Change)liquid.pages.suffix_fields[i]=s.get(id).text;
+        };
+        put(std::move(field));
+    }
+    std::vector<std::string> names{tr("pager.bg_auto")};
+    std::vector<DrawingId> ids{0};
+    std::size_t selected=0;
+    for(auto& d:project.drawings())if(film_stage(d,preferences_.liquid)==FilmStage::Background) {
+        if(state.background_draft==d.id)selected=ids.size();
+        ids.push_back(d.id);names.push_back(d.name);
+    }
+    glass_toggle(25209,Dlg,{20,222,137,33},tr("pager.bg"),state.show_background_draft,[this]{
+        auto& draft=liquid.pages.show_background_draft;draft=!draft;rebuild=true;
+    });
+    dropdown(25210,Dlg,{166,222,w-186,33},std::move(names),selected,[this,ids](auto n){
+        liquid.pages.background_draft=ids.at(n);
+        liquid.pages.show_background_draft=true;rebuild=true;
+    });
+    if(h>=393)label(25211,Dlg,{18,260,w-36,56},tr("pager.motion_hint"),12);
+    label(25212,Dlg,{18,h-107,w-36,48},state.notice.empty()?tr("pager.hint"):state.notice,12);
+    button(25213,Dlg,{w-224,h-51,94,34},tr("dialogs.cancel"),close);
+    button(25214,Dlg,{w-120,h-51,102,34},tr("dialogs.done"),[this,close]{
+        std::set<std::string> seen;
+        auto& draft=liquid.pages;
+        for(auto& field:draft.suffix_fields)
+            for(auto& item:split(field))if(item.find_first_of("/\\")!=std::string::npos||!seen.insert(item).second) {
+                draft.notice=tr("pager.bad_suffix");rebuild=true;return;
+            }
+        if(draft.background!=draft.background_draft || preferences_.liquid.show_background!=draft.show_background_draft) {
+            draft.background=draft.background_draft;
+            if(preferences_.liquid.show_background!=draft.show_background_draft)toggle_background();
+            else {
+                if(auto id=background_plate())request(*id,true);
+                composition.clear();
+                if(scene().contains(Canvas))scene().invalidate(Canvas);
+            }
+        }
+        preferences_.liquid.suffixes=draft.suffix_fields;
+        preferences_.liquid.page_return=draft.policy;
+        panels.changed=true;
+        close();
+    },true);
+}
+} // namespace retas::studio

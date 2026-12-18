@@ -1,0 +1,223 @@
+package org.star.animation;
+
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.FileObserver;
+import android.provider.OpenableColumns;
+import android.util.AtomicFile;
+import android.util.Log;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
+import org.libsdl.app.SDLActivity;
+
+public final class StarActivity extends SDLActivity {
+    private static final int EXPORT_PROJECT = 0x5354;
+    private File selectedProject;
+    private String copiedMessage;
+    private String failedMessage;
+    private final Map<Integer, Boolean> pending = new HashMap<>();
+    private final Map<String, FileObserver> exports = new HashMap<>();
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        // STAR's async catalog loader expects ordinary files in a stable directory.
+        for (String locale : new String[]{"zh-Hans", "ja", "en"}) {
+            String resource = "locales/" + locale + ".msgpack";
+            AtomicFile file = new AtomicFile(new File(getFilesDir(), resource));
+            FileOutputStream out = null;
+            try (InputStream in = getAssets().open(resource)) {
+                out = file.startWrite();
+                copy(in, out);
+                file.finishWrite(out);
+            } catch (IOException failure) {
+                if (out != null) file.failWrite(out);
+                Log.e("STAR", "Unable to install catalog " + locale, failure);
+                finish();
+                return;
+            }
+        }
+    }
+
+    // Bionic iconv supports Unicode and ASCII. Use the platform's legacy
+    // charsets, rejecting both malformed input and unrepresentable output.
+    private static Charset charset(String name) {
+        switch (name) {
+            case "CP936": return Charset.forName("GBK");
+            case "CP932": return Charset.forName("windows-31j");
+            case "CP949": return Charset.forName("x-windows-949");
+            case "CP950": return Charset.forName("Big5");
+            case "CP1252": return Charset.forName("windows-1252");
+            default: return Charset.forName(name);
+        }
+    }
+
+    public static byte[] convertText(byte[] input, String from, String to) {
+        try {
+            ByteBuffer bytes = charset(to).newEncoder().encode(
+                    charset(from).newDecoder().decode(ByteBuffer.wrap(input)));
+            byte[] result = new byte[bytes.remaining()];
+            bytes.get(result);
+            return result;
+        } catch (IllegalArgumentException | CharacterCodingException invalid) {
+            return null;
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        if (in == null || out == null) throw new IOException("Document provider is unavailable");
+        byte[] buffer = new byte[65536];
+        for (int n; (n = in.read(buffer)) >= 0;) out.write(buffer, 0, n);
+    }
+
+    @Override
+    public void startActivityForResult(Intent request, int code) {
+        String action = request.getAction();
+        if (Intent.ACTION_OPEN_DOCUMENT.equals(action) || Intent.ACTION_CREATE_DOCUMENT.equals(action)) {
+            pending.put(code, Intent.ACTION_CREATE_DOCUMENT.equals(action));
+        }
+        super.startActivityForResult(request, code);
+    }
+
+    private String filename(Uri uri) throws IOException {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                String name = c.getString(0);
+                if (!name.isEmpty() && !name.equals(".") && !name.equals("..") &&
+                    name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0) return name;
+            }
+        }
+        throw new IOException("Invalid document name");
+    }
+
+    // The picker grants access only to the chosen output. Never replace the
+    // editable source or send an application path to another app.
+    public void exportProject(byte[] path, byte[] success, byte[] failure) {
+        runOnUiThread(() -> {
+            if (selectedProject != null || isFinishing() || isDestroyed()) return;
+            copiedMessage = new String(success, StandardCharsets.UTF_8);
+            failedMessage = new String(failure, StandardCharsets.UTF_8);
+            try {
+                File file = new File(new String(path, StandardCharsets.UTF_8)).getCanonicalFile();
+                File docs = new File(getFilesDir(), "Documents").getCanonicalFile();
+                if (!file.toPath().startsWith(docs.toPath()) || !file.isFile()) throw new IOException();
+                selectedProject = file;
+                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, file.getName());
+                super.startActivityForResult(picker, EXPORT_PROJECT);
+            } catch (IOException | SecurityException | android.content.ActivityNotFoundException e) {
+                selectedProject = null;
+                Toast.makeText(this, failedMessage, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void finishExport(File file, Uri destination, String success, String failure) {
+        new Thread(() -> {
+            boolean ok = false;
+            try (InputStream in = Files.newInputStream(file.toPath());
+                 OutputStream out = getContentResolver().openOutputStream(destination, "wt")) {
+                copy(in, out);
+                ok = true;
+            } catch (IOException | SecurityException error) {
+                ok = false;
+            }
+            String text = ok ? success : failure;
+            runOnUiThread(() -> Toast.makeText(this, text, Toast.LENGTH_LONG).show());
+        }, "STAR export project").start();
+    }
+
+    // SDL passes content URIs to its native client. STAR needs random access
+    // and atomic sibling writes. Give each import an independent local copy.
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        Uri uri = data == null ? null : data.getData();
+        if (code == EXPORT_PROJECT && selectedProject != null) {
+            File file = selectedProject;
+            selectedProject = null;
+            if (result == RESULT_OK && uri != null && "content".equals(uri.getScheme()))
+                finishExport(file, uri, copiedMessage, failedMessage);
+            return;
+        }
+        Boolean writing = pending.remove(code);
+        if (writing == null || result != RESULT_OK || uri == null || !"content".equals(uri.getScheme())) {
+            super.onActivityResult(code, result, data);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                File base = new File(getFilesDir(), writing ? "Documents/Exports" : "Documents/Imports");
+                Files.createDirectories(base.toPath());
+                File dir = Files.createTempDirectory(base.toPath(), "item-").toFile();
+                File local = new File(dir, filename(uri));
+                if (!writing) {
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         OutputStream out = new FileOutputStream(local)) {
+                        copy(in, out);
+                    } catch (IOException | SecurityException failure) {
+                        local.delete();
+                        dir.delete();
+                        throw failure;
+                    }
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (writing) exportWhenReady(uri, local);
+                    super.onActivityResult(code, RESULT_OK, new Intent().setData(Uri.parse(local.getPath())));
+                });
+            } catch (IOException | SecurityException failure) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, android.R.string.cancel, Toast.LENGTH_SHORT).show();
+                    super.onActivityResult(code, RESULT_CANCELED, null);
+                });
+            }
+        }, "STAR document import").start();
+    }
+
+    private void exportWhenReady(Uri uri, File local) {
+        // Atomic saves rename a completed temporary file into this directory.
+        FileObserver observer = new FileObserver(local.getParentFile(), FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE) {
+            @Override
+            public void onEvent(int event, String path) {
+                if (!local.getName().equals(path) || !local.isFile()) return;
+                stopWatching();
+                runOnUiThread(() -> exports.remove(local.getPath()));
+                new Thread(() -> {
+                    try (InputStream in = Files.newInputStream(local.toPath());
+                         OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                        copy(in, out);
+                    } catch (IOException | SecurityException failure) {
+                        // Keep the recoverable file in Documents/Exports on provider failure.
+                        runOnUiThread(() -> Toast.makeText(StarActivity.this,
+                                local.getAbsolutePath(), Toast.LENGTH_LONG).show());
+                    }
+                }, "STAR document export").start();
+            }
+        };
+        exports.put(local.getPath(), observer);
+        observer.startWatching();
+    }
+
+    @Override
+    protected void onDestroy() {
+        for (FileObserver observer : exports.values()) observer.stopWatching();
+        exports.clear();
+        super.onDestroy();
+    }
+}

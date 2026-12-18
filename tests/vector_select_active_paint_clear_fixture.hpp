@@ -1,0 +1,10 @@
+#pragma once
+#include "vector_select_trim_clear_fixture.hpp"
+#include "vector_select_point_clear_fixture.hpp"
+namespace select_active_paint_fixture {
+using namespace retas;
+inline void activate(DocumentData& d,unsigned alias,bool scope=true){auto& owner=d.layers[0];owner.common.flags[0]=1;owner.common.flags[3]=0;for(std::size_t i=0;i<owner.planes.size();++i){auto& p=owner.planes[i];if(p.family==0x22100001||p.family==0x22100002){owner.current_plane=int(i);p.family=alias;p.common.flags[0]=1;p.common.flags[1]=1;p.common.flags[2]=1;p.common.flags[3]=scope;return;}}throw std::logic_error("independent fixture needs a Paint child");}
+inline DocumentData routed(int depth,unsigned paint_alias,unsigned pure_alias,int route,bool after){DocumentData d;if(route==0)d=select_fullplane_fixture::literal(depth,pure_alias,pure_fullplane_fixture::Case::FullCombined,after,true);if(route==1)d=select_whole_fixture::null_parent(depth,pure_alias,after);if(route==2)d=select_point_fixture::literal(depth,pure_alias,false,after);if(route==3){pure_marked_trim_fixture::Settings s{5,true,false,false,depth,pure_alias};d=select_trim_fixture::literal(s,after,true,true,true);}if(route==4)d=select_point_fixture::carried_state(depth,pure_alias,after);if(route==5)d=select_point_fixture::rectangle(depth,pure_alias,after);activate(d,paint_alias);return d;}
+inline RegionSelection selection(int route){if(route==0)return full_selection(16,16);if(route==2)return rectangle_selection({3,5,11,3});if(route==4)return pure_clear_point_state_public16_fixture::selection();if(route==5)return rectangle_selection({10,7,4,3});return select_trim_fixture::actual(4);}
+inline DocumentData paint_only(int depth,unsigned alias,bool scope){auto d=select_fullplane_fixture::literal(depth,0x21110001,pure_fullplane_fixture::Case::FullEmptyMarker,false);auto& owner=d.layers[0];owner.planes.erase(owner.planes.begin());owner.current_plane=0;activate(d,alias,scope);auto a=decode_vector_paint_archive(owner);for(auto& face:a.faces)face.value.flags|=0x10000u;owner.specific=encode_vector_paint_archive(a);return d;}
+}

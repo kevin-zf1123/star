@@ -1,0 +1,263 @@
+#include "transform_art.hpp"
+#include "../../document/vector_document_geometry.hpp"
+#include "../../tools/vector/drawing_eraser.hpp"
+#include "../../vector/edit/vector_graph_edit.hpp"
+#include "retas/brush/engine.hpp"
+#include "retas/vector_color_metadata.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <map>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+
+namespace retas::studio {
+namespace {
+using Point = ContinuousViewPoint;
+using Curve = std::array<Point,3>;
+using vector_graph_detail::OwnerLists;
+void poll(std::stop_token stop) {
+    if (stop.stop_requested()) throw std::runtime_error("transform.cancelled");
+}
+int ordinate(double value) {
+    auto n=std::round(value);
+    if (!std::isfinite(n) || n<INT_MIN || n>INT_MAX) throw std::invalid_argument("transform.invalid");
+    return int(n);
+}
+Point mix(Point a,Point b,double t=.5) {
+    return {std::lerp(a.x,b.x,t),std::lerp(a.y,b.y,t)};
+}
+Point point(const Curve& c,double t=.5) {
+    return mix(mix(c[0],c[1],t),mix(c[1],c[2],t),t);
+}
+Curve shape(const VectorLineSpan& s) {
+    Point a{s.start.x,s.start.y},z{s.end.x,s.end.y};
+    return {a,s.linear ? mix(a,z) : Point{s.control.x,s.control.y},z};
+}
+struct Section {
+    double first, last;
+    Point control,end;
+};
+// The perspective image of a polynomial quadratic is rational. Bound the
+// error of the midpoint interpolant by the Bernstein hull of N - W * Q.
+// Subdivide until the deviation fits half a native (1/16 pixel) grid unit,
+// the same quantization already required when storing a DGA control point.
+bool representable(const Homography& h,const Curve& source,const Curve& candidate) {
+    constexpr int two[]{1,2,1},four[]{1,4,6,4,1};
+    double w[3];
+    for(int i=0;i<3;++i) w[i]=h.weight(source[i]);
+    auto min_w=std::min({w[0],w[1],w[2]});
+    if (!(min_w>0))return false;
+    for (int n=1;n<4;++n) {
+        double x=0,y=0;
+        for(int i=std::max(n-2,0);i<=std::min(n,2);++i) {
+            const auto p=source[i],q=candidate[n-i];
+            double factor=double(two[i]*two[n-i])/four[n];
+            x+=factor*(h.m[0]*p.x+h.m[1]*p.y+h.m[2]-w[i]*q.x);
+            y+=factor*(h.m[3]*p.x+h.m[4]*p.y+h.m[5]-w[i]*q.y);
+        }
+        if (std::max(std::abs(x),std::abs(y))>min_w*.5)return false;
+    }
+    return true;
+}
+void project_curve(std::vector<Section>& pieces,const Homography& h,const Curve& c,
+                   double a,double b,std::stop_token stop) {
+    poll(stop);
+    auto p=h.map(c[0]),q=h.map(c[2]),mid=point(c);
+    auto ink=h.map(mid);
+    Point control{2*ink.x-(p.x+q.x)*.5,2*ink.y-(p.y+q.y)*.5};
+    if (representable(h,c,{p,control,q})) {
+        pieces.push_back({a,b,control,q});
+        return;
+    }
+    auto half=std::midpoint(a,b);
+    if (!(a<half && half<b))throw std::invalid_argument("transform.invalid");
+    project_curve(pieces,h,{c[0],mix(c[0],c[1]),mid},a,half,stop);
+    project_curve(pieces,h,{mid,mix(c[1],c[2]),c[2]},half,b,stop);
+}
+template<class T>
+int append(VectorLineArchive& g,unsigned slot,std::vector<VectorPoolRecord<T>>& pool,T value) {
+    if (g.high_water[slot]==INT_MAX)throw std::length_error("transform.invalid");
+    auto id=++g.high_water[slot];
+    pool.push_back({id,std::move(value),{}});
+    return id;
+}
+// Reuse vertices and width keys on whole curves. At a cut, detach only
+// vertices shared by moved and stationary arcs. Untouched planes retain
+// their original identifiers and references.
+void relocate(Layer& layer,const drawing_edit::Lines& moving,const Homography& transform,std::stop_token stop) {
+    const auto x=layer.common.x,y=layer.common.y;
+    const auto h=Homography::scale(16,16)*Homography::translate(-double(x),-double(y))*
+                 transform*Homography::translate(x,y)*Homography::scale(1./16,1./16);
+    const drawing_edit::Index index(layer);
+    auto graph=decode_vector_line_archive(layer);
+    std::map<std::size_t,OwnerLists> lists;
+    std::map<int,std::pair<const VectorLineSpan*,std::size_t>> spans;
+    for (int id:moving) {
+        const auto& entry=index.at(id);
+        lists.try_emplace(entry.plane, layer.planes.at(entry.plane), nullptr);
+        for (const auto& span:entry.stroke.spans)
+            spans.emplace(span.subcurve_index,std::pair{&span,entry.plane});
+    }
+    std::map<int,std::size_t> positions;
+    std::map<int,int> detached;
+    std::vector<std::pair<int,VectorVertex>> detached_vertices;
+    for(std::size_t i=0;i<graph.vertices.size();++i) {
+        auto& [id,v,suffix]=graph.vertices[i];
+        positions.emplace(id,i);
+        std::vector<int> subset;
+        for(int ref:v.subcurves) if (spans.contains(ref)) subset.push_back(ref);
+        if (subset.empty()) continue;
+        auto q=h.map({double(v.x),double(v.y)});
+        if (subset.size()==v.subcurves.size()) {
+            v.x=ordinate(q.x);
+            v.y=ordinate(q.y);
+        } else {
+            std::erase_if(v.subcurves,[&](int ref){return spans.contains(ref);});
+            detached_vertices.emplace_back(id,VectorVertex{ordinate(q.x),ordinate(q.y),std::move(subset)});
+        }
+    }
+    for(auto& [id,v]:detached_vertices) {
+        std::set<std::size_t> owners;
+        for(int ref:v.subcurves) owners.insert(spans.at(ref).second);
+        const auto fresh=append(graph,0,graph.vertices,std::move(v));
+        detached.emplace(id,fresh);
+        positions.emplace(fresh,graph.vertices.size()-1);
+        for (auto owner:owners) lists.at(owner).vertices.push_back(fresh);
+    }
+    std::map<int,std::size_t> widths;
+    for (std::size_t i=0;i<graph.scales.size();++i) widths[graph.scales[i].index]=i;
+    std::set<int> retired;
+    std::map<int,std::vector<int>> replacements;
+    const auto original_size=graph.subcurves.size();
+    for (std::size_t i=0;i<original_size;++i) {
+        poll(stop);
+        const auto id=graph.subcurves[i].index;
+        if (!spans.contains(id))continue;
+        const auto [saved,plane]=spans.at(id);
+        auto curve=graph.subcurves[i].value;
+        if(detached.contains(curve.vertex_a))curve.vertex_a=detached.at(curve.vertex_a);
+        if(detached.contains(curve.vertex_b))curve.vertex_b=detached.at(curve.vertex_b);
+        const auto points=shape(*saved);
+        if(saved->linear) {
+            const auto q=h.map(points[0]);
+            curve.control_x=ordinate(q.x);curve.control_y=ordinate(q.y);
+            // Perspective changes the parameter of a linearly moving width
+            // knot, even though the geometric segment remains straight.
+            const auto w0=h.weight(points[0]),w1=h.weight(points[2]);
+            if (w0!=w1) for (auto key:curve.scales) {
+                auto& value=graph.scales.at(widths.at(key)).value.parameter_bits;
+                const double t=std::bit_cast<float>(value);
+                value=std::bit_cast<unsigned>(float(t*w1/std::lerp(w0,w1,t)));
+            }
+            graph.subcurves[i].value=std::move(curve);
+            continue;
+        }
+        std::vector<Section> parts;
+        project_curve(parts,h,points,0.,1.,stop);
+        if (parts.size()==1) {
+            curve.control_x=ordinate(parts.front().control.x);
+            curve.control_y=ordinate(parts.front().control.y);
+            graph.subcurves[i].value=std::move(curve);
+            continue;
+        }
+        retired.insert(curve.scales.begin(),curve.scales.end());
+        auto& ids=replacements[id];
+        ids.push_back(id);
+        for (std::size_t j=1;j<parts.size();++j)ids.push_back(append(graph,2,graph.subcurves,VectorSubcurve{}));
+        const auto start=graph.subcurves.size()-parts.size()+1;
+        int a=curve.vertex_a;
+        for(std::size_t j=0;j<parts.size();++j) {
+            const auto& part=parts[j];
+            auto b=curve.vertex_b;
+            if (j+1<parts.size()) {
+                b=append(graph,0,graph.vertices,VectorVertex{ordinate(part.end.x),ordinate(part.end.y),{ids[j],ids[j+1]}});
+                lists.at(plane).vertices.push_back(b);
+            }
+            VectorSubcurve segment{a,b,ordinate(part.control.x),ordinate(part.control.y),curve.model,{}};
+            if (!saved->fixed_width) {
+                auto section=drawing_edit::slice(*saved,part.first,part.last);
+                for (const auto& key:section.width_nodes)
+                    segment.scales.push_back(append(graph,1,graph.scales,
+                        VectorLineScale{std::bit_cast<unsigned>(float(key.scale)),std::bit_cast<unsigned>(float(key.parameter))}));
+            }
+            graph.subcurves[j==0?i:start+j-1].value=std::move(segment);
+            a=b;
+        }
+        auto& end=graph.vertices.at(positions.at(curve.vertex_b)).value.subcurves;
+        auto found=std::find(end.rbegin(),end.rend(),id);
+        if(found==end.rend())throw std::invalid_argument("transform.invalid");
+        *found=ids.back();
+    }
+    if (!retired.empty()) {
+        for (const auto& sub:graph.subcurves)
+            for (int k:sub.value.scales) retired.erase(k);
+        std::erase_if(graph.scales,[&](auto& item){return retired.contains(item.index);});
+    }
+    std::set<int> active_profiles,stationary_profiles;
+    for (auto& item:graph.models) {
+        auto& model=item.value;
+        const bool moved=moving.contains(model.line);
+        for(int cp:model.crosspoints)
+            if(cp>=0)(moved?active_profiles:stationary_profiles).insert(cp);
+        if(!moved||replacements.empty())continue;
+        std::vector<int> parts;
+        for (int sc:model.subcurves) {
+            auto r=replacements.find(sc);
+            if (r==replacements.end())parts.push_back(sc);
+            else parts.insert(parts.end(),r->second.begin(),r->second.end());
+        }
+        model.subcurves=std::move(parts);
+    }
+    std::map<int,int> split_profiles;
+    const auto profile_count=graph.crosspoints.size();
+    for(std::size_t i=0;i<profile_count;++i) {
+        const auto id=graph.crosspoints[i].index;
+        if(!active_profiles.contains(id))continue;
+        auto profile=graph.crosspoints[i].value;
+        for(unsigned n=4;n<14;n+=2) {
+            auto q=h.map({double(std::bit_cast<int>(profile.words[n])),double(std::bit_cast<int>(profile.words[n+1]))});
+            profile.words[n]=std::bit_cast<unsigned>(ordinate(q.x));
+            profile.words[n+1]=std::bit_cast<unsigned>(ordinate(q.y));
+        }
+        if (stationary_profiles.contains(id))split_profiles.emplace(id,append(graph,4,graph.crosspoints,profile));
+        else graph.crosspoints[i].value=profile;
+    }
+    for (auto& m:graph.models)if(moving.contains(m.value.line))
+        for (auto& cp:m.value.crosspoints)if(split_profiles.contains(cp))cp=split_profiles.at(cp);
+    for (auto& [which,list]:lists) list.publish(layer.planes.at(which),nullptr);
+    std::vector<int> changed(moving.begin(),moving.end());
+    std::uint64_t work{};
+    vector_geometry_detail::rebuild_lines(graph,changed,work,stop,true);
+    layer.specific=encode_vector_line_archive(graph);
+    for(std::size_t n=0;n<graph.high_water.size();++n)
+        layer.runtime_vector_high_water[n]=std::max(layer.runtime_vector_high_water[n].value_or(-1),graph.high_water[n]);
+    // Refuse a malformed projection before publishing the detached edit.
+    (void)drawing_edit::Index(layer);
+}
+} // namespace
+bool transform_lines(DocumentData& data,std::span<const std::size_t> planes,const RegionSelection& selection,
+                     const Homography& h,std::stop_token stop) {
+    auto& layer=data.layers.at(data.current_layer);
+    const drawing_edit::Index index(layer);
+    drawing_edit::SpanSelection ranges;
+    for(auto plane:planes) {
+        for(int id:vector_line_plane_references(layer.planes.at(plane))) {
+            poll(stop);
+            const auto& spans=index.at(id).stroke.spans;
+            for (std::size_t n=0;n<spans.size();++n) {
+                auto parts=drawing_edit::selected_parts(spans[n],layer,selection);
+                if(!parts.empty())ranges[id].emplace(n,std::move(parts));
+            }
+        }
+    }
+    if (ranges.empty()) return false;
+    auto pieces=partition(layer,index,ranges);
+    if (pieces.selected.empty()) return false;
+    if (!pieces.parents.empty()) brush::synchronize_vectors(data,pieces.parents);
+    relocate(layer,pieces.selected,h,stop);
+    brush::synchronize_vectors(data);
+    return true;
+}
+} // namespace retas::studio

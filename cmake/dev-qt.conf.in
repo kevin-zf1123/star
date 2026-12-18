@@ -1,0 +1,3 @@
+[Paths]
+Plugins = @PAINTMAN_QT_PLUGIN_PATH@
+Translations = @PAINTMAN_QT_TRANSLATIONS_PATH@

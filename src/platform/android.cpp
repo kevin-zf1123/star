@@ -1,0 +1,119 @@
+#include "android.hpp"
+#include <SDL3/SDL_system.h>
+#include <jni.h>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace retas::android {
+namespace {
+struct Frame {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    Frame() {
+        if (!env)
+            throw std::runtime_error("Android JVM unavailable");
+        check(env->PushLocalFrame(16) == 0);
+    }
+    ~Frame() { env->PopLocalFrame(nullptr); }
+    void check(bool valid = true) const {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            valid = false;
+        }
+        if (!valid)
+            throw std::runtime_error("Android system service unavailable");
+    }
+};
+}  // namespace
+
+void export_project(std::string_view path, std::string_view success, std::string_view failure) {
+    Frame frame;
+    auto* env = frame.env;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(activity);
+    auto type = env->GetObjectClass(activity);
+    frame.check(type);
+    auto start = env->GetMethodID(type, "exportProject", "([B[B[B)V");
+    frame.check(start);
+    const auto bytes = [&](std::string_view text) {
+        if (text.size() > std::size_t(std::numeric_limits<jsize>::max()))
+            throw std::length_error("Android document name too long");
+        auto data = env->NewByteArray(jsize(text.size()));
+        frame.check(data);
+        env->SetByteArrayRegion(data, 0, jsize(text.size()), reinterpret_cast<const jbyte*>(text.data()));
+        frame.check();
+        return data;
+    };
+    env->CallVoidMethod(activity, start, bytes(path), bytes(success), bytes(failure));
+    frame.check();
+}
+
+std::string convert(std::string_view bytes, const char* source, const char* target) {
+    if (bytes.empty())
+        return {};
+    if (bytes.size() > std::size_t(std::numeric_limits<jsize>::max()))
+        throw std::length_error("Encoded text is too long");
+    Frame frame;
+    auto* env = frame.env;
+    auto host = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(host);
+    auto activity = env->GetObjectClass(host);
+    frame.check(activity);
+    auto convert = env->GetStaticMethodID(activity, "convertText", "([BLjava/lang/String;Ljava/lang/String;)[B");
+    frame.check(convert);
+    auto from = env->NewStringUTF(source);
+    frame.check(from);
+    auto to = env->NewStringUTF(target);
+    frame.check(to);
+    auto input = env->NewByteArray(jsize(bytes.size()));
+    frame.check(input);
+    env->SetByteArrayRegion(input, 0, jsize(bytes.size()), reinterpret_cast<const jbyte*>(bytes.data()));
+    frame.check();
+    auto data = static_cast<jbyteArray>(env->CallStaticObjectMethod(activity, convert, input, from, to));
+    frame.check();
+    if (!data)
+        throw std::invalid_argument("Invalid or lossy native preference text conversion");
+    const auto length = env->GetArrayLength(data);
+    frame.check();
+    std::string result(length, '\0');
+    if (length)
+        env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(result.data()));
+    frame.check();
+    return result;
+}
+
+void sha256(std::span<const std::uint8_t> input, std::span<std::uint8_t, 32> output) {
+    Frame frame;
+    auto* env = frame.env;
+    auto type = env->FindClass("java/security/MessageDigest");
+    frame.check(type);
+    auto create = env->GetStaticMethodID(type, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;");
+    frame.check(create);
+    auto name = env->NewStringUTF("SHA-256");
+    frame.check(name);
+    auto digest = env->CallStaticObjectMethod(type, create, name);
+    frame.check(digest);
+    auto update = env->GetMethodID(type, "update", "([BII)V");
+    frame.check(update);
+    auto finish = env->GetMethodID(type, "digest", "()[B");
+    frame.check(finish);
+    // Use a bounded copy even when the source is an uncompressed camera frame.
+    const auto capacity = std::min<std::size_t>(input.size(), 65536);
+    auto bytes = env->NewByteArray(jsize(capacity));
+    frame.check(bytes);
+    while (!input.empty()) {
+        const auto n = std::min(capacity, input.size());
+        env->SetByteArrayRegion(bytes, 0, jsize(n), reinterpret_cast<const jbyte*>(input.data()));
+        frame.check();
+        env->CallVoidMethod(digest, update, bytes, 0, jsize(n));
+        frame.check();
+        input = input.subspan(n);
+    }
+    auto data = static_cast<jbyteArray>(env->CallObjectMethod(digest, finish));
+    frame.check(data);
+    frame.check(env->GetArrayLength(data) == 32);
+    env->GetByteArrayRegion(data, 0, 32, reinterpret_cast<jbyte*>(output.data()));
+    frame.check();
+}
+}  // namespace retas::android

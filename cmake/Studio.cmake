@@ -1,0 +1,488 @@
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "STAR and the render worker require a 64-bit target")
+endif()
+find_package(Threads REQUIRED)
+# Reuse the MiniZip sources shipped by the existing zlib dependency.
+# Systems with a preinstalled libz generally omit the contrib directory.
+if(EXISTS "${zlib_SOURCE_DIR}/contrib/minizip/zip.c")
+  set(star_minizip_root "${zlib_SOURCE_DIR}/contrib/minizip")
+else()
+  include(FetchContent)
+  FetchContent_Declare(star_zip_sources URL https://zlib.net/fossils/zlib-1.3.1.tar.gz
+    SOURCE_SUBDIR contrib/minizip DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(star_zip_sources)
+  set(star_minizip_root "${star_zip_sources_SOURCE_DIR}/contrib/minizip")
+endif()
+add_library(star_minizip STATIC
+  "${star_minizip_root}/ioapi.c" "${star_minizip_root}/zip.c" "${star_minizip_root}/unzip.c")
+if(WIN32)
+  target_sources(star_minizip PRIVATE "${star_minizip_root}/iowin32.c")
+endif()
+target_compile_definitions(star_minizip PRIVATE NOCRYPT NOUNCRYPT)
+target_include_directories(star_minizip SYSTEM PUBLIC "${star_minizip_root}")
+target_link_libraries(star_minizip PUBLIC ZLIB::ZLIB)
+add_library(retas_studio STATIC
+  src/tools/vector/vector_sweep.cpp
+  src/tools/vector/drawing_eraser.cpp
+  src/tools/vector/drawing_index.cpp
+  src/tools/vector/ink_stream.cpp
+  src/tools/vector/stylos_append.cpp
+  src/canvas/parallel.cpp
+  src/tools/symmetry.cpp
+  src/tools/liquify_stack.cpp
+  src/tools/liquify_flow.cpp
+  src/tools/vector/liquify.cpp
+  src/tools/vector/point_edit.cpp
+  src/tools/vector/warp_curve.cpp
+  src/tools/layer_actions.cpp
+  src/tools/layer_eraser.cpp
+  src/tools/warp_stroke.cpp
+  src/studio/render/warp_gpu.cpp
+  src/tools/process_geometry.cpp
+  src/tools/closed_fill.cpp
+  src/tools/gradient.cpp
+  src/tools/process_area.cpp
+  src/tools/process.cpp
+  src/tools/slide_fill.cpp
+  src/tools/brush/response.cpp
+  src/tools/brush/pressure.cpp
+  src/tools/brush/engine.cpp
+  src/tools/brush/revision.cpp
+  src/tools/brush/input_filter.cpp
+  src/tools/brush/tip_cache.cpp
+  src/tools/brush/pattern.cpp
+  src/tools/brush/edge_window.cpp
+  src/tools/brush/effects.cpp
+  src/tools/brush/mixing.cpp
+  src/tools/brush/scatter.cpp
+  src/tools/brush/smear.cpp
+  src/tools/brush/taper.cpp
+  src/tools/brush/reference.cpp
+  src/tools/brush/plot.cpp
+  src/tools/brush/shape.cpp
+  src/tools/brush/ribbon.cpp
+  src/tools/brush/repaint.cpp
+  src/tools/brush/vector_ink.cpp
+  src/tools/brush/drawing.cpp
+  src/io/brush/archive.cpp
+  src/studio/project/transcription.cpp
+  src/studio/project/exposure.cpp
+  src/studio/project/review.cpp
+  src/studio/project/package.cpp
+  src/studio/project/production.cpp
+  src/studio/project/originals.cpp
+  src/studio/project/project.cpp
+  src/studio/project/files.cpp
+  src/studio/project/cut.cpp
+  src/studio/project/catalog_text.cpp
+  src/studio/project/delivery.cpp
+  src/studio/project/color.cpp
+  src/studio/project/media.cpp
+  src/studio/project/mask_links.cpp
+  src/studio/project/timeline_save.cpp
+  src/studio/project/timeline_edit.cpp
+  src/studio/project/film_versions.cpp
+  src/studio/project/light_archive.cpp
+  src/studio/project/profile.cpp
+  src/studio/project/session.cpp
+  src/studio/project/storage.cpp
+  src/studio/project/stroke_queue.cpp
+  src/studio/project/gesture.cpp
+  src/studio/render/lettering.cpp
+  src/studio/render/content_id.cpp
+  src/studio/render/exposure_gpu.cpp
+  src/studio/render/motion.cpp
+  src/studio/process/memory.cpp
+  src/studio/project/artwork.cpp
+  src/studio/project/transform_art.cpp
+  src/studio/project/transform_lines.cpp
+  src/studio/project/transform_box.cpp
+  src/studio/diagnostics.cpp
+  src/studio/render/projection.cpp
+  src/studio/render/alignment.cpp
+  src/studio/render/service.cpp
+  src/studio/render/thumbnail.cpp
+)
+include(cmake/ExposureCompute.cmake)
+target_link_libraries(retas_studio PUBLIC retas_core PRIVATE spiderUI::spiderUI star_minizip ZLIB::ZLIB nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
+if(WIN32)
+  target_link_libraries(retas_studio PRIVATE bcrypt)
+elseif(ANDROID)
+  set(STAR_SQLITE_SOURCE "" CACHE PATH "Directory containing the SQLite amalgamation")
+  add_library(star_sqlite STATIC "${STAR_SQLITE_SOURCE}/sqlite3.c")
+  target_include_directories(star_sqlite PUBLIC "${STAR_SQLITE_SOURCE}")
+  target_compile_definitions(star_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_THREADSAFE=1)
+  target_link_libraries(retas_studio PRIVATE star_sqlite)
+elseif(NOT APPLE)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  target_link_libraries(retas_studio PRIVATE OpenSSL::Crypto)
+endif()
+add_subdirectory(sdk)
+target_link_libraries(retas_studio PUBLIC RetasSDK::Plugin)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR ANDROID)
+  target_compile_definitions(retas_studio PUBLIC RETAS_MOBILE=1)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_compile_definitions(retas_studio PUBLIC RETAS_IPAD=1)
+  endif()
+  target_sources(retas_studio PRIVATE src/studio/render/embedded.cpp src/studio/plugins/mobile.cpp)
+else()
+  add_executable(retas_render_worker src/studio/render/main.cpp)
+  target_link_libraries(retas_render_worker PRIVATE retas_studio)
+  add_subdirectory(sdk/examples)
+  target_sources(retas_studio PRIVATE
+    src/studio/process/channel.cpp src/studio/render/ipc.cpp src/studio/render/worker.cpp
+    src/studio/plugins/manager.cpp src/studio/plugins/bridge.cpp)
+  add_executable(retas_extension_host src/studio/plugins/main.cpp)
+  target_link_libraries(retas_extension_host PRIVATE retas_studio)
+endif()
+
+set(studio_defaults "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/default-input.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${studio_defaults}")
+file(READ "${studio_defaults}" STUDIO_FACTORY_INPUT)
+configure_file(cmake/StudioInput.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/StudioInput.hpp" @ONLY)
+set(studio_brush_fields "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/brush-import.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${studio_brush_fields}")
+file(READ "${studio_brush_fields}" STUDIO_BRUSH_FIELDS)
+configure_file(cmake/StudioBrushFields.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/StudioBrushFields.hpp" @ONLY)
+find_program(STUDIO_PYTHON NAMES python3 python REQUIRED)
+set(studio_locale_dir "${CMAKE_CURRENT_BINARY_DIR}/locales")
+set(studio_sources)
+set(studio_catalogs)
+foreach(locale IN ITEMS zh-Hans en ja)
+  list(APPEND studio_sources "${CMAKE_CURRENT_SOURCE_DIR}/resources/locales/${locale}.json")
+  list(APPEND studio_catalogs "${studio_locale_dir}/${locale}.msgpack")
+endforeach()
+add_custom_command(OUTPUT ${studio_catalogs}
+  COMMAND "${STUDIO_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_catalogs.py" "${studio_locale_dir}" ${studio_sources}
+  DEPENDS tools/compile_catalogs.py ${studio_sources} VERBATIM)
+add_custom_target(studio_catalogs DEPENDS ${studio_catalogs})
+install(FILES ${studio_catalogs} DESTINATION bin/locales)
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
+add_library(retas_studio_frontend STATIC
+  src/studio/app/file_view.cpp
+  src/studio/app/finish_export.cpp
+  src/studio/app/finish_artwork.cpp
+  src/studio/app/finish_panel.cpp
+  src/studio/app/batch_lines.cpp
+  src/studio/app/movie_panel.cpp
+  src/studio/app/movie_export.cpp
+  src/studio/media/movie_writer.cpp
+  src/studio/media/player.cpp
+  src/studio/media/stage_catalog.cpp
+  src/studio/app/versions.cpp
+  src/studio/app/stage_sources.cpp
+  src/studio/media/gallery.cpp
+  src/studio/app/picture_browser.cpp
+  src/studio/app/gallery_view.cpp
+  src/studio/app/subview.cpp
+  src/studio/app/replace.cpp
+  src/studio/media/clip_book.cpp
+  src/studio/media/clip_vectors.cpp
+  src/studio/media/clip_timing.cpp
+  src/studio/media/clip.cpp
+  src/studio/media/image.cpp
+  src/studio/media/decoder.cpp
+  src/studio/app/home.cpp
+  src/studio/app/session.cpp
+  src/studio/app/app.cpp
+  src/studio/app/layout.cpp
+  src/studio/app/menu.cpp
+  src/studio/app/pen_controls.cpp
+  src/studio/app/subtools.cpp
+  src/studio/app/tool_orbs.cpp
+  src/studio/app/gradient_options.cpp
+  src/studio/app/arc_tool.cpp
+  src/studio/app/point_input.cpp
+  src/studio/app/pattern_tools.cpp
+  src/studio/app/view_tools.cpp
+  src/studio/app/tool_manager.cpp
+  src/studio/app/process_options.cpp
+  src/studio/app/process_path.cpp
+  src/studio/app/film_display.cpp
+  src/studio/app/pager.cpp
+  src/studio/app/switches.cpp
+  src/studio/app/liquid.cpp
+  src/studio/app/modifier_pad.cpp
+  src/studio/app/eraser_options.cpp
+  src/studio/app/brush_size_preview.cpp
+  src/studio/app/touch.cpp
+  src/studio/app/ring.cpp
+  src/studio/app/bubbles.cpp
+  src/studio/app/liquid_settings.cpp
+  src/studio/app/text.cpp
+  src/studio/app/input.cpp
+  src/studio/app/key_manager.cpp
+  src/studio/app/actions.cpp
+  src/studio/app/shortcuts.cpp
+  src/studio/app/media_panel.cpp
+  src/studio/app/footage.cpp
+  src/studio/app/motion.cpp
+  src/studio/app/window_profile.cpp
+  src/studio/app/workspace.cpp
+  src/studio/app/docking.cpp
+  src/studio/app/panel_menu.cpp
+  src/studio/app/hover_picker.cpp
+  src/studio/app/palettes.cpp
+  src/studio/app/shadow_sync.cpp
+  src/studio/app/mask_picker.cpp
+  src/studio/app/layer_controls.cpp
+  src/studio/app/layers.cpp
+  src/studio/app/display.cpp
+  src/studio/app/color_panel.cpp
+  src/studio/app/icons.cpp
+  src/io/brush/sut.cpp
+  src/io/brush/sut_material.cpp
+  src/studio/app/brush_book.cpp
+  src/studio/app/brush_editor.cpp
+  src/studio/app/pressure.cpp
+  src/studio/app/tablets.cpp
+  src/studio/app/cursor.cpp
+  src/studio/app/paint_history.cpp
+  src/studio/app/canvas.cpp
+  src/studio/app/display_layers.cpp
+  src/studio/app/color_chart.cpp
+  src/studio/app/batch_panel.cpp
+  src/studio/app/print.cpp
+  src/studio/app/print_panel.cpp
+  src/studio/app/paper_actions.cpp
+  src/studio/app/selection_ui.cpp
+  src/studio/app/free_transform.cpp
+  src/studio/app/drawing_tools.cpp
+  src/studio/app/correction_options.cpp
+  src/studio/app/correction_range.cpp
+  src/studio/app/commands.cpp
+  src/studio/app/inspector.cpp
+  src/studio/app/inspection.cpp
+  src/studio/app/performance.cpp
+  src/studio/app/frame_store.cpp
+  src/studio/app/exposure_cache.cpp
+  src/studio/app/documents.cpp
+  src/studio/app/background.cpp
+  src/studio/app/work_panel.cpp
+  src/studio/app/tasks.cpp
+  src/studio/app/previews.cpp
+  src/studio/app/light_table.cpp
+  src/studio/app/film_drop.cpp
+  src/studio/app/film.cpp
+  src/studio/app/timing_edit.cpp
+  src/studio/app/timeline.cpp
+  src/studio/app/track_appearance.cpp
+  src/studio/app/dialogs.cpp
+  src/studio/app/cut_panel.cpp
+  src/studio/app/film_picker.cpp
+  src/studio/app/sheet_images.cpp
+  src/studio/app/xsheet.cpp
+  src/studio/app/cues.cpp
+  src/studio/app/xsheet_edit.cpp
+  src/studio/app/sheet_panels.cpp
+  src/studio/app/references.cpp
+  src/studio/app/alignment.cpp
+  src/studio/app/settings.cpp
+  src/studio/app/example.cpp
+)
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.48" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "44" CACHE STRING "STAR Apple bundle build number")
+set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
+add_dependencies(retas_studio_frontend studio_catalogs)
+target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+if(PAINTMAN_NATIVE_IMAGE_CODECS)
+  target_compile_definitions(retas_studio_frontend PRIVATE STAR_MOVIE_JPEG=1)
+endif()
+target_link_libraries(retas_studio_frontend PUBLIC retas_studio spiderUI::spiderUI)
+target_link_libraries(retas_studio_frontend PRIVATE nlohmann_json::nlohmann_json SDL3::SDL3)
+if(NOT APPLE)
+  find_package(OpenEXR 3.1.11 CONFIG QUIET)
+  if(TARGET OpenEXR::OpenEXR)
+    target_sources(retas_studio_frontend PRIVATE src/studio/media/exr.cpp)
+    target_link_libraries(retas_studio_frontend PRIVATE OpenEXR::OpenEXR)
+    target_compile_definitions(retas_studio_frontend PRIVATE STAR_USE_OPENEXR=1)
+  endif()
+endif()
+if(APPLE)
+  target_sources(retas_studio_frontend PRIVATE src/studio/app/print_apple.mm)
+  set_source_files_properties(src/studio/app/print_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_link_libraries(retas_studio_frontend PRIVATE "-framework PDFKit")
+  endif()
+elseif(WIN32)
+  target_sources(retas_studio_frontend PRIVATE src/studio/app/print_windows.cpp)
+  target_link_libraries(retas_studio_frontend PRIVATE comdlg32)
+else()
+  target_sources(retas_studio_frontend PRIVATE src/studio/app/print_unix.cpp)
+endif()
+if(WIN32)
+  target_sources(retas_studio_frontend PRIVATE src/studio/media/windows.cpp)
+  target_link_libraries(retas_studio_frontend PRIVATE ole32 mfplat mfreadwrite mfuuid windowscodecs)
+  if(MSVC)
+    target_link_libraries(retas_studio_frontend PRIVATE winsqlite3)
+  else()
+    find_package(SQLite3 REQUIRED)
+    target_link_libraries(retas_studio_frontend PRIVATE SQLite::SQLite3)
+  endif()
+elseif(APPLE)
+  target_link_libraries(retas_studio_frontend PRIVATE sqlite3)
+elseif(ANDROID)
+  target_sources(retas_studio_frontend PRIVATE
+    src/studio/media/portable.cpp src/studio/media/isom.cpp src/studio/media/image_unix.cpp)
+  target_link_libraries(retas_studio_frontend PRIVATE star_sqlite)
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/PortableMedia.cmake")
+  find_package(SQLite3 REQUIRED)
+  target_link_libraries(retas_studio_frontend PRIVATE SQLite::SQLite3)
+endif()
+if(APPLE)
+  target_sources(retas_studio_frontend PRIVATE src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm)
+  set_source_files_properties(src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_target_properties(retas_studio_frontend PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON)
+  target_link_libraries(retas_studio_frontend PRIVATE "-framework AVFoundation" "-framework ImageIO" "-framework CoreMedia"
+    "-framework CoreVideo" "-framework Foundation" "-framework Accelerate")
+  target_link_libraries(retas_studio_frontend PRIVATE "-framework ColorSync" "-framework CoreFoundation")
+elseif(NOT APPLE)
+  find_path(STUDIO_LCMS_INCLUDE lcms2.h)
+  find_library(STUDIO_LCMS_LIBRARY NAMES lcms2 liblcms2)
+  if(STUDIO_LCMS_INCLUDE AND STUDIO_LCMS_LIBRARY)
+    target_include_directories(retas_studio_frontend PRIVATE "${STUDIO_LCMS_INCLUDE}")
+    target_link_libraries(retas_studio_frontend PRIVATE "${STUDIO_LCMS_LIBRARY}")
+    target_compile_definitions(retas_studio_frontend PRIVATE RETAS_USE_LCMS=1)
+  endif()
+endif()
+set(picker_license "${CMAKE_CURRENT_SOURCE_DIR}/src/studio/extensions/hover_picker/LICENSE.txt")
+set(studio_ui_license "${CMAKE_CURRENT_BINARY_DIR}/spiderUI.txt")
+configure_file(external/spiderUI/LICENSE "${studio_ui_license}" COPYONLY)
+if(ANDROID)
+  # SDLActivity loads libmain.so and resolves SDL_main there.
+  add_library(RetasStudio SHARED src/studio/app/main.cpp)
+  set_target_properties(RetasStudio PROPERTIES OUTPUT_NAME "main")
+else()
+  add_executable(RetasStudio src/studio/app/main.cpp)
+  set_target_properties(RetasStudio PROPERTIES OUTPUT_NAME "STAR")
+endif()
+# Track SDK headers in Xcode dependency files when rebuilding a local spiderUI install.
+set_target_properties(retas_studio_frontend RetasStudio PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
+option(RETAS_STUDIO_NAVIGATION_BENCH "Enable the developer-only viewport timing command" OFF)
+if(RETAS_STUDIO_NAVIGATION_BENCH)
+  target_sources(RetasStudio PRIVATE tests/studio/navigation_bench.cpp tests/studio/ink_bench.cpp)
+  target_compile_definitions(RetasStudio PRIVATE RETAS_STUDIO_NAVIGATION_BENCH=1)
+endif()
+target_link_libraries(RetasStudio PRIVATE retas_studio_frontend)
+if(ANDROID)
+  target_link_libraries(RetasStudio PRIVATE SDL3::SDL3 android log)
+  add_custom_target(retas_studio_app DEPENDS RetasStudio studio_catalogs)
+  return()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_link_libraries(RetasStudio PRIVATE SDL3::SDL3)
+  # Xcode writes UIDeviceFamily from TARGETED_DEVICE_FAMILY. A direct
+  # simulator build needs the same declaration in the generated plist.
+  set(STAR_APPLE_FAMILY "2" CACHE STRING "Apple device family: 1 (iPhone), 2 (iPad), or 1,2 (universal)")
+  if(NOT STAR_APPLE_FAMILY MATCHES "^(1|2|1,2)$")
+    message(FATAL_ERROR "STAR_APPLE_FAMILY must be 1, 2 or 1,2")
+  endif()
+  set(STUDIO_PAD_DEVICE_FAMILY "")
+  if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    string(REPLACE "," "</integer><integer>" families "${STAR_APPLE_FAMILY}")
+    set(STUDIO_PAD_DEVICE_FAMILY "<key>UIDeviceFamily</key><array><integer>${families}</integer></array>")
+  endif()
+  set_target_properties(RetasStudio PROPERTIES MACOSX_BUNDLE ON
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StudioPad.plist.in"
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "${STAR_APPLE_FAMILY}"
+    XCODE_ATTRIBUTE_SKIP_INSTALL "NO"
+    XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS "YES"
+    XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym"
+    XCODE_ATTRIBUTE_DWARF_DSYM_FOLDER_PATH "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)"
+    XCODE_ATTRIBUTE_INSTALL_PATH "/Applications"
+    XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE "NO"
+    XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${RETAS_STUDIO_BUILD_NUMBER}"
+    XCODE_ATTRIBUTE_MARKETING_VERSION "${RETAS_STUDIO_MARKETING_VERSION}"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.retas-rebuild.studio.pad")
+  set_target_properties(retas_core star_minizip retas_studio retas_studio_frontend
+    PROPERTIES XCODE_ATTRIBUTE_SKIP_INSTALL "YES")
+  set(studio_privacy "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/PrivacyInfo.xcprivacy")
+  set_source_files_properties("${studio_privacy}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+  target_sources(RetasStudio PRIVATE "${studio_privacy}")
+  set(RETAS_STUDIO_NOTICES "" CACHE PATH "Folder with third-party notices for iPad distribution")
+  if(RETAS_STUDIO_NOTICES)
+    file(GLOB studio_notices CONFIGURE_DEPENDS "${RETAS_STUDIO_NOTICES}/*.txt" "${RETAS_STUDIO_NOTICES}/README.ijg")
+    list(FILTER studio_notices EXCLUDE REGEX "/(STAR|spiderUI|PhotoSpider|HoverPlanePicker)\\.txt$")
+    set_source_files_properties(${studio_notices} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/Licenses")
+    target_sources(RetasStudio PRIVATE ${studio_notices})
+  endif()
+  set_source_files_properties(${studio_catalogs} PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources/locales")
+  set_source_files_properties("${picker_license}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/Licenses/HoverPlanePicker")
+  set_source_files_properties("${STAR_LICENSE}" "${STAR_PS_LICENSE}" "${studio_ui_license}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/Licenses")
+  target_sources(RetasStudio PRIVATE "${STAR_LICENSE}" "${STAR_PS_LICENSE}" "${studio_ui_license}")
+  target_sources(RetasStudio PRIVATE "${picker_license}")
+  target_sources(RetasStudio PRIVATE ${studio_catalogs})
+  set(RETAS_STUDIO_BRUSH_PRESET "" CACHE FILEPATH "Optional private brush library for iPad")
+  if(RETAS_STUDIO_BRUSH_PRESET)
+    configure_file("${RETAS_STUDIO_BRUSH_PRESET}" "${CMAKE_CURRENT_BINARY_DIR}/brushes.msgpack" COPYONLY)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/brushes.msgpack" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(RetasStudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/brushes.msgpack")
+  endif()
+  set(RETAS_STUDIO_INPUT_PRESET "" CACHE FILEPATH "Optional user input profile to bundle with an iPad build")
+  if(RETAS_STUDIO_INPUT_PRESET)
+    configure_file("${RETAS_STUDIO_INPUT_PRESET}" "${CMAKE_CURRENT_BINARY_DIR}/stylos-input.json" COPYONLY)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/stylos-input.json" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(RetasStudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/stylos-input.json")
+  endif()
+  if(CMAKE_GENERATOR STREQUAL "Xcode")
+    find_program(STUDIO_RSVG rsvg-convert)
+    if(STUDIO_RSVG)
+      set(icons "${CMAKE_CURRENT_BINARY_DIR}/Artwork.xcassets")
+      set(iconset "${icons}/AppIcon.appiconset")
+      file(MAKE_DIRECTORY "${iconset}")
+      configure_file(cmake/StudioIcon.json "${iconset}/Contents.json" COPYONLY)
+      file(WRITE "${icons}/Contents.json" [=[{"info":{"author":"xcode","version":1}}]=])
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/AppIcon.svg")
+      execute_process(COMMAND "${STUDIO_RSVG}" --background-color "#1d2852"
+        -w 1024 -h 1024 -o "${iconset}/Studio.png" "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/AppIcon.svg"
+        COMMAND_ERROR_IS_FATAL ANY)
+      set_source_files_properties("${icons}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+      target_sources(RetasStudio PRIVATE "${icons}")
+      set_target_properties(RetasStudio PROPERTIES XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon")
+    endif()
+  endif()
+  add_custom_target(retas_studio_app DEPENDS RetasStudio)
+  install(TARGETS RetasStudio BUNDLE DESTINATION .)
+  return()
+endif()
+add_dependencies(RetasStudio retas_render_worker retas_extension_host)
+if(WIN32)
+  enable_language(RC)
+  string(REPLACE "." "," studio_win_version "${RETAS_STUDIO_MARKETING_VERSION}")
+  configure_file(cmake/StudioWindows.rc.in "${CMAKE_CURRENT_BINARY_DIR}/StudioWindows.rc" @ONLY)
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/StudioWindows.rc" PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/studio/AppIcon.ico")
+  target_sources(RetasStudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/StudioWindows.rc")
+  set_target_properties(RetasStudio PROPERTIES WIN32_EXECUTABLE ON)
+  if(MINGW)
+    target_link_options(RetasStudio PRIVATE -municode)
+  elseif(MSVC)
+    target_link_options(RetasStudio PRIVATE /ENTRY:wmainCRTStartup)
+  endif()
+endif()
+install(FILES "${studio_ui_license}" DESTINATION share/licenses/STAR)
+install(FILES "${picker_license}" DESTINATION share/licenses/STAR/HoverPlanePicker)
+install(TARGETS RetasStudio retas_render_worker retas_extension_host RUNTIME DESTINATION bin)
+
+# Keep the developer launcher in sync even when only a helper was rebuilt.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(contents "${CMAKE_CURRENT_BINARY_DIR}/STAR.app/Contents")
+  configure_file(cmake/StudioInfo.plist.in "${CMAKE_CURRENT_BINARY_DIR}/StudioInfo.plist" @ONLY)
+  add_custom_target(retas_studio_app
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/MacOS"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/Resources/Licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${STAR_LICENSE}" "${contents}/Resources/Licenses/STAR.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${studio_ui_license}" "${contents}/Resources/Licenses/spiderUI.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${STAR_PS_LICENSE}" "${contents}/Resources/Licenses/PhotoSpider.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${picker_license}" "${contents}/Resources/Licenses/HoverPlanePicker.txt"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/Resources/locales"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${studio_catalogs} "${contents}/Resources/locales"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/StudioInfo.plist" "${contents}/Info.plist"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:RetasStudio>" "$<TARGET_FILE:retas_render_worker>" "$<TARGET_FILE:retas_extension_host>" "${contents}/MacOS"
+    DEPENDS RetasStudio retas_render_worker retas_extension_host VERBATIM)
+else()
+  add_custom_target(retas_studio_app DEPENDS RetasStudio retas_render_worker retas_extension_host)
+endif()

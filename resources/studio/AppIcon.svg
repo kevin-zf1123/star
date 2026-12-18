@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+ <defs>
+  <linearGradient id="ink" x1=".2" x2=".72" y1="0" y2="1">
+   <stop stop-color="#45568c"/><stop offset=".58" stop-color="#1d2852"/><stop offset="1" stop-color="#12152d"/>
+  </linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+   <stop stop-color="#c3d2ff"/><stop offset="1" stop-color="#5e6898"/>
+  </linearGradient>
+  <linearGradient id="nib" x1=".2" x2=".8" y1=".1" y2=".8">
+   <stop stop-color="#f6fbff"/><stop offset=".57" stop-color="#d8e9ff"/><stop offset="1" stop-color="#89b8ff"/>
+  </linearGradient>
+  <linearGradient id="arc" x1="0" x2="1" y1=".1" y2=".5">
+   <stop stop-color="#68e4d4"/><stop offset=".44" stop-color="#67c6ff"/><stop offset="1" stop-color="#8783ff"/>
+  </linearGradient>
+ </defs>
+ <path id="tile" fill="url(#ink)" stroke="url(#edge)" stroke-width="5"
+  d="M515 98C703 98 797 98 860 161S926 308 926 510 926 795 859 862 710 926 513 926 227 926 162 861 98 705 98 509 98 225 163 160 318 98 515 98Z"/>
+ <path stroke="url(#arc)" stroke-linecap="round" fill="none" stroke-width="47" d="M264 559C186 412 323 215 486 244M294 737C452 831 813 782 793 532"/>
+ <path fill="#0b1231" opacity=".45" d="M307 721L371 416 576 326 721 472 620 672Z"/>
+ <path fill="url(#nib)" d="M290 704L370 394 571 316 709 454 617 657 323 722 478 563C522 583 566 549 566 506 566 468 535 438 497 438 454 438 421 479 438 523Z"/>
+ <path fill="#fff" d="M290 704L370 394 571 316 595 340 442 454 438 523Z" opacity=".82"/>
+ <path fill="url(#arc)" d="M601 293L655 239Q677 217 701 241L791 331Q810 350 791 373L738 426Z"/>
+ <circle cx="500" cy="506" r="26" fill="#85e6ed"/>
+</svg>

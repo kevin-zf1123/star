@@ -1,0 +1,1082 @@
+#include "app.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace retas::studio {
+using ui::Align;
+using ui::Color;
+using ui::Id;
+using ui::Kind;
+using ui::Widget;
+using Box = ui::Rect;
+std::string tool_name(Tool t) {
+    switch (t) {
+    case Tool::Wand: return tr("key_manager.magic_wand");
+    case Tool::Trace: return tr("selection.brush");
+    case Tool::Object: return tr("key_manager.select_object");
+    case Tool::Dust: return tr("key_manager.remove_dust");
+    case Tool::Transform: return tr("key_manager.transform_selection");
+    case Tool::Mix: return tr("studioTools.mix");
+    case Tool::Liquify: return tr("studioTools.liquify");
+    case Tool::FillRegion: return tr("studioTools.fillRegion");
+    case Tool::Gradient: return tr("studioTools.gradient");
+    case Tool::SelectRegion: return tr("studioTools.selectRegion");
+    case Tool::Ruler: return tr("studioTools.ruler");
+    case Tool::Clone: return tr("studioTools.clone");
+    case Tool::Dot: return tr("studioTools.dot");
+    case Tool::Figure: return tr("studioTools.figures");
+    case Tool::Comic: return tr("studioTools.comic");
+    case Tool::Effects: return tr("studioTools.effects");
+    case Tool::Redraw: return tr("studioTools.redraw");
+    case Tool::LayerPick: return tr("studioTools.pickLayer");
+    case Tool::Text: return tr("key_manager.text");
+    case Tool::Ink:
+        return tr("brush.tool");
+    case Tool::Pen:
+        return tr("layout.pen");
+    case Tool::Eraser:
+        return tr("layout.eraser");
+    case Tool::Brush:
+        return tr("layout.brush");
+    case Tool::Pencil:
+        return tr("layout.pencil");
+    case Tool::Bucket:
+        return tr("layout.fill");
+    case Tool::Hand:
+        return tr("layout.hand");
+    case Tool::Push:
+        return tr("layout.push_line");
+    case Tool::Width:
+        return tr("layout.line_width");
+    case Tool::Inspect:
+        return tr("inspection.control_points");
+    case Tool::Zoom:
+        return tr("layout.zoom");
+    case Tool::Rotate:
+        return tr("layout.rotate");
+    case Tool::Dropper:
+        return tr("layout.eyedropper");
+    case Tool::Line:
+        return tr("inspection.straight_line");
+    case Tool::Curve:
+        return tr("layout.curve");
+    case Tool::Smooth:
+        return tr("layout.smooth_line");
+    case Tool::Join:
+        return tr("layout.connect_lines");
+    case Tool::Lasso:
+        return tr("layout.lasso");
+    case Tool::Rectangle:
+        return tr("layout.marquee");
+    case Tool::LightMove:
+        return tr("layout.move_light_table");
+    case Tool::Move:
+        return tr("drawing_tools.move_layer");
+    case Tool::SelectLine:
+        return tr("layout.select_line");
+    case Tool::Shape:
+        return tr("layout.shape");
+    case Tool::Polyline:
+        return tr("layout.polyline");
+    }
+    return {};
+}
+std::string exposure_marker(const ScoreCell& cell, NativePreferenceEncoding enc) {
+    try {
+        auto value = exposure(cell, enc);
+        switch (value.mark) {
+        case Mark::Drawing:
+            return value.label;
+        case Mark::Blank:
+            return "×";
+        case Mark::Hold:
+            return "│";
+        case Mark::Inbetween:
+            return "○";
+        case Mark::Reverse:
+            return "●";
+        }
+    } catch (const std::exception&) {
+    }
+    return "?";
+}
+void App::put(Widget widget) {
+    if(building_properties && collect_property(widget))return;
+    const auto view = panels.building;
+    const auto local = widget.id;
+    if (view) {
+        auto& map = panels.controls[view];
+        if (widget.parent && map.contains(widget.parent))
+            widget.parent = map.at(widget.parent);
+        if (scene().contains(local))
+            widget.id = dynamic_id++;
+        map[local] = widget.id;
+    }
+    const auto floating = panels.floating;
+    if (document_parent && !widget.parent) {
+        widget.parent=document_parent;
+        widget.bounds.x-=document_origin.x;
+        widget.bounds.y-=document_origin.y;
+    }
+    if (floating && !widget.parent) {
+        if (auto it=panels.detached.find(floating);it!=panels.detached.end()) {
+            widget.surface=floating;
+            widget.bounds.x-=it->second.x;
+            widget.bounds.y-=it->second.y;
+        }
+    }
+    if (widget.on_event || floating) {
+        widget.on_event = [this, view, floating, local, fn = std::move(widget.on_event)](
+                              ui::Scene& s, Id id, const ui::Event& e) {
+            try {
+                auto& dock = panels.layout.dock;
+                if (floating && e.type == ui::Input::Down && !dock.state().floats.empty() &&
+                    dock.state().floats.back().root != floating) {
+                    dock.raise(floating);
+                    panels.changed = rebuild = true;
+                }
+                if (e.type == ui::Input::Move || e.type == ui::Input::Down)
+                    last_pointer = e.position;
+                if (view && local != ColorMode && !(local>=27241 && local<=27247) && local != 26803 && local != 20740 && local != 20741 && local != 842 &&
+                    local != SubviewSheetBox + 2 && local != BrowserFolders && local != BrowserScale &&
+                    local != BrowserName && e.type == ui::Input::Change && s.contains(id) &&
+                    panels.layout.panels.at(view).kind != Panel::Assignments &&
+                    panels.layout.panels.at(view).kind != Panel::Subtools &&
+                    panels.layout.panels.at(view).kind != Panel::Versions) {
+                    const auto& c = s.get(id);
+                    if (c.kind == Kind::TextField)
+                        sync_text(local, c.text);
+                    else if (c.kind == Kind::Slider || c.kind == Kind::Dropdown)
+                        sync_value(local, c.value);
+                }
+                const auto property_edit=view && panels.layout.panels.contains(view) &&
+                    panels.layout.panels.at(view).kind==Panel::Properties && s.contains(id) &&
+                    ((e.type==ui::Input::Change && s.get(id).kind!=Kind::TextField) ||
+                     (e.type==ui::Input::Action && s.get(id).kind==Kind::Button) ||
+                     (e.type==ui::Input::Up && s.get(id).kind==Kind::Canvas));
+                if (fn)
+                    fn(s, id, e);
+                if(property_edit)queue_input_settings();
+            } catch (const std::exception& ex) {
+                cancel();
+                message(tr(ex.what()));
+            }
+        };
+    }
+    scene().put(std::move(widget));
+}
+void App::sync_text(Id local, const std::string& text) {
+    for (auto id : panels.all(local))
+        if (scene().contains(id))
+            scene().set_text(id, text);
+}
+void App::sync_value(Id local, double value) {
+    for (auto id : panels.all(local))
+        if (scene().contains(id))
+            scene().set_value(id, value);
+}
+void App::redraw(Id local) {
+    for (auto id : panels.all(local))
+        scene().invalidate(id);
+}
+void App::icon(Id id,
+               Id parent,
+               Box r,
+               Glyph image,
+               std::string tip,
+               std::function<void()> action,
+               bool selected,
+               bool enabled,
+               float size) {
+    Widget w{id, parent, Kind::Button, r};
+    w.plain = true;
+    w.enabled = enabled;
+    w.selected = selected;
+    w.tip = std::move(tip);
+    w.radius = std::min(r.w, r.h) * .5f;
+    w.paint = [this, enabled, selected, image, size](auto& p, auto r) {
+        auto c = ui::palette(scene().theme());
+        auto ink = selected ? c.on_accent : c.ink;
+        if (!enabled)
+            ink.a = .34f;
+        glyph(p, r, image, ink, size);
+    };
+    w.on_event = [action = std::move(action)](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::Action)
+            action();
+    };
+    put(std::move(w));
+}
+void App::label(Id id, Id parent, Box b, std::string text, float size, Align align) {
+    Widget w{id, parent, Kind::Label, b, 0, std::move(text)};
+    w.font_size = size;
+    w.align = align;
+    put(std::move(w));
+}
+void App::button(Id id,
+                 Id parent,
+                 Box b,
+                 std::string text,
+                 std::function<void()> fn,
+                 bool selected,
+                 bool enabled,
+                 std::string tip) {
+    Widget w{id, parent, Kind::Button, b, 0, std::move(text)};
+    w.tip = std::move(tip);
+    w.selected = selected;
+    w.enabled = enabled;
+    w.radius = 7;
+    w.on_event = [fn = std::move(fn)](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::Action)
+            fn();
+    };
+    put(std::move(w));
+}
+void App::slider(Id id, Id parent, Box b, double lo, double hi, double v, std::function<void(double)> fn) {
+    Widget w{id, parent, Kind::Slider, b};
+    w.minimum = lo;
+    w.maximum = hi;
+    w.value = v;
+    w.on_event = [fn = std::move(fn)](auto& s, Id id, const auto& e) {
+        if (e.type == ui::Input::Change)
+            fn(s.get(id).value);
+    };
+    put(std::move(w));
+}
+void App::dropdown(
+    Id id, Id parent, Box b, std::vector<std::string> items, std::size_t v, std::function<void(std::size_t)> fn, bool flip_choices) {
+    Widget w{id, parent, Kind::Dropdown, b};
+    w.flip_choices=flip_choices;
+    w.items = std::move(items);
+    w.value = double(v);
+    w.enabled = !w.items.empty();
+    w.on_event = [fn = std::move(fn)](auto& s, Id id, const auto& e) {
+        if (e.type == ui::Input::Change)
+            fn(std::size_t(s.get(id).value));
+    };
+    put(std::move(w));
+}
+void App::plugin_controls(unsigned slot, Id parent, float& y, float width) {
+    for (const auto& c : plugins.controls()) {
+        if (c.slot != slot)
+            continue;
+        place_control(c, dynamic_id, parent, y, width);
+    }
+}
+void App::place_control(const Control& c, Id& id, Id parent, float& y, float width) {
+    const auto invoke = [this, key = c.plugin, number = c.id](double value) {
+        const auto code = plugins.activate(key, number, value);
+        if (code != RETAS_OK) {
+            message(tr("layout.extension_did_not_run") + std::to_string(code));
+            rebuild = true;
+        }
+    };
+    if (c.kind == RETAS_SLIDER) {
+        label(id++, parent, {12, y, width - 24, 20}, c.label, 12);
+        y += 21;
+        slider(id++, parent, {12, y, width - 24, 26}, c.minimum, c.maximum, c.value, invoke);
+        y += 32;
+    } else if (c.kind == RETAS_DROPDOWN) {
+        dropdown(id++, parent, {12, y, width - 24, 30}, c.items, std::size_t(c.value), invoke);
+        y += 36;
+    } else {
+        button(id++, parent, {12, y, width - 24, 30}, c.label, [invoke] { invoke(0); }, false, true, c.tip);
+        y += 36;
+    }
+}
+void App::pick_file(bool directory) {
+    if (dialog || opening.valid())
+        return;
+    dialog = true;
+    auto selected = [this](std::string path) {
+        dialog = false;
+        if (!path.empty())
+            open(path_of(path));
+    };
+    if (directory)
+        window->open_folder(std::move(selected));
+    else
+        window->open_file(std::move(selected));
+}
+void App::header(Box b) {
+    const auto w = b.w, h = b.h;
+    float x = 3;
+    if (w > 465) {
+        float width = w > 550 ? 148.f : 116.f;
+        dropdown(ModeSwitch,
+                 PanelScroll,
+                 {x, (h - 30) / 2, width, 30},
+                 w > 550 ? std::vector<std::string>{tr("layout.stylos_draw"),
+                                                    tr("layout.paintman_paint"),
+                                                    tr("layout.combined_preview")}
+                         : std::vector<std::string>{"Stylos", "PaintMan", tr("layout.combined")},
+                 std::size_t(mode),
+                 [this](auto i) { mode_change(Mode(i)); });
+        x += width + 7;
+    }
+    // Fit the three capsules before sacrificing any of their actions.
+    // Their gutters take 12 + 12 + 8 points, independent of button count.
+    const float step = std::clamp(std::floor((w - x - 32) / 12), 30.f, 34.f);
+    const int slots = int((w - x - 32) / step);
+    auto group = [&](int count) {
+        const auto id = dynamic_id++;
+        Widget g{id, PanelScroll, Kind::Panel, {x, (h - 36) / 2, step * count + 6, 36}};
+        g.translucent = preferences_.placement == GlassPlacement::Panels;
+        g.glass_on_background = !panels.floating && !panels.layout.liquid && !popup_view;
+        g.radius = 18;
+        put(g);
+        x += step * count + 12;
+        return id;
+    };
+    auto pos = [step](int i) { return Box{3 + i * step, 3, step, 30}; };
+    const bool edit = !file_view.open && project.editable();
+    auto* d = edit ? project.active().document.get() : nullptr;
+    auto* grid = xview.open && !motion ? project.sheet() : nullptr;
+    const bool large = slots >= 12;
+    const bool show_new = slots >= 11;
+    const bool normal = slots >= 10;
+    const bool small = slots >= 6;
+    const bool can_close = w - x >= step * 4 + 18;
+    auto commands = group(2 + int(normal) + int(show_new) + int(large) + int(can_close));
+    int j = 0;
+    if (show_new)
+        icon(
+            107,
+            commands,
+            pos(j++),
+            Glyph::New,
+            tr("key_manager.new_drawing"),
+            [this] { new_dialog(); },
+            false,
+            !opening.valid());
+    icon(
+        102,
+        commands,
+        pos(j++),
+        Glyph::Folder,
+        tr("layout.open_project_folder"),
+        [this] { pick_file(true); },
+        false,
+        !opening.valid());
+    if (normal)
+        icon(
+            103,
+            commands,
+            pos(j++),
+            Glyph::File,
+            tr("key_manager.open_file"),
+            [this] { pick_file(false); },
+            false,
+            !opening.valid());
+    icon(
+        104,
+        commands,
+        pos(j++),
+        Glyph::Save,
+        tr((file_view.open || grid) ? "cut.save" : "layout.save_current_drawing"),
+        [this, editing_sheet = file_view.open || bool(grid)] {
+            if (editing_sheet)
+                save_all();
+            else
+                save();
+        },
+        false,
+        file_view.open || grid || edit);
+    if (large)
+        icon(
+            116,
+            commands,
+            pos(j++),
+            Glyph::SaveAs,
+            tr("layout.save_drawing_as"),
+            [this] { save(true); },
+            false,
+            edit);
+    if (can_close)
+        icon(20305, commands, pos(j), Glyph::CloseProject, tr("cut.close_current"),
+             [this] { cut_page(CutPage::Close); }, false, project_serial && !opening.valid() && !busy());
+    if (small) {
+        auto history = group(2);
+        icon(
+            105,
+            history,
+            pos(0),
+            Glyph::Undo,
+            tr(grid ? "inspector.undo_sheet" : "layout.undo_on_this_drawing"),
+            [this] { menu_action("EDIT_UNDO"); },
+            false,
+            !motion && (grid ? grid->can_undo() : d && d->can_undo()));
+        icon(
+            106,
+            history,
+            pos(1),
+            Glyph::Redo,
+            tr(grid ? "inspector.redo_sheet" : "layout.redo_on_this_drawing"),
+            [this] { menu_action("EDIT_REDO"); },
+            false,
+            !motion && (grid ? grid->can_redo() : d && d->can_redo()));
+    }
+    auto right = int(std::clamp(std::floor((w - x - 8) / step), 1.f, 4.f));
+    x = std::max(x, w - right * step - 8);
+    auto views = group(right);
+    int n = 0;
+    if (right >= 4)
+        icon(108, views, pos(n++), Glyph::Plugin, tr("dialogs.extensions"), [this] {
+            modal_plugins = rebuild = true;
+        });
+    if (right >= 3)
+        icon(117, views, pos(n++), Glyph::Keyboard, tr("layout.shortcuts_modifiers"), [this] { open_shortcuts(); });
+    if (right >= 2)
+        icon(109, views, pos(n++), Glyph::Settings, tr("key_manager.settings"), [this] {
+            modal_settings = rebuild = true;
+        });
+    icon(118, views, pos(n), Glyph::Layout, tr("layout.workspace_add_panels"), [this] { open_workspace(); });
+}
+void App::tools(Box b) {
+    constexpr int count = 23;
+    const float step = panels.layout.panels.at(panels.building).compact
+                           ? 28.f
+                           : std::clamp((b.h - 51) / float(count) - 1, 29.f, 36.f);
+    const int cols = std::max(1, int((b.w - 6) / step));
+    const float x = (b.w - step * cols) * .5f;
+    float y = 4;
+    int column = 0;
+    auto next = [&]() {
+        Box r{x + column * step, y, step, step};
+        if (++column >= cols) {
+            column = 0;
+            y += step + 1;
+        }
+        return r;
+    };
+    auto divider = [&]() {
+        if (column) {
+            column = 0;
+            y += step + 1;
+        }
+        Widget rule{dynamic_id++, ToolsBody, Kind::Group, {8, y + 5, b.w - 16, 1}};
+        rule.paint = [this](auto& p, auto b) { p.box(b, ui::palette(scene().theme()).edge); };
+        put(std::move(rule));
+        y += 11;
+    };
+    const auto* selected=keys.slot(keys.current(options.tool));
+    auto selected_box=selected?selected->shelf():options.tool;
+    if(selected_box==Tool::Ink)selected_box=Tool::Pen;
+    std::array<bool,unsigned(Tool::Last)+1> available{},present{};
+    for(auto& item:keys.subtools) {
+        present[unsigned(item.tool)]=true;
+        auto& on=available[unsigned(item.shelf())];
+        on=on || supports(item);
+    }
+    for(unsigned n=0;n<present.size();++n)if(!present[n]) {
+        auto* output=native_output(Tool(n));
+        if(output && !keys.removed_defaults.contains(output->id))
+            available[n]=available[n] || supports(Tool(n));
+    }
+    auto tool = [&](Tool t) {
+        auto hint = tool_name(t);
+        auto key = keys.shortcut(t);
+        if (!key.empty())
+            hint += "    " + key;
+        icon(
+            ToolStart + unsigned(t),
+            ToolsBody,
+            next(),
+            symbol(t),
+            hint,
+            [this, t] { select_shelf(t); },
+            selected_box==t,
+            available[unsigned(t)],
+            step * .59f);
+    };
+    icon(
+        ToolStart + unsigned(Tool::Pen),
+        ToolsBody,
+        next(),
+        Glyph::Pen,
+        tr("brush.unified"),
+        [this] { select_shelf(Tool::Pen); },
+        selected_box==Tool::Pen,
+        available[unsigned(Tool::Pen)] || available[unsigned(Tool::Ink)],
+        step * .59f);
+
+    // A plane can disable a tool but must not move the other controls.
+    tool(Tool::Pencil);
+    tool(Tool::Brush);
+    tool(Tool::Eraser);
+    tool(Tool::Bucket);
+    tool(Tool::LightMove);
+    tool(Tool::SelectRegion);
+    tool(Tool::Dropper);
+    tool(Tool::Line);
+    tool(Tool::Curve);
+    divider();
+    tool(Tool::Join);
+    tool(Tool::Smooth);
+    tool(Tool::Width);
+    tool(Tool::Push);
+    tool(Tool::Inspect);
+    divider();
+    tool(Tool::Rectangle);
+    tool(Tool::Lasso);
+    tool(Tool::Wand);
+    tool(Tool::Trace);
+    tool(Tool::Transform);
+    tool(Tool::Object);
+    tool(Tool::Text);
+    tool(Tool::Dust);
+    tool(Tool::Move);
+    tool(Tool::Hand);
+    tool(Tool::Zoom);
+    tool(Tool::Rotate);
+    divider();
+    tool(Tool::Mix);
+    tool(Tool::Liquify);
+    tool(Tool::Clone);
+    tool(Tool::Dot);
+    tool(Tool::FillRegion);
+    tool(Tool::Gradient);
+    tool(Tool::LayerPick);
+    tool(Tool::Ruler);
+    tool(Tool::Figure);
+    tool(Tool::Comic);
+    tool(Tool::Effects);
+    tool(Tool::Redraw);
+    divider();
+    icon(113, ToolsBody, next(), Glyph::Fit, tr("key_manager.fit_to_window"), [this] { reset_view(); });
+    icon(
+        114,
+        ToolsBody,
+        next(),
+        Glyph::Onion,
+        tr("layout.onion_skin_adjacent_exposures"),
+        [this] {
+            onion = !onion;
+            rebuild = true;
+        },
+        onion);
+    auto newer = std::ranges::any_of(project.references(),
+                                     [this](auto ref) { return bool(project.drawing(ref.id).available); });
+    icon(
+        181,
+        ToolsBody,
+        next(),
+        Glyph::Light,
+        newer ? tr("layout.light_table_update_available") : tr("layout.light_table_and_pinned_references"),
+        [this] {
+            modal_references = rebuild = true;
+            reference_start = 0;
+        },
+        newer);
+    icon(115, ToolsBody, next(), Glyph::Orientation, tr("layout.switch_timeline_orientation"), [this] {
+        change_timeline(!vertical);
+    });
+    if (column)
+        y += step;
+    y += 8;
+    if (b.w >= 132)
+        plugin_controls(RETAS_TOOL_PANEL, ToolsBody, y, b.w);
+    else if (std::ranges::any_of(plugins.controls(), [](auto& c) { return c.slot == RETAS_TOOL_PANEL; })) {
+        icon(119, ToolsBody, {x, y, step, step}, Glyph::Plugin, tr("layout.extension_controls"), [this] {
+            control_start = 0;
+            modal_controls = rebuild = true;
+        });
+        y += step;
+    }
+    scroll_panel(ToolsBody, y + 5, step);
+}
+void App::document_panel(Box b) {
+    if (b.empty())
+        return;
+    if (file_view.open && !motion) {
+        file_workspace(b);
+        return;
+    }
+    if (xview.open && project.has_sheet_view() && !motion) {
+        sheet_workspace(b);
+        return;
+    }
+    const bool progress = project.production() && project.sheet() && !motion;
+    const bool has_tabs = !panels.layout.liquid && !hide_panels && panels.layout.tabs && b.h > 98 && b.w>=150;
+    const bool files_button=file_mode_available() && b.w>=312;
+    const bool inline_progress = progress && has_tabs && b.w>=(files_button?438:374);
+    if (has_tabs) {
+        const auto end=b.w-(inline_progress ? 91.f : 0.f);
+        constexpr float line = 30;
+        Widget tabrow{DocTabs, 0, Kind::Group, {b.x, b.y, b.w, line}};
+        tabrow.paint = [this](auto& p, Box v) { p.box(v, ui::palette(scene().theme()).panel); };
+        put(tabrow);
+        float x=4;
+        if((project.has_sheet_view() && b.w>=231) || files_button) {
+            const float cell=b.w>=(files_button?400:320)?57:38;
+            std::vector<SwitchChoice> modes{{20821,tr("reference.drawing"),[]{}}};
+            if(project.has_sheet_view())
+                modes.push_back({SheetToggle,tr("xsheet.title"),[this]{toggle_sheet();}});
+            if(files_button)modes.push_back({FileMode,tr("files.tab"),[this]{show_files();},{},true,tr("files.title")});
+            const auto width=(cell+2)*modes.size();
+            switch_row(20821,DocTabs,{3,0,width,30},std::move(modes),0,active_view);
+            x=width+5;
+        }
+        std::vector<const Drawing*> open;
+        if (!project.blank())
+            closed_tabs.erase(project.active_id());
+        for (const auto& d : project.drawings())
+            if (!closed_tabs.contains(d.id))
+                open.push_back(&d);
+        auto count = open.size();
+        if (count) {
+            const auto available = std::max(1, int((end - x - 74) / 102));
+            auto active =
+                project.active_id() ? std::size_t(std::ranges::find(open, &project.active()) - open.begin()) : 0;
+            auto start = active > std::size_t(available / 2) ? active - available / 2 : 0;
+            start = std::min(start, count > std::size_t(available) ? count - available : 0);
+            const float step = std::min(152.f, (end - x - 72) / float(available));
+            for (std::size_t n = start; n < std::min(count, start + available); ++n) {
+                auto& d = *open[n];
+                auto id = d.id;
+                bool current = id == project.active_id() && !project.blank();
+                Widget tab{dynamic_id++,
+                           DocTabs,
+                           Kind::Button,
+                           {x, 2, step - (current ? 25 : 2), 26},
+                           0,
+                           d.name + (d.document->modified() ? " •" : "")};
+                tab.tip = d.name;
+                tab.plain = true;
+                tab.selected = current;
+                tab.font_size = 12;
+                tab.on_event = [this, id](auto&, auto, const auto& e) {
+                    if (e.type == ui::Input::Action)
+                        activate(id);
+                };
+                put(std::move(tab));
+                if (current)
+                    icon(
+                        3671,
+                        DocTabs,
+                        {x + step - 25, 2, 23, 26},
+                        Glyph::Close,
+                        tr("tabs.close"),
+                        [this] { close_drawing(); },
+                        false,
+                        true,
+                        13);
+                x += step;
+            }
+        }
+        if(inline_progress)
+            canvas_completion(DocTabs,{end-68,1,87,28});
+        icon(
+            222,
+            DocTabs,
+            {b.w - 67, 1, 31, 28},
+            Glyph::Ruler,
+            tr("layout.toggle_rulers"),
+            [this] {
+                panels.layout.rulers = !panels.layout.rulers;
+                panels.changed = rebuild = true;
+            },
+            panels.layout.rulers,
+            true,
+            16);
+        icon(
+            223,
+            DocTabs,
+            {b.w - 34, 1, 31, 28},
+            Glyph::Focus,
+            keys.hint("layout.focus_canvas_tab_to_return"),
+            [this] {
+                hide_panels = true;
+                rebuild = true;
+            },
+            false,
+            true,
+            16);
+        b.y += line;
+        b.h -= line;
+    }
+    if (panels.layout.rulers && !panels.layout.liquid && !hide_panels && b.h > 80 && b.w > 80)
+        position_paper({b.x + 17, b.y + 17, b.w - 17, b.h - 17});
+    else
+        position_paper(b);
+    Widget canvas{Canvas, 0, Kind::Canvas, b};
+    canvas.accepts_trackpad = true;
+    canvas.accessible_name = tr("touch.paper");
+    if (!paper.empty()) {
+        auto visible = paper_transform.bounds(paper);
+        visible.x -= b.x;
+        visible.y -= b.y;
+        canvas.accessible_content = visible;
+    }
+    canvas.paint = [this](auto& p, Box r) {
+        const bool rulers = panels.layout.rulers && !panels.layout.liquid && !hide_panels && r.h > 80 && r.w > 80;
+        auto view = r;
+        if (rulers) {
+            view.x += 17;
+            view.y += 17;
+            view.w -= 17;
+            view.h -= 17;
+        }
+        auto clip = p.clipped(view);
+        paint(clip, view);
+        if (rulers)
+            draw_rulers(p, r);
+    };
+    canvas.context_menu = panels.layout.liquid && !free_transform;
+    canvas.on_event = [this](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::Context && panels.layout.liquid && !motion && !gesture) {
+            show_ring(0,e.position,RingKind::Add);
+            return;
+        }
+        if (e.type == ui::Input::Down)
+            timeline_focus=false;
+        pointer(e);
+    };
+    put(std::move(canvas));
+    if (free_transform) transform_controls(b);
+    if(point_path && !free_transform)path_controls(b);
+    if (polygon_pending() && !free_transform && b.w>=200 && b.h>=80) {
+        const auto x=(b.w-194.f)/2;
+        button(24661,Canvas,{x,b.h-38,74,32},tr("correction.back"),[this]{back_polygon();});
+        button(24662,Canvas,{x+78,b.h-38,116,32},tr("correction.finish"),[this]{finish_polygon();},
+               true,true,tr("correction.guidance"));
+    }
+    if(progress && !inline_progress && !panels.layout.liquid && b.w>118 && b.h>56) {
+        const auto width=std::min(188.f,b.w-24);
+        canvas_completion(0,{b.x+b.w-width-8,b.y+(panels.layout.rulers&&!hide_panels?21.f:6.f),width,32});
+    }
+}
+void App::draw_rulers(ui::Painter& p, Box r) {
+    auto c = ui::palette(scene().theme());
+    p.box({r.x, r.y, r.w, 17}, c.panel);
+    p.box({r.x, r.y, 17, r.h}, c.panel);
+    if (!project.active_id() || project.blank() || paper.empty())
+        return;
+    const double s = paper.w / project.active().document->data.base.width();
+    if (!(s > 0))
+        return;
+    double major = std::pow(10., std::floor(std::log10(60 / s)));
+    if (major * s < 30)
+        major *= 5;
+    else if (major * s < 60)
+        major *= 2;
+    const auto step = major * s / 5;
+    for (auto horizontal : {true, false}) {
+        const auto origin = horizontal ? paper.x : paper.y;
+        const auto begin = horizontal ? r.x : r.y, end = begin + (horizontal ? r.w : r.h);
+        const double first = std::ceil((begin + 17 - origin) / step);
+        for (int i = 0; i <= int(std::ceil((end - begin) / step)); ++i) {
+            double tick = first + i;
+            float v = float(origin + tick * step);
+            if (v > end)
+                break;
+            bool big = std::fmod(tick, 5) == 0;
+            float h = big ? 7.f : 3.f;
+            p.box(horizontal ? Box{v, r.y + 17 - h, 1, h} : Box{r.x + 17 - h, v, h, 1}, c.secondary);
+            if (big && horizontal)
+                p.text({v + 3, r.y, 54, 14}, std::to_string(std::llround(tick * major / 5)), c.secondary, 10);
+        }
+    }
+}
+void App::layout() {
+    reconcile_documents();
+    update_caption();
+    auto& s = scene();
+    const auto v = s.viewport();
+    if(point_path && !point_current())cancel_helpers();
+    if (!polygon_pending() && !point_path)
+        cancel();
+    if (s.contains(24810))
+        display_scroll=s.scroll_y(24810);
+    if (cut.films.open && s.contains(24837))
+        cut.films.scroll=s.scroll_y(24837);
+    if (track_popover && s.contains(TrackFlyoutScroll))
+        track_popover->scroll=s.scroll_y(TrackFlyoutScroll);
+    if (finishing.visible && scene().contains(23802))
+        finishing.scroll = scene().scroll_y(23802);
+    capture_scrolls();
+    panels.replaced = false;
+    film_drop.reset();
+    light_drop_targets.clear();
+    film_hints.clear();
+    if (file_view.open && !file_view.dirty && s.contains(FileList))
+        file_view.scroll=s.scroll_y(FileList);
+    detach_reference_views();
+    shelf_targets.clear();
+    shelf_hover={};
+    sample_queue.clear();
+    panels.controls.clear();
+    panels.scrolls.clear();
+    panels.tab_handles.clear();
+    panels.split_handles.clear();
+    panels.corners.clear();
+    panels.menus.clear();
+    panels.building = panels.floating = 0;
+    if(s.contains(21011))home.scroll=s.scroll_y(21011);
+    dynamic_id = DynamicStart;
+    s.clear();
+    for(auto& [_,w]:liquid.switches)w->widget=0;
+#ifdef RETAS_MOBILE
+    // A phone in portrait can have fewer than 480 logical points across.
+    const bool too_small = v.w < 300 || v.h < 300;
+#else
+    const bool too_small = v.w < 480 || v.h < 360;
+#endif
+    if (panels.layout.liquid || home.visible || too_small) {
+        window->panel_windows({});
+        std::erase_if(surface_colors, [](auto& entry) { return entry.first != 0; });
+        panels.detached.clear();
+    }
+    paper = {};
+    if (too_small) {
+        label(99, 0, v, tr("layout.enlarge_the_window_to_show_the_workspace"), 14, Align::Center);
+        return;
+    }
+    sync_inspection();
+#ifdef RETAS_MOBILE
+    if (!home.visible && liquid.borderless != panels.layout.liquid) {
+        liquid.borderless = panels.layout.liquid;
+        window->show_decorations(!liquid.borderless);
+    }
+#endif
+    auto safe = window->safe_area();
+    liquid.walls = safe.empty() ? v : safe;
+    liquid.safe = liquid.walls.inset(12);
+#if defined(__APPLE__) && !defined(RETAS_MOBILE)
+    const float menu_height=0;
+#elif defined(RETAS_MOBILE)
+    const float menu_height=home.visible || (!panels.layout.liquid&&!hide_panels)?29.f:0.f;
+#else
+    const float menu_height=home.visible || (panels.layout.liquid?liquid.menu:!hide_panels)?29.f:0.f;
+    if(!home.visible && panels.layout.liquid && menu_height) {
+        liquid.safe.y+=menu_height;
+        liquid.safe.h-=menu_height;
+    }
+#endif
+    if(home.visible) {
+        auto box=liquid.walls;
+        box.y+=menu_height;
+        box.h-=menu_height;
+        home_page(box);
+    } else if (panels.layout.liquid)
+        liquid_workspace(v);
+    else {
+        const Box host{4, 4+menu_height, v.w - 8, v.h - 37-menu_height};
+        dock_workspace(host);
+        icon(HomeButton, 0, {7, v.h - 30, 33, 27}, Glyph::Home, tr("home.return"),
+             [this] { show_home(); }, false, !opening.valid(), 18);
+        button(ProjectMenu, 0, {45, v.h - 30, 72, 27}, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
+        button(3560, 0, {123, v.h - 30, 94, 27}, tr("dock.add_panel"), [this] { open_workspace(); });
+        const bool full = v.w >= 920, show_cache = v.w >= 710;
+        const float zoom_x = v.w - (full ? 204 : 136);
+        const float cache_x = zoom_x - (show_cache ? 180 : 37);
+        float info_end = cache_x - 6;
+        if (full) {
+            const float start = cache_x - 148;
+            info_end = start - 41;
+            icon(
+                230,
+                0,
+                {start - 37, v.h - 30, 31, 28},
+                Glyph::Palette,
+                tr("icc.settings"),
+                [this] { open_color_panel(); },
+                profile.preview,
+                true,
+                18);
+            icon(
+                224,
+                0,
+                {start, v.h - 30, 28, 28},
+                Glyph::LeftFlip,
+                tr("layout.mirror_view_horizontally"),
+                [this] { mirror(true); },
+                flip_x,
+                true,
+                16);
+            icon(
+                225,
+                0,
+                {start + 29, v.h - 30, 28, 28},
+                Glyph::UpFlip,
+                tr("layout.mirror_view_vertically"),
+                [this] { mirror(false); },
+                flip_y,
+                true,
+                16);
+            icon(
+                226,
+                0,
+                {start + 58, v.h - 30, 28, 28},
+                Glyph::Rotate,
+                tr("layout.reset_view_rotation"),
+                [this] { rotate(0); },
+                false,
+                true,
+                16);
+            label(227, 0, {start + 87, v.h - 29, 47, 26}, std::to_string(int(std::round(angle))) + "°", 12);
+            label(221, 0, {v.w - 144, v.h - 29, 60, 26}, std::string(window->driver()), 12, Align::Center);
+        }
+        const auto memory_width=std::min(123.f,std::max(65.f,info_end-240));
+        const auto memory_x=info_end-memory_width;
+        button(MemoryUsage,0,{memory_x,v.h-29,memory_width,25},memory_text(),
+               [this]{show_panel(Panel::Tasks);},false,true,tr("memory.tip"));
+        float start_info=226;
+        if(project_serial && !project.source_path().empty() && memory_x>390) {
+            const auto target=write_destination();
+            const auto name=project.packed()?utf8(target.filename()):tr(project.working_cut()?"save.folder":"save.separate");
+            const auto width=std::min(145.f,(memory_x-226)*.42f);
+            button(18451,0,{226,v.h-29,width,25},name,[this]{show_panel(Panel::Tasks);},
+                   false,true,tr("save.target")+"  ·  "+utf8(target));
+            start_info+=width+6;
+        }
+        label(Info,0,{start_info,v.h-29,std::max(1.f,memory_x-start_info-6),26},status,12);
+        auto show_usage = [this] {
+            modal_previews = rebuild = true;
+        };
+        if (show_cache)
+            button(Progress,
+                   0,
+                   {cache_x, v.h - 29, 174, 25},
+                   preview_progress(),
+                   show_usage,
+                   modal_previews,
+                   true,
+                   tr("layout.see_full_images_thumbnails_and_pixel_memory_usage"));
+        else
+            icon(232,
+                 0,
+                 {cache_x, v.h - 30, 31, 28},
+                 Glyph::Info,
+                 tr("previews.preview_cache"),
+                 show_usage,
+                 modal_previews,
+                 true,
+                 17);
+        label(ZoomLabel, 0, {zoom_x, v.h - 29, 50, 26}, "", 12, Align::Right);
+        if (hide_panels)
+            icon(
+                229,
+                0,
+                {v.w - 75, v.h - 30, 34, 28},
+                Glyph::Focus,
+                keys.hint("layout.show_panels_tab"),
+                [this] {
+                    hide_panels = false;
+                    rebuild = true;
+                },
+                true,
+                true,
+                16);
+        else
+            icon(
+                228,
+                0,
+                {v.w - 75, v.h - 30, 34, 28},
+                Glyph::Keyboard,
+                tr("key_manager.shortcuts"),
+                [this] { open_shortcuts(); },
+                false,
+                true,
+                17);
+        icon(
+            Manager,
+            0,
+            {v.w - 38, v.h - 30, 32, 28},
+            Glyph::Layout,
+            tr("layout.manage_layout_restore_panels"),
+            [this] { open_workspace(); },
+            panels.manager,
+            true,
+            17);
+    }
+#if defined(__APPLE__) && !defined(RETAS_MOBILE)
+    if (opts.capture.empty())
+        update_menus();
+#else
+    if (menu_height>0)
+        update_menus();
+#endif
+    std::erase_if(gallery.images,[&](auto& row){
+        return std::ranges::none_of(panels.layout.panels,[&](auto& pair){
+            auto& view=pair.second;
+            return view.kind == Panel::Subview && view.subview_mode == SubviewMode::Picture &&
+                   view.image_id == row.first && panels.control(pair.first, SubviewImage) &&
+                   (!browsers.contains(pair.first) || browsers.at(pair.first).file.empty());
+        });
+    });
+    save_notice(v);
+    film_ghosts();
+    if (liquid.ring)
+        ring_overlay();
+    if (popup_view &&
+        (replace_exposures || file_view.modal() || finishing.visible || movie_dialog.visible || timing_options || printer.visible || media_open || replacement || modal_references || modal_plugins || shortcuts_open || motion_options || modal_report ||
+         modal_assignment || modal_mapping || modal_previews || modal_settings || panels.manager))
+        close_popup_panel();
+    if(mask_picker)mask_dialog(v);
+    else if (liquid.pager_settings)
+        pager_settings(v);
+    else if (cut.visible())
+        cut_dialog(v);
+    else if (light_editor)
+        light_preferences(v);
+    else if (alignment)
+        alignment_dialog(v);
+    else if(xview.dialog&&xview.cue)cue_dialog(v);
+    else if (xview.dialog)
+        sheet_fill_dialog(v);
+    else if (liquid.settings)
+        liquid_settings(v);
+    else if (modal_color)
+        color_panel(v);
+    else if (popup_view)
+        popup_panel(v);
+    else if (replacement)
+        replace_dialog(v);
+    else if (printer.visible)
+        print_dialog(v);
+    else if (media_open)
+        media_dialog(v);
+    else if(replace_exposures)timing_replace_dialog(v);
+    else if (file_view.modal() && !home.visible)
+        file_editor(v);
+    else if (movie_dialog.visible)
+        movie_panel(v);
+    else if (finishing.visible)
+        finish_panel(v);
+    else if (timing_options) {
+        if (!track_popover || !track_popover->from_settings) timing_settings(v);
+    }
+    else if (motion_options)
+        motion_panel(v);
+    else if (panels.manager)
+        workspace_dialog(v);
+    else if (panels.menu_view)
+        panel_dialog(v);
+    else if (shortcuts_open)
+        shortcut_panel(v);
+    else if (modal_previews)
+        preview_panel(v);
+    else if (modal_controls)
+        controls_panel(v);
+    else if (modal_plugins)
+        extension_panel(v);
+    else if (brush_editor)
+        brush_panel(v);
+    else if (calibration)
+        pressure_panel(v);
+    else if (modal_settings)
+        preferences(v);
+    else if (modal_report)
+        report_panel(v);
+    else if (modal_assignment)
+        assignment_panel(v);
+    else if (modal_mapping)
+        mapping_panel(v);
+    else if (modal_references)
+        reference_panel(v);
+    if (track_popover)
+        track_preview_panel();
+}
+} // namespace retas::studio

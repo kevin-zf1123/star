@@ -1,0 +1,942 @@
+#include "../media/clip.hpp"
+#include "../diagnostics.hpp"
+#include "retas/native_preference_host.hpp"
+#include "app.hpp"
+#include "../project/labels.hpp"
+#include <algorithm>
+#include <cmath>
+#include <locale>
+#include <sstream>
+#include <utility>
+#include "../../canvas/raster/native_storage.hpp"
+
+namespace retas::studio {
+namespace {
+// A delivery can retain the entire score while containing artwork from
+// only a few folders. Preserve intentional blanks and unresolved numbers in
+// a present folder. Only switch away from an absent folder on initial open.
+std::optional<Placement> bundled_exposure(const Project& project, Placement initial) {
+    const auto& score=project.sheet()->data();
+    if (project.drawings().empty() || project.resolve(initial.bank,initial.track,initial.frame)) return {};
+    std::set<FilmTrack> stored;
+    for (const auto& d:project.drawings())
+        if (!d.pinned) stored.insert({d.bank,ascii_lower(d.track)});
+    auto present=[&](ScoreBank bank,std::size_t index) {
+        auto name=decode_native_preference_text(layers(score,bank).at(index).name,project.encoding());
+        if (auto assignment=project.production()) name=assignment->catalog_track(index,name);
+        name=ascii_lower(std::move(name));
+        return stored.contains({bank,name}) || stored.contains({std::nullopt,name});
+    };
+    if (present(initial.bank,initial.track)) return {};
+    std::vector<Placement> candidates;
+    for (auto bank:{initial.bank,initial.bank==ScoreBank::Derived?ScoreBank::Primary:ScoreBank::Derived}) {
+        const auto& rows=layers(score,bank);
+        for (std::size_t i=0;i<rows.size();++i) {
+            if (!rows[i].field || !present(bank,i)) continue;
+            if (project.resolve(bank,i,initial.frame)) return Placement{bank,i,initial.frame};
+            candidates.push_back({bank,i,0});
+        }
+    }
+    for (auto item:candidates) {
+        const auto& cells=layers(score,item.bank)[item.track].cells;
+        for (std::size_t frame=0;frame<cells.size();++frame)
+            if ((cells[frame].marker&1) && project.resolve(item.bank,item.track,frame))
+                return Placement{item.bank,item.track,frame};
+    }
+    return {};
+}
+void capture(const ui::Picture& p, const fs::path& path) {
+    auto ppm = ascii("P6\n" + std::to_string(p->width) + " " + std::to_string(p->height) + "\n255\n");
+    auto offset = ppm.size();
+    ppm.resize(offset + p->rgba.size() / 4 * 3);
+    for (std::size_t n = 0; n < p->rgba.size(); n += 4) {
+        std::copy_n(p->rgba.data() + n, 3, ppm.data() + offset);
+        offset += 3;
+    }
+    storage_detail::write_new_checked(path, ppm, {});
+}
+} // namespace
+App::App(Options o)
+    : opts(std::move(o)), renderer(opts.worker, opts.threads),
+      plugins({[this](retas_context_v1& c) {
+                   if (!project.editable() || dialog || opening.valid())
+                       return RETAS_DENIED;
+                   const auto k = project.key(project.active_id());
+                   auto& d = project.active().document->data;
+                   const auto* plane = d.active_plane();
+                   if (!plane)
+                       return RETAS_DENIED;
+                   c = {sizeof(c),
+                        unsigned(d.dga),
+                        k.id,
+                        k.generation,
+                        d.layers.at(d.current_layer).common.runtime_identity,
+                        plane->common.runtime_identity,
+                        d.base.width(),
+                        d.base.height()};
+                   return RETAS_OK;
+               },
+               [this](unsigned op) { return command(op); },
+               [this](const retas_context_v1& c,
+                      std::span<const retas_sample_v1> samples,
+                      std::uint64_t color,
+                      double width) {
+                   if (gesture || opening.valid())
+                       return RETAS_DENIED;
+                   std::vector<VectorBrushStrokeSample> path;
+                   path.reserve(samples.size());
+                   for (auto& p : samples)
+                       path.push_back({{p.x, p.y}, p.pressure});
+                   auto pen = options.pen;
+                   pen.width_px = int(std::round(width));
+                   if (project.stroke({c.drawing, c.generation}, pen, color, path))
+                       request_shadow();
+                   refresh();
+                   return RETAS_OK;
+               }},
+              opts.worker.parent_path() /
+#ifdef _WIN32
+                  "retas_extension_host.exe"
+#else
+                  "retas_extension_host"
+#endif
+      ) {
+    if (!opts.open.decode_reference)opts.open.decode_reference=media::reference_document;
+    if (opts.threads)
+        opts.open.load_threads=opts.threads;
+    if (!opts.settings.empty()) {
+        try {
+            preferences_ = Preferences::read(opts.settings);
+        } catch (const std::exception&) {
+            settings_error = true;
+        }
+    }
+    if (opts.settings_unavailable) settings_error=true;
+    if (opts.cpu_exposures) preferences_.gpu_exposures=false;
+    if (opts.compatibility) {
+        preferences_.film_cache=false;
+        preferences_.exposure_cache=0;
+        preferences_.cache_policy.disk=false;
+        preferences_.cache_policy.all_tracks=false;
+        preferences_.cache_policy.lookahead=0;
+        preferences_.placement=GlassPlacement::Off;
+        preferences_.keep_all_previews=false;
+        preferences_.all_tracks=false;
+    }
+    diagnostics::note(settings_error ? "profile.defaults" : "profile.ready");
+    diagnostics::note(preferences_.gpu_exposures ? "exposures.gpu.enabled" : "exposures.cpu");
+    start_translations();
+    vertical = opts.vertical || preferences_.vertical;
+    if (opts.inspect) {
+        preferred_tools[std::size_t(Mode::Stylos)] = Tool::Inspect;
+        preferred_tools[std::size_t(Mode::Combined)] = Tool::Inspect;
+    }
+    options.physical_width = preferences_.physical_width;
+    options.live_antialias = preferences_.live_antialias && preferences_.canvas_antialias;
+    options.pen.width_px = 4;
+    options.pen.input_platform = opts.platform;
+    options.brush.width_px = 15;
+    options.eraser.width_px = 18;
+    options.color = pack_ink(drawing_colors.front());
+    try {
+        auto path = binding_path();
+        keys = InputProfile::read(!path.empty() && fs::is_regular_file(path) ? path : opts.input, options);
+    } catch (const std::exception&) {
+        input_error = true;
+        try {
+            keys = InputProfile::read(opts.input, options);
+        } catch (const std::exception&) {
+            keys = InputProfile::read({}, options);
+        }
+    }
+    start_brushes();
+    if (!opts.settings.empty() && !settings_error)
+        try {
+            panels.saved = Layouts::read(opts.settings);
+        } catch (const std::exception&) {
+            panels.saved.damaged = true;
+        }
+    panels.layout = panels.saved.session ? *panels.saved.session : StudioLayout::standard(vertical);
+#ifdef RETAS_MOBILE
+    if (!panels.saved.session)
+        panels.layout.liquid = true;
+#endif
+    if (opts.compact)
+        panels.layout.liquid = true;
+    if (panels.layout.liquid)
+        panels.layout.seed_orbs();
+    if (opts.vertical && panels.saved.session)
+        panels.layout.move_timeline(true);
+    if (auto id = panels.layout.first(Panel::Timing))
+        vertical = panels.layout.panels.at(id).vertical;
+    if (!opts.plugins.empty()) {
+        plugins.scan(opts.plugins);
+        if (!opts.activate.empty())
+            plugins.enable(opts.activate,
+                           RETAS_UI | RETAS_COMMANDS | RETAS_DRAW,
+                           opts.trusted_plugin ? PluginMode::TrustedInProcess : PluginMode::SeparateProcess);
+    }
+}
+void App::initialize_window(ui::Window& win) {
+    window = &win;
+    win.on_shutdown([this] {
+        gesture.reset();
+        strokes.shutdown();
+        // A background mix may own an SDL Vulkan or Metal device. End every
+        // queue, including detached and retiring projects, while video and
+        // the native window are still valid. Do not wait for a UI callback.
+        masks.cancel.request_stop();
+        for(auto& [_,other]:parked)other.masks.cancel.request_stop();
+        motion_cancel.request_stop();
+        for(auto& [_,other]:parked)other.motion_cancel.request_stop();
+        if(warming.valid())warming.wait();
+        for(auto& [_,other]:parked)if(other.warming.valid())other.warming.wait();
+        if(retiring.valid())retiring.wait();
+    });
+    if(!opts.settings.empty())gallery.start(fs::absolute(opts.settings).parent_path());
+    if (!opts.settings.empty() && opts.capture.empty() && !opts.demo)
+        home.start(opts.settings,session_path());
+    renderer.on_result(win.waker());
+    configure_cache();
+    scene().set_theme(opts.light || preferences_.light ? ui::Theme::Light : ui::Theme::Dark);
+    scene().prefer_pen(true);
+    touch_policy(preferences_.liquid.touch);
+    scene().on_input([this](const ui::Event& event) {
+        if (modifier_contact(event)) return true;
+        // Native hosts can route key-up straight to a popup or text field
+        // if it gained focus while the user held a drawing modifier.
+        if (event.type==ui::Input::WindowBlur ||
+            (event.type==ui::Input::KeyUp && event.key==ui::Key::Space)) space_held=false;
+        if(event.type==ui::Input::WindowBlur && liquid.picking)toggle_auto_pick();
+        if(hover_picker && event.device!=ui::Device::Keyboard && hover_input(event))
+            return true;
+        if (alignment && event.type == ui::Input::KeyDown && event.key == ui::Key::Return && !scene().popup() &&
+            alignment->ready() && !alignment->drag) {
+            commit_alignment();
+            return true;
+        }
+        if (!releasing() && !(shadow_waits_for_input() && (!deferred.empty() ||
+              (event.type==ui::Input::Down && scene().hit(event.position,event.surface)==Canvas)))) {
+            if ((event.type==ui::Input::Down || event.type==ui::Input::Wheel || event.type==ui::Input::Pan) &&
+                !scene().captured() && !scene().modal() &&
+                !scene().popup() && !gesture && !opening.valid() && !dialog) {
+                auto hit=scene().hit(event.position,event.surface);
+                if (auto it=passive_documents.find(hit);it!=passive_documents.end()) {
+                    auto target=it->second;
+                    focus_document(target);
+                    // Re-hit the same pointer packet against the newly focused
+                    // controls. A pen-down must never be consumed just for focus.
+                    if(active_view==target) {
+                        rebuild=false;
+                        layout();
+                    }
+                }
+            }
+            return false;
+        }
+        deferred.emplace_back([this, event] { scene().dispatch(event); });
+        return true;
+    });
+    scene().on_multi_tap([this](unsigned contacts) { finger_tap(contacts); });
+    scene().on_touch_gesture([this](const auto& g) { return touch_gesture(g); });
+    scene().set_glass(preferences_.glass);
+}
+void App::load(Project incoming,bool recent_position) {
+    guide_start.reset();
+    liquid.pages={};liquid.modifiers={};liquid.picking=false;color_sweep.reset();
+    cancel_transform();
+    diagnostic_frames=0;
+    diagnostic_image=diagnostic_exposure=false;
+    diagnostics::note("project.decoded");
+    home.visible=false;
+    const auto previous_serial=project_serial;
+    if (previous_serial) {
+        if (frames)
+            frames->forget_project(project);
+        if (!parked.empty())
+            renderer.discard_pending(project);
+    }
+    paint_history.reset();
+    size_preview={};
+    history.replace(project, incoming);
+    autosave.observed.reset();
+    autosave.check_edit=true;
+    autosave.due = Clock::now() + std::chrono::seconds(preferences_.every_step?60:preferences_.autosave_seconds);
+    autosave.suspended = false;
+    translations().poll();
+    std::size_t initial_track = 0, initial_frame = 0;
+    auto initial_bank = ScoreBank::Derived;
+    incoming.set_light_defaults(preferences_.table.through_on_flip,preferences_.onion_steps);
+    incoming.set_original_opacity(preferences_.table.original_opacity());
+    auto restored=recent_position && !opts.startup_check && opts.capture.empty()
+        ? home.restore_drawing(incoming) : std::nullopt;
+    if(restored) {
+        initial_track=restored->column;
+        initial_frame=restored->frame;
+        initial_bank=restored->bank;
+    } else if (auto* s = incoming.sheet()) {
+        initial_track = std::size_t(s->data().general.current_layer);
+        initial_frame = std::size_t(s->data().general.current_frame);
+        if (!held_label(s->data(), initial_bank, initial_track, initial_frame, incoming.encoding()) &&
+            incoming.resolve(ScoreBank::Primary, initial_track, initial_frame))
+            initial_bank = ScoreBank::Primary;
+        // A sheet can be saved on an unused column. Keep deliberate blanks
+        // inside a populated track, but make a playable track active when
+        // the stored column has no exposure at all.
+        const auto& rows = layers(s->data(), initial_bank);
+        auto populated=[](const auto& row) {
+            return row.field && std::ranges::any_of(row.cells, [](auto& cell) { return cell.marker & 1; });
+        };
+        if (!populated(rows.at(initial_track))) {
+            auto replacement = std::ranges::find_if(rows, populated);
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                if (rows[row].field && incoming.resolve(initial_bank,row,initial_frame)) {
+                    replacement = rows.begin()+row;
+                    break;
+                }
+            }
+            if (replacement!=rows.end())
+                initial_track = std::size_t(replacement-rows.begin());
+        }
+        if (auto ready=bundled_exposure(incoming,{initial_bank,initial_track,initial_frame})) {
+            initial_bank=ready->bank;
+            initial_track=ready->track;
+            initial_frame=ready->frame;
+        }
+        incoming.seek(initial_bank, initial_track, initial_frame);
+    }
+    cancel();
+    strokes.discard_prepared();
+    cut.page = CutPage::None;
+    detach_reference_views();
+    // Old film-strip paint callbacks capture drawing IDs. Detach them before
+    // replacing the project, including when a load completes between frames.
+    capture_scrolls();
+    close_popup_panel();
+    scene().clear();
+    file_view = {};
+    revisions = {};
+    art_checks.clear();whole_transform=false;
+    browsers.clear();
+    xview = SheetView{};
+    panels.layout.reset_pages();
+    panels.drag.reset();
+    liquid.contact.reset();
+    liquid.tap.reset();
+    liquid.ring.reset();
+    liquid.menu = liquid.settings = false;
+    liquid.navigation.reset();
+    liquid.before_fit.reset();
+    liquid.pending_pencil = false;
+    panels.manager = false;
+    panels.menu_view = 0;
+    subview.reset();
+    selected_light=ReferenceScope::Drawing;
+    all_opacity=false;
+    light_editor.reset();
+    alignment.reset();
+    forget_light_checks();
+    reference_to_move = 0;
+    edit_draft.reset();
+    paging_source.reset();
+    preview_source.reset();
+    held_digit.reset();
+    preview_key.reset();
+    preview_modifiers = 0;
+    pending_return = false;
+    motion_stop();
+    onion_side = 0;
+    motion_options = timing_options = false;
+    track_popover.reset();
+    track_mix.reset();
+    clear_exposures();
+    work_notice.clear();
+    saved_drawings = 0;
+    clear_write_error();
+    preloaded_at.reset();
+    playback = {};
+    playback_slot = 0;
+    preset_pages.clear();
+    playing_preset.reset();
+    motion_selection = motion_draft = {};
+    track_buttons.clear();
+    active_timeline=0;
+    timeline_focus=false;
+    timeline_touch.reset();
+    media_drag.reset();
+    timeline_selection.clear();
+    grid_drag.reset();
+    draft_row.reset();replace_exposures.reset();
+    media_selection = 0;
+    media_open = false;
+    video_frame.reset();
+    pending_video.reset();
+    media_error.clear();
+    motion = false;
+    angle = 0;
+    flip_x = flip_y = false;
+    paper = {};
+    last_fit_scale = 0;
+    if(parked.empty())renderer.discard_pending();
+    cache.clear();
+    requested.clear();
+    prepared.clear();
+    assembled.reset();
+    composition.clear();
+    selection_mask.reset();
+    selection_damage = {};
+    inspection.reset();
+    selection.clear();
+    film_multiple = false;
+    shortcuts_open = false;
+    key_editor.reset();
+    modal_settings = modal_plugins = modal_controls = modal_report = modal_assignment = modal_mapping = false;
+    candidate.reset();
+    trust_request.reset();
+    modal_references = modal_previews = false;
+    reference_start = 0;
+    project_serial=++next_serial;
+    placeholder=false;
+    recovery_key=Production::new_id();
+    draft.reset();
+    report = {};
+    modal_color = false;
+    closed_tabs.clear();
+    mask_picker.reset();
+    masks.cancel.request_stop();
+    masks={};
+    masks.inspect(incoming);
+    project = std::move(incoming);
+    if(frames) {
+        frames->register_project(project);
+        frames->working_set(project, preferences_.keep_all_previews);
+        if(previous_serial)frames->release_unused();
+    }
+    profile = project.metadata().color();
+    display_changed();
+    zoom = 1;
+    pan = {};
+    playing = false;
+    unbound = restored && restored->unbound;
+    if(restored)draft_row=restored->draft;
+    range_begin = 0;
+    range_end = project.sheet() ? std::size_t(project.sheet()->data().general.frame_count - 1) : 0;
+    track = initial_track;
+    frame = initial_frame;
+    bank = initial_bank;
+    if (!project.active_id())
+        toggle_sheet();
+    const auto drawing = project.editable() ? project.active().document->data.dga
+                                            : std::ranges::any_of(project.drawings(), [](const Drawing& d) {
+                                                  return !d.reference_only && d.document->data.dga;
+                                              });
+    mode_change(opts.combined ? Mode::Combined : drawing ? Mode::Stylos : Mode::PaintMan);
+    if (project.editable() && !xview.open)
+        strokes.prime(project,options.live_antialias);
+    if (project.active_id()) {
+        update_caption();
+        request(project.active_id(), true);
+    }
+    if (project.production_notice().empty())
+        message(std::to_string(project.drawings().size()) + tr("app.drawings_loaded_into_memory"),
+                !project.root().empty());
+    else
+        message(tr("app.project_loaded_without_ats") + project.production_notice());
+    if (project.blank())
+        offer_mapping();
+    if (!project.metadata().error().empty())
+        message(tr("icc.unreadable") + project.metadata().error());
+    if (std::ranges::any_of(project.drawings(), &Drawing::ink_mismatch))
+        message(tr("brush.stale"));
+    if (input_error)
+        message(tr("app.could_not_read_shortcuts_using_defaults"));
+    if (panels.saved.damaged)
+        message(tr("app.some_layouts_could_not_be_opened_valid_layouts"));
+    if (settings_error)
+        message(tr("app.could_not_read_preferences_using_defaults"));
+    if(previous_serial)
+        for(auto& [_,position]:documents)
+            if(position.serial==previous_serial)position=live_position();
+    diagnostics::note("project.in-memory");
+    remember_document();
+    remember_recent();
+    rebuild = true;
+}
+void App::open(fs::path path) {
+    if (path.empty() || opening.valid())
+        return;
+    if (gesture || helper_drag || dragging || autosave.quit)
+        return;
+    if (ascii_lower(utf8(path.extension())) == ".sut") {
+        if (!project_serial && !home.visible)
+            show_home();
+        queue_brush_import(std::move(path));
+        return;
+    }
+    if (auto ext=path.extension().string(); ext==".rcc" || ext==".RCC" || ext==".ccf" || ext==".CCF") {
+        chart_file(false,std::move(path));
+        return;
+    }
+    if (project.sheet() && media_extension(path)) {
+        pick_media(std::move(path));
+        return;
+    }
+    if(focus_existing(path)) {
+        home.visible=false;
+        rebuild=true;
+        return;
+    }
+    cancel();
+    playing = false;
+    message(tr("app.opening_project"));
+    opening = std::async(std::launch::async,
+                         [path = std::move(path), op = opts.open] {
+                             if (ascii_lower(utf8(path.extension()))==".clip" && fs::is_regular_file(path)) {
+                                 if (auto book=media::read_clip_animation(path,op.encoding))
+                                     return Project::from_animation(std::move(*book),op);
+                             }
+                             return Project::open(path, op);
+                         });
+}
+void App::message(std::string text, bool announce) {
+    status = std::move(text);
+    if (window && panels.layout.liquid && !announce) {
+        liquid.toast_until.reset();
+        if (scene().contains(LiquidToast))
+            scene().remove(LiquidToast);
+    }
+    if (window && panels.layout.liquid && announce && !status.empty()) {
+        liquid.toast_until = Clock::now() + std::chrono::milliseconds(2350);
+        if (scene().contains(LiquidToast))
+            scene().set_text(LiquidToast, status);
+        else
+            rebuild = true;
+    }
+    if (window && scene().contains(Info))
+        scene().set_text(Info, status);
+}
+std::string App::caption() const {
+    auto project_name=project.cut_name();
+    if (project_name.empty() && !project.root().empty())
+        project_name=utf8(project.root().filename());
+    if (project_name.empty()) project_name=tr("cut.untitled");
+    std::string title=std::move(project_name);
+    if(project.packed()) {
+        const auto archive=utf8(project.source_path().filename());
+        title=title==utf8(project.source_path().stem())?archive:title+" ["+archive+"]";
+    } else if(project.working_cut()) title+="  ·  "+tr("save.folder");
+    if(!save_error.empty())title+="  ·  "+tr("save.notWritten");
+    if (file_view.open && !motion)title+="  ·  "+tr("files.title");
+    else if (xview.open && !motion) {
+        title+="  ·  "+(project.sheet_path().empty()?tr("workspace.timing_sheet"):utf8(project.sheet_path().filename()));
+        if (project.sheet() && project.sheet()->modified()) title+=" *";
+    } else if (project.active_id() && !project.blank()) {
+        auto& drawing=project.active();
+        title+="  ·  "+drawing.name;
+        if (drawing.document->modified()) title+=" *";
+    } else if (project.sheet())
+        title+="  ·  "+tr("commands.blank_exposure");
+    if (project.active_id()) {
+        auto& base=project.active().document->data.base;
+        title+="  ·  "+std::to_string(base.width())+" × "+std::to_string(base.height())+" px";
+    }
+    if (profile.preview && !profile.proof.empty()) {
+        try { title+="  ·  "+tr("icc.preview")+" "+icc_name(profile.proof); }
+        catch (const std::exception&) { title+="  ·  "+tr("icc.preview"); }
+    }
+    return title+"   —   "+tr("studio.product")+" " RETAS_STUDIO_VERSION;
+}
+void App::update_caption() {
+    // The home screen can open before the asynchronous catalog is ready.
+    if (!window || (!project_serial && !home.visible) || translations().language().empty())
+        return;
+    auto next = home.visible ? tr("studio.product") + "  " RETAS_STUDIO_VERSION : caption();
+    if (last_caption!=next) {
+        window->set_title(next);
+        last_caption=std::move(next);
+    }
+}
+void App::refresh(bool layout_again) {
+    // Remember a settled playback position even if the host later suspends
+    // the app. Do not serialize the recent list on every scrub or pen packet.
+    if(!home.location.empty() && project_serial && !playing && !motion && !in_light_page())
+        home.drawing_due=Clock::now()+std::chrono::milliseconds(650);
+    autosave.check_edit=true;
+    if(masks.changed(project))masks.pending=true;
+    if (preferences_.auto_shadow && project.editable() &&
+        std::ranges::any_of(project.active().document->data.layers, [](const Layer& item) {
+            return item.runtime_shadow_pending;
+        })) request_shadow(false,true);
+    if (checked_owner != project.active_id() || project.blank())
+        forget_light_checks();
+    if (project.active_id()) {
+        if (!project.blank() && !xview.open)
+            closed_tabs.erase(project.active_id());
+        request(project.active_id(), true);
+        update_caption();
+    }
+    rebuild |= layout_again;
+    if (scene().contains(Canvas))
+        scene().invalidate(Canvas);
+}
+std::string App::pen_summary_csv() const {
+    // Deliberately omit paths, drawing names, coordinates and pressure values.
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "star,stroke,vendor_id,pen_stabilization,vsync,fullscreen,compact,focus,view_width,view_height,scale,"
+           "events,timestamps,hz,queued,consumed,insertions,timer_stamps,sequence_gaps,max_input_interval_ms,"
+           "max_delivery_ms,max_queue_ms,max_batch_ms,frames,max_frame_interval_ms,max_submission_ms,"
+           "max_drawable_wait_ms,ink_frames,first_ink_ms,max_packet_to_submit_ms\r\n";
+    for (std::size_t i=0;i<pen_reports.size();++i) {
+        const auto& p=pen_reports[i];
+        if (!p.events) continue;
+        out << RETAS_STUDIO_VERSION << ',' << i+1 << ',';
+        if (p.vendor) out << p.vendor;
+        out << ',';
+        if (p.stabilization>=0) out << p.stabilization;
+        out << ',' << p.vsync << ',' << p.fullscreen << ',' << p.compact << ',' << p.focused << ','
+            << p.view_width << ',' << p.view_height << ',' << p.display_scale << ','
+            << p.events << ',' << p.count << ',';
+        if (p.count>1) out << p.hz();
+        out << ',' << p.original << ',' << p.consumed << ',' << p.inserted << ',' << p.timers << ',';
+        if (p.raw_packets) out << p.skipped;
+        out << ',';
+        if (p.count>1) out << double(p.widest)/1e6;
+        out << ',';
+        if (p.timed_delivery) out << p.max_input_age;
+        out << ',' << p.max_queue << ',' << p.max_stamp << ',' << p.presentations << ',';
+        if (p.presentations>1) out << p.max_gap;
+        out << ',';
+        if (p.presentations) out << p.max_submit;
+        out << ',';
+        if (p.max_drawable>0) out << p.max_drawable;
+        out << ',' << p.ink_frames << ',';
+        if (p.ink_frames) out << p.first_ink_ms;
+        out << ',';
+        if (p.ink_frames) out << p.max_ink_ms;
+        out << "\r\n";
+    }
+    return out.str();
+}
+
+void App::idle() {
+    if (autosave.media.valid() && autosave.media.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        poll_media_save(preferences_.saved_minimum_width);
+        message(last_notice);
+        rebuild = true;
+    }
+    auto& service = translations();
+    if (service.poll() && !service.language().empty()) {
+        if (!home.visible && (status.empty() || status.find("app.") != std::string::npos))
+            message(tr("locale.changed"));
+        rebuild = true;
+    }
+    if (service.language().empty() && service.pending())
+        return;
+    if (service.language().empty())
+        throw std::runtime_error("No usable translation catalogs in the application bundle");
+    poll_transform();
+    if(home.drawing_due && !gesture && !helper_drag && !dragging && !scene().captured() &&
+       !opening.valid() && !home.visible && Clock::now()>=*home.drawing_due) {
+        home.drawing_due.reset();
+        home.remember_drawing(*this);
+    }
+    if (home.poll()) rebuild = true;
+    poll_shelf_samples();
+    if (!gesture && !scene().captured() && !shortcuts_open)
+        poll_brushes();
+    using namespace std::chrono;
+    if (exporting.valid() && exporting.wait_for(seconds(0)) == std::future_status::ready) {
+        try {
+            exporting.get();
+            message(tr("app.png_exported_the_original_drawing_remains_editable"));
+        } catch (const std::exception& e) {
+            message(tr(e.what()));
+        }
+        rebuild = true;
+    }
+    if (!gesture && !dragging && !helper_drag && !scene().captured() && !motion)
+        finish_references();
+    if(!gesture && !helper_drag && !dragging && !scene().captured()) {
+        poll_versions(*this);
+        for(auto& [_,s]:parked)poll_versions(s);
+    }
+    poll_masks(*this);
+    for(auto& [_,s]:parked)poll_masks(s);
+    if (!gesture && !helper_drag) {
+        poll_group();
+        service_parked();
+        poll_checkpoint();
+        poll_file_views();
+        finish_work();
+        finish_saves();
+        finish_new_drawings();
+        finish_publish();
+    }
+    if (opening.valid() && !home.reading.valid() && opening.wait_for(seconds(0)) == std::future_status::ready) {
+        const bool creating = std::exchange(cut.creating, false);
+        try {
+            auto incoming = opening.get();
+            if (auto state = std::exchange(autosave.restoring, {})) {
+                load(std::move(incoming));
+                restore_view(std::move(*state));
+            } else
+                open_project(std::move(incoming));
+        } catch (const std::exception& e) {
+            if (creating) {
+                cut.page = CutPage::Create;
+                cut.error = tr(e.what());
+                message(tr("cut.failed") + cut.error);
+                rebuild = true;
+            } else if (autosave.restoring) {
+                autosave.restoring.reset();
+                if (!project_serial)
+                    show_home();
+                autosave.suspended = true;
+                message(tr("session.unreadable") + tr(e.what()));
+            } else if (!opts.capture.empty())
+                throw;
+            else {
+                if (!project_serial)show_home();
+                message(tr(e.what()));
+                rebuild=true;
+            }
+        }
+    }
+    if(tone_preview || tone_job.valid())poll_tone();
+    if(pick_state || pick_job.valid())poll_pick();
+    if(hover_picker)hover_tick(Clock::now());
+    update_ants(Clock::now());
+    if (!gesture && !playing && !motion && !opening.valid() && !xview.open) {
+        strokes.prime(project, options.live_antialias);
+        if(!options.live_antialias)strokes.warm_fill(project,keys.target(options.tool),options.process);
+    }
+    if (brush_editor)
+        poll_brush_preview();
+    poll_input_settings();
+    poll_tablets();
+    if (calibration)
+        poll_pressure();
+    poll_shadows(*this);
+    for (auto& [_, other] : parked) poll_shadows(other);
+    preview_gesture();
+    drain_input();
+    update_previews();
+    update_liquid();
+    scroll_playhead(Clock::now());
+    motion_tick();
+    poll_sheet_images();
+    poll_gallery();
+    poll_picture_browser();
+    poll_replace();
+    poll_batch();
+    poll_movies();
+    poll_finish();
+    poll_print();
+    poll_media();
+    media_tick();
+    if (rebuild && !gesture && !dragging && !helper_drag && !scene().captured() && !scene().popup()) {
+        rebuild = false;
+        layout();
+    }
+    if (!motion && !gesture && !dragging && !helper_drag && !opening.valid() && !scene().captured() &&
+        !rebuild && !opts.cache_bytes && opts.capture.empty() && !background_paused &&
+        preferences_.exposure_cache && project.sheet() && (scene().contains(Canvas) || xview.open)) {
+        try {
+            prefetch_motion(false);
+        } catch (const std::exception& e) {
+            exposure_error = tr(e.what());
+        }
+    }
+    update_tasks();
+    sync_cursor();
+    if (opts.startup_check && project_serial && !diagnostic_complete && !opening.valid()) {
+        if (!exposure_error.empty()) throw std::runtime_error("Background exposure failed");
+        for (const auto& [_, item] : cache)
+            if (!item.error.empty()) throw std::runtime_error("Render preview failed");
+        if (diagnostic_image && !warming.valid() && requested.empty() && !rebuild &&
+            (!preferences_.exposure_cache || warmed || !project.sheet())) {
+            if (diagnostic_frames>=3) {
+                diagnostic_complete=true;
+                diagnostics::note("workspace.check.passed");
+                window->close();
+            } else scene().invalidate();
+        }
+    }
+    if (!opts.capture.empty() && !capture_queued && !opening.valid() && requested.empty() && media_ready() &&
+        prepared.size() == project.drawings().size()) {
+        for (auto& [_, item] : cache)
+            if (!item.error.empty())
+                throw std::runtime_error(item.error);
+        capture_queued = true;
+        window->request_capture([this](auto image) {
+            capture(image, opts.capture);
+            window->close();
+        });
+    }
+}
+void App::queue_save(DrawingId id,fs::path path){
+    enqueue_save(id,std::move(path),preferences_.saved_minimum_width);
+    message(last_notice);
+}
+bool App::save_after_contact(std::string_view command) {
+    if(command!="FILE_SAVE" && command!="STUDIO_SAVE_ALL")return false;
+    // Line endpoints and lasso vertices have no stamp job until release.
+    // Attach the save to the pending path, not the pre-edit revision.
+    if(!gesture) {
+        if(!helper_drag && !point_path)return false;
+        switch(effective_tool) {
+        case Tool::Line:case Tool::Curve:case Tool::Shape:case Tool::Polyline:
+        case Tool::Figure:case Tool::Comic:case Tool::Effects:case Tool::Gradient:
+        case Tool::FillRegion:case Tool::Redraw:break;
+        default:if(!shape_input(effective_tool))return false;
+        }
+    }
+    if (command=="STUDIO_SAVE_ALL" || contact_save==ContactSave::All)
+        contact_save=ContactSave::All;
+    else
+        contact_save=ContactSave::Drawing;
+    message(tr("save.afterLift"),false);
+    return true;
+}
+void App::save_all() {
+    if (save_after_contact("STUDIO_SAVE_ALL")) return;
+    if (dialog || opening.valid() || gesture || helper_drag)
+        return;
+    if (cut.job.valid() || xview.adding.valid() || writing()) {
+        cut.save_again = true;
+        message(tr("app.the_latest_revision_will_be_saved_next"));
+        return;
+    }
+    if (project.sheet() && project.root().empty() && project.sheet_path().empty()) {
+        cut_page(CutPage::Save);
+        return;
+    }
+    if(project.packed() || (project.pending_relocations() && !project.sheet_path().empty())) {
+        if(project.requires_package_copy()){
+            cut_page(CutPage::Save);
+            cut.error=tr("star.changed");
+            return;
+        }
+        cut.work_save=true;
+        cut.job=project.publish_cut(project.source_path(),bank,true,preferences_.saved_minimum_width,profile);
+        message(tr("cut.writing"));
+        rebuild=true;
+        return;
+    }
+    if (project.working_cut()) {
+        start_batch({});
+        return;
+    }
+    const bool unplaced = std::ranges::any_of(project.drawings(), [](const Drawing& item) {
+        return !item.reference_only && item.document->path.empty();
+    });
+    if (!unplaced && (!project.sheet() || !project.sheet_path().empty() || !project.sheet()->modified())) {
+        start_batch({});
+        return;
+    }
+    dialog = true;
+    message(tr("app.choose_a_folder_for_the_new_drawings_and"));
+    window->open_folder([this](std::string path) {
+        dialog = false;
+        if (path.empty())
+            return;
+        try {
+            start_batch(path_of(path));
+        } catch (const std::exception& e) {
+            message(tr(e.what()));
+        }
+    });
+}
+void App::start_batch(const fs::path& path){
+    prepare_batch(path,preferences_.saved_minimum_width);
+    message(last_notice);
+    rebuild=true;
+}
+void App::finish_saves(){
+    if(saving.empty())return;
+    auto before=saving.size();
+    auto changed=poll_saved(preferences_.saved_minimum_width);
+    if(changed.empty() && before==saving.size())return;
+    message(last_notice);
+    if (!changed.empty()) {
+        // A save can change the title and session paths, never the pixels.
+        autosave.captured = {};
+        saved_group.clear();
+        update_caption();
+    }
+    rebuild=true;
+}
+void App::export_png() {
+    if (!project.active_id() || project.blank() || gesture || dialog || opening.valid() || exporting.valid())
+        return;
+    const auto& d = project.active();
+    dialog = true;
+    playing = false;
+    auto name = path_of(d.name);
+    name.replace_extension(".png");
+    window->save_file(utf8(name), [this, id = d.id](std::string file) {
+        dialog = false;
+        if (file.empty())
+            return;
+        try {
+            exporting = project.export_png(id, path_of(file));
+            message(tr("app.exporting_a_png"));
+            rebuild = true;
+        } catch (const std::exception& e) {
+            message(tr(e.what()));
+        }
+    });
+}
+void App::save(bool save_as) {
+    if (!save_as && save_after_contact("FILE_SAVE")) return;
+    if(masks.busy()){
+        if(!save_as)cut.save_again=true;
+        message(tr(save_as?"matte.busy":"app.the_latest_revision_will_be_saved_next"));
+        return;
+    }
+    if(!save_as&&(project.packed()||project.pending_relocations()||project.media().modified() || (project.light_modified() && !project.metadata().path().empty()))){save_all();return;}
+    if (!save_as && project.sheet() && project.sheet_path().empty() && project.root().empty()) {
+        save_all();
+        return;
+    }
+    if (!save_as && project.working_cut() && project.active_id() && project.active().document->path.empty()) {
+        save_all();
+        return;
+    }
+    if (cut.job.valid() || group_saving || autosave.job.valid() || autosave.score.valid()) {
+        if (!save_as)
+            cut.save_again = true;
+        message(tr("cut.writing"));
+        return;
+    }
+    if (!project.editable() || gesture || opening.valid())
+        return;
+    auto& d = project.active();
+    auto id = d.id;
+    if (auto it = saving.find(id); it != saving.end()) {
+        if (save_as) {
+            message(tr("app.wait_for_background_saves_to_finish"));
+            return;
+        }
+        it->second.pending = true;
+        message(tr("app.queued_the_latest_revision_for_saving"));
+        return;
+    }
+    if (!save_as && !d.document->path.empty()) {
+        queue_save(id, d.document->path);
+        return;
+    }
+    dialog = true;
+    window->save_file(d.name, [this, id](std::string file) {
+        dialog = false;
+        if (file.empty())
+            return;
+        try {
+            queue_save(id, path_of(file));
+        } catch (const std::exception& e) {
+            message(tr(e.what()));
+        }
+    });
+}
+} // namespace retas::studio

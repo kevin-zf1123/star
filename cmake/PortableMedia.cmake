@@ -1,0 +1,45 @@
+# The desktop fallback always has PCM, raster/archive codecs and a bounded
+# ISO BMFF reader. No codecs or binaries are downloaded by this module.
+target_sources(retas_studio_frontend PRIVATE
+  src/studio/media/portable.cpp src/studio/media/isom.cpp src/studio/media/image_unix.cpp)
+
+function(star_optional_codec flag header library)
+  find_path(STAR_${flag}_INCLUDE NAMES "${header}")
+  find_library(STAR_${flag}_LIBRARY NAMES "${library}")
+  if(STAR_${flag}_INCLUDE AND STAR_${flag}_LIBRARY)
+    target_compile_definitions(retas_studio_frontend PRIVATE STAR_${flag}=1)
+    target_include_directories(retas_studio_frontend SYSTEM PRIVATE "${STAR_${flag}_INCLUDE}")
+    target_link_libraries(retas_studio_frontend PRIVATE "${STAR_${flag}_LIBRARY}")
+    message(STATUS "STAR media enabled ${library}")
+  else()
+    message(STATUS "STAR media unavailable ${library}")
+  endif()
+endfunction()
+
+star_optional_codec(OPENH264 wels/codec_api.h openh264)
+star_optional_codec(FDK_AAC fdk-aac/aacdecoder_lib.h fdk-aac)
+star_optional_codec(WEBP webp/decode.h webp)
+star_optional_codec(AVIF avif/avif.h avif)
+find_package(TIFF QUIET)
+if(TARGET TIFF::TIFF)
+  target_compile_definitions(retas_studio_frontend PRIVATE STAR_TIFF=1)
+  target_link_libraries(retas_studio_frontend PRIVATE TIFF::TIFF)
+endif()
+
+find_path(STAR_MINIAUDIO_INCLUDE miniaudio.h PATH_SUFFIXES miniaudio)
+if(STAR_MINIAUDIO_INCLUDE)
+  target_include_directories(retas_studio_frontend SYSTEM PRIVATE "${STAR_MINIAUDIO_INCLUDE}")
+  target_sources(retas_studio_frontend PRIVATE src/studio/media/audio_file.cpp)
+  target_compile_definitions(retas_studio_frontend PRIVATE STAR_MINIAUDIO=1)
+endif()
+
+find_path(STAR_HEVC_DECODER_INCLUDE ihevcd_cxa.h PATH_SUFFIXES hevc hevc/decoder)
+find_path(STAR_HEVC_COMMON_INCLUDE ihevc_typedefs.h PATH_SUFFIXES hevc hevc/common)
+find_library(STAR_HEVC_LIBRARY NAMES hevcdec)
+if(STAR_HEVC_DECODER_INCLUDE AND STAR_HEVC_COMMON_INCLUDE AND STAR_HEVC_LIBRARY)
+  target_include_directories(retas_studio_frontend SYSTEM PRIVATE
+    "${STAR_HEVC_DECODER_INCLUDE}" "${STAR_HEVC_COMMON_INCLUDE}")
+  target_sources(retas_studio_frontend PRIVATE src/studio/media/heif.cpp)
+  target_compile_definitions(retas_studio_frontend PRIVATE STAR_HEVC=1)
+  target_link_libraries(retas_studio_frontend PRIVATE "${STAR_HEVC_LIBRARY}")
+endif()

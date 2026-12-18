@@ -1,0 +1,752 @@
+import XCTest
+
+// Launch the preinstalled simulator app. No signing identity or production cut is needed.
+#if targetEnvironment(simulator)
+final class RSUITests: XCTestCase {
+    private let app = XCUIApplication(bundleIdentifier: "org.retas-rebuild.studio.pad")
+
+    private enum Control: Int {
+        case paper = 2
+        case save = 104, undo = 105, redo = 106, settings = 109, export = 192
+        case openColor = 3550, cancelColor = 13028, proof = 13011, preview = 13018
+        case workspace = 14503, subview = 21, subDrawings = 20800, subPictures = 20802
+        case photos = 23211, referenceFiles = 23210, pictureGrid = 23209
+        case trackOverlays = 20606, trackClose = 25001, trackReset = 25002
+        case firstTrackOpacity = 25102, firstTrackFull = 25104, firstTrackMono = 25105
+        case firstTrackHalf = 25106, firstTrackTint = 25107, redTint = 25010
+        case lightOrb = 14508, alignShortcut = 14506, poseShortcut = 14507
+        case alignButton = 18456, alignApply = 15812, cancelPose = 24302, panelCorner = 757
+        case registerNeighbors = 20418, showLightStrip = 20423, throughAll = 20424
+        case lightTint = 20425, lightMono = 15661, lightHalf = 15662
+        case cancelTint = 15607, applyTint = 15608, hexColor = 15610, blueChip = 15624
+        case trackMode = 14512, lightMode = 14513, oneExposure = 14514, tableThrough = 14515
+        case modifierOrb = 14520, modifierCommand = 14521, modifierOption = 14522
+        case modifierShift = 14523, modifierSpace = 14524
+        case strip = 14510, tableStrip = 14511
+        case stripPreferences = 25200, cancelStrip = 25213
+        case outputProcess = 25510, inputProcess = 25511, restoreTool = 25512
+        case orbOptions = 3551, gestures = 14612, touchPolicy = 14614, doneGestures = 14601
+        case textTool = 59, choices = 190
+        case toneLabel = 25624, toneSettings = 25625, toneEnabled = 25930
+        case toneShape = 25932, gridVisible = 25920, gridReset = 25926
+        case circleOptions = 25953, circle = 25967, direction = 25968, typeCancel = 21715
+        case collapseMenu = 110, editPointInput = 25981
+        case discardPath = 25983, backPoint = 25984, closePath = 25985, finishPath = 25986
+        case compactTools = 25808
+        case toolDetails = 25807, toolSetup = 26806, chooseSubtool = 25802, routeOutput = 25810, routeInput = 25811
+        case resetRoute = 25812, registerTool = 25816, cancelSetup = 907, applySetup = 919
+        case layerBlend = 25602, layerReference = 25604, layerDraft = 25605
+        case addMask = 25613, editMask = 25616, dropMask = 25620
+        case timeline = 14814, playbackOptions = 214
+        case zoom = 20740, span = 20741, playView = 20742
+        case first = 853, last = 854, startPlay = 863, playScope = 21733, hint = 861
+        case ring = 14500, next = 14812, xsheet = 14813
+        case grid = 15001, paperTab = 15003, project = 15004
+        case undoSheet = 15009, redoSheet = 15010, fill = 15011
+        case home = 21013, backToWorkspace = 21005
+        case browseFiles = 23718, fileRows = 23703, fileField = 23711, saveFileEdit = 23712
+        case fileStatus = 23717, fileDrawing = 23715
+        case selectTracks = 24824, currentTrack = 24835, clearTracks = 24836
+        case acceptTracks = 24846, animationTrackA = 27002
+        case display = 3695, linePreview = 3696, glassScope = 343, frost = 338
+        case penPage = 3650, openPressure = 3659, openTilt = 3755, autoTablet = 3754
+        case devicePicker = 3744, eraserMode = 3756, cancelPressure = 3752
+        case movie = 15973, wholeSheet = 23606, sound = 23608, cancelMovie = 23621
+        case shadow = 21734, fromPlayhead = 21735, movieShadow = 23623
+        case finish = 15974, coreSheet = 23825, animationStyle = 23819
+        case outputCorrection = 23842, outputShadow = 23844, cancelFinish = 23870
+        case apply = 15307
+        case dialogTitle = 15901, confirm = 15904, newCut = 21002
+    }
+
+    private func item(_ control: Control) -> XCUIElement {
+        app.descendants(matching: .any)["spiderui.\(control.rawValue)"].firstMatch
+    }
+
+    @discardableResult
+    private func ready(_ control: Control, enabled: Bool = true) -> XCUIElement {
+        let element = item(control)
+        if !element.exists {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), "\(control) missing")
+        }
+        if element.isEnabled != enabled {
+            XCTAssertTrue(element.wait(for: \.isEnabled, toEqual: enabled, timeout: 8), "\(control) state")
+        }
+        return element
+    }
+
+    private func menu() {
+        ready(.paper).tap(withNumberOfTaps: 1, numberOfTouches: 4)
+        ready(.project)
+    }
+
+    private func start(_ demo: Bool) {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = demo ? .portrait : .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en"] + (demo ? ["--demo"] : [])
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        if demo { menu() } else { ready(.newCut) }
+    }
+
+    func testCompactModifierOrb() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        let canvas = ready(.paper)
+        let orb = ready(.modifierOrb)
+        let keys: [Control] = [.modifierCommand, .modifierOption, .modifierShift, .modifierSpace]
+        for key in keys {
+            let target = ready(key)
+            XCTAssertTrue(target.isHittable)
+            XCTAssertGreaterThanOrEqual(target.frame.width, 43)
+            target.press(forDuration: 0.52)
+            XCTAssertTrue(target.wait(for: \.isSelected, toEqual: false, timeout: 2))
+            XCTAssertFalse(orb.isSelected)
+        }
+        // The grip moves the entire pad. The fingers never start a long
+        // press menu, a playback command or a persistent modifier.
+        let start = orb.frame.midX
+        let to = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.48))
+        orb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.08, thenDragTo: to)
+        XCTAssertGreaterThan(orb.frame.midX, start + 80)
+        for key in keys { XCTAssertTrue(ready(key).isHittable) }
+        let snapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        snapshot.name = "Four momentary modifier keys"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        orb.tap()
+        ready(.cancelSetup).tap()
+        ready(.modifierOrb)
+    }
+
+    func testCompactFlipperAndColorPick() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        let canvas = ready(.paper)
+        let pick = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Auto-select line color")).firstMatch
+        XCTAssertTrue(pick.waitForExistence(timeout: 6))
+        pick.tap()
+        XCTAssertTrue(pick.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        let from = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.36))
+        let to = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.62))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        XCTAssertTrue(pick.wait(for: \.isSelected, toEqual: false, timeout: 4))
+        let orb = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Timeline · Drag")).firstMatch
+        XCTAssertTrue(orb.waitForExistence(timeout: 4))
+        let middle = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.27))
+        orb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.08, thenDragTo: middle)
+        let strip = ready(.strip)
+        XCTAssertTrue(strip.isHittable)
+        let snapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        snapshot.name = "Floating single track and permanent tool choices"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        let grip = CGVector(dx: 0.2, dy: 16 / strip.frame.height)
+        strip.coordinate(withNormalizedOffset: grip).tap()
+        ready(.cancelStrip).tap()
+        XCTAssertTrue(item(.cancelStrip).waitForNonExistence(timeout: 4))
+    }
+
+    func testDragFlipperBetweenOrbs() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        let time = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Timeline · Drag")).firstMatch
+        let canvas = ready(.paper)
+        XCTAssertTrue(time.waitForExistence(timeout: 6))
+        let lamp = ready(.lightOrb)
+        let middle = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.32))
+        let origin = CGVector(dx: 0.5, dy: 0.5)
+        time.coordinate(withNormalizedOffset: origin).press(forDuration: 0.08, thenDragTo: middle)
+        func grip(_ control: Control) -> XCUICoordinate {
+            let box = ready(control)
+            return box.coordinate(withNormalizedOffset: CGVector(dx: 19 / box.frame.width, dy: 16 / box.frame.height))
+        }
+        grip(.strip).press(forDuration: 0.08, thenDragTo: lamp.coordinate(withNormalizedOffset: origin))
+        XCTAssertTrue(ready(.tableStrip).isHittable)
+        XCTAssertTrue(ready(.lightMode).isSelected)
+        grip(.tableStrip).press(forDuration: 0.08, thenDragTo: middle)
+        XCTAssertTrue(ready(.lightMode).isSelected)
+        XCTAssertTrue(time.isHittable)
+        grip(.tableStrip).press(forDuration: 0.08, thenDragTo: time.coordinate(withNormalizedOffset: origin))
+        XCTAssertTrue(ready(.trackMode).isSelected)
+        XCTAssertTrue(ready(.strip).isHittable)
+        let a = ready(.trackMode).coordinate(withNormalizedOffset: origin)
+        let b = ready(.lightMode).coordinate(withNormalizedOffset: origin)
+        a.press(forDuration: 0.12, thenDragTo: b)
+        XCTAssertTrue(ready(.lightMode).isSelected)
+        ready(.trackMode).tap()
+        let row = ready(.strip)
+        row.coordinate(withNormalizedOffset: CGVector(dx: 1 - 19 / row.frame.width, dy: 18 / row.frame.height)).tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(item(.tableStrip).waitForNonExistence(timeout: 3))
+        XCTAssertTrue(time.isHittable)
+    }
+
+    func testLightTableColorControls() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        ready(.lightOrb).tap()
+        ready(.registerNeighbors).tap()
+        ready(.lightTint).tap()
+        ready(.lightHalf).tap()
+        ready(.blueChip).tap()
+        XCTAssertTrue(ready(.lightHalf).isSelected)
+        ready(.applyTint).tap()
+        XCTAssertTrue(item(.applyTint).waitForNonExistence(timeout: 3))
+        ready(.lightTint).tap()
+        XCTAssertTrue(ready(.lightHalf).isSelected)
+        let displayed = ready(.hexColor).value as? String
+        XCTAssertEqual(displayed?.uppercased(), "#0000FF")
+        ready(.lightMono).tap()
+        ready(.cancelTint).tap()
+        ready(.lightTint).tap()
+        XCTAssertTrue(ready(.lightHalf).isSelected)
+        ready(.cancelTint).tap()
+    }
+
+    func testReferenceFlipperAndShowAll() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        let orb = ready(.lightOrb)
+        orb.tap()
+        ready(.registerNeighbors).tap()
+        let initial = ready(.throughAll).isSelected
+        ready(.throughAll).tap()
+        XCTAssertTrue(item(.throughAll).wait(for: \.isSelected, toEqual: !initial, timeout: 3))
+        let table = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        table.name = "Reference controls"
+        table.lifetime = .keepAlways
+        add(table)
+        ready(.showLightStrip).tap()
+        let strip = ready(.tableStrip)
+        XCTAssertTrue(item(.showLightStrip).waitForNonExistence(timeout: 3))
+        XCTAssertTrue(strip.isHittable)
+        let vertical = strip.frame.height > strip.frame.width
+        let original = strip.frame
+        func tapAt(_ right: CGFloat, _ top: CGFloat) {
+            strip.coordinate(withNormalizedOffset: CGVector(dx: 1 - right / strip.frame.width,
+                                                             dy: top / strip.frame.height)).tap()
+        }
+        tapAt(57, 18)
+        XCTAssertTrue(strip.wait(for: \.exists, toEqual: true, timeout: 3))
+        XCTAssertEqual(strip.frame.height > strip.frame.width, !vertical)
+        XCTAssertEqual(strip.frame.midX, original.midX, accuracy: 1.5)
+        XCTAssertEqual(strip.frame.midY, original.midY, accuracy: 1.5)
+        let view = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        view.name = "Attached vertical flipper"
+        view.lifetime = .keepAlways
+        add(view)
+        tapAt(19, 18)
+        XCTAssertTrue(strip.waitForNonExistence(timeout: 4))
+        ready(.lightOrb).tap()
+        XCTAssertEqual(ready(.throughAll).isSelected, !initial)
+        XCTAssertTrue(ready(.alignButton).isHittable)
+        ready(.showLightStrip).tap()
+        XCTAssertTrue(ready(.tableStrip).isHittable)
+        XCTAssertEqual(strip.frame.height > strip.frame.width, !vertical)
+    }
+
+    func testEditRegisteredToolWithoutKeyboard() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.compactTools).tap()
+        let input = ready(.routeInput)
+        XCTAssertTrue(ready(.chooseSubtool).isHittable)
+        XCTAssertTrue(ready(.routeOutput).isHittable)
+        ready(.resetRoute, enabled: false)
+        func advance() {
+            input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.06, thenDragTo: input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.7)))
+            ready(.resetRoute)
+        }
+        advance()
+        let panel = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        panel.name = "Edit existing subtool on iPad"
+        panel.lifetime = .keepAlways
+        add(panel)
+        ready(.registerTool).tap()
+        ready(.resetRoute, enabled: false)
+        ready(.cancelSetup).tap()
+        XCTAssertTrue(item(.routeInput).waitForNonExistence(timeout: 4))
+        ready(.workspace).tap()
+        XCTAssertFalse(item(.restoreTool).exists)
+        ready(.toolDetails).tap()
+        ready(.toolSetup).tap()
+        advance()
+        ready(.applySetup).tap()
+        ready(.restoreTool).tap()
+        XCTAssertTrue(item(.restoreTool).waitForNonExistence(timeout: 4))
+    }
+
+    func testPlaceCurveWithoutKeyboard() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        func advance(_ control: Control) {
+            let widget = ready(control)
+            widget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.07,
+                thenDragTo: widget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.7)))
+        }
+        // Only this ephemeral simulator session accepts a finger as the drawing pen.
+        ready(.settings).tap()
+        ready(.orbOptions).tap()
+        ready(.gestures).tap()
+        advance(.touchPolicy)
+        ready(.doneGestures).tap()
+        if !item(.workspace).exists { menu() }
+        ready(.compactTools).tap()
+        advance(.routeInput) // straight
+        advance(.routeInput) // quadratic
+        advance(.routeInput) // cubic
+        XCTAssertTrue(ready(.editPointInput).isSelected)
+        ready(.applySetup).tap()
+        if item(.workspace).exists { ready(.collapseMenu).tap() }
+        let paper = ready(.paper)
+        func anchor(_ x: CGFloat, _ y: CGFloat) {
+            paper.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+        }
+        anchor(0.31, 0.47)
+        ready(.finishPath, enabled: false)
+        anchor(0.68, 0.47)
+        ready(.finishPath)
+        ready(.backPoint).tap()
+        ready(.finishPath, enabled: false)
+        anchor(0.68, 0.47)
+        anchor(0.35, 0.25)
+        XCTAssertTrue(ready(.discardPath).isHittable)
+        let panel = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        panel.name = "Cubic controls on iPad"
+        panel.lifetime = .keepAlways
+        add(panel)
+        anchor(0.64, 0.69)
+        XCTAssertTrue(item(.finishPath).waitForNonExistence(timeout: 4))
+        if !item(.undo).exists { menu() }
+        ready(.undo).tap()
+        ready(.redo)
+    }
+
+    func testToneAndGridOnDrawing() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.workspace).tap()
+        ready(.toneLabel).tap()
+        let toggle = ready(.toneSettings)
+        XCTAssertTrue(toggle.isHittable)
+        toggle.tap()
+        XCTAssertTrue(ready(.toneEnabled).isSelected)
+        XCTAssertTrue(ready(.toneShape).isHittable)
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "Move tone without moving the layer"
+        capture.lifetime = .keepAlways
+        add(capture)
+        ready(.toneEnabled).tap()
+        XCTAssertFalse(ready(.toneLabel).isSelected)
+        // The grid is the preceding preset in the move group.
+        let field = ready(.choices)
+        let a = field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let b = field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.7))
+        a.press(forDuration: 0.07, thenDragTo: b)
+        XCTAssertTrue(ready(.gridVisible).isSelected)
+        ready(.gridReset, enabled: false)
+        ready(.gridVisible).tap()
+        XCTAssertTrue(item(.gridVisible).wait(for: \.isSelected, toEqual: false, timeout: 4))
+    }
+
+    func testChangeTextGestureOnTablet() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "zh-Hans", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        // XCTest produces a finger contact. Enable it only in this isolated
+        // simulator profile. The normal drawing policy requires a stylus.
+        ready(.settings).tap()
+        ready(.orbOptions).tap()
+        ready(.gestures).tap()
+        let input = ready(.touchPolicy)
+        input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.07,
+            thenDragTo: input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.7)))
+        ready(.doneGestures).tap()
+        if !item(.workspace).exists { menu() }
+        ready(.workspace).tap()
+        let tool = ready(.textTool)
+        XCTAssertTrue(tool.isHittable)
+        tool.tap()
+        let choose = ready(.choices)
+        choose.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.07,
+            thenDragTo: choose.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.7)))
+        ready(.circleOptions)
+        let paper = ready(.paper)
+        paper.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)).tap()
+        XCTAssertTrue(ready(.circle).isSelected)
+        let inside = ready(.direction)
+        inside.tap()
+        XCTAssertTrue(inside.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Circular text settings on iPad"
+        shot.lifetime = .keepAlways
+        add(shot)
+        ready(.typeCancel).tap()
+        XCTAssertTrue(item(.circle).waitForNonExistence(timeout: 4))
+    }
+
+    func testExistingToolRoutingAndLayers() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.workspace).tap()
+        ready(.toolDetails).tap()
+        let input = ready(.inputProcess)
+        XCTAssertTrue(ready(.outputProcess).isHittable)
+        input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: input.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.7)))
+        ready(.restoreTool).tap()
+        XCTAssertTrue(item(.restoreTool).waitForNonExistence(timeout: 3))
+        let reference = ready(.layerReference)
+        reference.tap()
+        XCTAssertTrue(reference.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        ready(.addMask).tap()
+        XCTAssertTrue(ready(.editMask).isSelected)
+        ready(.dropMask).tap()
+        XCTAssertTrue(item(.editMask).waitForNonExistence(timeout: 3))
+        ready(.layerBlend).tap()
+        let picker = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picker.name = "Input, output and layer blend list"
+        picker.lifetime = .keepAlways
+        add(picker)
+    }
+
+    func testSubviewGestureAndPhotoSources() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo"]
+        app.launch()
+        menu()
+        ready(.workspace).tap()
+        ready(.subDrawings).tap()
+        let drawing = ready(.subview)
+        drawing.pinch(withScale: 1.8, velocity: 1.5)
+        let detail = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        detail.name = "Drawing subview after pinch"
+        detail.lifetime = .keepAlways
+        add(detail)
+        ready(.subPictures).tap()
+        XCTAssertTrue(ready(.photos).isHittable)
+        if !item(.referenceFiles).exists { ready(.pictureGrid).tap() }
+        XCTAssertTrue(ready(.referenceFiles).isHittable)
+        let sources = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        sources.name = "Files and Photos in subview"
+        sources.lifetime = .keepAlways
+        add(sources)
+        ready(.photos).tap()
+        let cancel = app.buttons.matching(NSPredicate(format:
+            "label IN %@", ["Cancel","Close","取消","关闭","キャンセル","閉じる"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(ready(.photos).wait(for: \.isHittable,toEqual:true,timeout:5))
+    }
+
+    func testVisiblePlaybackCanBeReleased() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.timeline).tap()
+        let slider = ready(.zoom)
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let shown = Int(ready(.span).value as? String ?? "") ?? 0
+        XCTAssertTrue((1..<7).contains(shown))
+        ready(.playView).tap()
+        XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: true, timeout: 3))
+        ready(.playbackOptions).tap()
+        XCTAssertTrue(ready(.playScope).isSelected)
+        XCTAssertTrue(ready(.shadow).isSelected)
+        XCTAssertTrue(ready(.fromPlayhead).isSelected)
+        ready(.shadow).tap()
+        XCTAssertFalse(ready(.shadow).isSelected)
+        ready(.shadow).tap()
+        let first = try XCTUnwrap(Int(ready(.first).value as? String ?? ""))
+        let last = try XCTUnwrap(Int(ready(.last).value as? String ?? ""))
+        XCTAssertEqual(last - first + 1, shown)
+        XCTAssertTrue(ready(.hint).label.contains("\(first) – \(last)"))
+        ready(.playScope).tap()
+        XCTAssertFalse(ready(.playScope).isSelected)
+        XCTAssertEqual(ready(.first).value as? String, "1")
+        XCTAssertEqual(ready(.last).value as? String, "7")
+        ready(.playScope).tap()
+        ready(.startPlay).tap()
+        XCTAssertTrue(ready(.playView).isSelected)
+        ready(.playView).tap()
+        XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: false, timeout: 3))
+        ready(.playbackOptions).tap()
+        XCTAssertFalse(ready(.playScope).isSelected)
+        XCTAssertEqual(ready(.first).value as? String, "1")
+        XCTAssertEqual(ready(.last).value as? String, "7")
+    }
+
+    func testCompactLightActionsAndResizablePanel() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.next).tap()
+        ready(.alignShortcut).tap()
+        ready(.alignApply).tap()
+        ready(.poseShortcut).tap()
+        ready(.cancelPose).tap()
+        ready(.lightOrb).tap()
+        let button = ready(.alignButton)
+        let width = button.frame.width
+        let grip = ready(.panelCorner)
+        let origin = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.65))
+        origin.press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: -65, dy: -50)))
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertGreaterThan(button.frame.width, width)
+        ready(.lightOrb).tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(ready(.alignShortcut).isHittable)
+        ready(.lightOrb).tap()
+        XCTAssertGreaterThan(ready(.alignButton).frame.width, width)
+    }
+
+    func testTrackOverlayTintAndOpacity() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.timeline).tap()
+        ready(.trackOverlays).tap()
+        XCTAssertTrue(ready(.firstTrackFull).isSelected)
+        ready(.firstTrackOpacity).coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).tap()
+        ready(.firstTrackTint).tap()
+        ready(.redTint).tap()
+        XCTAssertTrue(ready(.firstTrackMono).isSelected)
+        ready(.firstTrackHalf).tap()
+        XCTAssertTrue(ready(.firstTrackHalf).isSelected)
+        let view = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        view.name = "Track preview popover"
+        view.lifetime = .keepAlways
+        add(view)
+        ready(.trackClose).tap()
+        XCTAssertTrue(item(.trackClose).waitForNonExistence(timeout: 3))
+        ready(.trackOverlays).tap()
+        XCTAssertTrue(ready(.firstTrackHalf).isSelected)
+        ready(.trackReset).tap()
+        XCTAssertTrue(ready(.firstTrackFull).isSelected)
+        ready(.trackClose).tap()
+    }
+
+    func testDraggingTimelineToSideKeepsScopeAndZoom() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        let paper = ready(.paper)
+        let orb = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Timeline · Drag")).firstMatch
+        XCTAssertTrue(orb.waitForExistence(timeout: 5))
+        let side = paper.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5))
+        orb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: side)
+        let zoom = ready(.zoom)
+        XCTAssertLessThan(zoom.frame.maxX, paper.frame.midX)
+        zoom.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let frames = Int(ready(.span).value as? String ?? "") ?? 0
+        XCTAssertTrue((1..<7).contains(frames))
+        ready(.playView).tap()
+        XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: true, timeout: 3))
+        ready(.playView).tap()
+        XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: false, timeout: 3))
+    }
+
+    func testXsheetHistoryAndPersistentMenu() {
+        start(true)
+        ready(.next).tap()
+        ready(.xsheet).tap()
+        ready(.grid)
+        ready(.undoSheet, enabled: false)
+        ready(.fill).tap()
+        ready(.apply).tap()
+        // The demo contains an exposure on every frame. Filling on twos needs confirmation.
+        XCTAssertTrue(ready(.apply).wait(for: \.label, toEqual: "Overwrite", timeout: 3))
+        ready(.apply).tap()
+        ready(.undoSheet)
+        ready(.undo).tap()
+        ready(.redoSheet)
+        ready(.redo).tap()
+        ready(.undoSheet)
+        ready(.grid).tap(withNumberOfTaps: 1, numberOfTouches: 2)
+        ready(.redoSheet)
+        ready(.grid).tap(withNumberOfTaps: 1, numberOfTouches: 3)
+        ready(.undoSheet)
+        ready(.paperTab).tap()
+        ready(.paper)
+    }
+
+    func testCanvasHoldOpensOrbPickerWithoutDrawing() {
+        start(true)
+        let paper = ready(.paper)
+        paper.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.47)).press(forDuration: 0.8)
+        let picker = ready(.ring)
+        XCTAssertEqual(picker.label, "Add orb")
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.82)).tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+        ready(.paper)
+        if !item(.undo).exists { menu() }
+        ready(.undo, enabled: false)
+    }
+
+    func testCancelColorPreviewReturnsToDrawing() {
+        start(true)
+        ready(.settings).tap()
+        ready(.openColor).tap()
+        ready(.proof)
+        ready(.preview, enabled: false)
+        ready(.cancelColor).tap()
+        ready(.paper)
+        ready(.undo, enabled: false)
+    }
+
+    func testCompactHomeAndMovieDefaults() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--settings", "", "--demo"]
+        app.launch()
+        menu()
+        ready(.home).tap()
+        ready(.backToWorkspace).tap()
+        menu()
+        ready(.project).tap()
+        ready(.movie).tap()
+        XCTAssertTrue(ready(.wholeSheet).isSelected)
+        XCTAssertFalse(ready(.sound).isSelected)
+        XCTAssertTrue(ready(.movieShadow).isSelected)
+        ready(.cancelMovie).tap()
+        ready(.paper)
+    }
+
+    func testFinishProfilesSeparateShadowAndCorrections() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--settings", "", "--demo"]
+        app.launch()
+        menu()
+        ready(.project).tap()
+        ready(.finish).tap()
+        XCTAssertTrue(ready(.coreSheet).isSelected)
+        ready(.animationStyle).tap()
+        XCTAssertTrue(ready(.outputShadow).isSelected)
+        XCTAssertFalse(ready(.outputCorrection).isSelected)
+        ready(.outputCorrection).tap()
+        XCTAssertTrue(ready(.outputCorrection).isSelected)
+        ready(.cancelFinish).tap()
+        ready(.animationStyle).tap()
+        XCTAssertFalse(ready(.outputCorrection).isSelected)
+        ready(.cancelFinish).tap()
+        ready(.cancelFinish).tap()
+        ready(.paper)
+    }
+
+    func testEditRegistrationFromFiles() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--settings", ""]
+        app.launch()
+        ready(.newCut).tap()
+        ready(.confirm).tap()
+        menu()
+        ready(.browseFiles).tap()
+        func row(_ row: Int, number: Bool = false) {
+            let body = ready(.fileRows)
+            let size = body.frame.size
+            let point = CGVector(dx: (number ? size.width - 148 : 48) / size.width,
+                                 dy: (CGFloat(row) * 37 + 18) / size.height)
+            body.coordinate(withNormalizedOffset: point).tap()
+        }
+        // New cuts have BG and Inbetween as their first two folders.
+        row(1)
+        row(0)
+        row(0, number: true)
+        let field = ready(.fileField)
+        XCTAssertEqual(field.value as? String, "1")
+        field.tap()
+        field.typeText(XCUIKeyboardKey.delete.rawValue + "a0.5")
+        XCTAssertEqual(field.value as? String, "a0.5")
+        ready(.saveFileEdit).tap()
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "a0.5"),
+                                              object: ready(.fileStatus))
+        wait(for: [saved], timeout: 10)
+        row(0, number: true)
+        XCTAssertEqual(ready(.fileField).value as? String, "a0.5")
+    }
+
+    func testDisplayAndPenCalibrationPages() {
+        start(true)
+        ready(.settings).tap()
+        ready(.display).tap()
+        XCTAssertTrue(ready(.linePreview).isHittable)
+        XCTAssertTrue(ready(.glassScope).isHittable)
+        ready(.frost).coordinate(withNormalizedOffset: CGVector(dx: 0.37, dy: 0.5)).tap()
+        ready(.penPage).tap()
+        for button in [Control.openPressure, Control.openTilt] {
+            ready(button).tap()
+            XCTAssertTrue(ready(.devicePicker).isHittable)
+            XCTAssertTrue(ready(.eraserMode).isHittable)
+            XCTAssertTrue(ready(.autoTablet).isSelected)
+            ready(.autoTablet).tap()
+            XCTAssertFalse(ready(.autoTablet).isSelected)
+            ready(.cancelPressure).tap()
+        }
+    }
+
+    func testCreateSaveAndExportCut() {
+        start(false)
+        ready(.newCut).tap()
+        ready(.confirm).tap()
+        menu()
+        ready(.save).tap()
+        // A new shot already has its own working directory and native sheet.
+        XCTAssertFalse(item(.confirm).exists)
+        ready(.export).tap()
+        ready(.selectTracks).tap()
+        ready(.clearTracks).tap()
+        ready(.acceptTracks,enabled: false)
+        ready(.currentTrack).tap()
+        XCTAssertTrue(ready(.animationTrackA).isSelected)
+        ready(.acceptTracks).tap()
+        ready(.confirm).tap()
+        XCTAssertTrue(ready(.dialogTitle).wait(for: \.label, toEqual: "Cut exported", timeout: 10))
+        ready(.confirm).tap()
+        ready(.paper)
+    }
+}
+#endif

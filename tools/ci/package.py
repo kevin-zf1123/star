@@ -1,0 +1,174 @@
+"""Create a self-contained ZIP tree, then smoke-test the extracted programs."""
+import io
+import os
+from pathlib import Path, PurePosixPath
+import plistlib
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+from dependencies import ROOT, run
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args])
+
+
+def add_sources(archive):
+    # Read Git objects, never the workspace, so that local profiles, signing
+    # material, build outputs and the checkout token cannot enter a release.
+    tree = git(ROOT, "write-tree").decode().strip()
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        head = git(ROOT, "rev-parse", "HEAD^{tree}").decode().strip()
+        if tree != head:
+            raise RuntimeError("The source index no longer matches the checkout")
+    run("git", "-C", ROOT, "diff", "--quiet", "--")
+    for relative in ("", "external/photospider", "external/spiderUI"):
+        directory = ROOT / relative
+        revision = tree if not relative else git(ROOT, "rev-parse", tree + ":" + relative).decode().strip()
+        if relative and git(directory, "rev-parse", "HEAD").decode().strip() != revision:
+            raise RuntimeError(f"Submodule revision mismatch in {relative}")
+        data = git(directory, "archive", "--format=tar", revision)
+        with tarfile.open(fileobj=io.BytesIO(data)) as source:
+            for member in source:
+                if member.isdir():
+                    continue
+                path = PurePosixPath(member.name)
+                if not member.isfile() or path.is_absolute() or ".." in path.parts or ".git" in path.parts:
+                    raise ValueError(f"Unsupported source entry {member.name}")
+                name = PurePosixPath("sourcecode", relative, path)
+                archive.writestr(str(name), source.extractfile(member).read())
+
+
+def runtime_dlls():
+    # Pick the CRT associated with the active developer shell.
+    redist = Path(os.environ["VCToolsRedistDir"]) / "x64/Microsoft.VC143.CRT"
+    for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        yield redist / name
+
+
+def stage(sdk, package, mobile_app):
+    app = sdk.build / "app"
+    notices = package / "LICENSE"
+    shutil.copytree(sdk.notices, notices)
+    for name, file in (("STAR", "LICENSE"), ("spiderUI", "external/spiderUI/LICENSE"),
+                       ("PhotoSpider", "external/photospider/LICENSE"),
+                       ("HoverPlanePicker", "src/studio/extensions/hover_picker/LICENSE.txt")):
+        shutil.copyfile(ROOT / file, notices / (name + ".txt"))
+    shutil.copyfile(ROOT / "CHANGELOG", package / "CHANGELOG")
+    guide = (ROOT / "tools/ci/README.md").read_text(encoding="utf-8")
+    guide = guide.replace("](../../CHANGELOG)", "](CHANGELOG)").replace("](../../LICENSE)", "](LICENSE/STAR.txt)")
+    (package / "README.md").write_text(guide.replace("](../../", "](sourcecode/"), encoding="utf-8")
+    if sdk.android:
+        shutil.copy2(mobile_app, package)
+        return Path(mobile_app.name)
+    if sdk.ios:
+        shutil.copytree(mobile_app, package / "STAR.app", symlinks=True)
+        return Path("STAR.app/STAR")
+    if sdk.apple:
+        run(sys.executable, ROOT / "tools/macos/package_studio.py", app, package / "STAR.app",
+            "--sdk", sdk.prefix, "--notices", sdk.notices)
+        return Path("STAR.app/Contents/MacOS/STAR")
+    suffix = ".exe" if sdk.windows else ""
+    for exe in ("STAR", "retas_render_worker", "retas_extension_host"):
+        shutil.copy2(app / (exe + suffix), package)
+    (package / "locales").mkdir()
+    for lang in ("en", "ja", "zh-Hans"):
+        shutil.copyfile(app / "locales" / (lang + ".msgpack"), package / "locales" / (lang + ".msgpack"))
+    if sdk.windows:
+        shutil.copy2(sdk.prefix / "bin/SDL3.dll", package)
+        for dll in runtime_dlls():
+            shutil.copy2(dll, package)
+        for cmd in ("STAR-CPU.cmd", "STAR-Compatible.cmd", "STAR-Check.cmd"):
+            text = (ROOT / "tools/windows" / cmd).read_text(encoding="ascii")
+            (package / cmd).write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+    return Path("STAR" + suffix)
+
+
+def verify(path, executable, sdk, temporary):
+    extracted = temporary / "unpacked"
+    with zipfile.ZipFile(path) as bundle:
+        if len(set(bundle.namelist())) != len(bundle.namelist()) or bundle.testzip() is not None:
+            raise ValueError("Duplicate or damaged ZIP entries")
+        for item in ("README.md", "LICENSE/STAR.txt", "LICENSE/spiderUI.txt", "LICENSE/PhotoSpider.txt",
+                     "LICENSE/HoverPlanePicker.txt", "CHANGELOG", "sourcecode/CMakeLists.txt",
+                     "sourcecode/external/spiderUI/src/window.cpp", "sourcecode/external/photospider/LICENSE",
+                     "sourcecode/tools/ci/build.py", executable.as_posix()):
+            if not bundle.getinfo(item).file_size:
+                raise ValueError(f"Empty package entry {item}")
+        for entry in bundle.infolist():
+            if entry.filename.startswith("sourcecode/"):
+                continue
+            file = Path(bundle.extract(entry, extracted))
+            if not sdk.windows:
+                file.chmod(stat.S_IMODE(entry.external_attr >> 16))
+    program = extracted / executable
+    if sdk.android:
+        with zipfile.ZipFile(program) as apk:
+            if apk.testzip() or not apk.getinfo("lib/arm64-v8a/libmain.so").file_size:
+                raise ValueError("Invalid Android native payload")
+        return
+    if sdk.ios:
+        info = plistlib.loads((program.parent / "Info.plist").read_bytes())
+        if info["CFBundleExecutable"] != program.name or not os.access(program, os.X_OK):
+            raise ValueError("Invalid Apple mobile app entry point")
+        if (program.parent / "_CodeSignature").exists():
+            run("codesign", "--verify", "--strict", program.parent)
+        return
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(
+        p for p in env.get("PATH", "").split(os.pathsep) if not Path(p).is_relative_to(sdk.prefix)
+    )
+    if sdk.apple:
+        run("codesign", "--verify", "--deep", "--strict", extracted / "STAR.app")
+    if sdk.windows:
+        # Nothing from the developer shell or the SDK may mask a missing DLL.
+        # Windows os.environ is case-insensitive, its plain dict copy is not.
+        system32 = Path(os.environ["SystemRoot"]) / "System32"
+        env["PATH"] = os.pathsep.join([str(program.parent), str(system32)])
+    for worker in ("retas_render_worker", "retas_extension_host"):
+        binary = program.with_name(worker + (".exe" if sdk.windows else ""))
+        result = subprocess.run([binary], env=env, cwd=temporary, timeout=30)
+        if result.returncode != 2:
+            raise RuntimeError(f"Packaged {worker} did not reject a missing channel ({result.returncode})")
+    catalogs = program.parent.parent / "Resources/locales" if sdk.apple else program.parent / "locales"
+    for locale in ("en", "ja", "zh-Hans"):
+        if not (catalogs / (locale + ".msgpack")).stat().st_size:
+            raise RuntimeError("Missing translation catalog")
+    diagnostics = temporary / "startup.txt"
+    run(program, "--diagnostics", diagnostics, "--help", cwd=temporary, env=env, timeout=30)
+    if "launcher.complete" not in diagnostics.read_text(encoding="utf-8"):
+        raise RuntimeError("Application did not complete startup")
+    if sys.platform.startswith("linux") and os.getenv("STAR_TEST_VULKAN") == "1":
+        run("xvfb-run", "-a", program, "--fresh-profile", "--check-startup", "--vulkan",
+            "--diagnostics", temporary / "vulkan.txt", cwd=temporary, env=env, timeout=120)
+
+
+def package(sdk, version, mobile_app=None):
+    platform = sdk.target + "-arm64" if sdk.mobile else {
+        "win32": "windows-x64", "darwin": "macos-arm64", "linux": "linux-x64"
+    }[sys.platform]
+    artifacts = sdk.build / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    target = artifacts / f"STAR-{version}-{platform}.zip"
+    with tempfile.TemporaryDirectory(dir=sdk.build) as directory:
+        temp = Path(directory)
+        root = temp / "distribution"
+        executable = stage(sdk, root, mobile_app)
+        built = temp / target.name
+        with zipfile.ZipFile(built, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+            for item in sorted(root.rglob("*")):
+                if item.name == ".DS_Store" or item.name.startswith("._"):
+                    continue
+                if item.is_symlink():
+                    raise ValueError(f"Unexpected symlink in package {item}")
+                if item.is_file():
+                    bundle.write(item, item.relative_to(root).as_posix())
+            add_sources(bundle)
+        verify(built, executable, sdk, temp)
+        built.replace(target)
+    print(f"Verified {target}", flush=True)

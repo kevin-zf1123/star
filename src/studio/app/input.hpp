@@ -1,0 +1,189 @@
+#pragma once
+#include "retas/studio/gesture.hpp"
+#include "retas/selection_wand.hpp"
+#include "retas/selection_trace.hpp"
+#include "retas/line_tool_preferences.hpp"
+#include "retas/joint_line.hpp"
+#include "retas/line_smooth_tool_preferences.hpp"
+#include <spiderui/ui.hpp>
+#include <filesystem>
+#include <deque>
+#include <map>
+#include <set>
+#include <optional>
+
+namespace retas::studio {
+namespace ui = spiderui;
+struct Binding {
+    std::string name;
+    unsigned key{}, modifiers{};
+    std::string scope, subtool;
+    bool operator==(const Binding&) const = default;
+};
+struct ModifierRule {
+    unsigned tool{}, layer{}, mask{}, action{};
+    std::string subtool, target;
+    bool operator==(const ModifierRule&) const = default;
+};
+enum NativeEffect : unsigned {
+    Native = 0,
+    Disable = 1,
+    BrushSize = 2,
+    DragRotate = 3,
+    InspectLight = 4,
+    ToolParent = 5,
+    LayerParent = 6,
+    Common = 7,
+    AuxCtrl = 8,
+    AuxShift = 9,
+    AuxAlt = 10,
+    AuxSpace = 11,
+    DragZoom = 12
+};
+constexpr bool line_correction(Tool t) {
+    return t==Tool::Width || t==Tool::Join || t==Tool::Smooth || t==Tool::Push;
+}
+inline constexpr std::array correction_forms{Form::Brush,Form::Box,Form::Polyline,Form::Lasso};
+struct Subtool {
+    std::string id, title;
+    Tool tool;
+    StrokeOptions options;
+    std::string recipe_id;
+    // The original family owns shortcuts and modifier rules. Routing
+    // is independent and remembers the options of every output previously used.
+    std::string material;
+    std::string route;
+    std::map<std::string,ProcessSettings,std::less<>> stored;
+    // Copies can be registered with a different input and output from
+    // the underlying tool. Restore the registered pair together.
+    std::string registered_output;
+    const ToolRecipe* registered() const;
+    std::optional<Form> registered_input;
+    bool registered_points{true};
+    Form initial_form()const;
+    // A size override belongs to the slot and leaves the material intact.
+    double material_size{};
+    // Organizing the palette never changes gesture dispatch or references
+    // from keyboard shortcuts. A copy owns an independent visibility map.
+    std::optional<Tool> toolbox;
+    std::map<std::string,bool,std::less<>> quick;
+    Tool shelf() const { return toolbox.value_or(tool); }
+    bool uses_material(std::string_view id) const {
+        if(id.empty())return false;
+        if(material==id || options.process.eraser_surface.references(id))return true;
+        for(auto& item:stored)if(item.second.eraser_surface.references(id))return true;
+        return false;
+    }
+    bool eraser_tip() const {return tool==Tool::Eraser && recipe_id=="direct/ink";}
+    bool owns_tip() const {return tool==Tool::Ink || eraser_tip();}
+    brush::Preset as_preset() const;
+    void bind_material(const Subtool&);
+    void scale_material(double);
+    const ToolRecipe* original() const;
+    const ToolRecipe* output() const;
+    Tool target() const;
+    void configure(const ToolRecipe&, Form);
+    void restore_output();
+};
+struct AutoAction {
+    std::string id, title;
+    std::vector<std::string> steps;
+};
+struct ShortcutImport {
+    std::size_t commands{},tools{},conflicts{},unavailable{};
+};
+struct InputProfile {
+    bool imported{}, command_alt{}, command_control{};
+    unsigned flags{};
+    bool paging_enabled{}, ordinary_digits{};
+    unsigned clone_mask{32}, float_mask{2}, select_mask{1};
+    unsigned rotate_mask{2}, zoom_out_mask{4}, shift_ink_mask{2}, track_scroll_mask{2}, range_mask{2};
+    unsigned transform_frame_mask{}, transform_points_mask{}, transform_ring_mask{};
+    std::vector<Binding> menu, tools;
+    std::vector<ModifierRule> rules;
+    // A background brush import may append while a property control
+    // is holding a reference to a parameter of the current tool.
+    std::deque<Subtool> subtools;
+    std::set<std::string,std::less<>> removed_defaults;
+    bool remove_subtool(std::string_view);
+    std::vector<AutoAction> actions;
+    std::map<Tool, std::string> selected;
+    std::string original;
+    SelectWandSettings wand;
+    SelectTraceSettings trace;
+    FilterToolSettings dust;
+    unsigned transform_mode{4};
+    bool vertical_guide{};
+    LineToolSettings line;
+    JointLineSettings joint;
+    LineSmoothToolSettings smooth;
+    static InputProfile read(const std::filesystem::path&, StrokeOptions&);
+    ShortcutImport import_stylos(std::span<const std::uint8_t> data,bool command_for_control);
+    void save(const std::filesystem::path&, const StrokeOptions&) const;
+    unsigned modifiers(unsigned ui_flags) const;
+    const ModifierRule* resolve(unsigned tool, unsigned layer, unsigned mask, std::string_view subtool = {}) const;
+    void assign(ModifierRule);
+    void inherit(unsigned tool, unsigned layer, unsigned mask, std::string_view subtool);
+    std::string_view current(Tool) const;
+    const Subtool* slot(std::string_view) const;
+    Subtool* edit_slot(std::string_view);
+    Tool target(Tool group,std::string_view override_id={}) const;
+    std::string duplicate_tool(std::string_view source,std::string name);
+    void add_brush(const brush::Preset&, StrokeOptions&);
+    void store_tools(const StrokeOptions&);
+    void select(std::string_view, StrokeOptions&);
+    void contact(std::string_view,StrokeOptions&) const;
+    void project(std::string_view, StrokeOptions&) const;
+    Subtool* ensure_slot(Tool,const StrokeOptions&);
+    Form native_input(Tool,Form,const StrokeOptions&) const;
+    void init_correction(Subtool&,Tool,const StrokeOptions&) const;
+    Subtool* routed(Tool active,Tool query);
+    std::string shortcut(Tool) const;
+    std::string key_for(std::string_view name) const;
+    std::string modifier_name(unsigned mask) const;
+    std::string hint(std::string_view message) const;
+    std::string describe(unsigned key, unsigned modifiers) const;
+    std::string_view command(ui::Key, unsigned ui_flags, std::string_view scope = {}) const;
+    std::vector<Binding> match_tools(ui::Key key, unsigned flags) const;
+};
+// Stylos retains separate settings for both units. Changing modes must not
+// quantize the inactive setting, especially when a cut mixes resolutions.
+struct ToolSize {
+    int* pixels{};
+    double* millimeters{};
+    bool metric{};
+    double max_px{200}, max_mm{20}, step_mm{.1};
+    explicit operator bool() const { return pixels && millimeters; }
+    double value() const { return metric ? *millimeters : *pixels; }
+    double maximum() const { return metric ? max_mm : max_px; }
+    double step() const { return metric ? step_mm : 1; }
+    double at_dpi(double dpi) const { return metric ? *millimeters * dpi / 25.4 : *pixels; }
+    void set(double) const;
+    std::string text() const;
+};
+ToolSize tool_size(Tool, StrokeOptions&, InputProfile&);
+struct InputEditor {
+    InputProfile profile;
+    std::size_t category{3}, chosen{}, target{}, scope{}, source_tool{}, source_slot{};
+    Tool editing_group{Tool::Pen};
+    std::string editing_subtool,tool_name,search_text,applied_search;
+    StrokeOptions tool_options;
+    std::set<std::string> new_brushes;
+    std::optional<AutoAction> editing_action;
+    std::size_t step_index{}, add_step{};
+    std::set<std::string> collapsed_groups;
+    unsigned mask{2}, layer_code{};
+    bool listening{}, replace{}, dirty{}, adding{};
+    std::set<std::string> expanded;
+    Binding chord;
+    std::string hint;
+    float scroll{};
+    float mapping_scroll{};
+};
+bool action_allowed(std::string_view);
+unsigned native_key(ui::Key);
+unsigned tool_tag(Tool);
+std::string tool_code(Tool);
+std::optional<Tool> native_tool(unsigned tag);
+std::optional<Tool> native_tool(std::string_view code);
+} // namespace retas::studio

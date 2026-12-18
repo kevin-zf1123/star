@@ -1,0 +1,57 @@
+#pragma once
+#include "image_types.hpp"
+#include "retas/archive.hpp"
+#include <spiderui/ui.hpp>
+
+namespace retas {struct DocumentData;}
+namespace retas::studio::media {
+struct LayerItem {
+    std::int64_t id{};
+    std::string name;
+    unsigned level{};
+    bool visible{},folder{},animation{};
+};
+struct TimedImage {
+    unsigned first{};
+    std::int64_t image{};
+    std::string label;
+};
+struct ImageTrack {
+    std::int64_t id{};
+    std::string name;
+    bool visible{};
+    std::vector<TimedImage> holds;
+    const TimedImage* at(unsigned frame) const;
+};
+struct LayerCatalog {
+    std::vector<LayerItem> items;
+    unsigned fps{},frames{},tracks{};
+    std::string title;
+    std::vector<ImageTrack> timeline;
+};
+LayerCatalog layer_catalog(const fs::path&);
+spiderui::Picture reference_layer(const fs::path&,std::int64_t id);
+struct ReferenceImage {
+    spiderui::Picture picture;
+    bool saved_preview{};
+    std::shared_ptr<const LayerCatalog> layers;
+};
+DocumentData reference_pixels(const spiderui::Image&);
+DocumentData reference_document(const fs::path&);
+ReferenceImage decode_image(const fs::path&);
+ReferenceImage thumbnail(const fs::path&, unsigned edge);
+#ifdef __APPLE__
+spiderui::Picture system_thumbnail(const fs::path&, unsigned edge);
+#endif
+// Return an empty picture to try the portable codecs instead.
+spiderui::Picture system_image(const fs::path&);
+#ifdef STAR_USE_OPENEXR
+spiderui::Picture exr_image(const fs::path&);
+#endif
+Bytes bookmark(const fs::path&);
+struct Access {
+    fs::path file;
+    std::shared_ptr<void> scope;
+};
+Access resolve(const fs::path&, const Bytes& bookmark);
+} // namespace retas::studio::media

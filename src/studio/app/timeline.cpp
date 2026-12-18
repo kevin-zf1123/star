@@ -1,0 +1,1552 @@
+#include "app.hpp"
+#include <algorithm>
+#include <iomanip>
+#include <charconv>
+#include <utility>
+#include <cmath>
+#include "retas/native_preference_host.hpp"
+#include <sstream>
+
+namespace retas::studio {
+using ui::Align;
+using ui::Color;
+using ui::Id;
+using ui::Kind;
+using ui::Widget;
+using Box = ui::Rect;
+namespace {
+std::string digits(std::size_t n, unsigned width = 2) {
+    std::ostringstream s;
+    s << std::setfill('0') << std::setw(width) << n;
+    return s.str();
+}
+} // namespace
+namespace {
+struct Grid {
+    bool portrait{};
+    Box ruler, rows, slider, cells;
+    float frame_step{}, track_step{};
+    std::size_t frames{}, tracks{};
+    Grid(Box b, const PanelView& view, std::size_t frame_count, std::size_t track_count) : portrait(view.vertical) {
+        const float header = portrait ? 23 : 20;
+        const float label = portrait ? 35 : 60;
+        const float bar = 13;
+        auto left = portrait && view.slider_left ? bar : 0.f;
+        cells = {left + label,
+                 header,
+                 std::max(0.f, b.w - label - (portrait ? bar : 0)),
+                 std::max(0.f, b.h - header - (portrait ? 0 : bar))};
+        ruler = portrait ? Box{left, header, label, cells.h} : Box{cells.x, 0, cells.w, header};
+        rows = portrait ? Box{cells.x, 0, cells.w, header} : Box{0, header, label, cells.h};
+        slider = portrait ? Box{left ? 0 : b.w - bar, header, bar, cells.h} : Box{cells.x, b.h - bar, cells.w, bar};
+        const float space = portrait ? cells.h : cells.w, layers = portrait ? cells.w : cells.h;
+        const auto requested = std::clamp((portrait ? 26. : 39.) * view.zoom, 14., double(std::max(space, 14.f)));
+        frames = std::max<std::size_t>(1, std::min(frame_count, std::size_t(space / requested)));
+        tracks = std::max<std::size_t>(1, std::min(track_count, std::size_t(layers / (portrait ? 46 : 25))));
+        frame_step = std::min(std::max(14.f, float((portrait ? 36. : 59.) * view.zoom)), space / frames);
+        if(view.frame_span) {
+            frames = std::clamp(view.frame_span,std::size_t(1),frame_count);
+            frame_step = space/frames;
+        }
+        track_step = std::min(portrait ? 85.f : 34.f, layers / tracks);
+    }
+    Box cell(long f, long track, ui::Point fraction) const {
+        const float along = (float(f) - fraction.x) * frame_step;
+        const float across = (float(track) - fraction.y) * track_step;
+        return portrait ? Box{cells.x + across, cells.y + along, track_step, frame_step}
+                        : Box{cells.x + along, cells.y + across, frame_step, track_step};
+    }
+    Box segment(std::size_t first,std::size_t count,std::size_t row,const PanelView& view) const {
+        auto r=cell(long(first)-long(view.page),long(row)-long(view.track_page),view.pan);
+        if(portrait)r.h=frame_step*count;else r.w=frame_step*count;
+        return r;
+    }
+    std::size_t frame_at(ui::Point p, ui::Point fraction) const {
+        auto delta = portrait ? p.y - cells.y : p.x - cells.x;
+        return std::size_t(
+            std::clamp(std::floor(delta / frame_step + fraction.x), 0.f, float(frames - 1 + (fraction.x > 0))));
+    }
+    std::size_t row_at(ui::Point p, ui::Point fraction) const {
+        auto delta = portrait ? p.x - cells.x : p.y - cells.y;
+        return std::size_t(
+            std::clamp(std::floor(delta / track_step + fraction.y), 0.f, float(tracks - 1 + (fraction.y > 0))));
+    }
+    std::size_t scrub(ui::Point p, std::size_t start, std::size_t end) const {
+        auto x = portrait ? p.y - slider.y : p.x - slider.x, length = portrait ? slider.h : slider.w;
+        return start +
+               std::size_t(std::round(std::clamp((x - 5) / std::max(1.f, length - 10), 0.f, 1.f) * (end - start)));
+    }
+};
+// Clip the two diagonals in the coordinate space of the whole hold. Using
+// the visible rectangle as the endpoints would slide the X while panning.
+void paint_gap(ui::Painter& p, Box full, Box visible, bool portrait, bool dark) {
+    const float pixel=1.f/p.scale();
+    full=p.pixel_bounds(full);
+    full.w-=pixel;full.h-=pixel;
+    auto piece=full.clipped(visible);
+    if(piece.empty() || full.w<=0 || full.h<=0)return;
+    p.box(piece,Color::rgb(dark?0x181c24:0xd6dee9));
+    auto ink=Color::rgb(dark?0x4c5564:0x9daec1);
+    auto d=full.inset(std::min(3.f,std::min(full.w,full.h)*.15f));
+    auto r=d.clipped(visible);
+    if(r.empty())return;
+    if(portrait) {
+        const auto top=(r.y-d.y)/d.h,bottom=(r.y+r.h-d.y)/d.h;
+        for(int i=0;i<2;++i)
+            p.line({d.x+d.w*(i?top:1-top),r.y},{d.x+d.w*(i?bottom:1-bottom),r.y+r.h},ink,1);
+    } else {
+        const auto left=(r.x-d.x)/d.w,right=(r.x+r.w-d.x)/d.w;
+        for(int i=0;i<2;++i)
+            p.line({r.x,d.y+d.h*(i?left:1-left)},{r.x+r.w,d.y+d.h*(i?right:1-right)},ink,1);
+    }
+}
+void set_scroll(double index, std::size_t count, std::size_t shown, std::size_t& page, float& fraction) {
+    if (!std::isfinite(index))
+        return;
+    index = std::clamp(index, 0., double(count - shown));
+    page = std::size_t(index);
+    fraction = float(index - double(page));
+}
+std::size_t follow(std::size_t index, std::size_t page, std::size_t span, std::size_t count) {
+    if (index < page)
+        page = index;
+    else if (index - page >= span)
+        page = index - span + 1;
+    return std::min(page, count > span ? count - span : 0);
+}
+} // namespace
+void App::pick_range(bool first,std::size_t f) {
+    if (!project.sheet() || f>=std::size_t(project.sheet()->data().general.frame_count))
+        return;
+    manual_range();
+    if (motion)
+        motion_stop();
+    if (first) {
+        range_begin=f;
+        range_end=std::max(f,range_end);
+    } else {
+        range_end=f;
+        range_begin=std::min(f,range_begin);
+    }
+    message(tr("shortcuts.playback_range")+std::to_string(range_begin+1)+" – "+std::to_string(range_end+1));
+    rebuild=true;
+}
+void App::timeline_action(std::string_view action,std::size_t row,std::size_t f) {
+    if (!project.sheet() || row>=project.timeline_tracks() ||
+        f>=std::size_t(project.sheet()->data().general.frame_count))return;
+    const auto count=layers(project.sheet()->data(),bank).size();
+    if(action=="tracks") {
+        auto owner=panels.control(active_timeline,TimeStart);
+        if(owner && scene().contains(*owner))timing_menu(*owner,last_pointer.value_or(ui::Point{}),row,f);
+        return;
+    }
+    if(action=="single") {toggle_single_stage();return;}
+    if(action=="bindings") {
+        show_versions(project.displayed(bank,row,f).value_or(0));return;
+    }
+    if(action=="lock" || action=="board" || action=="edit" || action=="draft" ||
+       action=="draft.remove" || action=="draft.show" || action=="blank") {
+        if(motion || gesture || cut.job.valid() || xview.adding.valid())return;
+        try {
+            if(action=="board")project.lock_sheet(!project.sheet_locked());
+            else if(action=="edit")timing_edit=!timing_edit;
+            else if(action=="lock")project.lock_track(bank,row,!project.track_locked(bank,row));
+            else if(action=="draft") {
+                std::string label;
+                unsigned i=0;
+                do {label=tr("timing.draftNameLabel")+" "+std::to_string(++i);}
+                while(std::ranges::any_of(project.draft_tracks(),[&](auto& d){return d.name==label;}));
+                const auto added=project.add_draft(label);
+                for(auto& [_,v]:panels.layout.panels)if(v.kind==Panel::Timing) {
+                    v.manual_page=true;
+                    v.track_page=added+1>v.visible_tracks?added+1-v.visible_tracks:0;
+                }
+                solo_track=false;
+                message(tr("timing.newDraft"));
+            } else if(action=="draft.remove" && row>=count) {
+                project.remove_draft(row);
+                draft_row.reset();timeline_selection.clear();timeline_anchor.reset();
+                seek(frame);
+            } else if(action=="draft.show" && row>=count)
+                project.show_draft(row,!project.draft_tracks()[row-count].visible);
+            else if(action=="blank") {
+                project.mark_blank(bank,row,f);
+                timeline_selection={{row,f}};timeline_anchor=TimelineCell{row,f};
+                seek_timeline(row,f);
+                message(tr("timing.blankSet"));
+            }
+            clear_exposures();composition.clear();
+            rebuild=true;
+        } catch(const std::exception& e){message(tr(e.what()));}
+        return;
+    }
+    if (action=="in" || action=="out") {
+        pick_range(action=="in",f);
+    } else if (action=="new") {
+        if (row>=count || project.track_locked(bank,row))return;
+        if (busy()) {message(tr("app.wait_for_background_saves_to_finish"));return;}
+        if (motion)motion_stop();
+        timeline_selection={{row,f}};
+        track=row;
+        auto before=std::exchange(suppress_mapping,true);
+        seek(f);
+        suppress_mapping=before;
+        cut_page(CutPage::Add);
+    } else if (action=="done") {
+        if (!timeline_selection.contains({row,f}))timeline_selection={{row,f}};
+        mark_complete();
+    } else if (action=="media")open_media();
+}
+void App::timeline_menu(Id view,Id owner,const ui::Event& e,std::size_t row,std::size_t f) {
+    active_timeline=view;timeline_focus=true;
+    if (panels.layout.liquid && e.device==ui::Device::Touch) {
+        timeline_point={row,f};
+        show_ring(0,e.position,RingKind::Timing);
+        return;
+    }
+    auto number="  ·  "+std::to_string(f+1);
+    std::vector<ui::MenuItem> items{
+        {tr("key_manager.set_playback_start")+number,"in",keys.key_for("STUDIO_SELECTION_IN")},
+        {tr("key_manager.set_playback_end")+number,"out",keys.key_for("STUDIO_SELECTION_OUT")},
+        {tr("timeline.new_here")+number,"new","",!busy() && row<layers(project.sheet()->data(),bank).size() && !project.track_locked(bank,row)},
+        {tr("timing.blank")+number,"blank","",!motion && !project.track_locked(bank,row)},
+        {tr("timing.draft"),"draft","",!motion && !project.sheet_locked()},
+        {tr("timing.lockTrack"),"lock","",!motion && !project.sheet_locked(),project.track_locked(bank,row)},
+        {tr("timing.lockSheet"),"board","",!motion,project.sheet_locked()},
+        {tr("versions.title"),"bindings"},
+        {tr("work.toggle_tip"),"done","",bank==ScoreBank::Derived&&!motion&&!busy()},
+        {tr("media.title"),"media"}
+    };
+    scene().context_menu(owner,e.position,std::move(items),[this,row,f,serial=project_serial](auto key){
+        if (serial==project_serial)timeline_action(key,row,f);
+    });
+}
+void App::timeline_zoom_changed(Id view, std::size_t count) {
+    auto& v = panels.layout.panels.at(view);
+    v.shown = count;
+    v.manual_page = true;
+    active_timeline = view;
+    panels.changed = rebuild = true;
+    // A slider owns pointer capture until release. Rebuilding the entire
+    // scene would destroy that capture. Repaint the dependent canvases now.
+    auto& s = scene();
+    for (auto local : {Id(TimeStart), Id(20703)})
+        if (auto id = panels.control(view, local); id && s.contains(*id))
+            s.invalidate(*id);
+    const auto total = project.sheet()->data().general.frame_count;
+    auto update = [&](Id slider, Id field) {
+        if (field && s.contains(field)) s.set_text(field, std::to_string(count));
+        if (total > 1 && slider && s.contains(slider) && s.captured() != slider)
+            s.set_value(slider, 1 - std::log(double(count)) / std::log(double(total)));
+    };
+    update(panels.control(view,20740).value_or(0), panels.control(view,20741).value_or(0));
+    if (timing_options && timing_view == view)
+        update(20750,20751);
+}
+void App::timeline_span(Id view, std::size_t count) {
+    if (!project.sheet() || !panels.layout.panels.contains(view)) return;
+    auto& v = panels.layout.panels.at(view);
+    auto total = std::size_t(project.sheet()->data().general.frame_count);
+    if (!total) return;
+    count = std::clamp<std::size_t>(count, 1, total);
+    const double center = double(motion ? motion_frame : frame) + .5;
+    v.frame_span = count;
+    set_scroll(center - .5 * double(count), total, count, v.page, v.pan.x);
+    timeline_zoom_changed(view, count);
+}
+bool App::touch_timeline(const ui::TouchGesture& event) {
+    using enum ui::Input;
+    if(event.phase==Down){
+        timeline_touch.reset();
+        if(!project.sheet()||event.start.size()!=2||scene().modal()||scene().popup())return false;
+        auto first=scene().hit(event.start[0]);
+        if(!first||scene().hit(event.start[1])!=first)return false;
+        for(auto& [id,v]:panels.layout.panels){
+            if(v.kind!=Panel::Timing||panels.control(id,TimeStart)!=first)continue;
+            auto b=scene().bounds(first);
+            auto g=Grid(b,v,project.sheet()->data().general.frame_count,1);
+            auto from=event.start[0],to=event.start[1];
+            auto center=v.vertical ? (from.y+to.y)*.5f-b.y-g.cells.y : (from.x+to.x)*.5f-b.x-g.cells.x;
+            if(g.frame_step<=0)return false;
+            timeline_touch=TimelineTouch{id,v.page+v.pan.x+center/g.frame_step,double(g.frames)};
+            grid_drag.reset();
+            liquid.navigation.reset();
+            liquid.suppress_touch_tap=true;
+            active_timeline=id;
+            return true;
+        }
+    }
+    if(!timeline_touch)return false;
+    auto hand=*timeline_touch;
+    if(event.phase==Cancel||event.phase==Up||event.current.size()!=2||!project.sheet()){
+        timeline_touch.reset();return true;
+    }
+    auto target=panels.control(hand.view,TimeStart);
+    if(!target||!scene().contains(*target)){timeline_touch.reset();return true;}
+    auto& v=panels.layout.panels.at(hand.view);
+    auto b=scene().bounds(*target);
+    auto total=std::size_t(project.sheet()->data().general.frame_count);
+    auto g=Grid(b,v,total,1);
+    auto size=[](auto s){return std::max(1.f,std::hypot(s[0].x-s[1].x,s[0].y-s[1].y));};
+    const auto count=std::size_t(std::clamp(std::round(hand.span*size(event.start)/size(event.current)),1.,double(total)));
+    auto a=event.current[0],c=event.current[1];
+    auto length=v.vertical?g.cells.h:g.cells.w;
+    float center=v.vertical?(a.y+c.y)*.5f-b.y-g.cells.y:(a.x+c.x)*.5f-b.x-g.cells.x;
+    if(length>0){
+        v.frame_span=count;
+        set_scroll(hand.start-center*count/length,total,count,v.page,v.pan.x);
+        timeline_zoom_changed(hand.view,count);
+    }
+    return true;
+}
+void App::timeline_controls(Id view, Id parent, Box b){
+    auto& v=panels.layout.panels.at(view);
+    auto total=std::size_t(project.sheet()->data().general.frame_count);
+    auto shown=std::clamp(v.shown,std::size_t(1),total);
+    const Id base=parent==PanelScroll?20740:20750;
+    glass_toggle(base+2,parent,{b.x,b.y,46,b.h},tr("timeline.visible"),v.play_visible,[this,view]{
+        play_visible_range(view,!panels.layout.panels.at(view).play_visible);
+    },true,tr("timeline.visible_tip"),view);
+    if(b.w<107)return;
+    Widget field{base+1,parent,Kind::TextField,{b.x+b.w-47,b.y,47,b.h},0,std::to_string(shown)};
+    field.tip=field.accessible_name=tr("timeline.span");
+    field.on_event=[this,view](auto& s,Id id,const auto& e){
+        if(!(e.type==ui::Input::KeyDown&&e.key==ui::Key::Return)&&e.type!=ui::Input::Blur)return;
+        if(!s.contains(id)||!panels.layout.panels.contains(view))return;
+        auto& panel=panels.layout.panels.at(view);
+        const auto text=s.get(id).text;
+        std::size_t count{};
+        auto [end,err]=std::from_chars(text.data(),text.data()+text.size(),count);
+        if(err==std::errc{}&&end==text.data()+text.size()&&count){
+            if(count!=panel.shown)timeline_span(view,count);
+        }else s.set_text(id,std::to_string(panel.shown));
+    };
+    put(field);
+    if(b.w<141||total==1)return;
+    Widget scale{base,parent,Kind::Slider,{b.x+49,b.y,b.w-100,b.h}};
+    scale.tip=scale.accessible_name=tr("timeline.zoom");
+    scale.value=1-std::log(double(shown))/std::log(double(total));
+    scale.on_event=[this,view,total](auto& s,Id id,const auto& e){
+        if(e.type!=ui::Input::Change)return;
+        auto count=std::size_t(std::lround(std::pow(double(total),1-s.get(id).value)));
+        timeline_span(view,count);
+    };
+    put(std::move(scale));
+}
+void App::seek_grid(std::size_t next, bool final) {
+    if (motion) {
+        playing = false;
+        motion_seek(next);
+        if (final)
+            rebuild = true;
+        return;
+    }
+    if (next == frame && !unbound && !final)
+        return;
+    playing = false;
+    auto before = std::exchange(suppress_mapping, !final);
+    try {
+        if(draft_row)seek_timeline(timeline_row(),next);
+        else seek(next);
+    } catch (...) {
+        suppress_mapping = before;
+        throw;
+    }
+    suppress_mapping = before;
+    redraw(Timeline);
+    redraw(Film);
+}
+namespace {
+void preview_drop(App& app,App::GridDrag& g,const Grid& grid,const PanelView& view) {
+    g.preview.reset();
+    g.problem.clear();
+    if(!grid.cells.contains(g.pointer))return;
+    const auto count=std::size_t(app.project.sheet()->data().general.frame_count);
+    const auto rows=app.project.timeline_tracks();
+    if(!rows || !count)return;
+    g.target={std::min(rows-1,view.track_page+grid.row_at(g.pointer,view.pan)),
+              std::min(count-1,view.page+grid.frame_at(g.pointer,view.pan))};
+    try {
+        g.preview=app.project.plan_move(app.bank,app.timeline_selection,{g.track,g.frame},g.target,g.copy_on_drop);
+    } catch(const std::exception& error){g.problem=error.what();}
+}
+float edge_speed(float at,float length,float pitch,float rate) {
+    const auto zone=std::min({18.f,pitch*.36f,length*.25f});
+    if(zone<=0 || at<0 || at>length)return 0;
+    return rate*(std::max(0.f,1-(length-at)/zone)-std::max(0.f,1-at/zone));
+}
+} // namespace
+void App::scroll_playhead(Clock::time_point now) {
+    if(!grid_drag)return;
+    const auto& drag=*grid_drag;
+    if(!(drag.type==GridDrag::Ruler && drag.speed) &&
+       !(drag.type==GridDrag::Cell && (drag.edge_velocity.x || drag.edge_velocity.y)))return;
+    auto& g = *grid_drag;
+    if (!project.sheet() || !scene().contains(g.control) || !panels.layout.panels.contains(g.view) ||
+        scene().captured() != g.control) {
+        grid_drag.reset();
+        return;
+    }
+    auto& view = panels.layout.panels.at(g.view);
+    const auto count = std::size_t(project.sheet()->data().general.frame_count);
+    if(g.type==GridDrag::Cell) {
+        if(!timing_edit || motion || now<=g.last_tick)return;
+        const auto rows=project.timeline_tracks();
+        if(!rows || !count)return;
+        Grid grid(scene().bounds(g.control),view,count,solo_track?1:rows);
+        if(grid.cells.empty())return;
+        auto elapsed=std::min(.1,std::chrono::duration<double>(now-g.last_tick).count());
+        g.last_tick=now;
+        auto x=double(view.page)+view.pan.x,y=double(view.track_page)+view.pan.y;
+        set_scroll(x+elapsed*g.edge_velocity.x,count,grid.frames,view.page,view.pan.x);
+        if(!solo_track)set_scroll(y+elapsed*g.edge_velocity.y,rows,grid.tracks,view.track_page,view.pan.y);
+        if(x==double(view.page)+view.pan.x && y==double(view.track_page)+view.pan.y)return;
+        view.manual_page=true;
+        preview_drop(*this,g,grid,view);
+        scene().invalidate(g.control);
+        return;
+    }
+    if (!view.shown || view.shown >= count || now <= g.last_tick)
+        return;
+    g.remainder += std::chrono::duration<double>(now - g.last_tick).count() * g.speed;
+    g.last_tick = now;
+    const double move = std::trunc(g.remainder);
+    if (!move)
+        return;
+    g.remainder -= move;
+    const auto first = motion ? playback_first() : 0, last = motion ? playback_last() : count - 1;
+    const auto current = motion ? motion_frame : frame;
+    auto next = std::size_t(std::clamp(double(current) + move, double(first), double(last)));
+    if (current == next)
+        return;
+    g.page = view.page = follow(next, view.page, view.shown, count);
+    view.manual_page = false;
+    view.pan.x = 0;
+    seek_grid(next, false);
+    scene().invalidate(g.control);
+}
+bool App::timeline_drop(FilmDrop& drop,Id view,Id widget,ui::Point at){
+    if(!project.sheet() || motion)return false;
+    const auto& v=panels.layout.panels.at(view);
+    auto b=scene().bounds(widget);
+    const auto& data=project.sheet()->data();
+    auto rows=project.timeline_tracks();
+    auto length=std::size_t(data.general.frame_count);
+    Grid grid({0,0,b.w,b.h},v,length,solo_track?1:rows);
+    ui::Point local{at.x-b.x,at.y-b.y};
+    if(!grid.cells.contains(local))return false;
+    auto f=grid.frame_at(local,v.pan), t=grid.row_at(local,v.pan);
+    if(v.page+f>=length || v.track_page+t>=rows)return false;
+    auto cell=grid.cell(f,t,v.pan).clipped(grid.cells);
+    if(!cell.contains(local))return false;
+    cell.x+=b.x;cell.y+=b.y;
+    drop.target=FilmDrop::TimelineCell;drop.view=view;
+    drop.frame=v.page+f;drop.track=v.track_page+t;drop.area=cell;
+    return true;
+}
+void App::time_grid(Box b) {
+    if (b.w < 80 || b.h < 43)
+        return;
+    auto view = panels.building;
+    auto& v = panels.layout.panels.at(view);
+    const auto& data = project.sheet()->data();
+    auto rows = project.timeline_tracks();
+    const std::size_t total = data.general.frame_count;
+    if (!rows || !total)
+        return;
+    const auto* selected = project.media().find(media_selection);
+    if (!selected && !project.media().tracks().empty())
+        selected = &project.media().tracks().front();
+    if (selected) {
+        const auto extent = selected->sound_start ? 42.f : 22.f;
+        if ((v.vertical ? b.w : b.h) > extent + (v.vertical ? 82.f : 45.f)) {
+            auto lane = b;
+            if (v.vertical) {
+                lane.x += b.w - extent;
+                lane.w = extent;
+                b.w -= extent + 1;
+            } else {
+                lane.y += b.h - extent;
+                lane.h = extent;
+                b.h -= extent + 1;
+            }
+            Grid aligned({0,0,b.w,b.h},v,total,solo_track?1:rows);
+            media_lane(lane,v.vertical ? aligned.cells.y : aligned.cells.x,aligned.frame_step,v.vertical);
+        }
+    }
+    auto grid = Grid({0, 0, b.w, b.h}, v, total, solo_track ? 1 : rows);
+    if (grid.cells.empty())
+        return;
+    const auto now = motion ? motion_frame : frame;
+    v.shown = grid.frames;
+    v.visible_tracks = grid.tracks;
+    if (!v.manual_page) {
+        v.page = follow(now, v.page, grid.frames, total);
+        v.track_page = follow(timeline_row(), v.track_page, grid.tracks, rows);
+    }
+    v.page = std::min(v.page, total - grid.frames);
+    v.track_page = solo_track ? timeline_row() : std::min(v.track_page, rows - grid.tracks);
+    if (v.page == total - grid.frames || !v.manual_page)
+        v.pan.x = 0;
+    if (solo_track || v.track_page == rows - grid.tracks || !v.manual_page)
+        v.pan.y = 0;
+    Widget grid_widget{TimeStart, PanelScroll, Kind::Canvas, b};
+    grid_widget.accepts_trackpad = true;
+    grid_widget.context_menu = true;
+    grid_widget.tip = tr("timeline.drag_ruler_or_scrubber_pan_with_the_hand");
+    // While choosing a visible interval, the scrubber must still reach
+    // frames outside the last manually saved in/out points.
+    auto scrub_range = [this, total, view] {
+        if (!motion && panels.layout.panels.at(view).play_visible)
+            return std::pair{std::size_t{}, total - 1};
+        return std::pair{playback_first(), playback_last()};
+    };
+    grid_widget.paint = [this, view, scrub_range](ui::Painter& p, Box box) {
+        if (!project.sheet() || !panels.layout.panels.contains(view))
+            return;
+        const auto& v = panels.layout.panels.at(view);
+        const auto& data = project.sheet()->data();
+        const auto& tracks = layers(data, bank);
+        const Grid grid(box, v, data.general.frame_count, solo_track ? 1 : project.timeline_tracks());
+        if (grid.cells.empty()) return;
+        const auto [seek_first, seek_last] = scrub_range();
+        const auto marks = !motion && v.play_visible ? viewport_range(view) : std::nullopt;
+        const auto [marker_first, marker_last] = marks.value_or(std::pair{seek_first, seek_last});
+        const auto current = motion ? motion_frame : frame;
+        const auto c = ui::palette(scene().theme());
+        const auto head = ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x343943 : 0xe4e9f1);
+        auto red = Color::rgb(scene().theme() == ui::Theme::Dark ? 0xff7982 : 0xc42c3f);
+        auto offset = [&](Box r) {
+            r.x += box.x;
+            r.y += box.y;
+            return r;
+        };
+        auto bar = offset(grid.slider);
+        p.box(box, c.background, 5);
+        p.box(offset(grid.ruler), head);
+        p.box(offset(grid.rows), head);
+        const auto pixel = 1.f / p.scale();
+        auto cells = p.pixel_bounds(offset(grid.cells));
+        p.box(cells, c.edge);
+        auto lights = project.references();
+        const auto num_frames = grid.frames + (v.pan.x > 0);
+        const auto num_tracks = grid.tracks + (v.pan.y > 0);
+        auto row_head = p.clipped(offset(grid.rows));
+        auto content = p.clipped(cells);
+        auto ruler = p.clipped(offset(grid.ruler));
+        const auto length=std::size_t(data.general.frame_count);
+        for (std::size_t j = 0; j < num_tracks && v.track_page + j < project.timeline_tracks(); ++j) {
+            const auto row = v.track_page + j;
+            const auto* draft=row>=tracks.size()?&project.draft_tracks()[row-tracks.size()]:nullptr;
+            auto mark=[&](std::size_t f)->unsigned {
+                if(!draft)return tracks[row].cells[f].marker&15;
+                auto at=draft->keys.find(f);
+                return at==draft->keys.end()?0:at->second?1:8;
+            };
+            auto bounds = grid.cell(0, j, v.pan);
+            Box r = grid.portrait ? Box{bounds.x, 0, bounds.w - 1, grid.rows.h - 1}
+                                  : Box{0, bounds.y, grid.rows.w - 1, bounds.h - 1};
+            r = offset(r);
+            if (row == timeline_row())row_head.box(r, c.hover, 4);
+            else if(draft)row_head.box(r,Color::rgb(0x598180,.2f),3);
+            std::string name;
+            try {name=draft?draft->name:decode_native_preference_text(tracks[row].name,project.encoding());}
+            catch(const std::exception&) {}
+            const bool locked=project.track_locked(bank,row);
+            auto lead=Box{r.x,r.y,17,r.h};
+            glyph(row_head,lead,locked?Glyph::LayerLock:draft?(draft->visible?Glyph::Eye:Glyph::EyeOff):Glyph::More,
+                  locked?Color::rgb(0xeea35b):c.secondary,13);
+            r.x+=16;r.w-=17;
+            row_head.text(r,name.empty()?std::to_string(row+1):name,
+                          row==timeline_row()?c.ink:draft?c.accent:c.secondary,11,Align::Center);
+            auto first=v.page;
+            while(first && !mark(first))--first;
+            bool blank=(mark(first)&7)==0;
+            for (std::size_t i=0;i<num_frames && i+v.page<length;++i) {
+                const auto f=v.page+i;
+                auto marker=mark(f);
+                if(marker&7)blank=false;
+                else if(marker&8){blank=true;first=f;}
+                if(blank) {
+                    auto left=first;
+                    while(left && (mark(left)&8)) {
+                        auto prev=left-1;
+                        while(prev && !mark(prev))--prev;
+                        if(mark(prev)&7)break;
+                        left=prev;
+                    }
+                    auto end=f+1;
+                    while(end<length && !(mark(end)&7))++end;
+                    paint_gap(content,offset(grid.segment(left,end-left,row,v)),cells,grid.portrait,scene().theme()==ui::Theme::Dark);
+                    for(auto k=f;k<end && k<v.page+num_frames;++k) {
+                        if(timeline_selection.contains({row,k}))
+                            content.box(offset(grid.cell(k-v.page,j,v.pan)).inset(1),Color::rgb(0x678fe2,.28f),3,c.accent,1);
+                    }
+                    i=end-v.page-1;
+                    continue;
+                }
+                auto r = offset(grid.cell(i, j, v.pan));
+                // A single device-pixel separator belongs to the shared edge.
+                // Never composite two independently rounded hairlines.
+                auto area = p.pixel_bounds(r);
+                area.w -= pixel;
+                area.h -= pixel;
+                const bool on = f == current && row == timeline_row(), selected = timeline_selection.contains({row, f});
+                const bool held=!marker;
+                const bool anchor=marker&1;
+                const auto* substitution=project.display_at(bank,row,f);
+                const bool alternate=substitution && substitution->stage!=FilmStage::Animation;
+                const auto tone=alternate?Color::rgb(stage_color(substitution->stage)):c.ink;
+                const bool tinted=alternate && (substitution->stage==FilmStage::Supervisor ||
+                    substitution->stage==FilmStage::Chief || substitution->stage==FilmStage::Direction);
+                const auto text_ink=tinted?Color::rgb(0x19212c):selected?c.on_accent:c.ink;
+                content.box(area,
+                            tinted   ? tone
+                            : selected ? c.accent
+                            : held   ? c.panel
+                                     : c.elevated,
+                            pixel,
+                            on ? red : c.edge,
+                            on ? std::round(1.6f * p.scale()) * pixel : 0.f);
+                if(alternate && area.w>=5 && area.h>=6) {
+                    const auto border=on || selected?2.f:1.f;
+                    content.box(area.inset(border),Color::rgb(0,0),2,
+                                tinted?Color::rgb(0x26364d,.86f):tone,std::max(pixel,1.f));
+                    if(selected)content.box({area.x,area.y+area.h-3,area.w,3},c.accent,1);
+                }
+                if (anchor) {
+                    if (!lights.empty()) {
+                        auto target = project.displayed(bank, row, f);
+                        if (target && std::ranges::find(lights, *target, &Reference::id) != lights.end())
+                            glyph(content,
+                                  {r.x + 1, r.y + (r.h - 13) / 2, 13, 13},
+                                  Glyph::Bulb,
+                                  Color::rgb(0xffc637),
+                                  13);
+                    }
+                    content.box(p.pixel_bounds(grid.portrait ? Box{area.x, area.y, area.w, 1.8f}
+                                                             : Box{area.x, area.y, 1.8f, area.h}),
+                                selected ? c.on_accent
+                                : on     ? red
+                                         : c.secondary);
+                }
+                Box number=area;
+                if (anchor && preferences_.timeline_thumbnails && area.w>=35 && area.h>=18) {
+                    if (auto source=project.displayed(bank,row,f)) {
+                        auto c=cache.find(*source);
+                        if (c!=cache.end() && c->second.thumb && project.current(c->second.key)) {
+                            auto image=c->second.thumb;
+                            const auto width=std::min(area.w*.46f,area.h*1.5f);
+                            auto thumb=fit({area.x+3,area.y+3,width-3,area.h-6},image->width,image->height);
+                            content.image(thumb,image);
+                            number.x+=width;
+                            number.w-=width;
+                        }
+                    }
+                }
+                if(anchor && !draft && bank==ScoreBank::Derived && area.w>=34 && area.h>=18 && !motion && (on || selected || alternate)) {
+                    auto arrow=Box{area.x+area.w-13,area.y+area.h-13,12,12};
+                    glyph(content,arrow,Glyph::Down,text_ink,10);
+                    if(number.w>25)number.w-=8;
+                }
+                if (!held) {
+                    auto value=draft?project.drawing(draft->at(f)).number:exposure_marker(tracks[row].cells[f],project.encoding());
+                    if(substitution) {
+                        const auto& image=project.drawing(substitution->image);
+                        if(!image.number.empty())value=image.number;
+                        else if(number.w>=38)value=stage_title(substitution->stage);
+                    }
+                    content.text(number,
+                                 value,
+                                 text_ink,
+                                 12,
+                                 Align::Center);
+                } else {
+                    auto x = r.x + r.w / 2, y = r.y + r.h / 2;
+                    content.box(
+                        p.pixel_bounds(grid.portrait ? Box{x - .5f, y - 5, 1, 10} : Box{x - 6, y - .5f, 12, 1}),
+                        tinted?text_ink:selected ? c.on_accent : c.secondary);
+                }
+                if (!draft && bank==ScoreBank::Derived)
+                    paint_completion(content,area,row,f,anchor);
+            }
+        }
+        if(grid_drag && grid_drag->view==view && grid_drag->moved && grid_drag->type==GridDrag::Cell) {
+            const auto& drag=*grid_drag;
+            if(drag.preview) {
+                const auto color=drag.preview->overwrite?Color::rgb(0xf59f57):c.accent;
+                auto tint=color;tint.a=.38f;
+                for(auto& block:drag.preview->spans) {
+                    auto r=offset(grid.segment(block.target.second,block.count,block.target.first,v));
+                    if(!r.clipped(cells).empty()) {
+                        content.box(r.inset(1),tint,3,color,1.5f);
+                        if(block.drawing && r.w>22 && r.h>17)
+                            content.text(r, (drag.preview->copy?"+ ":"")+project.drawing(block.drawing).number,c.ink,12,Align::Center);
+                    }
+                }
+            } else if(!drag.problem.empty()) {
+                auto r=offset(grid.segment(drag.target.second,1,drag.target.first,v));
+                content.box(r.inset(1),Color::rgb(0xff5566,.25f),3,red,2);
+            }
+        }
+        for (std::size_t n = 0; n < num_frames && n + v.page < std::size_t(data.general.frame_count); ++n) {
+            const auto f = n + v.page;
+            auto pos = grid.cell(n, 0, v.pan);
+            Box r = offset(grid.portrait ? Box{grid.ruler.x, pos.y, grid.ruler.w, pos.h}
+                                         : Box{pos.x, 0, pos.w, grid.ruler.h});
+            bool at = f == current;
+            bool edge = f == marker_first || f == marker_last;
+            auto ink = at ? Color::rgb(0xffffff) : edge ? c.on_accent : c.secondary;
+            if (at || edge)
+                ruler.box(r.inset(.5f), at ? Color::rgb(0xc33b4b) : c.accent, 3);
+            if (v.all_ticks || f % 6 == 0 || at || edge)
+                ruler.text(r, digits(f + 1, 1), ink, 11, Align::Center);
+            else {
+                float d = f % 6 == 3 ? 11 : 6;
+                ruler.box(p.pixel_bounds(grid.portrait ? Box{r.x + r.w - d, r.y + r.h / 2, d, 1}
+                                                       : Box{r.x + r.w / 2, r.y + r.h - d, 1, d}),
+                          ink);
+            }
+            if (at) {
+                auto active = offset(grid.cell(n, 0, v.pan));
+                if (grid.portrait) {
+                    active.x = box.x + grid.cells.x;
+                    active.w = grid.cells.w;
+                } else {
+                    active.y = box.y + grid.cells.y;
+                    active.h = grid.cells.h;
+                }
+                content.box(p.pixel_bounds(active), Color::rgb(0, 0), 1, red, 1);
+            }
+        }
+        float fraction = float(std::clamp(current, seek_first, seek_last) - seek_first) /
+                         std::max<std::size_t>(1, seek_last - seek_first);
+        if (grid.portrait) {
+            p.box({bar.x + 5, bar.y, 3, bar.h}, c.edge, 2);
+            p.box({bar.x + 2, bar.y + fraction * (bar.h - 12), 9, 12}, c.accent, 4);
+        } else {
+            p.box({bar.x, bar.y + 5, bar.w, 3}, c.edge, 2);
+            p.box({bar.x + fraction * (bar.w - 12), bar.y + 2, 12, 9}, c.accent, 4);
+        }
+        auto bankBox = offset({grid.ruler.x == 0 ? 0.f
+                               : grid.portrait   ? grid.ruler.x
+                                                 : 0.f,
+                               0,
+                               grid.portrait ? grid.ruler.w : grid.rows.w,
+                               grid.portrait ? grid.rows.h : grid.ruler.h});
+        p.text(bankBox,
+               bank == ScoreBank::Primary ? tr("sheet_panels.key") : tr("sheet_panels.ib"),
+               c.secondary,
+               11,
+               Align::Center);
+    };
+    grid_widget.on_event = [this, view, total, rows, scrub_range](auto& s, Id id, const ui::Event& e) {
+        // Scene can deliver focus loss after removing the old widget.
+        // Release the drag before looking up any of its layout geometry.
+        if (e.type == ui::Input::Cancel || e.type == ui::Input::Blur) {
+            if (grid_drag && grid_drag->control == id)
+                grid_drag.reset();
+            return;
+        }
+        if (!s.contains(id) || !panels.layout.panels.contains(view)) return;
+        const Grid grid(s.bounds(id), panels.layout.panels.at(view), total, solo_track ? 1 : rows);
+        if (grid.cells.empty()) return;
+        if (e.type == ui::Input::Context) {
+            auto& v=panels.layout.panels.at(view);
+            auto box=s.bounds(id);
+            ui::Point pt{e.position.x-box.x,e.position.y-box.y};
+            if(grid.rows.contains(pt)) {
+                auto r=std::min(rows-1,v.track_page+grid.row_at(pt,v.pan));
+                timing_menu(id,e.position,r,frame);
+            } else if (grid.cells.contains(pt)||grid.ruler.contains(pt)) {
+                auto f=std::min(total-1,v.page+grid.frame_at(pt,v.pan));
+                auto row=grid.ruler.contains(pt)?track:std::min(rows-1,v.track_page+grid.row_at(pt,v.pan));
+                timeline_menu(view,id,e,row,f);
+            }
+            return;
+        }
+        if (e.type != ui::Input::Down && e.type != ui::Input::Up && e.type != ui::Input::Move &&
+            e.type != ui::Input::Wheel && e.type != ui::Input::Pan && e.type != ui::Input::Magnify &&
+            e.type != ui::Input::SmartMagnify)
+            return;
+        auto& v = panels.layout.panels.at(view);
+        auto bounds = s.bounds(id);
+        ui::Point pt{e.position.x - bounds.x, e.position.y - bounds.y};
+        if(e.type==ui::Input::Down||e.type==ui::Input::Pan||e.type==ui::Input::Magnify||e.type==ui::Input::Wheel){
+            active_timeline=view;
+            timeline_focus=true;
+        }
+        auto pan_grid = [&](double x, double y) {
+            set_scroll(x, total, grid.frames, v.page, v.pan.x);
+            if (!solo_track)
+                set_scroll(y, rows, grid.tracks, v.track_page, v.pan.y);
+            v.manual_page = true;
+            s.invalidate(id);
+        };
+        if (e.device == ui::Device::Trackpad && e.type == ui::Input::Pan) {
+            if (preferences_.trackpad_pan)
+                pan_grid(double(v.page) + v.pan.x - (grid.portrait ? e.wheel.y : e.wheel.x) / grid.frame_step,
+                         double(v.track_page) + v.pan.y -
+                             (grid.portrait ? e.wheel.x : e.wheel.y) / grid.track_step);
+            return;
+        }
+        if (e.type == ui::Input::Magnify || e.type == ui::Input::SmartMagnify) {
+            if (!preferences_.trackpad_zoom || !std::isfinite(e.wheel.y))
+                return;
+            const auto along = std::max(0.f, grid.portrait ? pt.y - grid.cells.y : pt.x - grid.cells.x);
+            const auto length = grid.portrait ? grid.cells.h : grid.cells.w;
+            if (!(length>0))
+                return;
+            auto anchor=double(v.page)+v.pan.x+along/grid.frame_step;
+            if (e.type == ui::Input::SmartMagnify) {
+                v.zoom=1.;
+                v.frame_span=0;
+            } else if(e.wheel.y>0) {
+                v.zoom=std::clamp(v.zoom*e.wheel.y,1./double(total),double(length));
+                const auto span=v.frame_span?double(v.frame_span):double(grid.frames);
+                v.frame_span=std::size_t(std::clamp(std::round(span/e.wheel.y),1.,double(total)));
+            }
+            auto updated = Grid({0, 0, bounds.w, bounds.h}, v, total, solo_track ? 1 : rows);
+            set_scroll(anchor - along / updated.frame_step, total, updated.frames, v.page, v.pan.x);
+            timeline_zoom_changed(view,updated.frames);
+            return;
+        }
+        auto clamp = [](double n, std::size_t count, std::size_t shown) {
+            return std::size_t(std::clamp(std::round(n), 0., double(count - shown)));
+        };
+        if (e.type == ui::Input::Wheel) {
+            if ((surface_modifiers(e.modifiers) & keys.track_scroll_mask) || grid.rows.contains(pt)) {
+                if (!solo_track)
+                    v.track_page = clamp(double(v.track_page) - e.wheel.y, rows, grid.tracks);
+                v.manual_page = true;
+                s.invalidate(id);
+                return;
+            }
+            if (e.wheel.y || e.wheel.x)
+                move_frame(e.wheel.y > 0 || e.wheel.x < 0 ? -1 : 1);
+            return;
+        }
+        if (e.type == ui::Input::Down) {
+            if (grid.rows.contains(pt)) {
+                auto row = std::min(rows - 1, v.track_page + grid.row_at(pt, v.pan));
+                if (motion)
+                    motion_stop();
+                if((grid.portrait?pt.y-grid.rows.y:pt.x-grid.rows.x)<18) {
+                    timing_menu(id,e.position,row,frame);
+                    return;
+                }
+                timeline_selection.clear();
+                seek_timeline(row,frame);
+                return;
+            }
+            auto& g = grid_drag.emplace(GridDrag{});
+            g.start = pt;
+            g.offset = v.pan;
+            g.view = view;
+            g.control = id;
+            g.page = v.page;
+            g.row = v.track_page;
+            g.frame = std::min(total - 1, v.page + grid.frame_at(pt, v.pan));
+            g.track = std::min(rows - 1, v.track_page + grid.row_at(pt, v.pan));
+            g.clone = bool(surface_modifiers(e.modifiers) & keys.clone_mask);
+            g.multiple = bool(surface_modifiers(e.modifiers) & keys.select_mask);
+            g.extend = bool(surface_modifiers(e.modifiers) & keys.range_mask);
+            if (grid.ruler.contains(pt))
+                g.type = GridDrag::Ruler;
+            else if (grid.slider.contains(pt))
+                g.type = GridDrag::Slider;
+            else if (grid.cells.contains(pt)) {
+                const auto mask = surface_modifiers(e.modifiers);
+                unsigned layer = 0;
+                if (project.active_id() && project.active().document->data.active_plane()) {
+                    auto& d = project.active().document->data;
+                    layer = d.layers.at(d.current_layer).family;
+                }
+                const auto* rule = keys.resolve(tool_tag(options.tool), layer, mask, keys.current(options.tool));
+                const bool selected=timeline_selection.contains({g.track,g.frame});
+                const bool hand=options.tool==Tool::Hand || (rule && rule->action==tool_tag(Tool::Hand));
+                g.type = (!g.clone && (hand || (e.device==ui::Device::Touch && !selected)))?
+                          GridDrag::Pan:GridDrag::Cell;
+            } else {
+                grid_drag.reset();
+                bank = bank == ScoreBank::Derived ? ScoreBank::Primary : ScoreBank::Derived;
+                timeline_selection.clear();
+                seek(frame);
+                return;
+            }
+        }
+        if (!grid_drag || grid_drag->control != id)
+            return;
+        auto& g = *grid_drag;
+        auto delta = ui::Point{pt.x - g.start.x, pt.y - g.start.y};
+        const bool final = e.type == ui::Input::Up;
+        if (!g.moved && std::hypot(delta.x, delta.y) > 3) {
+            g.moved = true;
+            if (e.device == ui::Device::Touch)
+                s.cancel_context_press();
+        }
+        const auto frame_at = std::min(total - 1, g.page + grid.frame_at(pt, v.pan));
+        if (g.type == GridDrag::Ruler || g.type == GridDrag::Slider) {
+            const auto [first, last] = scrub_range();
+            auto f = g.type == GridDrag::Ruler ? frame_at : grid.scrub(pt, first, last);
+            if (g.type == GridDrag::Ruler && g.moved && !final) {
+                // Start within the outer half-cell, so it works against a
+                // screen edge too. Continue from idle while the pointer rests.
+                const double cell = (grid.portrait ? pt.y - grid.cells.y : pt.x - grid.cells.x) / grid.frame_step;
+                const double edge = cell < .5 ? cell - .5 : std::max(0., cell - double(grid.frames) + .5);
+                const double speed = std::clamp(edge, -double(grid.frames), double(grid.frames)) *
+                                     project.sheet()->data().general.fps;
+                if (!speed || speed * g.speed <= 0) {
+                    g.last_tick = Clock::now();
+                    g.remainder = 0;
+                }
+                g.speed = speed;
+            }
+            if (g.type == GridDrag::Slider) {
+                const double relative=double(f-first)/std::max<std::size_t>(1,last-first);
+                const auto shown=std::min(grid.frames,last-first+1);
+                v.page=std::min(total-grid.frames,first+std::size_t(std::llround(relative*(last-first+1-shown))));
+                v.manual_page=false;
+                v.pan.x=0;
+            }
+            seek_grid(f, final);
+            s.invalidate(id);
+        } else if (g.type == GridDrag::Pan && g.moved) {
+            pan_grid(double(g.page) + g.offset.x - (grid.portrait ? delta.y : delta.x) / grid.frame_step,
+                     double(g.row) + g.offset.y - (grid.portrait ? delta.x : delta.y) / grid.track_step);
+        } else if(g.type==GridDrag::Cell && g.moved && timing_edit && !motion) {
+            g.pointer=pt;
+            g.copy_on_drop=g.clone || bool(surface_modifiers(e.modifiers)&keys.clone_mask);
+            g.edge_velocity={};
+            if(!final && grid.cells.contains(pt)) {
+                auto along=grid.portrait?pt.y-grid.cells.y:pt.x-grid.cells.x;
+                auto across=grid.portrait?pt.x-grid.cells.x:pt.y-grid.cells.y;
+                auto length=grid.portrait?grid.cells.h:grid.cells.w;
+                auto height=grid.portrait?grid.cells.w:grid.cells.h;
+                g.edge_velocity.x=edge_speed(along,length,grid.frame_step,std::clamp(float(grid.frames),8.f,48.f));
+                if(!solo_track)g.edge_velocity.y=edge_speed(across,height,grid.track_step,7.f);
+                g.last_tick=Clock::now();
+            }
+            preview_drop(*this,g,grid,v);
+            s.cancel_context_press();s.invalidate(id);
+            if(final) {
+                auto last=std::move(g);
+                grid_drag.reset();
+                if(last.preview)timing_apply(std::move(*last.preview));
+                else if(!last.problem.empty())message(tr(last.problem));
+                return;
+            }
+        } else if (final) {
+            auto where = std::pair{g.track, g.frame};
+            if (!g.moved) {
+                const bool twice = e.clicks >= 2 || e.device == ui::Device::Pen || e.device == ui::Device::Touch;
+                if (g.extend && !timeline_selection.empty()) {
+                    auto anchor = timeline_anchor && timeline_selection.contains(*timeline_anchor)
+                                      ? *timeline_anchor : *timeline_selection.begin();
+                    timeline_anchor = anchor;
+                    if (!g.multiple)
+                        timeline_selection.clear();
+                    auto [r0,r1] = std::minmax(anchor.first, where.first);
+                    auto [f0,f1] = std::minmax(anchor.second, where.second);
+                    for (auto r=r0; r<=r1 && r<rows; ++r)
+                        for (auto f=f0; f<=f1 && f<total; ++f)
+                            timeline_selection.emplace(r,f);
+                } else if (g.multiple) {
+                    if (!timeline_selection.erase(where)) {
+                        timeline_selection.insert(where);
+                        timeline_anchor = where;
+                    }
+                } else {
+                    const bool already=timeline_selection.size()==1 && timeline_selection.contains(where);
+                    timeline_selection = {where};
+                    timeline_anchor = where;
+                    const auto cell=grid.cell(g.frame-g.page,g.track-g.row,v.pan);
+                    const auto arrow=Box{cell.x+cell.w-17,cell.y+cell.h-18,17,18};
+                    const bool menu=!motion && bank==ScoreBank::Derived && arrow.contains(pt) &&
+                        cell.w>=34 && cell.h>=18 &&
+                        (already || (frame==g.frame && track==g.track) || project.display_at(bank,g.track,g.frame));
+                    if(menu && g.track<layers(project.sheet()->data(),bank).size() && project.resolve(bank,g.track,g.frame)) {
+                        display_menu(id,e.position,g.track,g.frame);
+                    } else if (twice) {
+                        if(motion)seek_grid(g.frame,true);
+                        else seek_timeline(g.track,g.frame);
+                    } else
+                        message(tr("timeline.selected_track") + std::to_string(g.track + 1) + tr("motion.frame") +
+                                std::to_string(g.frame + 1) + tr("timeline.double_click_to_jump"));
+                }
+                redraw(Timeline);
+                redraw(20604);
+                rebuild=true;
+            }
+        }
+        if (final)
+            grid_drag.reset();
+    };
+    put(grid_widget);
+}
+bool App::register_onion(int sign, Id input, Id error) {
+    auto text = scene().get(input).text;
+    int n{};
+    auto [last, ec] = std::from_chars(text.data(), text.data() + text.size(), n);
+    if (ec != std::errc{} || last != text.data() + text.size() || n < 1) {
+        scene().set_text(error, tr("timeline.enter_a_positive_number"));
+        return false;
+    }
+    n *= sign;
+    if (std::abs(n) > 5 && !onion_steps.contains(n) && std::ranges::count_if(onion_steps, [sign](int step) {
+                                                           return step * sign > 5;
+                                                       }) >= preferences_.extra_onions) {
+        scene().set_text(error, tr("onion.full"));
+        return false;
+    }
+    onion_steps.insert(n);
+    preferences_.onion_steps=onion_steps;
+    onion = true;
+    composition.clear();
+    rebuild = true;
+    return true;
+}
+void App::onion_editor(Box screen) {
+    const auto width = std::min(370.f, screen.w - 24), height = 204.f;
+    const auto close = [this] {
+        onion_side = 0;
+        timing_options = false;
+        rebuild = true;
+    };
+    Widget modal{Dlg, 0, Kind::Modal, {(screen.w - width) / 2, (screen.h - height) / 2, width, height}, 32};
+    modal.radius = 17;
+    modal.translucent = preferences_.placement != GlassPlacement::Off;
+    modal.on_event = [close](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::Dismiss)
+            close();
+    };
+    put(modal);
+    auto name = tr(onion_side < 0 ? "onion.before" : "onion.after");
+    label(894, Dlg, {17, 10, width - 66, 32}, name, 16);
+    icon(895, Dlg, {width - 46, 10, 30, 30}, Glyph::Close, tr("dialogs.cancel"), close);
+    auto add = [this, close] {
+        if (register_onion(onion_side, 896, 898))
+            close();
+    };
+    Widget input{896, Dlg, Kind::TextField, {17, 51, width - 154, 35}};
+    input.accessible_name = name;
+    input.on_event = [add](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::KeyDown && e.key == ui::Key::Return && !e.repeat)
+            add();
+    };
+    put(input);
+    button(897,
+           Dlg,
+           {width - 129, 51, 112, 35},
+           tr(onion_side < 0 ? "timeline.add_prev" : "timeline.add_next"),
+           add,
+           true);
+    label(898, Dlg, {17, 94, width - 34, 32}, tr("onion.help"), 12);
+    float x = 17;
+    for (auto n : onion_steps)
+        if (n * onion_side > 5) {
+            const auto step = (width - 28) / 5;
+            button(
+                dynamic_id++,
+                Dlg,
+                {x, 141, step - 5, 34},
+                (n > 0 ? "+" : std::string{}) + std::to_string(n),
+                [this, n] { set_onion(n); },
+                true,
+                true,
+                tr("timeline.remove_selected_offset"));
+            x += step;
+        }
+    scene().focus(896);
+}
+void App::set_onion(int n) {
+    if (n == 0)
+        onion = !onion;
+    else {
+        if (!onion_steps.erase(n)) { onion_steps.insert(n); onion = true; }
+        preferences_.onion_steps=onion_steps;
+    }
+    composition.clear();
+    rebuild = true;
+}
+void App::onion_controls(Box b) {
+    const auto view = panels.building;
+    const auto vertical = panels.layout.panels.at(view).vertical;
+    std::vector<int> offsets;
+    for (int n : onion_steps)
+        if (n < -5)
+            offsets.push_back(n);
+    for (int n = -5; n <= 5; ++n)
+        offsets.push_back(n);
+    for (int n : onion_steps)
+        if (n > 5)
+            offsets.push_back(n);
+    const float span = vertical ? b.h : b.w;
+    if (span < 66)
+        return;
+    const auto visible = std::min<std::size_t>(offsets.size(), std::size_t(span / 22) - 2);
+    if (visible < offsets.size()) {
+        std::ranges::stable_sort(offsets, [this](int a, int b) {
+            auto rank = [this](int n) {
+                return n == 0 ? 0 : std::abs(n) > 5 ? 1 : onion_steps.contains(n) ? 2 : 3;
+            };
+            return std::pair(rank(a), std::abs(a)) < std::pair(rank(b), std::abs(b));
+        });
+        offsets.resize(visible);
+        std::ranges::sort(offsets);
+    }
+    const float step = std::min(34.f, span / (offsets.size() + 2));
+    float start = (span - step * (offsets.size() + 2)) * .5f;
+    auto box = [&] {
+        const Box r = vertical ? Box{b.x, b.y + start, b.w, step - 1} : Box{b.x + start, b.y, step - 1, b.h};
+        start += step;
+        return r;
+    };
+    auto more = [this, view, &box](int sign) {
+        icon(
+            sign < 0 ? 892 : 893,
+            PanelScroll,
+            box(),
+            Glyph::More,
+            tr(sign < 0 ? "onion.before" : "onion.after"),
+            [this, view, sign] {
+                timing_view = view;
+                onion_side = sign;
+                timing_options = rebuild = true;
+            },
+            false,
+            true,
+            15);
+    };
+    more(-1);
+    for (auto offset : offsets) {
+        Widget w{dynamic_id++, PanelScroll, Kind::Button, box()};
+        w.radius = 6;
+        w.plain = true;
+        w.tip = offset == 0
+                    ? tr("timeline.toggle_onion_skin")
+                    : std::string(offset < 0 ? tr("timeline.previous") : tr("timeline.next")) +
+                          tr("inspector.frame") + std::to_string(std::abs(offset)) + tr("previews.drawings");
+        w.paint = [this, offset](auto& p, Box r) {
+            const auto c = ui::palette(scene().theme());
+            const auto ink = offset < 0 ? earlier_ink : later_ink;
+            const bool on = onion && (offset == 0 || onion_steps.contains(offset));
+            if (on)
+                p.box(r.inset(.6f),
+                      offset ? Color::rgb(ink, .26f) : c.accent,
+                      5,
+                      offset ? Color::rgb(ink, .76f) : c.accent,
+                      1);
+            auto label = (offset > 0 ? "+" : std::string{}) + std::to_string(offset);
+            p.text(r, label, on ? (offset ? c.ink : c.on_accent) : c.secondary, 11, Align::Center);
+        };
+        w.on_event = [this, offset](auto&, Id, const auto& e) {
+            if (e.type == ui::Input::Action)
+                set_onion(offset);
+        };
+        put(w);
+    }
+    more(1);
+}
+void App::timing_command(bool add) {
+    if (!project.sheet() || motion || !timing_edit)
+        return;
+    if (timeline_selection.size() > 1) {
+        message(tr("timeline.choose_a_single_exposure_cell"));
+        return;
+    }
+    auto [row, f] = timeline_selection.empty() ? std::pair{track, frame} : *timeline_selection.begin();
+    if(row>=layers(project.sheet()->data(),bank).size() || project.track_locked(bank,row))return;
+    if (add && insert_exposure(*project.sheet(), bank, row, f, project.encoding())) {
+        track = row;
+        seek(f);
+        message(tr("timeline.exposure_inserted_drawing_filenames_are_unchanged"));
+    }
+}
+void App::track_display(Id parent, Box b) {
+    const bool all=preferences_.all_tracks;
+    auto x=b.x;
+    const auto at=motion ? motion_frame : frame;
+    auto row=timeline_row();
+    auto exposure=at;
+    if(!motion && !xview.open && timeline_selection.size()==1) {
+        row=timeline_selection.begin()->first;
+        exposure=timeline_selection.begin()->second;
+    }
+    if (b.w>=221 && preferences_.timeline_thumbnails) {
+        Widget preview{20604,parent,Kind::Canvas,{x,b.y,40,b.h}};
+        preview.tip=tr(bank==ScoreBank::Derived?"versions.thumbTip":"pager.drag_thumbnail");
+        preview.accessible_name=preview.tip;
+        preview.on_event=[this,serial=project_serial,down=ui::Point{},source=DrawingId{},moved=false]
+            (auto&,Id id,const ui::Event& e)mutable {
+            using enum ui::Input;
+            if(e.type==Cancel || e.type==Blur || serial!=project_serial || motion || !project.sheet()) {
+                if(source)clear_film_drop();
+                source=0;moved=false;return;
+            }
+            if(e.type==Down) {
+                auto cell=std::pair{timeline_row(),frame};
+                if(!xview.open && timeline_selection.size()==1)cell=*timeline_selection.begin();
+                if(cell.first>=project.timeline_tracks() ||
+                   cell.second>=std::size_t(project.sheet()->data().general.frame_count))return;
+                down=e.position;
+                source=project.displayed(bank,cell.first,cell.second).value_or(0);
+                moved=false;
+            }
+            if (!source || (e.type!=Move && e.type!=Up))return;
+            moved|=std::hypot(e.position.x-down.x,e.position.y-down.y)>ui::TapOptions{}.travel;
+            if(moved)move_film(source,e,e.type==Up);
+            if(e.type==Up){
+                if(!moved && bank==ScoreBank::Derived) {
+                    auto cell=!xview.open && timeline_selection.size()==1?*timeline_selection.begin():TimelineCell{timeline_row(),frame};
+                    display_menu(id,e.position,cell.first,cell.second);
+                }
+                source=0;moved=false;
+            }
+        };
+        preview.paint=[this](auto& p,Box r) {
+            if(!project.sheet())return;
+            std::pair<std::size_t,std::size_t> cell{timeline_row(),motion?motion_frame:frame};
+            if(!motion&&!xview.open&&timeline_selection.size()==1)cell=*timeline_selection.begin();
+            if(cell.first >= project.timeline_tracks() ||
+               cell.second >= std::size_t(project.sheet()->data().general.frame_count))return;
+            auto source=project.displayed(bank,cell.first,cell.second);
+            if (source) {
+                auto image=preview_hint(*source);
+                if(image)p.image(fit(r.inset(1),image->width,image->height),image);
+            }
+        };
+        put(std::move(preview));
+        x+=44;
+    }
+    const auto done=bank==ScoreBank::Derived && row<project.sheet()->data().derived_layers.size()?completion_at(row,exposure):nullptr;
+    icon(20600,parent,{x,b.y,26,b.h},Glyph::Check,tr("work.toggle_tip"),
+         [this]{mark_complete();},done&&done->complete,!motion&&bank==ScoreBank::Derived&&!busy(),15);
+    x+=29;
+    const auto label_width=b.w>=254 ? 62.f : std::clamp(b.w-62.f,34.f,49.f);
+    glass_toggle(20601,parent,{x,b.y,label_width,b.h},tr(all?"track.all":"track.solo"),all,
+           [this] {change_tracks(!preferences_.all_tracks,preferences_.background_opacity,true);},
+           !motion,tr("track.edit"));
+    x+=label_width+5;
+    const bool room=b.w>=172;
+    const auto edge=b.x+b.w-(room?79:29);
+    if(room)glass_toggle(20607,parent,{edge+31,b.y,48,b.h},tr("film.bg"),preferences_.liquid.show_background,
+        [this]{toggle_background();},!motion,tr("pager.bg"));
+    track_preview_button(parent,{edge+2,b.y,27,b.h});
+    if(bank==ScoreBank::Derived && row<project.sheet()->data().derived_layers.size() && edge-x>=70) {
+        const auto view=panels.building;
+        const auto* chosen=project.display_at(bank,row,exposure);
+        auto width=std::min(68.f,std::max(38.f,edge-x-36));
+        Widget stage{20608,parent,Kind::Canvas,{x,b.y,width,b.h}};
+        stage.enabled=!motion;
+        stage.accessible_name=stage.tip=tr("versions.menu");
+        const auto role=chosen?chosen->stage:FilmStage::Animation;
+        stage.paint=[this,role](auto& p,Box r){
+            const auto c=ui::palette(scene().theme());
+            bool alt=role!=FilmStage::Animation;
+            auto ink=alt?Color::rgb(0x1b2335):c.ink;
+            p.box(r.inset(1),alt?Color::rgb(stage_color(role)):c.elevated,5,c.edge,1);
+            p.text({r.x+1,r.y,r.w-13,r.h},stage_title(role),ink,11,Align::Center);
+            glyph(p,{r.x+r.w-14,r.y,13,r.h},Glyph::Down,ink,11);
+        };
+        stage.on_event=[this,row,exposure](auto& s,Id id,const auto& e){
+            if(e.type==ui::Input::Up && s.bounds(id).contains(e.position))
+                display_menu(id,e.position,row,exposure);
+        };
+        put(std::move(stage));
+        x+=width+3;
+    }
+    const auto available=edge-x;
+    if(available<26)return;
+    const auto text_width=available>=74 ? 34.f : 0.f;
+    Widget s{20602,parent,Kind::Slider,{x,b.y,available-text_width,b.h}};
+    s.minimum=0;s.maximum=100;s.value=preferences_.background_opacity;
+    s.enabled=all&&!motion;
+    s.accessible_name=s.tip=tr("track.alpha");
+    s.on_event=[this,initial=preferences_.background_opacity](auto& scene,Id id,const ui::Event& e) {
+        if(e.type==ui::Input::Change) {
+            const auto opacity=unsigned(std::round(scene.get(id).value));
+            change_tracks(true,opacity,!scene.captured());
+            sync_text(20603,std::to_string(opacity)+"%");
+            sync_value(20602,opacity);
+        } else if (e.type==ui::Input::Up) {
+            change_tracks(true,preferences_.background_opacity,true);
+        } else if(e.type==ui::Input::Cancel) {
+            change_tracks(true,initial,false);
+        }
+    };
+    put(std::move(s));
+    if(text_width)
+        label(20603,parent,{edge-text_width,b.y,text_width,b.h},
+              std::to_string(preferences_.background_opacity)+"%",11,Align::Right);
+}
+void App::timeline(Box b) {
+    if (!project.sheet()) {
+        linked_timeline(b);
+        return;
+    }
+    auto view = panels.building;
+    const bool portrait = panels.layout.panels.at(view).vertical;
+    if (b.w < 110 || b.h < 68)
+        return;
+    // Reserve space for scope before adding navigation and the readouts.
+    // A narrow vertical timeline can use its height for a full zoom row.
+    const bool inline_controls = !portrait && b.w >= 845;
+    // Two header rows, bottom padding, a ruler, a scrubber and room for a thumbnail.
+    constexpr float two_rows = 60 + 4 + 20 + 13 + 20;
+    const bool second_row = !inline_controls && b.h >= two_rows;
+    const bool stacked = second_row && b.w < 395 && b.h >= 155;
+    const bool short_controls = !inline_controls && !second_row;
+    const float row_width = b.w - (short_controls ? 52 : 0);
+    const bool more = row_width >= 92;
+    const bool add = row_width >= 280;
+    const bool media = row_width >= 342;
+    const float settings = b.w - (more ? 57 : 30);
+    const bool track_controls=row_width>=144;
+    const float button_left=media?b.w-116:add?b.w-87:settings;
+    const float left_limit=button_left-(track_controls?29.f:0.f);
+    const float short_width = left_limit >= 169 + 174 ? 170 : left_limit >= 169 + 112 ? 108 : 48;
+    const float scope_left = short_controls ? std::max(33.f, left_limit - short_width - 4) : left_limit;
+    const bool direct_preview = !inline_controls && !second_row && scope_left >= 115;
+    const float header_end = inline_controls ? b.w - 566 : scope_left - (direct_preview ? 32 : 3);
+    auto count = project.sheet()->data().general.frame_count;
+    icon(
+        210,
+        PanelScroll,
+        {4, 0, 29, 29},
+        playing ? Glyph::Pause : Glyph::Play,
+        playing ? tr("timeline.pause_playback") : tr("key_manager.start_playback"),
+        [this,view] { active_timeline=view; motion_toggle(); },
+        playing,
+        true,
+        17);
+    if (header_end >= 83 && !(second_row && !stacked && b.w < 150)) {
+        icon(
+            215,
+            PanelScroll,
+            {35, 0, 24, 29},
+            Glyph::Back,
+            tr("key_manager.previous_drawing"),
+            [this] { cycle_reference(-1); },
+            false,
+            true,
+            15);
+        icon(
+            216,
+            PanelScroll,
+            {59, 0, 24, 29},
+            Glyph::Forward,
+            tr("key_manager.next_drawing"),
+            [this] { cycle_reference(1); },
+            false,
+            true,
+            15);
+    }
+    icon(
+        214,
+        PanelScroll,
+        {settings, 0, 26, 29},
+        Glyph::Sliders,
+        tr("timeline.set_playback_range_and_tracks"),
+        [this, view] {
+            active_timeline = view;
+            open_motion_options();
+        },
+        false,
+        true,
+        16);
+    if (more)
+        icon(
+            217,
+            PanelScroll,
+            {b.w - 30, 0, 26, 29},
+            Glyph::More,
+            tr("timeline.onion_skin_and_timeline_settings"),
+            [this, view] {
+                onion_side = 0;
+                active_timeline = timing_view = view;
+                timing_options = rebuild = true;
+            },
+            false,
+            true,
+            16);
+    if (header_end >= 169) {
+        label(211,
+              PanelScroll,
+              {84, 0, 85, 29},
+              digits((motion ? motion_frame : frame) + 1, 3) + " / " + digits(count, 3),
+              12,
+              Align::Center);
+        if (header_end >= 220)
+            label(212,
+                  PanelScroll,
+                  {169, 0, 51, 29},
+                  std::to_string(project.sheet()->data().general.fps) + " fps",
+                  11,
+                  Align::Center);
+        if (!portrait && header_end > 246)
+            onion_controls({222, 2, header_end - 222, 25});
+    }
+    if(track_controls)icon(27900,PanelScroll,{left_limit,0,27,29},
+        project.sheet_locked()?Glyph::LayerLock:Glyph::Sheet,tr("timing.trackOptions"),
+        [this,view]{
+            auto id=panels.control(view,27900);
+            if(!id || !scene().contains(*id))return;
+            auto r=scene().bounds(*id);
+            auto pos=timeline_selection.size()==1?*timeline_selection.begin():TimelineCell{timeline_row(),frame};
+            timing_menu(*id,{r.x,r.y+r.h},pos.first,pos.second);
+        },project.sheet_locked(),!motion,16);
+    if (media)
+        icon(20701, PanelScroll, {b.w-116, 0, 26, 29}, Glyph::Movie, tr("media.title"),
+             [this] { open_media(); }, !project.media().tracks().empty(), true, 18);
+    if (add) {
+        icon(
+            218,
+            PanelScroll,
+            {b.w - 87, 0, 26, 29},
+            Glyph::Add,
+            tr("timeline.insert_a_drawing_number_enable_timeline_edits_first"),
+            [this] { timing_command(true); },
+            false,
+            timing_edit && !motion,
+            16);
+    }
+    const bool separate = stacked || (second_row && b.w < 150);
+    const auto scope_width = separate ? b.w - 10 : b.w >= 395 ? 172.f : 48.f;
+    if (direct_preview)
+        track_preview_button(PanelScroll,{scope_left-31,0,28,29});
+    if(inline_controls)track_display(PanelScroll,{b.w-384,1,233,27});
+    else if (stacked)
+        track_display(PanelScroll, {5, 32, b.w - 10, 26});
+    else if (second_row && !separate)
+        track_display(PanelScroll, {5, 32, b.w - 16 - scope_width, 26});
+    else if (second_row)
+        track_preview_button(PanelScroll,{33,0,26,29});
+    const float top = stacked ? 92 : second_row ? 60 : 32;
+    const bool onions = portrait && b.h > 135 && b.w >= 117;
+    if (onions)
+        onion_controls({3, top + 3, 26, b.h - top - 11});
+    const float x = onions ? 32 : 5;
+    time_grid({x, top, b.w - x - 5, b.h - top - 4});
+    if (inline_controls)
+        timeline_controls(view, PanelScroll, {b.w - 560, 1, 170, 27});
+    else if (short_controls)
+        timeline_controls(view, PanelScroll, {scope_left, 1, short_width, 27});
+    else
+        timeline_controls(view, PanelScroll, {b.w - 5 - scope_width, stacked ? 62.f : 32.f, scope_width, 26});
+}
+
+void App::timing_settings(Box screen) {
+    if (onion_side) {
+        onion_editor(screen);
+        return;
+    }
+    auto& desk = panels.layout;
+    auto view = timing_view;
+    if (!desk.panels.contains(view))
+        view = desk.first(Panel::Timing);
+    if (!view) {
+        timing_options = false;
+        return;
+    }
+    auto& v = desk.panels.at(view);
+    auto close = [this] {
+        timing_options = false;
+        rebuild = true;
+    };
+    float width = std::min(502.f, screen.w - 24), height = std::min(486.f, screen.h - 24);
+    Widget w{Dlg, 0, Kind::Modal, {(screen.w - width) / 2, (screen.h - height) / 2, width, height}, 32};
+    w.radius = 17;
+    w.translucent = preferences_.placement != GlassPlacement::Off;
+    w.on_event = [close](auto&, auto, const auto& e) {
+        if (e.type == ui::Input::Dismiss)
+            close();
+    };
+    put(w);
+    label(871, Dlg, {19, 12, width - 70, 30}, tr("timeline.timeline_onion_skin"), 17);
+    icon(872, Dlg, {width - 45, 10, 30, 30}, Glyph::Close, tr("dialogs.back"), close);
+    const auto half = (width - 46) / 2;
+    put({873, Dlg, Kind::Group, {0, 49, width, height - 57}});
+    auto toggle = [this, half](Id id, float column, float row, std::string text, bool& flag) {
+        button(
+            id,
+            873,
+            {15 + (half + 6) * column, 4 + 37 * row, half, 30},
+            text,
+            [this, &flag, id] {
+                flag = !flag;
+                scene().set_selected(id, flag);
+                composition.clear();
+                panels.changed = true;
+            },
+            flag);
+    };
+    toggle(874, 0, 0, tr("timeline.enable_timing_edits"), timing_edit);
+    toggle(875, 1, 0, tr("timeline.only_current_track"), solo_track);
+    toggle(876, 0, 1, tr("timeline.number_every_frame"), v.all_ticks);
+    toggle(877, 1, 1, tr("timeline.vertical_slider_on_left"), v.slider_left);
+    toggle(878, 0, 2, tr("timeline.tint_onion_skins"), color_onion);
+    button(879, 873, {21 + half, 78, half, 30}, tr("timeline.playback_range_tracks"), [this, close] {
+        close();
+        open_motion_options();
+    });
+    label(880, 873, {16, 116, width - 45, 24}, tr("timeline.add_a_previous_or_next_exposure_by_distance"), 13);
+    auto add = [this](int sign, Id id) { register_onion(sign, id, 891); };
+    for (int i = 0; i < 2; ++i) {
+        float x = 15 + (half + 6) * i;
+        Widget field{Id(881 + i), 873, Kind::TextField, {x, 144, half - 88, 31}};
+        field.on_event = [i, add](auto&, auto id, const auto& e) {
+            if (e.type == ui::Input::KeyDown && e.key == ui::Key::Return)
+                add(i ? 1 : -1, id);
+        };
+        put(field);
+        button(883 + i,
+               873,
+               {x + half - 82, 144, 82, 31},
+               i ? tr("timeline.add_next") : tr("timeline.add_prev"),
+               [add, i] { add(i ? 1 : -1, 881 + i); });
+    }
+    std::vector<int> values(onion_steps.begin(), onion_steps.end());
+    std::vector<std::string> labels;
+    for (auto n : values)
+        labels.push_back(std::string(n < 0 ? tr("timeline.previous") : tr("timeline.next")) +
+                         tr("inspector.frame") + std::to_string(std::abs(n)) + tr("previews.drawings"));
+    dropdown(885, 873, {15, 186, half, 31}, std::move(labels), 0, [](auto) {});
+    button(
+        886,
+        873,
+        {21 + half, 186, half, 31},
+        tr("timeline.remove_selected_offset"),
+        [this, values] { set_onion(values.at(std::size_t(scene().get(885).value))); },
+        false,
+        !values.empty());
+    auto set_ink = [this](unsigned& ink) {
+        ink = unsigned(((options.color >> 8) & 255) << 16 | ((options.color >> 24) & 255) << 8 |
+                       ((options.color >> 40) & 255));
+        composition.clear();
+        rebuild = true;
+    };
+    button(887, 873, {15, 227, half, 30}, tr("timeline.use_current_color_for_previous"), [this, set_ink] {
+        set_ink(earlier_ink);
+    });
+    button(888, 873, {half + 21, 227, half, 30}, tr("timeline.use_current_color_for_next"), [this, set_ink] {
+        set_ink(later_ink);
+    });
+    label(891, 873, {16, 264, width - 39, 28}, tr("timeline.click_to_select_double_click_to_jump_timing"), 12);
+    button(889, 873, {15, 305, half, 31}, tr("timeline.show_timing_sheet"), [this, close] {
+        close();
+        if (!xview.open)
+            toggle_sheet();
+    });
+    button(890, 873, {21 + half, 305, half, 31}, tr("dialogs.done"), close, true);
+    track_display(873,{15,345,width-40,28});
+    button(20605,873,{15,382,width-40,31},tr("track.thumbs"),[this]{
+        preferences_.timeline_thumbnails = !preferences_.timeline_thumbnails;
+        if(!opts.settings.empty() && !settings_error)preferences_.save(opts.settings);
+        rebuild=true;
+    },preferences_.timeline_thumbnails);
+    timeline_controls(view,873,{15,423,width-40,31});
+    button(20754,873,{15,462,width-40,31},tr("media.title"),[this,close]{close();open_media();});
+    scene().set_vertical_scroll(873, 502, 0);
+}
+} // namespace retas::studio

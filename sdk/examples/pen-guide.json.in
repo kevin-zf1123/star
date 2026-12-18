@@ -1,0 +1,7 @@
+{
+  "id": "studio.sample.guides",
+  "title": "Pen guide",
+  "abi": 1,
+  "library": "$<TARGET_FILE_NAME:retas_sample_plugin>",
+  "capabilities": ["ui", "commands", "draw"]
+}

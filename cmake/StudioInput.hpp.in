@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace retas::studio {
+inline constexpr std::string_view default_input_json=R"input(@STUDIO_FACTORY_INPUT@)input";
+}

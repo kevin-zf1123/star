@@ -1,0 +1,136 @@
+# STAR
+
+STAR is a C++23 drawing and animation workspace for Stylos and PaintMan workflows. Start with **Project > Open sample** to draw, switch cels, edit the Xsheet and export a native cut with XDTS. Desktop builds run previews in a separate process. Mobile builds run them on a background thread.
+
+[Download a desktop build](https://github.com/kevin-zf1123/star/releases) · [Changes](CHANGELOG) · [Build status](https://github.com/kevin-zf1123/star/actions/workflows/ci.yml)
+
+[Studio guide](docs/studio.md) · [工作台指南](docs/zh/studio.zh.md) · [Architecture](docs/architecture.md) · [中文架构](docs/zh/architecture.zh.md) · [Extension SDK](sdk/README.md) · [Contract index / 文档索引](docs/README.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
+
+## Get the source
+
+```sh
+git clone --recurse-submodules https://github.com/kevin-zf1123/star.git
+cd star
+```
+
+After switching revisions, run `git submodule update --init --recursive`. STAR pins [PhotoSpider](https://github.com/kevin-zf1123/photospider) and [spiderUI](https://github.com/kevin-zf1123/spiderUI). GitHub's automatic source archives omit submodule contents. Each desktop release ZIP includes both checkouts under `sourcecode/external/`.
+
+The core library, command-line programs and their tests build without a GUI SDK. Install CMake 3.25 or newer, Ninja, a C++23-capable Clang toolchain and zlib. The selected PhotoSpider numeric operators require Clang. Use Apple Clang on macOS, Clang and a current C++ standard library on Linux, or clang-cl in an x64 Visual Studio developer shell on Windows.
+
+```sh
+cmake -S . -B build/core -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/core --target paintman_inspect paintman_document_history_contracts
+ctest --test-dir build/core -R '^paintman_document_history_contracts$' --output-on-failure
+```
+
+## Build and run Studio
+
+The [build script](tools/ci/build.py) downloads the [pinned dependencies](tools/ci/sources.json), checks their SHA-256 digests and builds an SDK per target. Use Python 3.12, CMake, Ninja, curl and glslang. Apple builds also use spirv-cross and librsvg. The [desktop workflow](.github/workflows/ci.yml) lists the development packages for Ubuntu. On Linux set `CC=clang-18` and `CXX=clang++-18` in the environment. On Windows set `CC=clang-cl` and `CXX=clang-cl` in the developer shell.
+
+```sh
+python3 -m pip install msgpack==1.2.2
+python3 tools/ci/build.py desktop --test
+```
+
+The executable is in `build/ci-desktop/app/`. To create a distribution from a clean checkout, use `--package` in place of `--test`. It runs the same tests, adds the sources and notices, then extracts and checks the application and its helpers. Find the ZIP in `build/ci-desktop/artifacts/`.
+
+Pushes and pull requests build Linux x64, Windows x64 and macOS arm64 ZIPs. Only a push of a version tag such as `v0.5.48` publishes a GitHub Release. All three builds must pass. The tag supplies the version. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, application files and `sourcecode/`.
+
+### Use a prebuilt SDK
+
+The Studio preset accepts spiderUI 0.4.0 with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
+
+```sh
+export STUDIO_SDK_PREFIX=/absolute/path/to/installed/sdk
+cmake --preset studio
+cmake --build --preset studio
+build/studio/STAR --demo
+```
+
+On macOS, open `build/studio/STAR.app` for the development launcher. It includes the render worker and the extension host and uses the build machine's runtime libraries. On Windows use a 64-bit developer shell, set `STUDIO_SDK_PREFIX` to the SDK prefix and make the target runtime DLLs available. On Linux select an SDL video driver supported by the current session. The [Studio guide](docs/studio.md) covers files, input, project checks and extensions.
+
+[PhotoSpider](cmake/PhotoSpider.cmake) is a pinned submodule. The build selects the storage code and the image operators used by the canvas. It needs no separate PhotoSpider installation. The paired [spiderUI headers and binary](docs/architecture.md) must include the same widget layout, floating controls and dropdown input support.
+
+The SDK prefix can be a CMake list of installation directories. No relative location of the spiderUI source tree is required. The Studio preset disables Qt widgets, the Qt text renderer and Qt audio. The renderer draws the source artwork on the CPU. Motion playback can combine and reduce rendered tracks on the GPU.
+
+| Feature | Build requirements |
+| --- | --- |
+| GPU exposure composition and interactive liquify | Host `glslangValidator` or `glslang`, or `STAR_EXPOSURE_SPIRV` and `STAR_WARP_SPIRV` pointing to the compiled [exposure](src/studio/render/exposure.comp) and [warp](src/studio/render/warp.comp) shaders. Apple hosts also need `spirv-cross`. The CPU implementation is available without shader tools. |
+| Reference media on Apple platforms | AVFoundation, Image I/O and SQLite from the platform SDK. ColorSync supplies display and proof transforms. |
+| Reference media on Windows | Both MSVC and LLVM use Media Foundation and Windows Imaging Component. MSVC links WinSQLite3. Other Windows toolchains use the target SQLite3 package. Installed system codecs determine the supported streams. |
+| Unix desktop | SQLite and OpenSSL Crypto. [Portable media](cmake/PortableMedia.cmake) detects OpenH264, FDK-AAC, miniaudio, TIFF, WebP, AVIF and libhevc individually. Use the configure output to check the selected libraries. |
+| Non-Apple image options | Install OpenEXR 3.1.11 or newer for EXR and Little CMS 2 for ICC proof transforms. |
+
+When packaging a desktop build, keep both helper executables, the three compiled catalogs and all dynamically linked codecs accessible. Build the UI library for the same architecture and platform as its consumer. Keep private input files, device profiles, external media and brush libraries outside version control.
+
+## Apple builds
+
+On Apple silicon, `ios` builds for both iPhone and iPad. Use `ipados` to target iPad alone. A device build without `--team` is unsigned. For installation, supply a development team configured in Xcode. The signing identity and provisioning profile stay on the Mac. Simulator builds are separate and do not use a team.
+
+```sh
+python3 tools/ci/build.py ios-simulator
+python3 tools/ci/build.py ipados-simulator
+python3 tools/ci/build.py ios --team "$APPLE_TEAM_ID"
+python3 tools/ci/build.py ipados --team "$APPLE_TEAM_ID"
+```
+
+On a Mac with an arm64 build and static SDL3, PNG and JPEG libraries, [package_studio.py](tools/macos/package_studio.py) assembles a local ad hoc signed app. It requires `rsvg-convert`, `iconutil`, the matching dependency licenses and a new output path. Use `python3 tools/macos/package_studio.py --help` for the inputs. The optional input preset travels inside the signed bundle. Keep personal settings out of a public build.
+
+To build for iPad, select an SDK prefix containing spiderUI and SDL3 built for the destination. Use an iOS build of the image codecs. Keep device and simulator libraries in different prefixes. The Xcode generator accepts a development team at build time. The optional `RETAS_STUDIO_INPUT_PRESET` and `RETAS_STUDIO_BRUSH_PRESET` cache variables accept a local input JSON and a brush library in MessagePack. The app icon is compiled when `rsvg-convert` is available.
+
+```sh
+cmake -S . -B build/ipad -G Xcode -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_PREFIX_PATH="$IPAD_SDK_PREFIX" \
+  -DRETAS_BUILD_STUDIO=ON -DPAINTMAN_BUILD_TESTS=OFF \
+  -DPAINTMAN_TEXT_FONT_BACKEND=OFF -DPAINTMAN_QT_AUDIO=OFF \
+  -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -Dnlohmann_json_DIR="$JSON_CMAKE_DIR" \
+  -DSTUDIO_PYTHON="$(command -v python3)"
+```
+
+For a simulator build, use a separate build directory with `iphonesimulator` and its matching prefix. Install the simulator app on a test iPad simulator, then run the [XCTest cases](tests/ipad/RSUITests.swift). These tests create local samples under the simulator's Documents directory. They exercise the actual touch and menu paths. Physical Pencil pressure, double-tap and squeeze need a device.
+
+```sh
+xcrun simctl install "$SIMULATOR_ID" "$SIMULATOR_APP"
+xcodebuild test -project tests/ipad/RSUITests.xcodeproj -scheme RSUITests \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -derivedDataPath "$PWD/build/pad-ui-test" -parallel-testing-enabled NO
+```
+
+## Android test APK
+
+Use a host with Python, CMake, Ninja, glslang, librsvg, a JDK (17 or newer), Android SDK Platform 36, Build Tools 36.0.0 and NDK r30. Set `ANDROID_HOME` and `ANDROID_NDK_HOME` to the installed SDK and NDK directories.
+
+```sh
+python3 tools/ci/build.py android
+```
+
+The script builds a signed ARM64 test APK under `build/ci-android/artifacts/` for Android 10 or later with Vulkan. Keep `build/ci-android/signing/` private and reuse it for upgrades. Removing the key prevents installation over a previous test signed with it. Documents selected through the Android file picker are imported into local storage. To send a saved `.star` or ZIP to another device, open **On this device**, choose the project, then select **Save a copy in Files**.
+
+Add `--package` to any mobile build command to include the APK or Apple app in a ZIP with its sources, notices and quick start. Keep development-signed Apple builds with their intended testers. Only desktop ZIPs are released by the tag workflow.
+
+## Other entry points
+
+- The [command-line programs](docs/command-line.md) use `retas_core`. A default CMake configuration builds without either desktop. Build `paintman_inspect` and `paintman_process` to inspect files and run the documented commands.
+- The separate Qt **PaintMan** target retains a wider tool and dialog surface for comparison. Use `cmake --preset macos-arm64` and `cmake --build --preset macos-arm64 --target PaintMan` with Homebrew Qt 6.9 or newer, or `windows-msvc-x64` with `PAINTMAN_QT_ROOT` set. Keep this build separate from Studio.
+
+## Change and verify a feature
+
+1. Find the relevant [contract](docs/README.md) and check which original version and entry point it covers. Test the target layer, tool and file operation together.
+2. Keep core declarations in [include/retas](include/retas) and register core implementations in the owning module's `src/<module>/CMakeLists.txt`. [Studio targets](cmake/Studio.cmake) separate project logic, the render worker, the frontend and the SDK.
+3. Register behavioral checks by entry point in [Studio](tests/studio.cmake), [core](tests/core.cmake), [rendering](tests/render.cmake), [CLI](tests/cli.cmake) or [Qt desktop](tests/desktop.cmake). Build the selected targets before running CTest.
+
+```sh
+cmake --build --preset studio-tests
+ctest --preset studio
+```
+
+[Native fixtures](tests/fixtures/README.md), generated cases, a live input device and the original application establish different kinds of evidence. A match between parallel and serial rebuild rendering establishes internal consistency for the compared input. Original pixel, file and tablet behavior require their own comparisons.
+
+## Contributing and license
+
+Read the contribution guide in [English](CONTRIBUTING.md#english), [中文](CONTRIBUTING.md#中文) or [日本語](CONTRIBUTING.md#日本語). See [Contributors](CONTRIBUTORS.md) for credits.
+
+STAR is distributed under the [BSD 3-Clause License](LICENSE). Copyright (c) 2026, Zhu Feng and all STAR contributors.
+
+Keep the [hover plane picker notice](src/studio/extensions/hover_picker/LICENSE.txt), [spiderUI license](https://github.com/kevin-zf1123/spiderUI/blob/master/LICENSE) and [PhotoSpider license](https://github.com/kevin-zf1123/photospider/blob/ops-specs/LICENSE) with their respective components. Binary distributions also need the applicable notices for the libraries they include.

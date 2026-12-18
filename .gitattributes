@@ -1,0 +1,34 @@
+* text=auto eol=lf
+*.cel -text
+*.dga -text
+*.star -text
+*.msgpack -text
+*.sxf -text
+*.png -text
+*.scs -text
+*.rac -text
+*.pff -text
+*.bin -text
+*.ico -text
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Legacy image fixtures must retain their original byte streams.
+*.tga -text
+*.sgi -text
+*.pic -text
+*.tif -text
+*.tiff -text
+*.bmp -text
+*.dib -text
+*.jpg -text
+*.jpeg -text
+*.lif -text
+*.skf -text
+*.svd -text
+*.psd -text
+*.rla -text
+*.raw -text
+*.yuv -text
+*.pct -text
+*.pict -text

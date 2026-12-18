@@ -1,0 +1,20 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1; classes = {}; objectVersion = 56;
+objects = {
+ 123400000000000000000001 = {isa= PBXProject; buildConfigurationList=123400000000000000000002; compatibilityVersion="Xcode 14.0"; developmentRegion=en; knownRegions=(en,Base); mainGroup=123400000000000000000003; productRefGroup=123400000000000000000004; projectDirPath=""; projectRoot=""; targets=(123400000000000000000005,);};
+ 123400000000000000000002 = {isa=XCConfigurationList;buildConfigurations=(123400000000000000000006,);defaultConfigurationIsVisible=0;defaultConfigurationName=Debug;};
+ 123400000000000000000003 = {isa=PBXGroup;children=(123400000000000000000007,123400000000000000000004,);sourceTree="<group>";};
+ 123400000000000000000004 = {isa=PBXGroup;children=(123400000000000000000008,);name=Products;sourceTree="<group>";};
+ 123400000000000000000005 = {isa=PBXNativeTarget;buildConfigurationList=123400000000000000000009;buildPhases=(12340000000000000000000A,12340000000000000000000B,);buildRules=();dependencies=();name=RSUITests;productName=RSUITests;productReference=123400000000000000000008;productType="com.apple.product-type.bundle.ui-testing";};
+ 123400000000000000000006 = {isa=XCBuildConfiguration;buildSettings={CLANG_ENABLE_MODULES=YES;SDKROOT=iphoneos;IPHONEOS_DEPLOYMENT_TARGET=17.0;SWIFT_VERSION=5.0;TARGETED_DEVICE_FAMILY=2;};name=Debug;};
+ 123400000000000000000007 = {isa=PBXFileReference;lastKnownFileType=sourcecode.swift;path=RSUITests.swift;sourceTree="<group>";};
+ 123400000000000000000008 = {isa=PBXFileReference;explicitFileType=wrapper.cfbundle;includeInIndex=0;path=RSUITests.xctest;sourceTree=BUILT_PRODUCTS_DIR;};
+ 123400000000000000000009 = {isa=XCConfigurationList;buildConfigurations=(12340000000000000000000C,);defaultConfigurationIsVisible=0;defaultConfigurationName=Debug;};
+ 12340000000000000000000A = {isa=PBXSourcesBuildPhase;buildActionMask=2147483647;files=(12340000000000000000000D,);runOnlyForDeploymentPostprocessing=0;};
+ 12340000000000000000000B = {isa=PBXFrameworksBuildPhase;buildActionMask=2147483647;files=();runOnlyForDeploymentPostprocessing=0;};
+ 12340000000000000000000C = {isa=XCBuildConfiguration;buildSettings={GENERATE_INFOPLIST_FILE=YES;PRODUCT_BUNDLE_IDENTIFIER="org.retas-rebuild.testing";PRODUCT_NAME="$(TARGET_NAME)";SUPPORTED_PLATFORMS="iphonesimulator";SWIFT_OPTIMIZATION_LEVEL="-Onone";};name=Debug;};
+ 12340000000000000000000D = {isa=PBXBuildFile;fileRef=123400000000000000000007;};
+};
+rootObject=123400000000000000000001;
+}

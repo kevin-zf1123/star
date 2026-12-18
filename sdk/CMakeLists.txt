@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.25)
+project(RetasSDK VERSION 1.0.0 LANGUAGES C)
+include(CMakePackageConfigHelpers)
+include(GNUInstallDirs)
+add_library(retas_sdk INTERFACE)
+set_target_properties(retas_sdk PROPERTIES EXPORT_NAME Plugin)
+add_library(RetasSDK::Plugin ALIAS retas_sdk)
+target_include_directories(retas_sdk INTERFACE
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS retas_sdk EXPORT RetasSDK)
+install(EXPORT RetasSDK NAMESPACE RetasSDK:: FILE RetasSDKConfig.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/RetasSDK)
+write_basic_package_version_file(RetasSDKConfigVersion.cmake COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RetasSDKConfigVersion.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/RetasSDK)

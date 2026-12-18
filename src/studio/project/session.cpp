@@ -1,0 +1,766 @@
+#include "retas/brush/archive.hpp"
+#include "../render/lettering.hpp"
+#include "retas/studio/session.hpp"
+#include "light_archive.hpp"
+#include "labels.hpp"
+#include "package.hpp"
+#include "cut_io.hpp"
+#include "../strict_json.hpp"
+#include "../../canvas/raster/native_storage.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+
+namespace retas::studio {
+namespace {
+using exchange::Json;
+Json binary(const Bytes& bytes) {
+    return Json::binary(std::vector<std::uint8_t>(bytes.begin(), bytes.end()));
+}
+std::string path_value(const fs::path& file) {
+#ifdef RETAS_MOBILE
+    // Data container UUIDs can change during an App Store / developer update.
+    if (const auto* home = std::getenv("HOME"); home && !file.empty()) {
+        const auto relative = file.lexically_relative(home);
+        if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..")
+            return "~/" + utf8(relative);
+    }
+#endif
+    return utf8(file);
+}
+fs::path local_path(const std::string& value) {
+    if (value.empty())
+        return {};
+    if (value.find('\0') != value.npos)
+        throw std::invalid_argument("Invalid session path");
+    auto file = path_of(value);
+#ifdef RETAS_MOBILE
+    if (auto home = std::getenv("HOME"); home && value.starts_with("~/"))
+        file = fs::path(home) / path_of(value.substr(2));
+#endif
+    if (!file.is_absolute() || file != file.lexically_normal())
+        throw std::invalid_argument("Invalid session path");
+    return file;
+}
+fs::path member_path(const fs::path& main, const std::string& key) {
+    if (key.size() != 32 || key.find_first_not_of("0123456789abcdef") != key.npos)
+        throw std::invalid_argument("session.unreadable");
+    auto directory = main;
+    directory += ".projects";
+    if (fs::is_symlink(directory))
+        throw std::invalid_argument("session.unreadable");
+    return directory / (key + ".msgpack");
+}
+Json stamp(const fs::path& file) {
+    std::error_code ec;
+    if (file.empty() || !fs::is_regular_file(file, ec))
+        return nullptr;
+    const auto size = fs::file_size(file, ec);
+    if (ec)
+        return nullptr;
+    const auto time = fs::last_write_time(file, ec);
+    if (ec)
+        return nullptr;
+    return Json::array({size, time.time_since_epoch().count()});
+}
+struct Art {
+    DrawingKey key;
+    fs::path file;
+    std::optional<DocumentData> data;
+    std::optional<NativePreviewOptions> preview;
+    std::size_t index{};
+    std::shared_ptr<const Bytes> old_ink;
+    bool dirty{};
+};
+void report(Checkpoint& result, const std::exception& e,const fs::path& target={}) {
+    if (!result.error.empty())return;
+    result.error=e.what();
+    result.failed_path=target;
+    if(auto system=dynamic_cast<const std::system_error*>(&e))
+        result.failed_code=system->code();
+    if(auto file=dynamic_cast<const fs::filesystem_error*>(&e);file && !file->path1().empty())
+        result.failed_path=file->path1();
+}
+} // namespace
+void SessionHistory::replace(Project& old, Project& next) {
+    auto member=[](const Project& project,const fs::path& path) {
+        if(!project.package_||!project.package_->contains(path))return path;
+        return project.source_/path.lexically_relative(project.root_);
+    };
+    for (auto& d : old.drawings_) {
+        const auto& doc = *d.document;
+        if (d.reference_only || doc.path.empty())
+            continue;
+        // A clean drawing with no history can be rebuilt from its file.
+        // Holding it here would keep every decoded tile of every closed cut.
+        if (doc.modified() || !doc.data.original || (!doc.can_undo() && !doc.can_redo()))
+            documents_.erase(member(old,doc.path));
+        else
+            documents_[member(old,doc.path)] = {d.document, d.ink_source};
+    }
+    if (old.sheet_ && !old.sheet_path_.empty()) {
+        scores_.erase(member(old,old.sheet_path_));
+        if (!old.sheet_->modified() && !old.sheet_->has_attachments() && (old.sheet_->can_undo() || old.sheet_->can_redo()))
+            scores_.emplace(member(old,old.sheet_path_), SavedScore{std::move(old.original_sheet_), std::move(*old.sheet_)});
+    }
+    for (auto& d : next.drawings_) {
+        if (d.reference_only || d.document->path.empty() || !d.document->data.original || d.document->modified())
+            continue;
+        auto it = documents_.find(member(next,d.document->path));
+        if (it == documents_.end())
+            continue;
+        auto& previous = *it->second.document;
+        const auto& ink = it->second.ink_source;
+        const bool same_ink = ink == d.ink_source || (ink && d.ink_source && *ink == *d.ink_source);
+        if (same_ink && !d.ink_mismatch && !previous.modified() && previous.data.original &&
+            *previous.data.original == *d.document->data.original) {
+            previous.path=d.document->path;
+            d.document = std::move(it->second.document);
+        }
+        documents_.erase(it);
+    }
+    if (next.sheet_ && !next.sheet_->modified()) {
+        auto it = scores_.find(member(next,next.sheet_path_));
+        if (it != scores_.end()) {
+            if (it->second.source == next.original_sheet_ && (!next.package_||!it->second.sheet.sound_binding())) {
+                if(next.package_)it->second.sheet.accept_saved_copy(it->second.sheet.content_revision(),next.sheet_path_);
+                it->second.sheet.protect(next.sheet_->protection());
+                next.sheet_.emplace(std::move(it->second.sheet));
+            }
+            scores_.erase(it);
+        }
+    }
+}
+std::future<GroupCheckpoint> SessionArchive::save_group(std::vector<SessionMember> projects,
+                                                        const fs::path& file,
+                                                        bool write_named,
+                                                        std::optional<bool> minimum,
+                                                        bool discard) {
+    if (projects.empty() || file.empty())
+        throw std::invalid_argument("session.unreadable");
+    Json index = {{"version", 2}, {"projects", Json::array()}};
+    std::set<std::string> known;
+    std::vector<std::pair<std::string, std::future<Checkpoint>>> jobs;
+    for (auto& member : projects) {
+        if (!member.project || !known.insert(member.key).second)
+            throw std::invalid_argument("session.unreadable");
+        (void)member_path(file, member.key);
+    }
+    for (auto& member : projects) {
+        auto slot = member_path(file, member.key);
+        index["projects"].push_back(member.key);
+        jobs.emplace_back(member.key,
+                          save(*member.project, std::move(member.view), slot, write_named, minimum, discard));
+    }
+    return std::async(std::launch::async, [jobs = std::move(jobs), index = std::move(index), file]() mutable {
+        GroupCheckpoint result;
+        bool all = true;
+        for (auto& [key, job] : jobs) {
+            try {
+                auto part = job.get();
+                all = all && part.published;
+                if (!part.error.empty() && result.error.empty())
+                    result.error = part.error;
+                result.members.emplace_back(std::move(key), std::move(part));
+            } catch (const std::exception& e) {
+                all = false;
+                result.error = e.what();
+            }
+        }
+        if (all) {
+            try {
+                write_file_atomic(file, Json::to_msgpack(index));
+                result.published = true;
+            } catch (const std::exception& e) {
+                result.error = e.what();
+            }
+        }
+        return result;
+    });
+}
+std::future<Checkpoint> SessionArchive::save(const Project& p,
+                                             SessionView view,
+                                             const fs::path& file,
+                                             bool write_named,
+                                             std::optional<bool> minimum,
+                                             bool discard) {
+    if (file.empty())
+        throw std::invalid_argument("Missing session directory");
+    auto source = p.source_;
+    auto relative=[&](const fs::path& file) {
+        if(!p.package_)return path_value(file);
+        if(file.empty()||!p.package_->contains(file))return std::string{};
+        return path_value(file.lexically_relative(p.root_));
+    };
+    Json j = {{"version", 1},
+              {"source", path_value(source)},
+              {"name", p.cut_name_},
+              {"encoding", p.options_.encoding.code_page},
+              {"table", p.options_.xdts_table},
+              {"track", view.track},
+              {"frame", view.frame},
+              {"primary", view.bank == ScoreBank::Primary},
+              {"zoom", view.zoom},
+              {"angle", view.angle},
+              {"panX", view.x},
+              {"panY", view.y},
+              {"flipX", view.flip_x},
+              {"flipY", view.flip_y},
+              {"sheetView", view.sheet},
+              {"hidden", view.hidden},
+              {"unbound", view.unbound},
+              {"mode", unsigned(view.mode)},
+              {"tool", view.tool},
+              {"subtool", view.subtool},
+              {"sheetFile", relative(p.sheet_path_)},
+              {"active", p.active_}};
+    if (!p.production_path_.empty())
+        j["workFile"] = relative(p.production_path_);
+    for (std::size_t slot=0;slot<view.playback.size();++slot) {
+        if(!view.playback[slot])continue;
+        const auto& preset=*view.playback[slot];
+        Json tracks=Json::array();
+        for(auto [bank,track]:preset.tracks)
+            tracks.push_back({bank==ScoreBank::Primary,track});
+        j["playback"].push_back({{"slot",slot},{"first",preset.first},{"last",preset.last},
+                                 {"tracks",std::move(tracks)},{"loop",preset.loop}});
+    }
+    for (auto& window : view.windows)
+        j["windows"].push_back({{"id", window.id},
+                                {"drawing", window.drawing},
+                                {"primary", window.bank == ScoreBank::Primary},
+                                {"track", window.track},
+                                {"frame", window.frame},
+                                {"left", window.left},
+                                {"top", window.top},
+                                {"zoom", window.zoom},
+                                {"angle", window.angle},
+                                {"x", window.x},
+                                {"y", window.y},
+                                {"sheet", window.sheet},
+                                {"unbound", window.unbound},
+                                {"hidden", window.hidden},
+                                {"flipX", window.flip_x},
+                                {"flipY", window.flip_y},
+                                {"active", window.active}});
+    std::optional<LightSnapshot> session_light;
+    std::optional<LightSnapshot> file_light;
+    std::optional<ProjectMetadata> metadata;
+    if (!discard) {
+        std::map<DrawingId, fs::path> keys;
+        for (auto& d:p.drawings_) if (!d.pinned) keys.emplace(d.id,std::to_string(d.id));
+        session_light=p.capture_light(keys);
+        // The recovery index tracks an untitled drawing by its local id.
+        // Only the cut sidecar can be exchanged, so it uses relative names.
+        if (write_named && !p.package_ && !p.pending_relocations() && p.light_modified() && !p.metadata_.path().empty()) {
+            auto files=p.light_paths();
+            if (files.size()==keys.size()) {
+                file_light=p.capture_light(files);
+                metadata=p.metadata_;
+            }
+        }
+    }
+    auto& entries = j["art"] = Json::array();
+    std::vector<Art> items;
+    for (auto& d : p.drawings_) {
+        if (d.pinned)
+            continue;
+        const auto& doc = *d.document;
+        if (discard && doc.path.empty())
+            continue;
+        Art a{p.key(d.id), doc.path, {}, d.saved_preview, entries.size(), d.ink_source, doc.modified()};
+        if (!d.reference_only && !discard && (doc.path.empty() || a.dirty)) {
+            if (doc.has_floating_selection() || doc.has_floating_transform() || doc.has_frame_move() ||
+                doc.has_vanishing_point_move() || doc.has_text_preview())
+                throw std::logic_error("session.finish_tool");
+            a.data = doc.data;
+        }
+        entries.push_back({{"id", d.id},
+                           {"name", d.name},
+                           {"track", d.track},
+                           {"number", d.number},
+                           {"position", d.position},
+                           {"bank", d.bank ? int(*d.bank) : -1},
+                           {"path", relative(doc.path)},
+                           {"closed", view.closed.contains(d.id)},
+                           {"registration", d.pending_registration},
+                           {"dirty", a.dirty && !discard},
+                           {"reference", d.reference_only}});
+        items.push_back(std::move(a));
+    }
+    auto& links = j["links"] = Json::array();
+    if (!discard)
+        for (auto& [b, id] : p.mappings_)
+            links.push_back({b.bank == ScoreBank::Primary, b.track, b.name, b.label, id});
+    std::unique_ptr<ScoreDocument> score;
+    if (p.sheet_ && !discard &&
+        (p.sheet_->modified() || p.source_.empty() || p.mapping_generation_ != p.saved_mappings_))
+        score = std::make_unique<ScoreDocument>(p.sheet_->snapshot_for_save());
+    auto expected = score ? p.original_sheet_ : Bytes{};
+    const auto& color = p.metadata_.color();
+    if (source.empty() && !discard) {
+        j["icc"] = {{"working", Json::binary(color.working)},
+                    {"proof", Json::binary(color.proof)},
+                    {"preview", color.preview},
+                    {"intent", unsigned(color.intent)},
+                    {"compensation", color.compensate_black}};
+    }
+    std::optional<MediaTimeline> media;
+    if (!discard && p.media_.modified())
+        media = p.media_;
+    std::future<CutDelivery> packed;
+    if(!p.package_ && write_named && !discard && p.pending_relocations() && !p.sheet_path_.empty()) {
+        packed=p.publish_cut(p.source_,view.bank,true,minimum);
+        write_named=false;
+    }
+    if(p.package_){
+        j["package"]=true;
+        if(p.package_->detached())j["packageConflict"]=true;
+        else if(write_named&&!discard&&(p.modified()||p.light_modified()))
+            packed=p.publish_cut(source,view.bank,true,minimum);
+        write_named=false;
+    }
+    return std::async(std::launch::async,
+                      [file,
+                       media = std::move(media),
+                       packed=std::move(packed),package=p.package_,
+                       session_light=std::move(session_light),file_light=std::move(file_light),
+                       metadata=std::move(metadata),
+                       wire = std::move(j),
+                       art = std::move(items),
+                       write_named,
+                       minimum,
+                       sheet = std::move(score),
+                       expected = std::move(expected),
+                       production=p.production_, encoding=p.encoding(),
+                       sheet_file = p.sheet_path_]() mutable {
+                          Checkpoint result;
+                          result.drawings.reserve(art.size());
+                          try {
+                              if (session_light) light_archive::put(wire,*session_light);
+                              if (metadata && file_light) {
+                                  try {
+                                      auto path=metadata->path();
+                                      metadata->write(path,metadata->color(),metadata->bindings(),&*file_light);
+                                      result.light=SavedLight{file_light->version,std::move(*metadata)};
+                                  } catch (const std::exception& e) {
+                                      report(result,e);
+                                      result.recovered=true;
+                                  }
+                              }
+                              if(packed.valid()) {
+                                  try{
+                                      result.package=packed.get();
+                                      sheet.reset();
+                                      for(auto& a:art) {
+                                          if(auto at=result.package->relocated.find(a.key.id);at!=result.package->relocated.end()) {
+                                              a.file=at->second;
+                                              auto& row=wire.at("art").at(a.index);
+                                              row["path"]=path_value(package?a.file.lexically_relative(package->root()):a.file);
+                                              row["registration"]=false;
+                                          }
+                                          if(!a.data)continue;
+                                          auto it=std::ranges::find_if(result.package->saved,[&](auto& d){return d.key.id==a.key.id;});
+                                          if(it==result.package->saved.end())continue;
+                                          auto& row=wire.at("art").at(a.index);
+                                          row["path"]=path_value(package?it->path.lexically_relative(package->root()):it->path);
+                                          a.file=it->path;
+                                          row["dirty"]=false;
+                                          row["registration"]=false;
+                                          a.data.reset();
+                                      }
+                                  }catch(const std::exception& e) {
+                                      report(result,e,package->path());
+                                      wire["sheetConflict"]=true;
+                                      for(auto& a:art)if(a.data)wire.at("art").at(a.index)["conflict"]=true;
+                                  }
+                              }
+                              if (media && !result.package) {
+                                  if (write_named && !sheet_file.empty()) {
+                                      try {
+                                          result.media = media->save(sheet_file);
+                                      } catch (const std::exception& e) {
+                                          report(result,e);
+                                      }
+                                  }
+                                  if (!result.media) {
+                                      wire["referenceMedia"] = binary(media->recovery());
+                                      result.recovered = true;
+                                  }
+                              }
+                              if(package)wire["packageStamp"]=stamp(package->path());
+                              for (auto& a : art) {
+                                  auto& node = wire.at("art").at(a.index);
+                                  if (a.data) {
+                                      auto original = a.data->original;
+                                      auto output = cut_io::native_snapshot(
+                                          a.key, std::move(*a.data), a.file, a.preview, minimum);
+                                      a.data.reset();
+                                      bool saved = false;
+                                      if (write_named && a.dirty && !a.file.empty() && original) {
+                                          try {
+                                              if (fs::is_symlink(a.file))
+                                                  throw std::runtime_error("session.changed");
+                                              cut_io::publish_native(output, original.get(), a.old_ink.get());
+                                              result.drawings.push_back(std::move(output));
+                                              saved = true;
+                                          } catch (const std::exception& e) {
+                                              node["conflict"] = true;
+                                              report(result, e, a.file);
+                                          }
+                                      }
+                                      if (!saved) {
+                                          if (output.ink)
+                                              node["ink"] = binary(*output.ink);
+                                          node["native"] = binary(*output.baseline->original);
+                                          result.recovered = true;
+                                      }
+                                  }
+                                  if(!package)node["stamp"] = stamp(a.file);
+                              }
+                              if (sheet) {
+                                  bool saved = false;
+                                  if (write_named && sheet->modified() &&
+                                      ascii_lower(utf8(sheet_file.extension())) == ".sxf" && !expected.empty()) {
+                                      try {
+                                          if (fs::is_symlink(sheet_file))
+                                              throw std::runtime_error("session.changed");
+                                          if(production)production->check_native_write(sheet->data(),encoding);
+                                          auto bytes = sheet->save_matching(sheet_file, &expected);
+                                          result.sheet =
+                                              WrittenSheet{sheet_file, std::move(sheet), std::move(bytes)};
+                                          saved = true;
+                                      } catch (const std::exception& e) {
+                                          wire["sheetConflict"] = true;
+                                          report(result, e);
+                                      }
+                                  }
+                                  if (!saved) {
+                                      wire["sheetData"] = binary(encode_score(sheet->data()));
+                                      wire["sheetDirty"] = sheet->modified();
+                                      result.recovered = true;
+                                  }
+                              }
+                              if(!package)wire["sheetStamp"] = stamp(sheet_file);
+                              if (!file.parent_path().empty())
+                                  fs::create_directories(file.parent_path());
+                              auto bytes = Json::to_msgpack(wire);
+                              write_file_atomic(file, bytes);
+                              result.published = true;
+                          } catch (const std::exception& e) {
+                              report(result, e);
+                          }
+                          return result;
+                      });
+}
+bool SessionArchive::finish(Project& p, Checkpoint& result) {
+    bool current = true;
+    if (result.light) {
+        p.metadata_=std::move(result.light->metadata);
+        p.stored_light_=std::move(result.light->version);
+        current=!p.light_modified();
+    }
+    if(result.package){
+        p.finish_cut(std::move(*result.package));
+        current=!p.modified() && !p.light_modified();
+    }
+    for (auto& item : result.drawings)
+        current = p.finish_save(std::move(item)) && current;
+    if (result.media) {
+        p.media_.finish(std::move(*result.media));
+        current = !p.media_.modified() && current;
+    }
+    if (result.sheet)
+        current = p.finish_sheet(std::move(*result.sheet)) && current;
+    return current;
+}
+RestoredSession SessionArchive::read(const fs::path& file, OpenOptions opts) {
+    return read_record(file, opts, true);
+}
+RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions opts, bool allow_group) {
+    auto j = Json::from_msgpack(read_file(file));
+    if (allow_group && j.at("version") == 2) {
+        if (!j.at("projects").is_array())
+            throw std::invalid_argument("session.unreadable");
+        std::set<std::string> seen;
+        std::optional<RestoredSession> first;
+        bool partial = false;
+        for (auto& item : j.at("projects")) {
+            try {
+                auto key = item.get<std::string>();
+                if (!seen.insert(key).second)
+                    throw std::invalid_argument("session.unreadable");
+                auto path = member_path(file, key);
+                if (!fs::is_regular_file(fs::symlink_status(path)))
+                    throw std::runtime_error("session.missing");
+                auto opened = read_record(path, opts, false);
+                opened.key = std::move(key);
+                if (!first)
+                    first = std::move(opened);
+                else
+                    first->others.push_back(std::move(opened));
+            } catch (const std::exception&) {
+                partial = true;
+            }
+        }
+        if (!first)
+            throw std::runtime_error("session.missing");
+        first->partial = partial;
+        return std::move(*first);
+    }
+    if (j.at("version") != 1 || !j.at("art").is_array())
+        throw std::invalid_argument("session.unreadable");
+    RestoredSession out;
+    auto& p = out.project;
+    auto& v = out.view;
+    auto source = local_path(j.at("source").get<std::string>());
+    opts.encoding.code_page = j.at("encoding").get<std::uint32_t>();
+    opts.xdts_table = j.at("table").get<std::size_t>();
+    if (!source.empty()) {
+        if (!fs::exists(source)) {
+            out.external_change = true;
+            if (!j.contains("sheetData") &&
+                !std::ranges::any_of(j.at("art"), [](const Json& row) { return row.contains("native"); }))
+                throw std::runtime_error("session.missing");
+        } else
+            p = Project::open(source, opts);
+    }
+    if (j.contains("referenceMedia")) {
+        p.media_.restore(j.at("referenceMedia").get_binary());
+        out.recovered = true;
+    }
+    p.options_ = opts;
+    if (source.empty() || p.cut_name_.empty())
+        p.cut_name_ = j.at("name").get<std::string>();
+    const bool package=j.value("package",false);
+    const bool package_changed=package&&(j.value("packageConflict",false)||!p.package_||j.at("packageStamp")!=stamp(source));
+    auto resolve_path=[&](const std::string& name){
+        if(!package||name.empty())return local_path(name);
+        if(name.find('\0')!=name.npos)throw std::runtime_error("session.unreadable");
+        auto path=path_of(name);
+        if(path.has_root_path()||path!=path.lexically_normal()||*path.begin()==".."||path==".")
+            throw std::runtime_error("session.unreadable");
+        if(!p.package_)return fs::path{};
+        return (p.root_/path).lexically_normal();
+    };
+    std::map<DrawingId, DrawingId> ids;
+    for (const auto& row : j.at("art")) {
+        const auto path = resolve_path(row.at("path").get<std::string>());
+        const bool changed = row.value("conflict", false) || (package?package_changed:(!path.empty() && row.at("stamp") != stamp(path)));
+        out.external_change |= changed;
+        auto it = path.empty() ? p.drawings_.end() : std::ranges::find_if(p.drawings_, [&](const Drawing& d) {
+            return d.document->path == path;
+        });
+        if (row.contains("native")) {
+            auto data = decode_cel(row.at("native").get_binary());
+            Project::prepare_drawing(data);
+            if (row.contains("ink") && !brush::attach_ink(data, row.at("ink").get_binary()))
+                throw std::runtime_error("brush.stale");
+            lettering::prepare(data,p.encoding());
+            out.recovered = true;
+            // A local recovery is not the on-disk save baseline. A newer
+            // external change must never be replaced on the next autosave.
+            if (it != p.drawings_.end() && !changed) {
+                data.original = it->document->data.original;
+                data.original_content = it->document->data.original_content;
+                it->document = std::make_shared<Document>(std::move(data));
+                it->document->path = path;
+                it->document->mark_recovered();
+            } else {
+                p.append(std::move(data), {}, row.at("name").get<std::string>());
+                it = std::prev(p.drawings_.end());
+                if (row.at("dirty").get<bool>() || !path.empty())
+                    it->document->mark_recovered();
+                it->pending_registration = row.at("registration").get<bool>();
+                if (changed)
+                    it->name = "Recovered-" + it->name;
+            }
+        } else if (it == p.drawings_.end() && !path.empty() && fs::is_regular_file(path) &&
+                   !row.at("reference").get<bool>()) {
+            p.append(decode_cel(read_file(path)), path, utf8(path.filename()));
+            cut_io::load_ink(p.drawings_.back(),p.encoding());
+            it = std::prev(p.drawings_.end());
+        }
+        if (it == p.drawings_.end())
+            continue;
+        if (row.contains("native") || p.source_.empty()) {
+            it->track = row.at("track").get<std::string>();
+            it->number = row.at("number").get<std::string>();
+            it->position = row.at("position").get<std::int32_t>();
+            auto b = row.at("bank").get<int>();
+            if (b == 0 || b == 1)
+                it->bank = ScoreBank(b);
+        }
+        auto old = row.at("id").get<DrawingId>();
+        ids.emplace(old, it->id);
+        if (row.at("closed").get<bool>())
+            v.closed.insert(it->id);
+        if (old == j.at("active").get<DrawingId>())
+            out.active = it->id;
+    }
+    auto path = resolve_path(j.at("sheetFile").get<std::string>());
+    const bool moved = j.value("sheetConflict", false) || (package?package_changed:(!path.empty() && j.at("sheetStamp") != stamp(path)));
+    out.external_change |= moved;
+    if (j.contains("sheetData")) {
+        auto bytes = j.at("sheetData").get_binary();
+        out.recovered = true;
+        if (!moved && !path.empty())
+            p.sheet_.emplace(ScoreDocument::open_bytes(path, bytes));
+        else {
+            p.sheet_.emplace(decode_score(bytes));
+            if (moved) {
+                p.sheet_path_.clear();
+                p.original_sheet_.clear();
+                p.working_cut_ = false;
+            }
+        }
+        if (j.at("sheetDirty").get<bool>())
+            p.sheet_->mark_recovered();
+        if (opts.history_depth)
+            p.sheet_->set_history_limit(*opts.history_depth);
+    }
+    if(p.package_&&out.external_change&&out.recovered)p.package_->detach();
+    if (!p.sheet_ && !p.drawings_.empty())
+        p.build_sequence_sheet();
+    if (p.drawings_.empty() && !p.sheet_)
+        throw std::runtime_error("session.missing");
+    if (auto it = j.find("icc"); it != j.end()) {
+        auto& c = out.profile;
+        c.working = it->at("working").get_binary();
+        c.proof = it->at("proof").get_binary();
+        c.intent = RenderingIntent(std::clamp(it->at("intent").get<int>(), 0, 3));
+        c.preview = it->at("preview").get<bool>();
+        c.compensate_black = it->at("compensation").get<bool>();
+        validate_profile(c);
+    } else
+        out.profile = p.metadata_.color();
+    for (auto& link : j.at("links")) {
+        auto found = ids.find(link.at(4).get<DrawingId>());
+        if (found == ids.end())
+            continue;
+        Project::Binding b{link.at(0).get<bool>() ? ScoreBank::Primary : ScoreBank::Derived,
+                           link.at(1).get<std::size_t>(),
+                           link.at(2).get<std::string>(),
+                           link.at(3).get<std::string>()};
+        p.mappings_[std::move(b)] = found->second;
+    }
+    if (auto w = j.find("workFile"); w != j.end()) {
+        try {
+            auto linked = resolve_path(w->get<std::string>());
+            if (!linked.empty() && linked != p.production_path_) {
+                if (!fs::is_regular_file(fs::symlink_status(linked)))
+                    throw std::runtime_error("session.missing");
+                p.attach_production(linked);
+            }
+        } catch (const std::exception& e) {
+            p.production_notice_ = e.what();
+        }
+    }
+    if (j.contains("lightTable")) {
+        std::map<std::string,DrawingId> lookup;
+        for (auto [old,current]:ids) lookup.emplace("film/"+std::to_string(old),current);
+        auto light=light_archive::read(j);
+        p.restore_light(light,std::move(lookup));
+    } else if (j.contains("tableOpacity") || j.contains("light")) {
+    p.manual_.clear();
+    p.local_.clear();
+    p.table_opacity_=std::min(100u,j.value("tableOpacity",100u));
+    p.follow_ = j.value("followOriginal", false);
+    if (auto it = j.find("light"); it != j.end())
+        for (auto& raw : *it) {
+            auto owner = raw.at("owner").get<DrawingId>(), ref = raw.at("ref").get<DrawingId>();
+            if (!ids.contains(ref) || (owner && !ids.contains(owner)))
+                continue;
+            auto& list = owner ? p.local_[ids.at(owner)] : p.manual_;
+            auto opacity = raw.at("opacity").get<unsigned>();
+            if (opacity > 100 || owner == ref || std::ranges::find(list, ids.at(ref), &Reference::id) != list.end())
+                continue;
+            list.push_back({ids.at(ref),
+                            opacity,
+                            owner && p.follow_ && raw.value("tracked", false),
+                            raw.value("visible", true),
+                            owner ? ReferenceScope::Drawing : ReferenceScope::Shared});
+            auto& r=list.back();
+            // Older sessions registered automatic originals at 100%. Keep
+            // non-default values as deliberate edits when upgrading.
+            r.follow_opacity_override = r.tracked && raw.value("opacityOverride", opacity!=100);
+            if(auto value=raw.find("transform");value!=raw.end()){
+                r.pose={value->at(0).get<double>(),value->at(1).get<double>(),value->at(2).get<double>(),value->at(3).get<double>()};
+                (void)r.pose.inverse();
+            }
+            if (auto matrix=raw.find("projection"); matrix!=raw.end()) {
+                if (!matrix->is_array() || matrix->size()!=9) throw std::invalid_argument("transform.invalid");
+                r.warp.m=matrix->get<std::array<double,9>>();
+                (void)r.matrix().inverse();
+            }
+            r.flip_x=raw.value("flipX",false);r.flip_y=raw.value("flipY",false);
+            r.mode=PreviewReferenceMode(std::clamp(raw.value("mode",0),0,2));r.tint=raw.value("tint",0u)&0xffffffu;
+        }
+    }
+    if (auto it=j.find("playback"); it!=j.end() && p.sheet()) {
+        auto& sheet=p.sheet()->data();
+        for(auto& item:*it) {
+            auto slot=item.at("slot").get<std::size_t>();
+            PlaybackPreset preset;
+            preset.first=item.at("first").get<std::size_t>();
+            preset.last=item.at("last").get<std::size_t>();
+            preset.loop=item.at("loop").get<bool>();
+            if(slot>=v.playback.size()||preset.first>preset.last||preset.last>=std::size_t(sheet.general.frame_count))continue;
+            for(auto& row:item.at("tracks")) {
+                auto bank=row.at(0).get<bool>()?ScoreBank::Primary:ScoreBank::Derived;
+                auto index=row.at(1).get<std::size_t>();
+                if(index>=layers(sheet,bank).size()) {preset.tracks.clear(); break;}
+                preset.tracks.emplace_back(bank,index);
+            }
+            if(!preset.tracks.empty())v.playback[slot]=std::move(preset);
+        }
+    }
+    if (auto it = j.find("windows"); it != j.end()) {
+        for (auto& item : *it) {
+            StoredView window;
+            window.id = item.at("id").get<std::uint64_t>();
+            if (auto found = ids.find(item.at("drawing").get<DrawingId>()); found != ids.end())
+                window.drawing = found->second;
+            window.bank = item.at("primary").get<bool>() ? ScoreBank::Primary : ScoreBank::Derived;
+            window.track = item.at("track").get<std::size_t>();
+            window.frame = item.at("frame").get<std::size_t>();
+            window.left = item.at("left").get<std::size_t>();
+            window.top = item.at("top").get<std::size_t>();
+            window.zoom = item.at("zoom").get<double>();
+            window.angle = item.at("angle").get<double>();
+            window.x = item.at("x").get<float>();
+            window.y = item.at("y").get<float>();
+            if (!std::isfinite(window.zoom) || window.zoom <= 0 || !std::isfinite(window.angle) ||
+                !std::isfinite(window.x) || !std::isfinite(window.y))
+                throw std::invalid_argument("session.unreadable");
+            window.flip_x = item.at("flipX").get<bool>();
+            window.flip_y = item.at("flipY").get<bool>();
+            window.hidden = item.at("hidden").get<bool>();
+            window.active = item.at("active").get<bool>();
+            window.unbound = item.at("unbound").get<bool>();
+            window.sheet = item.at("sheet").get<bool>();
+            v.windows.push_back(window);
+        }
+    }
+    v.bank = j.at("primary").get<bool>() ? ScoreBank::Primary : ScoreBank::Derived;
+    v.track = j.at("track").get<std::size_t>();
+    v.frame = j.at("frame").get<std::size_t>();
+    v.zoom = j.at("zoom").get<double>();
+    v.angle = j.at("angle").get<double>();
+    v.x = j.at("panX").get<float>();
+    v.y = j.at("panY").get<float>();
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.angle) || !std::isfinite(v.zoom) ||
+        v.zoom <= 0)
+        throw std::invalid_argument("session.unreadable");
+    v.flip_x = j.at("flipX").get<bool>();
+    v.flip_y = j.at("flipY").get<bool>();
+    v.unbound = j.at("unbound").get<bool>();
+    v.sheet = j.at("sheetView").get<bool>();
+    v.hidden = j.at("hidden").get<bool>();
+    v.mode = Mode(std::clamp(j.at("mode").get<int>(), 0, 2));
+    v.tool = j.at("tool").get<std::string>();
+    v.subtool = j.at("subtool").get<std::string>();
+    return out;
+}
+} // namespace retas::studio

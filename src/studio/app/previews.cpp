@@ -1,0 +1,448 @@
+#include "../diagnostics.hpp"
+#include "app.hpp"
+#include <algorithm>
+#include <cstdio>
+
+namespace retas::studio {
+namespace {
+std::string memory(std::uint64_t bytes) {
+    char text[96];
+    std::snprintf(text,
+                  sizeof(text),
+                  "%.2f MiB  ·  %llu B",
+                  double(bytes) / (1024 * 1024),
+                  static_cast<unsigned long long>(bytes));
+    return text;
+}
+std::string activity(const App& app, PreviewUsage usage) {
+    return tr("previews.cut") + std::to_string(app.project.drawings().size()) + tr("previews.drawings_pending") +
+           std::to_string(app.requested.size()) + tr("previews.failed") + std::to_string(usage.errors) +
+           tr("previews.drawings");
+}
+std::string volume(std::size_t n, std::uint64_t bytes) {
+    return std::to_string(n) + tr("previews.drawings_2") + memory(bytes);
+}
+} // namespace
+void App::configure_cache() {
+    paint_history.reset();
+    auto policy = preferences_.cache_policy;
+    // Test/portable settings use their own cache, separate from daily work.
+    if (policy.directory.empty() && !opts.settings.empty() && opts.settings != Preferences::default_path())
+        policy.directory = fs::absolute(opts.settings.parent_path()) / "Cache";
+    if (frames && motion)
+        clear_exposures();
+    auto next = std::make_shared<FrameStore>(policy, window->waker());
+    next->register_project(project);
+    for (auto& [_, session] : parked) next->register_project(session.project);
+    next->working_set(project, preferences_.keep_all_previews);
+    renderer.cache(opts.cache_bytes ? nullptr : next);
+    frames = std::move(next);
+    if (!motion)
+        clear_exposures();
+    prepared.clear();
+    preloaded_at.reset();
+    rebuild = true;
+}
+PreviewUsage App::preview_usage() const {
+    PreviewUsage result;
+    result.full_bytes=paint_history_bytes();
+    for (const auto& [id, c] : cache) {
+        result.full += bool(c.picture);
+        result.full_bytes += c.bytes();
+        result.thumbnails += bool(c.thumb);
+        result.thumbnail_bytes += c.thumb ? c.thumb->rgba.size() : 0;
+        result.thumbnail_bytes += c.hint ? c.hint->rgba.size() : 0;
+        result.errors += !c.error.empty();
+    }
+    if (frames)
+        result.sparse_bytes = frames->stats().films;
+    return result;
+}
+std::string App::preview_progress() const {
+    const auto usage = preview_usage();
+    return tr("previews.full") + std::to_string(usage.full) + "    " +
+           (usage.errors ? tr("previews.failed_2") + std::to_string(usage.errors)
+                         : tr("previews.thumbs") + std::to_string(usage.thumbnails) + "/" +
+                               std::to_string(project.drawings().size()));
+}
+
+ui::Picture App::preview_hint(DrawingId id) {
+    auto& c = cache[id];
+    c.thumb_used = ++last_use;
+    const auto key = project.key(id);
+    if (c.thumb && c.key == key)
+        return c.thumb;
+    if (c.hint_key == key)
+        return c.hint;
+    c.hint_key = key;
+    c.hint.reset();
+    const auto& doc = *project.drawing(id).document;
+    if (doc.modified() || doc.state_generation())
+        return {};
+    auto thumb = film_thumbnail(doc.data);
+    if (thumb.rgba.empty())
+        return {};
+    auto image = std::make_shared<ui::Image>(thumb.width, thumb.height);
+    image->color_space = 1;
+    std::ranges::copy(thumb.rgba, image->rgba.begin());
+    return c.hint = std::move(image);
+}
+void App::request(DrawingId id, bool urgent, bool thumbnail_only) {
+    const auto k = project.key(id);
+    auto& entry = cache[id];
+    if (frames && entry.key != k)
+        frames->observe(k);
+    if (urgent)
+        entry.used = ++last_use;
+    if (entry.key == k && (entry.picture || (!urgent && !entry.error.empty()) || (thumbnail_only && entry.thumb))) {
+        prepared.insert(id);
+        return;
+    }
+    auto pending = requested.find(id);
+    if (pending != requested.end() && pending->second.drawing == k &&
+        (thumbnail_only || !pending->second.thumbnail || !pending->second.thumbnail->only)) {
+        if (urgent)
+            renderer.prioritize(pending->second);
+        return;
+    }
+    auto& doc = *project.drawing(id).document;
+    const Rect region{0, 0, doc.data.base.width(), doc.data.base.height()};
+    // Film cells use up to 92 x 60 points, sampled at 2x for Retina.
+    const RenderKey render{k, region, false, preferences_.canvas_antialias, ThumbnailRequest{184, 120, thumbnail_only}};
+    if (!thumbnail_only && frames && !opts.cache_bytes && entry.key == k) {
+        Result restored;
+        restored.key = render;
+        if (frames->resident(restored)) {
+            entry.pixels = std::move(restored.pixels);
+            entry.background = restored.background;
+            entry.picture = picture(entry.pixels, region.width, region.height, entry.background);
+            entry.used = ++last_use;
+            prepared.insert(id);
+            if (scene().contains(Canvas))
+                scene().invalidate(Canvas);
+            return;
+        }
+    }
+    renderer.submit(render, doc, urgent);
+    requested[id] = render;
+}
+void App::set_canvas_antialias(bool smooth) {
+    if (preferences_.canvas_antialias==smooth) return;
+    paint_history.reset();
+    preferences_.canvas_antialias=smooth;
+    options.live_antialias=smooth && preferences_.live_antialias;
+    strokes.discard_prepared();
+    // DrawingKey tracks ink only. A different display recipe must retire
+    // queued thumbnails and resident pictures even if no drawing was edited.
+    auto invalidate=[](ProjectSession& project) {
+        project.requested.clear();
+        project.prepared.clear();
+        project.preloaded_at.reset();
+        for(auto& [id,entry]:project.cache) {
+            entry.key={};
+            entry.updates.clear();
+            entry.updated_key={};
+            entry.thumb.reset();
+            entry.hint.reset();
+        }
+    };
+    invalidate(*this);
+    for (auto& [_,other]:parked) invalidate(other);
+    composition.clear();
+    if (project.active_id()) request(project.active_id(),true);
+    scene().invalidate();
+    rebuild=true;
+}
+void App::keep_previews(bool all) {
+    preferences_.keep_all_previews = all;
+    if (frames)
+        frames->working_set(project, all);
+    rebuild = true;
+    if (all && !opts.cache_bytes)
+        for (const auto& [id, c] : cache)
+            if (!c.picture && c.error.empty())
+                prepared.erase(id);
+}
+void App::trim_thumbnails() {
+    if (!frames || opts.cache_bytes)
+        return;
+    std::uint64_t used = 0;
+    auto space = [](auto& c) { return (c.thumb ? c.thumb->rgba.size() : 0) + (c.hint ? c.hint->rgba.size() : 0); };
+    std::vector<Cached*> items;
+    auto collect = [&](ProjectSession& session) {
+        for (auto& [id, c] : session.cache) {
+            const auto bytes = space(c);
+            used += bytes;
+            if (bytes && id != project.active_id())
+                items.push_back(&c);
+        }
+    };
+    collect(*this);
+    for (auto& [_, session] : parked)
+        collect(session);
+    const auto budget = frames->limits().thumbnails;
+    if (used <= budget)
+        return;
+    std::ranges::sort(items, {}, &Cached::thumb_used);
+    for (auto* c : items) {
+        if (used <= budget)
+            break;
+        used -= space(*c);
+        c->thumb.reset();
+        c->hint.reset();
+        c->hint_key.reset();
+    }
+}
+void App::prefetch_drawings() {
+    if (!frames || opts.cache_bytes || !project.active_id() || !project.sheet() || !preferences_.film_cache ||
+        background_paused || motion || gesture)
+        return;
+    auto signature =
+        std::tuple{project.sheet()->content_revision(), project.mapping_revision(), bank, track, frame};
+    if (signature == preloaded_at)
+        return;
+    preloaded_at = signature;
+    const auto n = preferences_.cache_policy.lookahead;
+    std::vector<FrameToken> keys;
+    const auto& cells = layers(project.sheet()->data(), bank).at(track).cells;
+    std::set<DrawingId> seen{project.active_id()};
+    auto i = frame;
+    for (std::size_t step = 0; step < cells.size() && keys.size() < n; ++step) {
+        if (preload_direction < 0) {
+            if (!i)
+                break;
+            --i;
+        } else if (++i >= cells.size())
+            break;
+        if (!(cells.at(i).marker & 1))
+            continue;
+        auto id = project.displayed(bank, track, i);
+        if (!id || !seen.insert(*id).second)
+            continue;
+        auto& base = project.drawing(*id).document->data.base;
+        keys.push_back(frames->token({project.key(*id), {0,0,base.width(),base.height()},false,preferences_.canvas_antialias}));
+    }
+    frames->prefetch_film(keys);
+}
+void App::update_previews() {
+    prefetch_drawings();
+    if (!rebuild && parked.empty() && requested.empty() && prepared.size() == project.drawings().size())
+        return;
+    // A blank exposure hides the artwork but does not unpin a manually
+    // selected light table. Residency is independent of onion-skin visibility.
+    const auto plate=background_plate();
+    auto visible = project.references();
+    if(plate)visible.push_back({*plate,100});
+    for (const auto& ref : other_exposures())
+        if (std::ranges::find(visible,ref.id,&Reference::id)==visible.end())
+            visible.push_back(ref);
+    if (onion || in_light_page())
+        for (auto ref : reference_targets())
+            if (std::ranges::find(visible, ref.id, &Reference::id) == visible.end())
+                visible.push_back(ref);
+    for (int direction : {-1, 1}) {
+        if (auto id = adjacent(direction); id && std::ranges::find(visible, *id, &Reference::id) == visible.end())
+            visible.push_back({*id, 0, false});
+    }
+    for (const auto& [view, item] : browser_images.detail)
+        if (item.drawing && std::ranges::find(visible, item.drawing, &Reference::id) == visible.end())
+            visible.push_back({item.drawing, 0, false});
+    if (subview && std::ranges::find(visible, *subview, &Reference::id) == visible.end())
+        visible.push_back({*subview, 0, false});
+    if (alignment && alignment->four && !alignment->choosing)
+        for (auto id : alignment->refs)
+            if (std::ranges::find(visible, id, &Reference::id) == visible.end())
+                visible.push_back({id, 0, false});
+    for(auto& [view,pos]:documents)
+        if(view!=active_view && pos.serial==project_serial && pos.drawing && !pos.sheet &&
+           std::ranges::find(visible,pos.drawing,&Reference::id)==visible.end() &&
+           std::ranges::find(project.drawings(),pos.drawing,&Drawing::id)!=project.drawings().end())
+            visible.push_back({pos.drawing,0,false});
+    auto pinned = [&](DrawingId id) {
+        return id == project.active_id() || std::ranges::find(visible, id, &Reference::id) != visible.end();
+    };
+    const bool whole = preferences_.keep_all_previews && !opts.cache_bytes;
+    const auto target = opts.cache_bytes.value_or(0);
+    auto retained = target;
+    if (whole && frames) {
+        const auto bytes = frames->stats().films;
+        retained = frames->limits().film > bytes ? frames->limits().film - bytes : 0;
+    }
+    bool changed = false;
+    while (auto reply = renderer.poll()) {
+        const auto key = reply->key.drawing;
+        auto queued = requested.find(key.id);
+        // A thumbnail may have been upgraded to a full request while the
+        // renderer was already working. Only the exact request may publish.
+        if (queued == requested.end() || queued->second != reply->key) {
+            receive_parked(*reply);
+            continue;
+        }
+        requested.erase(queued);
+        if (!project.current(key))
+            continue;
+        auto& c = cache[key.id];
+        c.updates.clear();
+        c.key = key;
+        if (!diagnostic_image && key.id==project.active_id()) {
+            diagnostic_image=reply->error.empty();
+            diagnostics::note(diagnostic_image ? "drawing.ready" : "drawing.failed");
+        }
+        c.error = reply->error;
+        c.picture.reset();
+        std::vector<PreviewPixel>{}.swap(c.pixels);
+        c.hint.reset();
+        c.hint_key.reset();
+        c.thumb.reset();
+        c.background.reset();
+        if (!c.error.empty()) {
+            if (key.id == project.active_id())
+                message(tr(c.error));
+        } else {
+            auto& thumb = reply->thumbnail;
+            auto image = std::make_shared<ui::Image>(thumb.width, thumb.height);
+            image->color_space = 1;
+            std::ranges::copy(thumb.rgba, image->rgba.begin());
+            c.thumb_used = ++last_use;
+            c.thumb = std::move(image);
+            if (key.id==project.active_id()&&!home.recent.empty() &&
+                home.recent.front().path==project.source_path() && !home.recent.front().image) {
+                home.recent.front().image=c.thumb;
+                home.dirty=true;
+            }
+            c.background = reply->background;
+            if (!reply->pixels.empty() && (pinned(key.id) || whole || target)) {
+                const auto r = reply->key.region;
+                c.pixels = std::move(reply->pixels);
+                c.picture = picture(c.pixels, r.width, r.height, c.background);
+                c.used = ++last_use;
+            }
+        }
+        if (!whole || c.picture || !c.error.empty())
+            prepared.insert(key.id);
+        else
+            prepared.erase(key.id);
+        if (pinned(key.id) && scene().contains(Canvas))
+            scene().invalidate(Canvas);
+        if (candidate == key.id && scene().contains(563))
+            scene().invalidate(563);
+        for(auto& [host,view]:passive_documents)
+            if (scene().contains(host) && documents.contains(view) && documents.at(view).drawing==key.id)
+                scene().invalidate(host);
+        redraw(TimeStart);
+        redraw(20604);
+        redraw(Film);
+        redraw(BrowserGrid);
+        redraw(SubviewImage);
+        redraw(NavigatorImage);
+        if (alignment && scene().contains(15810))
+            scene().invalidate(15810);
+        if (modal_settings && settings_page==7 && scene().contains(3780))
+            scene().invalidate(3780);
+        if (modal_references && scene().contains(Dlg))
+            scene().invalidate(Dlg);
+        changed = true;
+    }
+    for (const auto& ref : visible)
+        request(ref.id, false);
+    if (((!background_paused && preferences_.film_cache) || !opts.capture.empty()) && requested.empty() &&
+        prepared.size() < project.drawings().size()) {
+        auto remaining = [&](const Drawing& d) { return !prepared.contains(d.id); };
+        const auto list = project.drawings();
+        auto candidate = list.end();
+        if (project.active_id()) {
+            const auto& current = project.active();
+            const auto n = std::size_t(&current - list.data());
+            for (std::size_t distance = 1; distance <= list.size() && candidate == list.end(); ++distance) {
+                for (auto direction : {preload_direction, -preload_direction}) {
+                    if ((direction > 0 && n + distance >= list.size()) || (direction < 0 && n < distance))
+                        continue;
+                    const auto i = direction > 0 ? n + distance : n - distance;
+                    if (list[i].bank == current.bank && list[i].track == current.track && remaining(list[i])) {
+                        candidate = list.begin() + i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (candidate == list.end() && (preferences_.cache_policy.all_tracks || !opts.capture.empty()))
+            candidate = std::ranges::find_if(list, remaining);
+        if (candidate != list.end())
+            request(candidate->id, false, !pinned(candidate->id) && !whole && !target);
+    }
+    {
+        auto used = preview_usage().full_bytes;
+        if (used > retained) {
+            std::vector<Cached*> victims;
+            for (auto& [id, c] : cache)
+                if (c.picture && !pinned(id))
+                    victims.push_back(&c);
+            std::ranges::sort(victims, {}, &Cached::used);
+            for (auto* c : victims) {
+                if (used <= retained)
+                    break;
+                used -= c->bytes();
+                c->updates.clear();
+                c->picture.reset();
+                std::vector<PreviewPixel>{}.swap(c->pixels);
+                changed = true;
+            }
+        }
+    }
+    if (changed || rebuild)
+        trim_thumbnails();
+    if (changed && scene().contains(Progress))
+        scene().set_text(Progress, preview_progress());
+    if (modal_previews && scene().contains(732)) {
+        const auto usage = preview_usage();
+        scene().set_text(732, activity(*this, usage));
+        scene().set_text(743, tr("previews.scrub") + memory(usage.sparse_bytes));
+        scene().set_text(733, volume(usage.full, usage.full_bytes));
+        scene().set_text(734, volume(usage.thumbnails, usage.thumbnail_bytes));
+    }
+}
+void App::preview_panel(ui::Rect v) {
+    const auto w = std::min(576.f, v.w - 24), h = std::min(364.f, v.h - 24);
+    const auto close = [this] {
+        modal_previews = false;
+        rebuild = true;
+    };
+    ui::Widget panel{Dlg, 0, ui::Kind::Modal, {(v.w - w) / 2, (v.h - h) / 2, w, h}, 22};
+    panel.translucent = preferences_.placement != GlassPlacement::Off;
+    panel.on_event = [close](auto&, auto, const ui::Event& e) {
+        if (e.type == ui::Input::Dismiss)
+            close();
+    };
+    put(panel);
+    auto usage = preview_usage();
+    label(730, Dlg, {22, 14, w - 44, 32}, tr("previews.preview_cache"), 19);
+    label(732, Dlg, {22, 52, w - 44, 24}, activity(*this, usage));
+    label(735, Dlg, {22, 89, 114, 25}, tr("previews.full_size"));
+    label(733, Dlg, {142, 89, w - 164, 25}, volume(usage.full, usage.full_bytes));
+    label(736, Dlg, {22, 120, 114, 25}, tr("previews.thumbnails"));
+    label(734, Dlg, {142, 120, w - 164, 25}, volume(usage.thumbnails, usage.thumbnail_bytes));
+    label(737, Dlg, {22, 160, 114, 31}, tr("previews.keep_in_memory"));
+    if (opts.cache_bytes)
+        label(738, Dlg, {142, 160, w - 164, 31}, tr("previews.requested_target") + memory(*opts.cache_bytes), 12);
+    else
+        dropdown(738,
+                 Dlg,
+                 {142, 160, w - 164, 31},
+                 {tr("dialogs.current_light_table_neighbors"), tr("dialogs.entire_cut")},
+                 preferences_.keep_all_previews,
+                 [this](auto i) { keep_previews(i != 0); });
+    label(743, Dlg, {22, 206, w - 44, 21}, tr("previews.scrub") + memory(usage.sparse_bytes), 12);
+    label(740,
+          Dlg,
+          {22, 229, w - 44, 21},
+          tr("previews.excludes_project_data_undo_shared_memory_composites_and"),
+          12);
+    label(741,
+          Dlg,
+          {22, 252, w - 44, 21},
+          opts.cache_bytes ? tr("previews.pinned_images_may_exceed_the_target_thumbnails_are")
+                           : tr("previews.applies_now_save_in_settings_artwork_and_undo"),
+          12);
+    button(742, Dlg, {w - 108, h - 49, 86, 32}, tr("dialogs.done"), close, true);
+}
+} // namespace retas::studio

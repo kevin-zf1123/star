@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace retas::brush::sut {
+inline constexpr std::string_view fields = R"schema(@STUDIO_BRUSH_FIELDS@)schema";
+}

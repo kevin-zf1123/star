@@ -1,0 +1,21 @@
+target_sources(retas_core PRIVATE
+  adjust_render.cpp
+  cel_text_print.cpp
+  gray_view.cpp
+  grid.cpp
+  guide.cpp
+  light_table.cpp
+  mask_geometry.cpp
+  page_geometry.cpp
+  ../tools/brush/composite.cpp
+  layer_composite.cpp
+  preview.cpp
+  raster/byte_storage.cpp
+  raster/tile.cpp
+  raster/raster.cpp
+  raster/resolution_raster.cpp
+  raster_export.cpp
+  ruler.cpp
+  snap.cpp
+  viewport.cpp
+)

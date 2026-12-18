@@ -1,0 +1,682 @@
+#include "app.hpp"
+#include "../strict_json.hpp"
+#include "../../canvas/raster/native_storage.hpp"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+
+namespace retas::studio {
+namespace {
+using exchange::Json;
+using ui::Align;
+using ui::Color;
+using ui::Id;
+using ui::Kind;
+using ui::Widget;
+using Box = ui::Rect;
+// Read just the project identity at the start of a checkpoint. An unsaved
+// session can have large native drawing blobs after these header fields.
+struct Header final : nlohmann::json_sax<Json> {
+    std::string current, source;
+    std::vector<std::string> projects;
+    bool key(string_t& value) override {
+        current = value;
+        return value != "art" && value != "sheetData";
+    }
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t&) override { return true; }
+    bool string(string_t& value) override {
+        if (current == "source") {
+            source = value;
+            return false;
+        }
+        if (current == "projects" && value.size() == 32 &&
+            value.find_first_not_of("0123456789abcdef") == value.npos)
+            projects.push_back(value);
+        return true;
+    }
+    bool binary(binary_t&) override { return false; }
+    bool start_object(std::size_t) override { return true; }
+    bool end_object() override { return true; }
+    bool start_array(std::size_t) override { return true; }
+    bool end_array() override { return true; }
+    bool parse_error(std::size_t, const std::string&, const nlohmann::detail::exception&) override { return false; }
+    explicit Header(const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        if (input)
+            Json::sax_parse(input, this, Json::input_format_t::msgpack);
+    }
+};
+#ifdef __APPLE__
+// A sandbox may be reported as /private/var/... by the file provider and
+// /var/... by HOME. Never persist the container UUID for a local document.
+fs::path apple_container_path(fs::path path) {
+    auto value = utf8(path);
+    return value.starts_with("/private/var/") ? path_of(value.substr(8)) : path;
+}
+#endif
+template<class List> auto recent_entry(List& list, const fs::path& path) {
+#ifdef __APPLE__
+    const auto key = apple_container_path(path);
+    return std::ranges::find_if(list,[&](const RecentProject& item){
+        return apple_container_path(item.path)==key;
+    });
+#else
+    return std::ranges::find(list,path,&RecentProject::path);
+#endif
+}
+fs::path local_path(const std::string& s) {
+    if (s.empty() || s.find('\0') != s.npos)
+        return {};
+#ifdef RETAS_MOBILE
+    if (auto root = std::getenv("HOME"); root && s.starts_with("~/")) {
+        const auto relative = path_of(s.substr(2));
+        if (relative.empty() || relative.is_absolute() || relative.lexically_normal() != relative ||
+            *relative.begin() == "..")
+            return {};
+        return fs::path(root) / relative;
+    }
+#endif
+    auto f = path_of(s);
+    if (!f.is_absolute() || f.lexically_normal() != f)
+        return {};
+    return f;
+}
+std::string portable_path(const fs::path& file) {
+#ifdef RETAS_MOBILE
+    if (auto root = std::getenv("HOME"); root) {
+#ifdef __APPLE__
+        auto relative = apple_container_path(file).lexically_relative(apple_container_path(root));
+#else
+        auto relative = file.lexically_relative(root);
+#endif
+        if (!relative.empty() && *relative.begin() != "..")
+            return "~/" + utf8(relative);
+    }
+#endif
+    return utf8(file);
+}
+std::string display_folder(const fs::path& file) {
+#ifdef RETAS_MOBILE
+    const auto name = portable_path(file.parent_path());
+    if (name == "~/Documents")
+        return tr("home.local");
+    constexpr std::string_view prefix = "~/Documents/";
+    if (name.starts_with(prefix))
+        return tr("home.local") + " / " + name.substr(prefix.size());
+    auto parent = file.parent_path();
+    if (parent.filename() == "Documents")
+        parent = parent.parent_path();
+    return utf8(parent.filename());
+#else
+    return utf8(file.parent_path());
+#endif
+}
+// Optional, local-only preview data. A malformed row must not hide the
+// associated project, its file-provider grant or independent track settings.
+TrackMix read_track_mix(const Json& values) {
+    TrackMix result;
+    for (const auto& item : values) {
+        if (!item.is_object()) continue;
+        auto number = [&](std::string_view key, unsigned limit) {
+            auto it = item.find(key);
+            return it != item.end() && it->is_number_unsigned() && it->get<std::uint64_t>() <= limit;
+        };
+        auto name = item.find("track");
+        if (name == item.end() || !name->is_binary() || !item.contains("primary") ||
+            !item.at("primary").is_boolean() || !number("order", score_max_layers - 1) ||
+            !number("percent", 100) || !number("mode", unsigned(PreviewReferenceMode::Halftone)))
+            continue;
+        const auto& bytes = name->get_binary();
+        TrackKey key{item.at("primary").get<bool>() ? ScoreBank::Primary : ScoreBank::Derived,
+                     Bytes(bytes.begin(), bytes.end()), item.at("order").get<std::size_t>()};
+        TrackAppearance style;
+        style.opacity = item.at("percent").get<unsigned>();
+        style.mode = PreviewReferenceMode(item.at("mode").get<unsigned>());
+        if (auto flag = item.find("show"); flag != item.end() && flag->is_boolean())
+            style.visible = flag->get<bool>();
+        if (number("tint", 0xffffff))
+            style.tint = item.at("tint").get<unsigned>();
+        result.emplace(std::move(key),style);
+    }
+    return result;
+}
+Json write_track_mix(const TrackMix& settings) {
+    Json items = Json::array();
+    for (const auto& [key, style] : settings) {
+        Json row = {{"primary",key.bank==ScoreBank::Primary},{"track", Json::binary(std::vector<std::uint8_t>(key.name.begin(),key.name.end()))},
+                    {"order",key.occurrence},{"percent",style.opacity},{"mode",unsigned(style.mode)}};
+        if (style.visible) row["show"]=*style.visible;
+        if (style.tint) row["tint"]=*style.tint;
+        items.push_back(std::move(row));
+    }
+    return items;
+}
+const fs::path& recent_path(const Project& project) {
+    return project.source_path().empty()?project.import_origin():project.source_path();
+}
+std::string member_name(const Project& project,const Drawing& drawing) {
+    if(project.root().empty() || drawing.document->path.empty() || drawing.relocating)return {};
+    const auto name=drawing.document->path.lexically_relative(project.root());
+    return name.empty() || name.has_root_path() || *name.begin()==".." ? std::string{}:utf8(name);
+}
+std::optional<RecentDrawing> current_drawing(const App& state) {
+    const auto& p=state.project;
+    if(!p.active_id() || p.blank() || state.motion || state.playing || state.in_light_page())return {};
+    const auto& d=p.active();
+    if(d.pinned || d.name.empty())return {};
+    return RecentDrawing{member_name(p,d),d.name,d.track,d.bank?int(*d.bank):-1,
+                         state.track,state.frame,state.bank==ScoreBank::Primary,state.unbound || state.draft_row.has_value(),state.draft_row};
+}
+std::optional<RecentDrawing> read_drawing(const Json& item) {
+    try {
+        const auto& row=item.at("lastDrawing");
+        RecentDrawing d{row.at("member").get<std::string>(),row.at("name").get<std::string>(),
+                        row.at("track").get<std::string>()};
+        if(!row.at("bank").is_number_integer() || !row.at("frame").is_number_unsigned() ||
+           !row.at("column").is_number_unsigned())return {};
+        const auto bank=row.at("bank").get<std::int64_t>();
+        if(bank< -1 || bank>1 || d.name.empty() || d.name.find('\0')!=d.name.npos ||
+           d.member.find('\0')!=d.member.npos)return {};
+        d.bank=int(bank);
+        d.column=row.at("column").get<std::size_t>();
+        d.frame=row.at("frame").get<std::size_t>();
+        d.primary=row.value("primary",false);
+        d.unbound=row.value("unbound",false);
+        if(auto it=row.find("draft"); it!=row.end() && it->is_number_unsigned())
+            d.draft=it->get<std::size_t>();
+        return d;
+    } catch(const Json::exception&) { return {}; }
+}
+// A pre-bookmark installation may already have an active film in its
+// recovery index. Limit this optional import to small local indexes. Do
+// not open the project or decode any drawing on the welcome screen.
+void migrate_last_drawing(std::vector<RecentProject>& list,const fs::path& session) {
+    if(list.empty() || session.empty() ||
+       std::ranges::all_of(list,[](const auto& e){return bool(e.drawing);}))return;
+    try {
+        if(!fs::is_regular_file(fs::symlink_status(session)) || fs::file_size(session)>(8u<<20))return;
+        const auto index=Json::from_msgpack(read_file(session));
+        const auto path=local_path(index.at("source").get<std::string>());
+        auto it=recent_entry(list,path);
+        if(it==list.end() || it->drawing || index.value("hidden",false))return;
+        const auto active=index.at("active").get<DrawingId>();
+        for(const auto& art:index.at("art")) {
+            if(art.at("id").get<DrawingId>()!=active || art.value("closed",false))continue;
+            RecentDrawing d;
+            d.name=art.at("name").get<std::string>();
+            d.track=art.at("track").get<std::string>();
+            d.bank=art.at("bank").get<int>();
+            d.column=index.at("track").get<std::size_t>();
+            d.frame=index.at("frame").get<std::size_t>();
+            d.primary=index.at("primary").get<bool>();
+            d.unbound=index.at("unbound").get<bool>();
+            if(!d.name.empty() && d.bank>=-1 && d.bank<=1)it->drawing=std::move(d);
+            break;
+        }
+    } catch(const std::exception&) {
+        // A missing or partial recovery must not hide a recent project.
+    }
+}
+std::vector<RecentProject> read_home(const fs::path& path, const fs::path& restore) {
+    std::vector<RecentProject> recent;
+    if (fs::is_regular_file(fs::symlink_status(path))) {
+        auto root = Json::from_msgpack(read_file(path));
+        for (const auto& item : root.at("recent")) {
+            auto file = local_path(item.at("file").get<std::string>());
+            if (file.empty())
+                continue;
+            RecentProject entry{file, item.value("name", ""), item.value("detail", "")};
+            if(item.contains("lastDrawing"))entry.drawing=read_drawing(item);
+            if (auto rows=item.find("trackPreview"); rows!=item.end() && rows->is_array())
+                entry.preview = read_track_mix(*rows);
+            entry.frames = item.value("frames", 0u);
+            if (item.contains("bookmark")) {
+                const auto& saved = item.at("bookmark").get_binary();
+                entry.bookmark.assign(saved.begin(), saved.end());
+            }
+            if (item.contains("image")) {
+                const auto& b = item.at("image").get_binary();
+                const auto w = item.at("width").get<unsigned>(), h = item.at("height").get<unsigned>();
+                if (w && h && b.size() % 4 == 0 && std::uint64_t(w) * h == b.size() / 4) {
+                    auto img = std::make_shared<ui::Image>(w, h);
+                    img->color_space = 1;
+                    std::ranges::copy(b, img->rgba.begin());
+                    entry.image = std::move(img);
+                }
+            }
+            recent.push_back(std::move(entry));
+        }
+    } else if (!restore.empty()) {
+        auto add = [&](const Header& header) {
+            auto path = local_path(header.source);
+            if (!path.empty() && recent_entry(recent,path) == recent.end())
+                recent.push_back({path, utf8(path.filename())});
+        };
+        Header index(restore);
+        add(index);
+        auto folder = restore;
+        folder += ".projects";
+        if (!fs::is_symlink(folder))
+            for (auto& entry : index.projects)
+                add(Header(folder / (entry + ".msgpack")));
+    }
+    migrate_last_drawing(recent,restore);
+    return recent;
+}
+void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
+    Json rows = Json::array();
+    for (auto& recent : list) {
+        Json item = {{"file", portable_path(recent.path)}, {"name", recent.name}, {"detail", recent.detail}};
+        if (recent.preview && !recent.preview->empty())
+            item["trackPreview"] = write_track_mix(*recent.preview);
+        if(recent.drawing) {
+            auto& d=*recent.drawing;
+            item["lastDrawing"]={{"member",d.member},{"name",d.name},{"track",d.track},{"bank",d.bank},
+                                 {"column",d.column},{"frame",d.frame},{"primary",d.primary},{"unbound",d.unbound}};
+            if(d.draft)item["lastDrawing"]["draft"]=*d.draft;
+        }
+        if (recent.frames)
+            item["frames"] = recent.frames;
+        if (!recent.bookmark.empty())
+            item["bookmark"] =
+                Json::binary(std::vector<std::uint8_t>(recent.bookmark.begin(), recent.bookmark.end()));
+        if (recent.image) {
+            item["width"] = recent.image->width;
+            item["height"] = recent.image->height;
+            item["image"] = Json::binary(recent.image->rgba);
+        }
+        rows.push_back(std::move(item));
+    }
+    fs::create_directories(file.parent_path());
+    if (fs::is_symlink(file))
+        throw std::runtime_error("home.error");
+    write_file_atomic(file, Json::to_msgpack({{"version", 1}, {"recent", std::move(rows)}}));
+}
+} // namespace
+void Home::start(const fs::path& settings, const fs::path& session_path) {
+    if (settings.empty())
+        return;
+    location = settings;
+    location.replace_extension(".recent.msgpack");
+    session_file = session_path;
+    std::error_code ec;
+    session = !session_file.empty() && fs::is_regular_file(session_file, ec);
+    reading = std::async(std::launch::async, read_home, location, session_file);
+}
+bool Home::poll() {
+    bool changed = false;
+    using namespace std::chrono_literals;
+    if (reading.valid() && reading.wait_for(0s) == std::future_status::ready) {
+        try {
+            auto list = reading.get();
+            for (auto& item : list) {
+                auto existing = recent_entry(recent,item.path);
+                if (existing == recent.end())
+                    recent.push_back(std::move(item));
+                else {
+                    if(!existing->preview)existing->preview=std::move(item.preview);
+                    if(!existing->drawing)existing->drawing=std::move(item.drawing);
+                }
+            }
+        } catch (const std::exception&) {
+            read_error = true;
+        }
+        ready = changed = true;
+    }
+    if (writing.valid() && writing.wait_for(0s) == std::future_status::ready) {
+        try {
+            writing.get();
+        } catch (const std::exception&) {
+            changed = read_error = true;
+        }
+    }
+    if (ready && dirty && !writing.valid() && !read_error) {
+        dirty = false;
+        writing = std::async(std::launch::async, save_home, location, recent);
+    }
+    return changed;
+}
+void Home::flush() {
+    if (reading.valid())
+        reading.wait();
+    if (writing.valid())
+        writing.wait();
+    poll();
+    if (writing.valid())
+        writing.wait();
+    poll();
+}
+void Home::remember(RecentProject entry) {
+    if (entry.path.empty() || location.empty())
+        return;
+    auto found = recent_entry(recent,entry.path);
+    if (found != recent.end()) {
+        if (!entry.image)
+            entry.image = found->image;
+        if (entry.bookmark.empty())
+            entry.bookmark = found->bookmark;
+        if (!entry.preview)
+            entry.preview = std::move(found->preview);
+        if(!entry.drawing)entry.drawing=std::move(found->drawing);
+        recent.erase(found);
+    }
+    recent.insert(recent.begin(), std::move(entry));
+    dirty = true;
+}
+const TrackMix& Home::preview(const fs::path& path) const {
+    static const TrackMix empty;
+    if (path.empty()) return empty;
+    auto found = recent_entry(recent,path);
+    return found!=recent.end() && found->preview ? *found->preview : empty;
+}
+void Home::save_preview(const fs::path& path, const TrackMix& mix) {
+    if (path.empty() || location.empty()) return;
+    auto found = recent_entry(recent,path);
+    if (found!=recent.end()) {
+        found->preview=mix;
+        dirty=true;
+    }
+}
+void Home::remove(const fs::path& path) {
+    std::erase_if(recent, [&](auto& e) { return e.path == path; });
+    dirty = true;
+}
+void Home::remember_drawing(const App& state) {
+    if(location.empty() || !state.project_serial)return;
+    auto it=recent_entry(recent,recent_path(state.project));
+    if(it==recent.end())return;
+    auto next=current_drawing(state);
+    if(!next || it->drawing==next)return;
+    it->drawing=std::move(next);
+    if(auto view=state.cache.find(state.project.active_id());view!=state.cache.end() && view->second.thumb &&
+       state.project.current(view->second.key))it->image=view->second.thumb;
+    dirty=true;
+}
+std::optional<RestoredDrawing> Home::restore_drawing(Project& p) const {
+    const auto& path=recent_path(p);
+    if(location.empty() || path.empty())return {};
+    auto it=recent_entry(recent,path);
+    if(it==recent.end() || !it->drawing)return {};
+    const auto& saved=*it->drawing;
+    const Drawing* match{};
+    for(const auto& d:p.drawings()) {
+        if(d.pinned || (d.bank?int(*d.bank):-1)!=saved.bank)continue;
+        if(!saved.member.empty()) {
+            if(member_name(p,d)!=saved.member)continue;
+        } else if(d.name!=saved.name || d.track!=saved.track)continue;
+        if(match)return {};
+        match=&d;
+    }
+    if(!match)return {};
+    RestoredDrawing result{saved.primary?ScoreBank::Primary:ScoreBank::Derived};
+    if(auto* sheet=p.sheet()) {
+        const auto& rows=layers(sheet->data(),result.bank);
+        const bool valid=saved.column<rows.size() && saved.frame<rows[saved.column].cells.size();
+        if(valid) {
+            result.column=saved.column;
+            result.frame=saved.frame;
+            if(saved.draft && *saved.draft>=sheet->data().derived_layers.size() &&
+               *saved.draft<p.timeline_tracks() && p.displayed(result.bank,*saved.draft,saved.frame)==match->id)
+                result.draft=saved.draft;
+        }
+        if(!saved.unbound && !result.draft) {
+            if(valid && p.displayed(result.bank,saved.column,saved.frame)==match->id) {
+                p.seek_display(result.bank,saved.column,saved.frame);
+                return result;
+            }
+            // After retiming, find the drawing again instead of opening the
+            // new occupant of its old frame.
+            if(auto at=p.locate(match->id,result.bank);at && p.displayed(at->bank,at->track,at->frame)==match->id) {
+                p.seek_display(at->bank,at->track,at->frame);
+                return RestoredDrawing{at->bank,at->track,at->frame};
+            }
+        }
+        // Keep the playhead independent of an unexposed film. Never write
+        // a cell or register a new exposure when restoring a view.
+        if(!valid) {
+            result.column=std::size_t(sheet->data().general.current_layer);
+            result.frame=std::size_t(sheet->data().general.current_frame);
+        }
+        sheet->set_cursor(int(result.frame),int(result.column));
+        result.unbound=true;
+    }
+    p.activate(match->id);
+    return result;
+}
+void App::remember_recent() {
+    const auto& path = project.source_path().empty()?project.import_origin():project.source_path();
+    if (path.empty() || opts.settings.empty() || !opts.capture.empty() || opts.demo)
+        return;
+    RecentProject item{path, project.cut_name()};
+    if (item.name.empty())
+        item.name = utf8(path.filename());
+    if (project.active_id()) {
+        auto& base = project.active().document->data.base;
+        item.detail = std::to_string(base.width()) + " × " + std::to_string(base.height()) + " px";
+        if (auto it = cache.find(project.active_id()); it != cache.end())
+            item.image = it->second.thumb;
+    }
+    if (project.sheet()) {
+        auto& meta = project.sheet()->data().general;
+        item.detail += "    " + std::to_string(meta.fps) + " fps";
+        item.frames = unsigned(meta.frame_count);
+    }
+#ifdef RETAS_IPAD
+    item.bookmark = media::bookmark(path);
+#endif
+    item.preview = track_mix;
+    item.drawing=current_drawing(*this);
+    home.remember(std::move(item));
+}
+void App::open_recent(const fs::path& path) {
+    // Use the same file-provider grant and project focus logic from both
+    // surfaces. A stale menu must never open the new occupant of an MRU slot.
+    auto it = recent_entry(home.recent,path);
+    if (it == home.recent.end() || opening.valid()) return;
+    auto access = media::resolve(path, it->bookmark);
+    auto file = access.file;
+    if (access.scope && std::ranges::find(home.grants, file, &media::Access::file) == home.grants.end())
+        home.grants.push_back(std::move(access));
+    open(file);
+    if (!opening.valid() && !home.visible && project.source_path() == file) {
+        remember_recent();
+        rebuild = true;
+    }
+}
+void App::show_home() {
+    if (gesture || helper_drag || opening.valid() || dialog)
+        return;
+    if (motion)
+        motion_stop();
+    clear_cursor();
+    liquid.ring.reset();
+    liquid.menu = false;
+    close_popup_panel();
+    if (project_serial)
+        remember_recent();
+    liquid.modifiers={};
+    home.visible = true;
+    status.clear();
+    rebuild = true;
+    window->panel_windows({});
+    surface_colors.clear();
+    if (!project_serial) {
+        display = {};
+        screen_profile.clear();
+        window->set_output_profile({});
+    }
+    panels.detached.clear();
+    window->show_decorations(true);
+    liquid.borderless = false;
+    last_caption.clear();
+    update_caption();
+}
+void App::continue_project() {
+    if (project_serial) {
+        home.visible = false;
+        rebuild = true;
+        return;
+    }
+    if (home.session)
+        restore_session();
+}
+void App::home_page(Box b) {
+    using namespace ui;
+    auto colors = palette(scene().theme());
+    bool dark = scene().theme() == Theme::Dark;
+    auto glass = preferences_.placement != GlassPlacement::Off;
+    const bool narrow = b.w < 690;
+    const bool portrait = b.w < 560 && b.h >= 490;
+    const bool low = b.h < 420;
+    const float side = portrait ? b.w : narrow ? 184.f : 232.f;
+    const float shelf = portrait ? 277.f : 0.f;
+    Widget page{21000, 0, Kind::Canvas, b, -2};
+    page.paint = [colors, dark, side, shelf](Painter& p, Box r) {
+        p.box(r, colors.background);
+        p.box({r.x, r.y, side, shelf ? shelf : r.h}, dark ? Color::rgb(0x222730) : Color::rgb(0xe9eef5));
+        p.box(shelf ? Box{r.x, r.y + shelf, side, 1} : Box{r.x + side, r.y, 1, r.h}, colors.edge);
+    };
+    put(std::move(page));
+    Widget brand{21001, 0, Kind::Canvas, {b.x + 21, b.y + (portrait || low ? 10.f : 29.f), side - 32, 58}};
+    brand.paint = [colors](Painter& p, Box r) {
+        const Box mark{r.x, r.y + 5, 46, 46};
+        p.box(mark, Color::rgb(0x253466), 12, Color::rgb(0x7d92d2), 1);
+        glyph(p, mark, Glyph::Pen, Color::rgb(0xd8eaff), 30);
+        p.box({mark.x + 33, mark.y + 8, 6, 6}, Color::rgb(0x79e7dd), 3);
+        p.text({r.x + 57, r.y, r.w - 57, r.h}, tr("studio.product"), colors.ink, 26);
+    };
+    put(std::move(brand));
+    bool idle = !opening.valid() && !dialog;
+    float action_y = b.y + (portrait || low ? 76.f : 121.f);
+    int slot = 0;
+    auto action = [&](Id id, Glyph mark, const char* key, auto run, bool main = false, bool enabled = true) {
+        const float cell = (side - 24) * .5f;
+        const float step = low ? std::clamp((b.h - 78) / 5.f, 34.f, 46.f) : 48.f;
+        Box bounds = portrait ? Box{b.x + 12 + slot % 2 * cell, action_y + (slot / 2) * 48, cell - 4, 43}
+                              : Box{b.x + 16, action_y, side - 32, std::min(41.f, step - 2)};
+        Widget button{id, 0, Kind::Button, bounds};
+        button.radius = 12;
+        button.plain = !main;
+        button.selected = main;
+        button.enabled = idle && enabled;
+        button.accessible_name = tr(key);
+        button.paint = [colors, key, mark, main, enabled = button.enabled](Painter& p, Box r) {
+            auto color = enabled ? (main ? colors.on_accent : colors.ink) : colors.secondary;
+            glyph(p, {r.x + 8, r.y, 28, r.h}, mark, color, 19);
+            p.text({r.x + 41, r.y, r.w - 45, r.h}, tr(key), color, 14);
+        };
+        button.on_event = [run](auto&, Id, const auto& e) {
+            if (e.type == Input::Action)
+                run();
+        };
+        put(button);
+        if (portrait)
+            ++slot;
+        else
+            action_y += step;
+    };
+    if (project_serial)
+        action(21005, Glyph::Back, "home.back", [this] { continue_project(); }, true);
+    action(21002, Glyph::New, "cut.new", [this] { new_dialog(); }, !project_serial);
+    action(21003, Glyph::File, "key_manager.open_file", [this] { pick_file(false); });
+#ifdef __ANDROID__
+    action(21004, Glyph::Folder, "cut.local", [this] { cut_page(CutPage::Local); });
+#else
+    action(21004, Glyph::Folder, "layout.open_project_folder", [this] { pick_file(true); });
+#endif
+    if (!project_serial)
+        action(21005, Glyph::History, "home.resume", [this] { continue_project(); }, false, home.session);
+    if (b.h > 476 || low)
+        action(21006, Glyph::Film, "cut.example", [this] { open_project(example_cut()); });
+    if (b.h > 445) {
+        if (!portrait)
+            action_y = b.y + b.h - 102;
+        action(21007, Glyph::Keyboard, "key_manager.shortcuts", [this] { open_shortcuts(); });
+        action(21008, Glyph::Settings, "key_manager.settings", [this] { modal_settings = rebuild = true; });
+    }
+    const float left = b.x + (portrait ? 18.f : side + (narrow ? 17 : 37)), right = b.x + b.w - (narrow ? 15 : 38);
+    float width = right - left;
+    label(21009, 0, {left, b.y + (portrait ? shelf + 12 : 37), width, 38}, tr("home.recent"), 23);
+    if (!portrait)
+        label(21010, 0, {left, b.y + 77, width, 22}, tr("home.hint"), 12);
+    const float top = portrait ? shelf + 60 : 118;
+    Box list{left, b.y + top, width, std::max(50.f, b.h - top - 48)};
+    put({21011, 0, Kind::Group, list});
+    if (home.recent.empty()) {
+        Widget empty{21012, 21011, Kind::Canvas, {0, 0, width, list.h}};
+        empty.paint = [this, colors](Painter& p, Box r) {
+            auto center = r.y + r.h * .44f;
+            glyph(p, {r.x + r.w / 2 - 38, center - 59, 76, 55}, Glyph::Film, colors.secondary, 39);
+            p.text({r.x, center + 4, r.w, 30},
+                   tr(home.read_error ? "home.error" : "home.none"),
+                   colors.secondary,
+                   14,
+                   Align::Center);
+        };
+        put(empty);
+    }
+    float y = 0;
+    for (auto& item : home.recent) {
+        auto path = item.path;
+        Widget row{dynamic_id++, 21011, Kind::Button, {0, y, width - 13, 88}};
+        row.enabled = idle;
+        row.radius = 12;
+        auto title=item.name;
+        const auto leaf=utf8(path.filename());
+        const auto ext=ascii_lower(utf8(path.extension()));
+        if(ext==".zip" || ext==".star")
+            title=title==leaf || title==utf8(path.stem())?leaf:title+" ["+leaf+"]";
+        else if(ext.empty())title+="  ·  "+tr("save.folder");
+        row.accessible_name = title;
+        row.tip = portable_path(path);
+#ifdef RETAS_MOBILE
+        row.tip = display_folder(path) + " / " + utf8(path.filename());
+#endif
+        row.paint = [item, title, colors, glass, narrow](Painter& p, Box r) {
+            auto box = Box{r.x + 12, r.y + 10, narrow ? 64.f : 100.f, 68.f};
+            p.box(box, colors.background, 7);
+            if (item.image)
+                p.image(fit(box.inset(1), item.image->width, item.image->height), item.image);
+            else
+                glyph(p, box, Glyph::Film, colors.accent, 27);
+            auto x = box.x + box.w + 16, w = std::max(1.f, r.x + r.w - x - 35);
+            p.text({x, r.y + 9, w, 25}, title, colors.ink, 15);
+            // Show the film identity separately from the editable exposure label.
+            auto detail = item.detail;
+            if(item.drawing && (item.frames || utf8(item.path.filename())!=item.drawing->name))
+                detail=item.drawing->name+(detail.empty()?std::string{}:"   ·   "+detail);
+            if (item.frames)
+                detail += "   ·   " + std::to_string(item.frames) + " " + tr("xsheet.frames");
+            p.text(
+                {x, r.y + 34, w, 20}, detail.empty() ? utf8(item.path.filename()) : detail, colors.secondary, 12);
+            p.text({x, r.y + 54, w, 21}, display_folder(item.path), colors.secondary, 11);
+        };
+        row.on_event = [this, path](auto&, Id, const Event& e) {
+            if (e.type != Input::Action)
+                return;
+            open_recent(path);
+        };
+        put(std::move(row));
+        icon(
+            dynamic_id++,
+            21011,
+            {width - 47, y + 30, 28, 28},
+            Glyph::Close,
+            tr("home.forget"),
+            [this, path] {
+                home.remove(path);
+                rebuild = true;
+            },
+            false,
+            idle,
+            15);
+        y += 96;
+    }
+    scene().set_vertical_scroll(21011, y, home.scroll, 44);
+    label(Info, 0, {left, b.y + b.h - 40, width, 26}, status, 12);
+}
+} // namespace retas::studio

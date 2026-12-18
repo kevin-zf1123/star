@@ -1,0 +1,1739 @@
+#pragma once
+#include "production_tools.hpp"
+#include "print.hpp"
+#include "versions.hpp"
+#include "home.hpp"
+#include "../process/memory.hpp"
+#include "../project/mask_links.hpp"
+#include "shadow_sync.hpp"
+#include "free_transform.hpp"
+#include "file_view.hpp"
+#include "finish_export.hpp"
+#include "movie_export.hpp"
+#include "gallery_view.hpp"
+#include "retas/color_replace_transaction.hpp"
+#include "../media/player.hpp"
+#include "frame_store.hpp"
+#include "brush_book.hpp"
+#include "retas/brush/pressure.hpp"
+#include "retas/brush/dga.hpp"
+#include "retas/studio/session.hpp"
+#include "retas/studio/stroke_queue.hpp"
+#include "retas/studio/plugins.hpp"
+#include "retas/studio/render.hpp"
+#include <spiderui/tablet.hpp>
+#include <spiderui/window.hpp>
+#include "display.hpp"
+#include "text.hpp"
+#include "docking.hpp"
+#include "liquid.hpp"
+#include "cut_dialog.hpp"
+#include "xsheet.hpp"
+#include "input.hpp"
+#include "retas/studio/motion.hpp"
+#include "icons.hpp"
+#include "../paths.hpp"
+#include <array>
+#include <future>
+#include <deque>
+#include <map>
+#include <set>
+#include <string_view>
+
+namespace retas::studio {
+namespace ui = spiderui;
+ui::Rect fit(ui::Rect, float width, float height);
+enum class GlassPlacement { Panels, Overlays, Off };
+enum class CursorShape : unsigned {
+    ToolIcon,
+    Hidden,
+    Cross,
+    Arrow,
+    Dot,
+    Pinpoint,
+    Target,
+    Size,
+    SizeTool,
+    SizeCross,
+    SizeArrow,
+    SizeDot,
+    SizePinpoint,
+    Tip,
+    TipTool,
+    TipCross,
+    TipArrow,
+    TipDot,
+    TipPinpoint
+};
+struct CursorSettings {
+    std::array<CursorShape, 7> shape{CursorShape::Arrow,
+                                     CursorShape::Arrow,
+                                     CursorShape::Tip,
+                                     CursorShape::Size,
+                                     CursorShape::Cross,
+                                     CursorShape::ToolIcon,
+                                     CursorShape::ToolIcon};
+    unsigned direction{}, tiny{2}, dynamics{};
+    bool hide_drawing{}, hover{}, platform{true};
+};
+struct PenRate {
+    bool active{};
+    std::uint64_t id{}, first{}, last{}, count{}, widest{};
+    std::uint64_t last_native{}, skipped{}, events{}, consumed{}, inserted{}, raw_packets{}, original{};
+    unsigned vendor{}, product{};
+    double max_input_age{}, max_queue{}, max_stamp{}, max_submit{}, max_gap{}, max_drawable{};
+    std::size_t presentations{};
+    std::chrono::steady_clock::time_point last_present{};
+
+    bool fullscreen{}, compact{}, focused{};
+    std::size_t timers{};
+    bool timed_delivery{}, vsync{};
+    int stabilization{-1};
+    float view_width{}, view_height{}, display_scale{};
+    std::chrono::steady_clock::time_point press_time{}, ink_received{};
+    std::size_t ink_frames{};
+    double first_ink_ms{}, max_ink_ms{};
+
+    double hz() const { return count > 1 && last > first ? double(count - 1) * 1e9 / double(last - first) : 0.; }
+    void sample(const ui::Event&);
+    std::string describe() const;
+};
+struct LightOptions {
+    unsigned neighbors{1}, initial{40}, decrease{10};
+    bool clear{}, automatic{true}, see_through{}, quality{}, original{}, multiply{true}, through_on_flip{};
+    std::optional<unsigned> original_opacity() const {
+        return automatic ? std::optional(initial) : std::nullopt;
+    }
+    bool operator==(const LightOptions&) const=default;
+};
+struct LightEditor {
+    LightOptions options;
+    std::array<std::string,3> fields;
+    std::string error;
+};
+struct Preferences {
+    std::string language{"zh-Hans"};
+    DockSnap snap{DockSnap::Deliberate};
+    GlassPlacement placement{GlassPlacement::Panels};
+    CursorSettings cursors;
+    std::map<ui::TabletModel,brush::PressureCurve> pressure_curves,tilt_curves;
+    std::map<ui::TabletModel,unsigned> eraser_buttons;
+    const brush::PressureCurve& response(unsigned vendor,bool tilt=false,unsigned product=0) const;
+    ui::Point tilt(unsigned vendor,float x,float y,unsigned product=0) const;
+    unsigned side_eraser(ui::TabletModel) const;
+    bool bridge_drag_gaps{true};
+    bool trackpad_pan{true}, trackpad_rotate{true}, trackpad_zoom{true}, trackpad_swipe{true};
+    bool all_tracks{true}, timeline_thumbnails{true};
+    unsigned background_opacity{100};
+    LightOptions table;
+    LiquidSettings liquid;
+    ui::Glass glass = [] {
+        ui::Glass result;
+        result.frost = 2.5f;
+        result.dispersion = .128f;
+        result.caustic = 0;
+        result.bevel = 16;
+        return result;
+    }();
+    bool suggest_mapping{true};
+    bool reopen{true}, write_back{true};
+    unsigned autosave_seconds{60};
+    bool every_step{};
+    bool auto_enabled() const {return every_step || autosave_seconds!=0;}
+
+    bool normalize_sut_multiply{true};
+    bool implicit_canvas{};
+    bool physical_width{}, live_antialias{true}, auto_shadow{true}, canvas_antialias{true};
+    MoviePreferences video_export;
+    finish::Options finish_export;
+    std::vector<unsigned> trace_colors;
+    CachePolicy cache_policy;
+    bool film_cache{true};
+    bool gpu_exposures{true};
+    bool motion_shadow{true}, motion_playhead{true};
+    unsigned exposure_cache{2}; // 0 on demand, 1 nearby exposures, 2 playback range
+    NumberingOrder numbering{NumberingOrder::Appearance};
+    bool four_point{},drag_align{true}, skip_align_preview{};
+    unsigned extra_onions{3};
+    std::set<int> onion_steps{-1, 1};
+    bool slide_fill{true},fill_over{};
+    BucketFillSettings bucket;
+    print::Settings page;
+    bool store_references{};
+    bool keep_all_previews{};
+    std::optional<bool> saved_minimum_width;
+    bool light{}, vertical{}, vsync{true};
+    void save_colors(const fs::path&) const;
+    static Preferences read(const fs::path&);
+    void save(const fs::path&) const;
+    static void adopt_previous(const fs::path& target);
+    static fs::path default_path();
+};
+struct Options {
+    fs::path worker, project, plugins, capture, settings, input, brushes;
+    bool compact{};
+    int width{1280}, height{828};
+    bool explicit_window_size{};
+    std::string activate, language;
+    bool startup_check{}, compatibility{}, cpu_exposures{}, settings_unavailable{};
+    bool trace_input{};
+    bool vertical{}, light{}, demo{}, combined{}, vulkan{}, no_vsync{}, trusted_plugin{}, inspect{};
+    OpenOptions open;
+    StylosInputPlatform platform{desktop_input_platform};
+    unsigned threads{};
+    std::optional<std::uint64_t> cache_bytes;
+};
+std::string tool_name(Tool);
+std::string exposure_marker(const ScoreCell&, NativePreferenceEncoding);
+ui::Picture picture(std::span<const PreviewPixel>, int, int, std::optional<PreviewPixel> background);
+Project example_cut();
+struct RenderedArea {
+    Rect area;
+    ui::Picture image;
+};
+struct Cached {
+    DrawingKey key;
+    std::vector<PreviewPixel> pixels;
+    std::optional<PreviewPixel> background;
+    ui::Picture picture, thumb;
+    ui::Picture hint;
+    std::optional<DrawingKey> hint_key;
+    // Newly committed regions stay visible while a full render is in flight.
+    DrawingKey updated_key{};
+    std::vector<RenderedArea> updates;
+    std::uint64_t used{}, thumb_used{};
+    std::string error;
+    std::uint64_t bytes() const {
+        std::uint64_t n = (picture ? picture->rgba.size() : 0) + pixels.size() * sizeof(PreviewPixel);
+        for (const auto& part : updates)
+            n += part.image->rgba.size();
+        return n;
+    }
+};
+struct PreviewUsage {
+    std::size_t full{}, thumbnails{}, errors{};
+    std::uint64_t full_bytes{}, thumbnail_bytes{}, sparse_bytes{};
+    bool operator==(const PreviewUsage&) const = default;
+};
+struct Inspection {
+    DrawingKey drawing;
+    std::uint64_t layer{}, plane{};
+    std::vector<brush::NativeStroke> lines;
+    std::size_t stroke{}, span{}, width{};
+    std::string error;
+    enum class Handle { Start, End, Control, Translate, Action };
+    struct Drag {
+        Handle handle;
+        ContinuousViewPoint down;
+        brush::NativeStroke original;
+        PointEdit change;
+        double initial{};
+    };
+    std::optional<Drag> drag;
+    const brush::NativeSpan* segment() const;
+};
+struct PressureDraft {
+    struct Test {
+        Project paper;
+        std::unique_ptr<StrokeQueue::Contact> contact;
+        ui::Picture picture;
+        Rect region;
+    };
+    unsigned eraser_buttons{};
+    brush::PressureCapture capture;
+    brush::PressureCurve curve;
+    std::optional<std::size_t> node;
+    double raw{}, mapped{};
+    std::string notice;
+    bool dragging{}, pen_down{}, curve_changed{}, binding_changed{};
+    std::vector<double> samples;
+    std::deque<Test> tests;
+};
+struct PressureEditor : PressureDraft {
+    bool return_to_preferences{}, tilt{}, automatic{true};
+    unsigned mode{};
+    ui::TabletModel model{};
+    std::string signal;
+    std::map<ui::TabletModel,PressureDraft> drafts;
+    std::vector<ui::TabletModel> choices;
+};
+// A session owns the mutable cut and jobs that publish into it. Focusing a
+// different view never redirects an outstanding completion to another cut.
+struct ProjectSession {
+    std::map<DrawingId,ArtChecks> art_checks;
+    const ArtChecks& checked_art() const;
+    bool whole_transform{};
+    VersionSession revisions;
+    FileView file_view;
+    CutWindow cut;
+    std::map<ui::Id, BrowserView> browsers;
+    SheetView xview;
+    ColorProfile profile;
+    std::uint64_t media_selection{};
+    std::optional<DrawingId> subview;
+    double angle{};
+    bool flip_x{}, flip_y{};
+    std::size_t range_begin{}, range_end{};
+    bool loop_motion{true};
+    using TimelineCell = std::pair<std::size_t, std::size_t>;
+    std::set<TimelineCell> timeline_selection;
+    std::optional<TimelineCell> timeline_anchor;
+    std::optional<std::size_t> draft_row;
+    std::size_t timeline_row() const {
+        if(draft_row && project.sheet() && *draft_row>=project.sheet()->data().derived_layers.size() &&
+           *draft_row<project.timeline_tracks())return *draft_row;
+        return track;
+    }
+    struct ReadyMotion {
+        MotionFrames clip;
+        std::vector<FrameToken> keys;
+    };
+    struct ExposureScope {
+        std::uint64_t project{}, sheet{}, mapping{}, display{};
+        std::size_t first{}, last{};
+        ThumbnailRequest bounds;
+        std::vector<MotionTrack> tracks;
+        bool operator==(const ExposureScope&) const = default;
+    };
+    std::optional<ExposureScope> exposure_request;
+    std::shared_ptr<std::atomic_size_t> motion_reused;
+    bool background_paused{};
+    std::size_t exposure_hits{};
+    std::string exposure_error, save_error, task_summary;
+    std::vector<DrawingKey> queued_sources;
+    std::size_t saved_drawings{};
+    struct WorkGrid {
+        std::optional<Production> source;
+        std::uint64_t revision{};
+        AssignmentGrid grid;
+        std::uint64_t mappings{};
+        std::size_t drawing_count{};
+        std::map<DrawingId,std::size_t> by_film;
+    };
+    mutable WorkGrid progress;
+    std::future<WrittenProduction> work_job;
+    std::string work_notice;
+    ui::Id work_view{};
+    std::optional<ReadyMotion> warmed;
+    // A single-exposure refill publishes into the existing playback store
+    // and returns no replacement for the already active frame map.
+    std::future<std::optional<ReadyMotion>> warming;
+    std::stop_source motion_cancel;
+    std::shared_ptr<std::atomic_size_t> motion_ready;
+    std::size_t motion_total{};
+    int preload_direction{1};
+    std::optional<std::tuple<std::uint64_t, std::uint64_t, ScoreBank, std::size_t, std::size_t>> preloaded_at;
+    Project project;
+    struct Saving {
+        std::future<WrittenDrawing> job;
+        fs::path path;
+        bool pending{};
+    };
+    struct SessionVersion {
+        DrawingId active{};
+        std::vector<DrawingKey> drawings;
+        std::uint64_t sheet{}, mapping{}, serial{}, media{};
+        LightVersion light;
+        SessionView view;
+        bool operator==(const SessionVersion&) const = default;
+    };
+    struct AutoSave {
+        std::shared_ptr<RestoredSession> restoring;
+        std::future<Checkpoint> job;
+        std::future<MediaWrite> media;
+        std::future<WrittenSheet> score;
+        SessionVersion captured;
+        Clock::time_point due{};
+        struct ObservedEdit {
+            DrawingKey drawing;
+            std::uint64_t sheet{},mapping{},media{},light{};
+            bool operator==(const ObservedEdit&)const=default;
+        };
+        std::optional<ObservedEdit> observed;
+        bool check_edit{true};
+        bool quit{}, discard{}, again{}, manual_sheet{}, suspended{};
+    } autosave;
+    bool group_saving{};
+    MaskSync masks;
+    ShadowSync shadows;
+    bool writing() const { return masks.busy() || shadows.busy() || !shadows.saves.empty() || writing_files(); }
+    bool writing_files() const { return revisions.inserting.valid() || file_view.writing.valid() || group_saving || !saving.empty() || autosave.job.valid() || autosave.score.valid() || autosave.media.valid() || work_job.valid(); }
+    std::map<DrawingId, Saving> saving;
+    std::deque<std::pair<DrawingId, fs::path>> save_batch;
+    // A batch with unchanged timing still has to flush CF06 and exposure bindings.
+    std::optional<fs::path> batch_sheet;
+    struct ReferenceUpdate {
+        DrawingId id{};
+        fs::path path;
+        Version snapshot;
+        std::string error;
+    };
+    std::future<std::vector<ReferenceUpdate>> checking;
+    std::uint64_t project_serial{}, checking_serial{};
+    std::size_t reference_start{};
+    std::future<void> exporting;
+    std::map<DrawingId, Cached> cache;
+    std::map<DrawingId, RenderKey> requested;
+    std::set<DrawingId> prepared;
+    Mode mode{Mode::Stylos};
+    ScoreBank bank{ScoreBank::Derived};
+    std::vector<DrawingId> selection;
+    bool film_multiple{};
+    std::set<DrawingId> closed_tabs;
+    ReferenceScope selected_light{ReferenceScope::Drawing};
+    bool all_opacity{};
+    using LightKey = std::pair<ReferenceScope, DrawingId>;
+    std::set<LightKey> checked_lights;
+    DrawingId checked_owner{};
+    DrawingId reference_to_move{};
+    double zoom{1};
+    double last_fit_scale{};
+    std::size_t track{}, frame{};
+    ui::Point pan{};
+    bool unbound{};
+    // Per-project editing preferences. The authored sheet and motion
+    // presets are independent of this overlay.
+    std::optional<TrackMix> track_mix;
+    PlaybackSlots playback;
+    MotionSelection motion_selection;
+    std::map<ui::Id,WorkFilter> assignment_filters;
+    std::string last_notice;
+    std::string recovery_key;
+    bool placeholder{};
+    void enqueue_save(DrawingId,fs::path,std::optional<bool>);
+    void prepare_batch(const fs::path&,std::optional<bool>);
+    void advance_batch(std::optional<bool>);
+    std::vector<DrawingId> poll_saved(std::optional<bool>);
+    void poll_media_save(std::optional<bool>);
+    void poll_sheet(std::optional<bool>);
+    enum class Recovery { None, Pending, Writing, Local, Failed };
+    Recovery recovery{};
+    fs::path save_target;
+    void clear_write_error();
+    void fail_saves(const std::exception&, const fs::path& file={});
+    void checkpoint_notice(const Checkpoint&);
+    std::string recovery_notice() const;
+    fs::path write_destination() const;
+
+    SessionView session_view() const;
+    bool busy() const {
+        return writing() || cut.job.valid() || cut.save_again || !save_batch.empty() || batch_sheet ||
+               xview.adding.valid() || exporting.valid();
+    }
+};
+struct DocumentPosition {
+    std::uint64_t serial{};
+    DrawingId drawing{};
+    std::size_t track{},frame{},first_track{},first_frame{};
+    ScoreBank bank{ScoreBank::Derived};
+    bool sheet{},unbound{},hidden{},flip_x{},flip_y{};
+    double zoom{1}, angle{}, last_fit{};
+    ui::Point pan{};
+    SheetAddress anchor{};
+    std::string entry;
+    bool files{};
+    fs::path folder;
+    fs::path file_selection;
+    std::shared_ptr<const FileView::Entries> file_rows;
+    float file_scroll{};
+    bool from_sheet{};
+    SheetDisplay display{SheetDisplay::Grid};
+    SheetReader reader;
+};
+struct App : ProjectSession {
+    bool file_mode_available() const;
+    DrawingId number_target() const;
+    void show_files(bool open=true);
+    void browse_folder(fs::path);
+    void open_file_item(const fs::path&);
+    void import_file_item(fs::path,fs::path,std::shared_ptr<void> lease={});
+    bool accept_file_drop(const ui::DroppedFile&);
+    void poll_file_views();
+    void file_workspace(ui::Rect);
+    void file_editor(ui::Rect);
+    void edit_film_number(DrawingId);
+    void confirm_file_edit(DrawingId next = 0);
+    bool file_keys(const ui::Event&);
+    MovieQueue movies;
+    MovieDialog movie_dialog;
+    void open_movie(bool settings=false,bool from_playback=false);
+    void export_movie();
+    void movie_panel(ui::Rect);
+    void poll_movies();
+    void movie_status(ui::Id parent,ui::Rect area);
+    finish::Dialog finishing;
+    finish::Job finish_job;
+    std::array<ui::Picture,2> finish_pictures;
+    float finish_zoom{1};
+    ui::Point finish_pan{};
+    void open_finish();
+    void start_finish();
+    void finish_panel(ui::Rect);
+    void finish_status(ui::Id,ui::Rect);
+    void poll_finish();
+    Home home;
+    void show_home();
+    void continue_project();
+    void home_page(ui::Rect);
+    unsigned diagnostic_frames{};
+    bool diagnostic_image{}, diagnostic_exposure{}, diagnostic_complete{};
+    void remember_recent();
+    void open_recent(const fs::path&);
+    ui::MenuItem recent_menu() const;
+    void menu_bar(std::vector<ui::MenuItem>);
+    std::future<void> retiring;
+    std::uint64_t last_use{};
+    std::map<std::uint64_t,ProjectSession> parked;
+    std::map<ui::Id,DocumentPosition> documents;
+    std::map<ui::Id,ui::Id> passive_documents;
+    std::map<ui::Id,std::array<ui::Id,3>> document_switches;
+    std::future<GroupCheckpoint> group_job;
+    bool group_quit{},group_again{},group_discard{};
+    std::uint64_t saved_active{};
+    std::map<std::uint64_t,SessionVersion> saved_group;
+    void poll_group();
+    void restore_projects(RestoredSession&);
+    void add_windows(SessionView&,std::uint64_t) const;
+    std::map<std::uint64_t,SessionVersion> group_version() const;
+    bool checkpoint_group(bool force,bool quit,bool discard);
+    std::uint64_t next_serial{};
+    ui::Id active_view{}, document_parent{};
+    ui::Point document_origin{};
+    void open_project(Project);
+    bool focus_existing(const fs::path&);
+    void focus_project(std::uint64_t);
+    void focus_document(ui::Id);
+    void new_document(bool detach=false);
+    void document_view(ui::Id,ui::Rect,ui::Id parent=0);
+    void document_header(ui::Id,ui::Rect);
+    void passive_document(ui::Id,ui::Rect);
+    DocumentPosition live_position() const;
+    void remember_document();
+    void apply_document(DocumentPosition);
+    void reset_document_ui();
+    void park_current();
+    void service_parked();
+    bool receive_parked(Result&);
+    bool has_background_writes() const;
+    void close_session();
+    void reconcile_documents();
+    std::string project_label(const ProjectSession&) const;
+    ProjectSession* session(std::uint64_t);
+    Options opts;
+    Preferences preferences_;
+    void cut_page(CutPage);
+    void film_picker(ui::Rect);
+    void film_filter(ui::Id,ui::Rect);
+    void cut_dialog(ui::Rect);
+    void choose_cut_parent();
+    void publish_cut();
+    void finish_publish();
+    void plane_color_picker(ui::Rect);
+    void paper_action_dialog(ui::Rect);
+    void type_at(ui::Point, bool edit_existing=false);
+    void apply_paper_action();
+    void layer_dialog(ui::Rect);
+    static bool delete_available(const Document&,bool plane);
+    static bool can_add_plane(const Document&);
+    void begin_plane(const Layer&);
+    static bool plane_properties_available(const Document&);
+    void layer_command(std::string_view command);
+    std::string layer_title(std::size_t) const;
+    std::string plane_title(std::size_t, std::size_t) const;
+    void close_cut();
+    void toggle_sheet();
+    void sheet_workspace(ui::Rect);
+    void sheet_fill_dialog(ui::Rect);
+    void show_cue(CuePage page= CuePage::Dialogue,std::optional<std::size_t> item={},bool create=false);
+    void edit_cue(bool erase=false);
+    void cue_dialog(ui::Rect);
+    void motion_cues(ui::Painter&,ui::Rect,std::size_t);
+    void cue_columns(ui::Painter&,ui::Rect,float step,std::size_t first,std::size_t count);
+    void sheet_fill(FillMode);
+    void apply_fill();
+    void sheet_grid(ui::Id, ui::Rect);
+    void focus_cell(SheetAddress, bool extend = false, bool reveal = true);
+    void edit_cells(Mark);
+    void sheet_history(bool redo);
+    void sheet_clipboard(std::string_view);
+    void finish_new_drawings();
+    bool sheet_key(const ui::Event&);
+    std::map<DrawingId,SnapGuide> guides;
+    std::map<DrawingId,ToolPoint> clone_origins;
+    bool guide_contact{};
+    std::optional<ToolPoint> guide_start;
+    std::map<DrawingId,ToolPoint> clone_anchors;
+    std::string ramp_key;
+    std::size_t ramp_stop{};
+    void gradient_options(const std::string& key,float width,float& y);
+    Tool routing_controls(Tool,float width,float& y,ui::Id draft_parent=0);
+    void tool_manager(ui::Id,ui::Rect);
+    void open_tool_manager();
+    void process_options(Tool group,float width,float& y);
+    bool shape_input(Tool) const;
+    void process_trace(std::vector<ToolPoint>,Tool,const ProcessSettings&);
+    ProcessSettings process_for(Tool) const;
+    bool process_helper(Document&,Tool);
+    void paint_guide(ui::Painter&);
+    void snap_packet(VectorBrushStrokeSample&,bool down) const;
+    LiquidUI liquid;
+    void set_compact(bool);
+    void liquid_workspace(ui::Rect);
+    void status_toast(ui::Rect, bool sheet);
+    void draw_orb(ui::Painter&, ui::Rect, ui::Id);
+    void orb_input(ui::Id, ui::Id, const ui::Event&);
+    void orb_action(ui::Id, int direction = 1);
+    void show_ring(ui::Id, ui::Point, RingKind);
+    void animate_picker(Clock::time_point);
+    void dismiss_picker(std::function<void()> next = {});
+    void bubble_input(const ui::Event&, bool captured);
+    void bubble_paint(ui::Painter&);
+    void expand_group(std::size_t index);
+    void set_picker_focus(float index, bool apply);
+    void ring_overlay();
+    void top_menu();
+    void toggle_top_menu();
+    void liquid_settings(ui::Rect);
+    void update_liquid(Clock::time_point now = Clock::now());
+    void ring_input(const ui::Event&, bool captured = false);
+    void ring_paint(ui::Painter&, ui::Rect);
+    void place_orb(Panel, ui::Point, ui::Id source = 0);
+    void pencil_tap();
+    void touch_policy(TouchPolicy);
+    void finger_tap(unsigned);
+    bool touch_gesture(const ui::TouchGesture&);
+    void update_hands(Clock::time_point);
+    void toggle_favorite();
+    const OrbGroup& tool_family(Tool,std::string_view id={}) const;
+    const OrbGroup& shelf_family(const PanelView&) const;
+    void subtool_panel(ui::Rect);
+    void select_shelf(Tool);
+    void open_shelf(bool details=false);
+    void open_slot_editor(const OrbTool&);
+    void shelf_drop(const OrbTool&,const OrbGroup&,std::size_t gap,bool copy);
+    void remove_shelf_item(const OrbTool&);
+    void rename_shelf_item(const OrbTool&,std::string,bool create);
+    std::pair<ui::Id,ui::Point> drop_position(const ui::Event&);
+    void poll_shelf_samples();
+    struct ShelfDrop {
+        ui::Id target{};
+        const OrbGroup* group{};
+        std::size_t gap{};
+        bool below{};
+        bool operator==(const ShelfDrop&) const=default;
+    };
+    std::map<ui::Id,ShelfDrop> shelf_targets;
+    ShelfDrop shelf_hover;
+    struct Sample {
+        std::weak_ptr<const brush::Style> style;
+        ui::Picture picture;
+        std::uint64_t used{};
+        bool failed{};
+    };
+    struct SampleRequest {
+        std::string id;
+        std::shared_ptr<const brush::Style> style;
+    };
+    std::map<std::string,Sample> shelf_samples;
+    std::future<ui::Picture> sampling;
+    SampleRequest sampling_item;
+    std::deque<SampleRequest> sample_queue;
+    std::uint64_t shelf_tick{};
+    ui::Picture shelf_picture(const Subtool&);
+    // Property rows are assembled once per panel layout before pinning.
+    struct PropertyList;
+    PropertyList* building_properties{};
+    bool collect_property(ui::Widget&);
+    void display_property_rows(PropertyList&,float,float&,ui::Id);
+    void property_group(std::string_view);
+    void property_key(std::string_view);
+    const OrbGroup& orb_family(ui::Id) const;
+    std::vector<OrbTool> orb_choices(const OrbGroup&,bool all=false) const;
+    std::vector<OrbTool> orb_children(ui::Id) const;
+    OrbTool orb_member(const OrbGroup&) const;
+    void choose_orb_member(ui::Id,const OrbTool&);
+    void pin_orb(const OrbGroup&,ui::Point);
+    void order_orbs(float width,float height);
+    OrbPlacement displayed_orb(ui::Id) const;
+    ui::Id add_quick_orb(OrbRole,ui::Point,ui::Id parent=0);
+    ui::Id pager_snap(ui::Id,ui::Point,ui::Rect);
+    void show_pager_snap(ui::Id);
+    ui::Id finish_timing_drag(ui::Id,ui::Point,bool vertical,std::optional<ui::Id> target={});
+    void switch_row(ui::Id key,ui::Id parent,ui::Rect,std::vector<SwitchChoice>,
+                    std::size_t selected,ui::Id view=0);
+    void glass_toggle(ui::Id,ui::Id,ui::Rect,std::string,bool,std::function<void()>,
+                      bool enabled=true,std::string tip={},ui::Id owner=0,std::optional<Glyph> icon={});
+    void advance_switches(Clock::time_point);
+    void advance_satellites(Clock::time_point);
+    void switch_pager(ui::Id);
+
+    ui::Rect pager_bounds(ui::Id) const;
+    void pager_control(ui::Id,int& z);
+    std::shared_ptr<const std::vector<PagerLane>> pager_lanes(bool light);
+    void pager_input(ui::Id,const ui::Event&);
+    void pager_tick(Clock::time_point);
+    void pager_activate(const PagerPage&);
+    std::vector<FilmOption> stage_choices(std::size_t track,std::size_t frame) const;
+    void switch_display(std::size_t track,std::size_t frame,const FilmOption&);
+    void display_menu(ui::Id owner,ui::Point point,std::size_t track,std::size_t frame);
+    void toggle_single_stage();
+    void show_versions(DrawingId owner=0);
+    void versions_panel(ui::Rect);
+    void version_sources(ui::Id,ui::Rect);
+    void load_version_links(std::optional<std::vector<media::StageLink>> links={});
+    void link_artwork(ui::Id,fs::path,std::shared_ptr<void> lease={});
+    void pick_versions(ui::Id,bool folder,bool bind);
+    void poll_versions(ProjectSession&);
+    void bind_pixels(ui::Id,DrawingId,FilmStage,std::string,ui::Picture);
+    void select_version(ui::Id,const std::string&);
+    void peek_version(ui::Id,DrawingId owner,DrawingId image,FilmStage,const std::string&);
+    DrawingId version_owner() const;
+    bool has_edit_area() const;
+    RegionSelection transform_area() const;
+    void toggle_art(std::size_t,std::optional<std::size_t> plane);
+    void toggle_group(std::uint64_t);
+    void reset_art_checks();
+    void open_pager_settings();
+    void pager_settings(ui::Rect);
+    std::optional<DrawingId> background_plate() const;
+    void toggle_background();
+    void toggle_auto_pick();
+    bool sweep_color(const ui::Event&);
+    void light_satellites(ui::Id,int& z);
+    void light_quick_action(ui::Id,std::size_t);
+    void panel_sizer(ui::Id view,ui::Id root,ui::Rect box,ui::Rect limit,bool left,bool above);
+    void modifier_satellites(ui::Id,int& z);
+    void modifier_overlay(int& z);
+    void advance_modifier_pad(Clock::time_point);
+    bool modifier_contact(const ui::Event&);
+    void refresh_modifier_pad(bool release_all=false);
+    unsigned surface_modifiers(unsigned raw) const;
+    bool space_modifier() const {return space_held || (liquid.modifiers.held & ModifierPad::space);}
+    void orbit_satellites(ui::Id,int& z);
+    Tool last_brush() const;
+    void toggle_tool(int direction = 1);
+    void place_compact_view(ui::Id, ui::Rect, int);
+    DockUI panels;
+    DisplayColors display;
+    struct ScreenOutput {
+        DisplayColors colors;
+        ICC monitor;
+        std::map<std::uint64_t, DisplayColors> passive;
+    };
+    // Transform caches live with their surface, never with a stored drawing.
+    std::map<ui::Id, ScreenOutput> surface_colors;
+    ICC screen_profile;
+    ColorProfile previous_profile;
+    bool modal_color{};
+    std::string profile_notice;
+    ui::Picture proof_before, proof_after;
+    void apply_color_profile(ColorProfile);
+    void display_changed();
+    void prepare_frame(ui::Frame&, ui::Id surface = 0, bool monitor_changed = false);
+    bool canvas_surface(ui::Id id) const;
+    void open_color_panel();
+    void choose_icc(bool proof);
+    void color_panel(ui::Rect);
+    InputProfile keys;
+    std::optional<InputEditor> key_editor;
+    std::string contact_subtool;
+    unsigned mouse_modifiers{};
+    std::optional<Clock::time_point> input_save_due;
+    std::future<void> input_save;
+    void queue_input_settings();
+    void poll_input_settings(bool flush=false);
+    void write_input_settings(const InputProfile&,const StrokeOptions&);
+    fs::path binding_path() const;
+    void open_shortcuts(bool modifiers = false);
+    void choose_tool(Tool, std::string_view subtool);
+    void key_manager(ui::Id, ui::Rect);
+    void modifier_manager(ui::Id, ui::Rect);
+    void binding_options(ui::Id, ui::Rect);
+    bool dispatch_shortcut(std::string_view);
+    void edit_action(ui::Id, ui::Rect);
+    void execute_action(std::string_view);
+    void option_command(std::string_view);
+    void popup_panel(ui::Rect);
+    void close_popup_panel();
+    void show_popup_panel(Panel);
+    void panel_contents(Panel, ui::Rect);
+    ui::Rect popup_rect{};
+    ui::Id popup_view{};
+    ui::Point popup_location{};
+    float ink_opacity{1};
+    std::optional<ui::Point> last_pointer;
+    bool key_capture(const ui::Event&);
+    void commit_bindings();
+    void save_all();
+    bool in_light_page() const { return bool(paging_source || preview_source); }
+    void register_selection();
+    std::optional<ui::Key> preview_key;
+    unsigned preview_modifiers{};
+    const ModifierRule* modifier_rule(unsigned mask) const;
+    unsigned contact_modifiers(unsigned modifiers) const;
+    bool input_error{};
+    std::vector<unsigned> recent_colors;
+    float hue{}, wheel_hue{-1};
+    ui::Picture wheel_image;
+    bool turning_wheel{};
+    std::optional<std::pair<ColorModel, Channels>> color_intent;
+    std::map<std::pair<ColorModel, unsigned>, ui::Picture> gradients;
+    std::array<unsigned, 2> ink_colors{drawing_colors.front(), 0xffffffu};
+    unsigned ink_index{};
+    bool transparent_ink{};
+    Channels color_values(ColorModel) const;
+    ui::Picture channel_gradient(ColorModel, unsigned);
+    void set_channel(ColorModel, unsigned, double, bool);
+    void sync_colors();
+    void select_ink(unsigned);
+    void pick_channel_model(ui::Id, ColorModel);
+    bool shortcuts_open{}, show_modifiers{};
+
+    bool space_held{};
+    ui::Affine paper_transform;
+    std::optional<std::string> edit_draft;
+    std::optional<DrawingId> paging_source, preview_source;
+    std::optional<std::size_t> held_digit;
+    bool pending_return{};
+    bool motion{}, motion_timeline{true};
+    bool suppress_mapping{}, timing_edit{true}, timing_options{}, solo_track{};
+    ui::Id active_timeline{}, playback_origin{};
+    bool timeline_focus{};
+    std::map<ui::Id,std::size_t> preset_pages;
+    std::optional<PlaybackPreset> playing_preset;
+    std::size_t playback_slot{};
+    bool motion_looping() const {return playing_preset ? playing_preset->loop : loop_motion;}
+    std::optional<std::pair<std::size_t,std::size_t>> visible_playback;
+    std::size_t playback_first() const { return visible_playback ? visible_playback->first : range_begin; }
+    std::size_t playback_last() const { return visible_playback ? visible_playback->second : range_end; }
+    void pick_range(bool start,std::size_t f);
+    void timeline_menu(ui::Id,ui::Id,const ui::Event&,std::size_t,std::size_t);
+    void timeline_action(std::string_view, std::size_t row,std::size_t f);
+    void timeline_controls(ui::Id,ui::Id,ui::Rect);
+    void timeline_span(ui::Id, std::size_t);
+    void timeline_zoom_changed(ui::Id, std::size_t);
+    struct TimelineTouch {ui::Id view; double start,span;};
+    std::optional<TimelineTouch> timeline_touch;
+    bool touch_timeline(const ui::TouchGesture&);
+    std::pair<std::size_t,std::size_t> timeline_point{};
+    ui::Id timing_view{};
+    std::set<int>& onion_steps{project.light_display().steps};
+    bool& light_hidden{project.light_display().hidden};
+    bool& onion{project.light_display().onion};
+    int onion_side{};
+    bool& color_onion{project.light_display().color_onion};
+    unsigned& earlier_ink{project.light_display().earlier};
+    unsigned& later_ink{project.light_display().later};
+    struct GridDrag {
+        enum Type { Ruler, Slider, Pan, Cell } type{};
+        ui::Point start{};
+        std::size_t page{}, row{}, track{}, frame{};
+        bool moved{}, multiple{}, extend{}, clone{};
+        std::optional<TimelineMove> preview;
+        TimelineCell target{};
+        std::string problem;
+        ui::Id view{}, control{};
+        ui::Point offset{};
+        double speed{}, remainder{};
+        ui::Point pointer{}, edge_velocity{};
+        bool copy_on_drop{};
+        Clock::time_point last_tick{};
+    };
+    std::optional<TimelineMove> replace_exposures;
+    void timing_replace_dialog(ui::Rect);
+    void timing_apply(TimelineMove,bool replace=false);
+    void timing_menu(ui::Id,ui::Point,std::size_t row,std::size_t frame);
+    void seek_timeline(std::size_t row,std::size_t f);
+    void linked_timeline(ui::Rect);
+    std::optional<GridDrag> grid_drag;
+    void scroll_playhead(Clock::time_point);
+    std::optional<std::size_t> displaying_exposure, displayed_exposure;
+    std::optional<ui::Point> motion_tap;
+    Clock::time_point motion_tapped{};
+    ui::Device motion_tap_device{};
+    void leave_motion();
+    std::size_t motion_frame{};
+    MotionSelection motion_draft;
+    bool draft_loop{}, draft_visible{}, draft_shadow{}, draft_playhead{};
+    ui::Id playback_timeline() const;
+    std::optional<std::pair<std::size_t,std::size_t>> viewport_range(ui::Id) const;
+    void play_visible_range(ui::Id,bool);
+    std::pair<std::size_t, std::size_t> motion_draft_range();
+    void manual_range();
+    std::map<MotionTrack, ui::Id> track_buttons;
+    void select_motion_tracks(MotionSelection::Mode, std::optional<MotionTrack> toggle = {});
+    bool motion_options{}, motion_autoplay{};
+    void request_playback_frame();
+    bool poll_playback_frame();
+    ui::Picture playing_picture;
+    std::optional<FrameToken> playing_key;
+    std::optional<std::size_t> visible_motion_frame;
+    ExposureScope exposure_scope(bool playback);
+    bool exposure_current() const;
+    ThumbnailRequest playback_output{};
+    void queue_mixtures(MotionPlan, std::optional<ReadyMotion>, std::vector<std::size_t>, ThumbnailRequest);
+    void refill_mixture(std::size_t index);
+    void prefetch_motion(bool playback);
+    void finish_exposures();
+    void clear_exposures();
+    void set_exposure_mode(unsigned);
+    const Assignment* completion_at(std::size_t, std::size_t) const;
+    const Assignment* film_completion(DrawingId) const;
+    void mark_films(std::span<const DrawingId>);
+    void mark_complete(bool canvas_only=false);
+    void canvas_completion(ui::Id parent,ui::Rect bounds);
+    void paint_completion(ui::Painter&,ui::Rect,std::size_t,std::size_t,bool);
+    void track_display(ui::Id,ui::Rect);
+    struct TrackPopover {
+        ui::Id view{};
+        bool from_settings{};
+        ScoreBank bank{};
+        std::uint64_t serial{};
+        ui::Rect origin;
+        std::optional<std::size_t> swatches;
+        float scroll{};
+        bool reveal{};
+    };
+    std::optional<TrackPopover> track_popover;
+    const TrackMix& track_appearances() const;
+    void track_preview_panel();
+    void update_track(const TrackKey&, const TrackAppearance&, bool save);
+    void invalidate_tracks(bool save);
+    void track_preview_button(ui::Id parent, ui::Rect);
+    void work_panel(ui::Rect);
+    void work_report(ui::Rect,ui::Id,const WorkReport&);
+    void navigate_work(const DrawingTask&,ui::Id,std::size_t,bool);
+    void people_panel(ui::Rect);
+    void write_work(ui::Id, WorkEdits, fs::path copy = {});
+    void finish_work();
+    void task_panel(ui::Rect);
+    ProcessMemory usage;
+    Clock::time_point memory_tick{};
+    std::string memory_text() const;
+    void sample_memory();
+    void update_tasks();
+    struct FilmDrop {
+        enum Target { None,CanvasView,TimelineCell,LocalLight,SharedLight } target{};
+        DrawingId drawing{};
+        ui::Id surface{},view{};
+        ui::Rect area;
+        std::size_t track{},frame{};
+    };
+    std::optional<FilmDrop> film_drop;
+    std::map<ui::Id,ui::Id> film_hints;
+    std::map<ui::Id,std::pair<ui::Id,ReferenceScope>> light_drop_targets;
+    void film_ghosts();
+    void clear_film_drop();
+    void move_film(DrawingId,const ui::Event&,bool release);
+    bool timeline_drop(FilmDrop&,ui::Id,ui::Id,ui::Point);
+    void drop_on_sheet(DrawingId,std::size_t,std::size_t);
+    void add_reference(DrawingId,ReferenceScope);
+    std::optional<Reference> selected_reference() const;
+    void choose_reference(const Reference&);
+    void change_reference(DrawingId);
+    void reset_light(const Reference&);
+    std::optional<LightEditor> light_editor;
+    void open_light_settings();
+    void light_preferences(ui::Rect);
+    void show_original(bool follow);
+    void register_neighbors();
+    void adjust_reference_opacity(ReferenceScope);
+    void step_light(int direction);
+    void light_opacity(unsigned);
+    void refresh_light();
+    void remove_light(bool all);
+    void open_light_tint(const Reference&);
+    void light_tint_dialog(ui::Rect);
+    void preview_light_tint();
+    void reference_color(Reference&) const;
+    void light_toolbar(ui::Rect);
+    void light_table_panel(ui::Rect);
+    void use_motion_cache();
+    MotionFrames clip;
+    std::vector<FrameToken> motion_keys;
+    std::vector<DrawingId> light_refs;
+    std::size_t light_index{}, motion_scroll{};
+    std::string motion_from, motion_to;
+    unsigned active_modifiers{};
+    enum class Navigation { None, Pan, Zoom, Rotate, Resize, Pick, Scrub };
+    std::size_t scrub_origin{};
+    std::vector<std::size_t> scrub_exposures;
+    ProcessSettings view_config;
+    struct TonePreview;
+    std::shared_ptr<TonePreview> tone_preview;
+    std::future<void> tone_job;
+    std::optional<RenderedArea> tone_patch;
+    void preview_tone(ui::Point origin,ui::Point at);
+    void discard_tone();
+    void poll_tone();
+    void move_pattern(Document&,ui::Point origin,ui::Point at);
+    void pattern_options(Output,float,float&);
+    void draw_grid(ui::Painter&,Document&,double);
+    void arc_options(Tool,const ToolRecipe&,float,float&);
+    enum class ArcHandle { Radius, Centre, Start, End, Rotate };
+    struct ArcEdit {
+        ArcHandle handle;
+        TextArc before,now;
+        std::array<int,2> origin,centre;
+        std::uint64_t identity{};
+        double angle{};
+        float scale{};
+        double accumulated{};
+    };
+    std::optional<ArcEdit> arc_edit;
+    bool edit_arc(const ui::Event&,ui::Point);
+    void place_arc(ui::Point,ui::Point);
+    void draw_text_circle(ui::Painter&,double);
+    struct PickState;
+    std::shared_ptr<PickState> pick_state;
+    std::optional<ui::Point> pick_start;
+    std::optional<unsigned> pick_preview;
+    std::future<void> pick_job;
+    void pick_move(ui::Point doc,bool initial,bool release);
+    void pick_area(ToolPoint,ToolPoint,Form);
+    void poll_pick();
+    void discard_pick();
+    void draw_picker(ui::Painter&);
+    void scrub_move(ui::Point,bool release);
+    void view_options(Tool,const ToolRecipe&,float,float&);
+    void move_under_pointer(ui::Point);
+
+    Navigation navigation{};
+    ui::Point drag_start{}, start_pan{}, start_paper_center{};
+    unsigned navigation_trigger{};
+    bool zoom_travelled{};
+    double start_zoom{}, start_angle{};
+    double start_width{}, preview_width{};
+    ui::Point brush_resize_origin(double scale);
+    double brush_width(Tool,double scale);
+    void set_brush_width(Tool,double pixels,double scale);
+    void pen_arcs(ui::Id,int& z);
+    ui::Rect arc_bounds(ui::Id)const;
+    ui::Point arc_point(ui::Id,unsigned,double)const;
+
+    Tool effective_tool{Tool::Pen};
+    std::vector<ui::Point> helper;
+    std::vector<PenAxes> helper_axes;
+    ui::Device helper_device{};
+    std::vector<double> helper_pressure;
+    std::optional<DrawingKey> helper_owner;
+    struct PointPath;
+    std::shared_ptr<PointPath> point_path;
+    bool point_current() const;
+    bool point_input(const ui::Event&,ui::Point,bool tablet);
+    void back_point();
+    void finish_points(bool close);
+    void path_controls(ui::Rect);
+    void paint_points(ui::Painter&);
+    void hover_points(ui::Point);
+    void queue_figure(Document&, Tool, std::span<const ui::Point>);
+    // An asynchronous presenter can return an older frame while the next
+    // pen update is already waiting. Pair acknowledgments with their input.
+    struct PenPresentation {
+        Clock::time_point contact, packet;
+        bool ended{};
+    };
+    std::optional<PenPresentation> submitted_ink;
+    std::optional<PenRate> trace_completed;
+    // One record per on-screen tab. Only counters and times stay in memory.
+    std::array<PenRate, 4> pen_reports{};
+    std::size_t pen_report{};
+    bool reporting_pen{}, show_pen_reports{};
+    std::string pen_summary_csv() const;
+    void pen_reports_page(ui::Rect);
+    void frame_presented();
+    void finish_pen_trace(const StrokeQueue::Update&);
+    Clock::time_point presenting{};
+    PenRate pen_rate;
+    ui::Event pointer_event;
+    std::size_t cursor_group{};
+    bool cursor_dirty{};
+    bool native_cursor{};
+    ui::Rect cursor_area{};
+    struct SizePreview {
+        Clock::time_point until{};
+        std::optional<ui::Point> last_canvas_point;
+        std::weak_ptr<const brush::Mask> source;
+        ui::Picture silhouette;
+        DrawingId drawing{};
+        double width{};
+    } size_preview;
+    void preview_brush_size();
+    bool paint_brush_tip(ui::Painter&,ui::Point,float,Tool,bool resizing);
+    bool paint_size_preview(ui::Painter&);
+    void clear_cursor();
+    void sync_cursor();
+    void paint_cursor(ui::Painter&);
+    float cursor_size(Tool);
+    Tool cursor_tool() const;
+    void trackpad(const ui::Event&);
+    std::optional<ui::Point> cursor;
+    bool helper_drag{};
+    ui::Picture mask_preview, selection_mask;
+    std::optional<std::size_t> guide_hit;
+    void edit_guide(ui::Point at);
+    std::optional<TransformSession> free_transform;
+    std::vector<TransformJob> transform_jobs;
+    void begin_transform(bool references);
+    bool transform_current() const;
+    void poll_transform();
+    void accept_transform();
+    void cancel_transform(bool restore_lights = true);
+    void set_transform_box(const TransformBox&);
+    void sync_light_fields(std::span<const Reference>);
+    std::optional<TransformBox::Handle> transform_target(const ui::Event&) const;
+    bool transform_owns_input(const ui::Event&) const;
+    void transform_input(const ui::Event&, ui::Point);
+    void paint_transform(ui::Painter&);
+    void transform_controls(ui::Rect);
+    Homography transform_view() const;
+    std::array<ui::Point, 11> transform_handles() const;
+    void transform_selection(ui::Point start,ui::Point end);
+    void flip_selection(bool vertical);
+    void paint_guides(ui::Painter&);
+    std::optional<bool> group_visible(std::string_view) const;
+    bool toggle_layer_group(std::string_view);
+    void paint_selection_tools(ui::Painter&);
+    void selection_options(Tool,float,float&);
+    struct RangeStroke;
+    std::shared_ptr<RangeStroke> range_stroke;
+    void select_region(RegionSelection, const std::string& label);
+    void queue_filter(StrokeOptions,std::string);
+    DrawingId selection_owner{};
+    std::uint64_t selection_generation{};
+    ui::Rect selection_damage{};
+    Clock::time_point dash_tick{};
+    unsigned dash_phase{};
+    void update_ants(Clock::time_point);
+
+    std::shared_ptr<FrameStore> frames;
+    void configure_cache();
+    void performance_controls(ui::Rect);
+    std::array<std::string, 4> performance_fields;
+    std::string performance_error;
+    bool apply_performance();
+    CachePolicy performance_policy;
+    bool performance_film{},performance_gpu{};
+    unsigned performance_exposure{};
+    std::shared_ptr<FrameStore> playback_store;
+    bool performance_editing{};
+    RenderService renderer;
+    Plugins plugins;
+    ui::Window* window{};
+    SessionHistory history;
+    fs::path session_path() const;
+    void restore_session();
+    void restore_view(RestoredSession);
+    SessionVersion version() const;
+    bool checkpoint(bool force = false, bool quit = false, bool discard = false);
+    void poll_checkpoint();
+    void queue_sheet(const fs::path&, bool batch);
+    void start_batch(const fs::path&);
+    bool modal_references{}, modal_previews{};
+    std::future<Project> opening;
+    std::array<Tool, 3> preferred_tools{Tool::Pen, Tool::Brush, Tool::Pen};
+    std::size_t plugin_start{};
+    ui::Id dynamic_id{};
+    bool vertical{}, playing{}, rebuild{true}, modal_plugins{}, dialog{};
+    bool hide_panels{}, modal_settings{};
+    bool modal_mapping{}, show_all_candidates{}, settings_error{};
+    std::optional<std::string> interval_edit;
+    bool apply_autosave_interval();
+    bool observe_autosave_edits();
+    unsigned settings_page{};
+    float display_scroll{};
+    std::optional<PluginInfo> trust_request;
+    std::optional<DrawingId> candidate;
+    bool modal_report{}, modal_assignment{}, modal_controls{};
+    ExposureReport report;
+    std::size_t report_start{}, control_start{};
+    std::optional<Assignment> draft;
+    std::chrono::steady_clock::time_point start_time;
+    std::size_t play_start{};
+    std::string status;
+    StrokeOptions options;
+    BrushBook brush_book;
+    std::optional<BrushEditor> brush_editor;
+    void start_brushes();
+    void poll_brush_preview();
+    void poll_brushes();
+    void open_brushes();
+    void close_brushes();
+    void edit_brush(std::string_view);
+    void brush_panel(ui::Rect);
+    void brush_properties(float width, float& y);
+    void update_brush(const std::function<void(brush::Style&)>&, bool relayout = true);
+    const Subtool* active_tip() const;
+    void register_brush(bool clone);
+    void remove_brush();
+    void queue_brush_import(fs::path, std::shared_ptr<void> lease = {},std::string shelf = {});
+    void import_brushes(std::string shelf = {});
+    void write_brush_override(brush::Preset);
+    void ink_action(std::string_view);
+    std::vector<ui::TabletInfo> tablets;
+    std::future<std::vector<ui::TabletInfo>> checking_tablets;
+    Clock::time_point next_tablet_scan{};
+    ui::TabletModel last_tablet{}, contact_tablet{};
+    void poll_tablets();
+    void tablets_changed(std::vector<ui::TabletInfo>);
+    ui::TabletModel tablet_model(const ui::Event&) const;
+    ui::TabletModel update_tablet(const ui::Event&);
+    std::string tablet_name(ui::TabletModel) const;
+    void choose_tablet(ui::TabletModel);
+    std::optional<PressureEditor> calibration;
+    double tablet_pressure(const ui::Event&) const;
+    void open_pressure(bool tilt=false);
+    void pressure_panel(ui::Rect);
+    void pressure_sample(const ui::Event&, ui::Rect);
+    void poll_pressure();
+    void close_pressure(bool apply);
+
+    ui::Point previous{}, box_start{}, box_end{};
+    ui::Rect paper{}, canvas_view{};
+    bool last_focus{}, last_compact{};
+    ui::Point screen_center();
+    double owner_dpi() const;
+    void set_view_angle(double degrees);
+    struct HoverPicker;
+    struct ColorSweep {
+        DrawingKey key;
+        std::uint64_t owner{};
+        ui::Point last;
+        std::optional<std::size_t> plane;
+        unsigned tint{};
+    };
+    std::optional<ColorSweep> color_sweep;
+    std::shared_ptr<HoverPicker> hover_picker;
+    bool begin_hover(const ui::Event&);
+    bool hover_input(const ui::Event&);
+    void hover_tick(Clock::time_point);
+    void end_hover(bool accept);
+    void paint_hover(ui::Painter&);
+    std::optional<ui::Point> point_release;
+    std::optional<Inspection> inspection;
+    StrokeQueue strokes;
+    struct StationaryBrush {
+        static constexpr auto interval=std::chrono::milliseconds(100);
+        VectorBrushStrokeSample sample;
+        PenAxes axes;
+        Clock::time_point next;
+    };
+    std::optional<StationaryBrush> stationary;
+    void paint_at_rest(Clock::time_point);
+    enum class ContactSave { None, Drawing, All };
+    ContactSave contact_save{};
+    void save_notice(ui::Rect);
+    bool recovery_pending() const;
+    bool save_after_contact(std::string_view);
+    std::unique_ptr<StrokeQueue::Contact> gesture;
+    std::deque<std::function<void()>> deferred;
+    bool releasing() const {
+        return (gesture && gesture->releasing()) || (free_transform && free_transform->after_commit);
+    }
+    void drain_input();
+    void show_stroke(StrokeQueue::Update, DrawingKey);
+    std::size_t computed_packets{};
+    double stamp_ms{}, inbox_ms{};
+    ui::Picture assembled;
+    struct CompositeSource {
+        DrawingKey key;
+        int opacity{};
+        ReferenceBlend blend{};
+        ReferencePose pose{};
+        bool flip_x{}, flip_y{}, quality{};
+        PreviewReferenceMode mode{};
+        Pixel color{};
+        Homography warp{};
+        bool operator==(const CompositeSource&) const = default;
+    };
+    std::vector<CompositeSource> composition;
+    std::vector<Reference> other_exposures() const;
+    void change_tracks(bool all, unsigned opacity, bool save);
+
+    std::string preview_progress() const;
+    std::vector<Reference> reference_targets() const;
+    std::vector<ReferenceView> references();
+    std::shared_ptr<struct PaintHistory> paint_history;
+    void record_paint(DrawingKey,const Cached&,const Patch*);
+    void replay_paint(DrawingKey,bool redo);
+    void preview_paint_history(Cached&,std::span<const ReferenceView>);
+    std::uint64_t paint_history_bytes() const;
+    struct StrokeTile {
+        std::shared_ptr<const TilePatch> source;
+        RenderedArea view;
+    };
+    std::map<TileCoord, StrokeTile> stroke_tiles;
+    std::size_t stamp_tiles{}, fixed_spans{}, moving_spans{}, submitted_packets{};
+    ui::Picture patch;
+    Rect patch_rect{};
+    bool dragging{};
+    bool capture_queued{};
+    explicit App(Options);
+    void start_translations();
+    void switch_language(std::string);
+    int run();
+    void load(Project,bool recent_position=false);
+    void open(fs::path);
+    void request(DrawingId, bool urgent, bool thumbnail_only = false);
+    ui::Picture preview_hint(DrawingId);
+    void prefetch_drawings();
+    void trim_thumbnails();
+    void update_previews();
+    PreviewUsage preview_usage() const;
+    void preview_panel(ui::Rect);
+    void set_canvas_antialias(bool);
+    void keep_previews(bool all);
+    void preview_gesture();
+    void idle();
+    std::string last_caption;
+    std::string caption() const;
+    void update_caption();
+    void refresh(bool layout = true);
+    void update_menus();
+    void menu_action(std::string_view);
+    void layout();
+    void position_paper(ui::Rect);
+    void paint(ui::Painter&, ui::Rect);
+    void pointer(const ui::Event&);
+    void cancel();
+    void close_drawing();
+    void step(int);
+    void move_frame(int);
+    void activate(DrawingId);
+    void seek(std::size_t);
+    void queue_save(DrawingId, fs::path);
+    void finish_saves();
+    void export_png();
+    void save(bool save_as = false);
+    Tool drawing_tool() const;
+    void resolve_tool();
+    void mode_change(Mode);
+    void select_tool(Tool);
+    bool supports(const Subtool&) const;
+    std::optional<std::string_view> tool_choice(Tool,std::string_view id={})const;
+    bool supports(Tool) const;
+    bool supports_output(Tool,const Subtool* source=nullptr) const;
+    void sheet_command(int);
+    void sheet_file(bool exchange, bool preserve_template = true);
+    void import_sheet_file(bool ats);
+    void offer_mapping(bool explicit_request = false);
+    void mapping_panel(ui::Rect);
+    std::optional<DrawingId> adjacent(int direction) const;
+    void initialize_window(ui::Window&);
+    void report_panel(ui::Rect);
+    void assignment_panel(ui::Rect);
+    void controls_panel(ui::Rect);
+    void place_control(const Control&, ui::Id&, ui::Id, float&, float);
+    print::Editor printer;
+    void open_print(bool manual);
+    void print_dialog(ui::Rect);
+    void print_start(bool pdf);
+    void poll_print();
+    void new_dialog();
+    void select_reference();
+    void check_references(fs::path add = {});
+    void finish_references();
+    void update_pin(DrawingId);
+    void reference_panel(ui::Rect);
+    void choose_plugins();
+    void extension_panel(ui::Rect);
+    void preferences(ui::Rect);
+    bool claims_shortcut(ui::Key, unsigned);
+    bool keyboard(const ui::Event&);
+    bool close_requested();
+    void message(std::string, bool announce = true);
+    int command(unsigned);
+    ui::Scene& scene() { return window->scene(); }
+    void put(ui::Widget);
+    void label(ui::Id, ui::Id, ui::Rect, std::string, float size = 13, ui::Align align = ui::Align::Left);
+    void button(ui::Id,
+                ui::Id,
+                ui::Rect,
+                std::string,
+                std::function<void()>,
+                bool selected = false,
+                bool enabled = true,
+                std::string tip = {});
+    void slider(ui::Id, ui::Id, ui::Rect, double lo, double hi, double value, std::function<void(double)>);
+    void
+    dropdown(ui::Id, ui::Id, ui::Rect, std::vector<std::string>, std::size_t,
+             std::function<void(std::size_t)>, bool flip_choices=false);
+    void timing_settings(ui::Rect);
+    void time_grid(ui::Rect);
+    void onion_controls(ui::Rect);
+    void seek_grid(std::size_t next, bool final);
+    bool register_onion(int sign, ui::Id input, ui::Id error);
+    void onion_editor(ui::Rect);
+    void set_onion(int n);
+    void timing_command(bool add);
+    void timeline(ui::Rect);
+    void dock_workspace(ui::Rect);
+    void float_controls(ui::Id root, ui::Id view, ui::Id node, float width, bool folded);
+    void place_float(ui::DockLayout&, ui::Id root, ui::Rect);
+    ui::Rect drag_bounds(ui::Rect, ui::Point minimum) const;
+    void drag_hint();
+    void bring_panels_home();
+    void close_float(ui::Id);
+    void dock_panel(const ui::DockCell&, int);
+    void panel_rail(const ui::DockCell&, int);
+    void dock_handle(ui::Widget, Grip, ui::Id view, ui::Id node, ui::Id floating);
+    void drag_event(const ui::Event&, Grip, ui::Id view, ui::Id node, ui::Id floating);
+    void drag_preview(ui::Point);
+    void pin_window(ui::Id root);
+    void fold(ui::Id node, ui::DockFold);
+    void capture_scrolls();
+    void remember_layout();
+    void choose_layout(StudioLayout);
+    void change_timeline(bool);
+    void workspace_dialog(ui::Rect);
+    void panel_dialog(ui::Rect);
+    void open_workspace();
+    void show_panel(Panel, bool toggle = false);
+    void duplicate_panel(ui::Id);
+    void position_panel(ui::Id, std::size_t);
+    void scroll_panel(ui::Id, float height, float step = 30);
+    void sync_text(ui::Id, const std::string&);
+    void sync_value(ui::Id, double);
+    void redraw(ui::Id);
+    void document_panel(ui::Rect);
+    void color_wheel(ui::Rect);
+    void color_channels(ui::Rect);
+    Charts charts;
+    void chart_panel(ui::Rect);
+    void chart_file(bool save,fs::path path={});
+    void chart_close();
+    void chart_extract();
+    void chart_register();
+    void chart_save_drafts();
+    void chart_read_drafts();
+    BatchPanel batch;
+    void batch_panel(ui::Rect);
+    void batch_lines_panel(float width,float& y);
+    void open_batch(bool lines);
+    void batch_file(bool save,fs::path path={});
+    void batch_start();
+    void batch_apply();
+    void poll_batch();
+    bool record_fill(ui::Point);
+    std::vector<DrawingId> chosen_range(unsigned scope) const;
+    void color_grid(ui::Rect, bool);
+    void set_color(unsigned, bool remember = true);
+    void request_shadow(bool manual = false, bool resume = false);
+    void poll_shadows(ProjectSession&);
+    void toggle_shadow_sync();
+    bool shadow_waits_for_input() const;
+    std::uint64_t mask_target{};
+    bool painting_mask(Tool) const;
+    void appearance_controls(float,float&,bool);
+    void layer_contents(ui::Rect,ui::Id,float,bool,bool);
+    std::optional<MaskPicker> mask_picker;
+    void choose_mask();
+    void mask_dialog(ui::Rect);
+    void poll_masks(ProjectSession&);
+    void submit_mask(MaskEdit);
+    void layer_group_bar(ui::Rect,ui::Id,float&);
+    void layer_panel(ui::Rect);
+    void inspector(ui::Rect, bool sheet);
+    void properties(ui::Rect);
+    struct PageImages {
+        struct Entry {
+            ui::Picture image;
+            std::string error;
+        };
+        struct Pinch {
+            ui::Id view;
+            PagePose start;
+            bool picture{};
+        };
+        // Only currently displayed pages need full-size pixels. One decode is
+        // shared by the main sheet and any number of independent subviews.
+        std::map<ui::Id, ui::Id> canvases;
+        std::map<std::size_t, Entry> cache;
+        std::optional<Pinch> pinch;
+        std::uint64_t serial{}, loading_serial{};
+        std::size_t loading_page{};
+        std::future<media::ReferenceImage> loading;
+    } page_images;
+    void poll_sheet_images();
+    bool touch_reference_image(const ui::TouchGesture&);
+    void sheet_image_view(ui::Id view, ui::Id parent, ui::Rect);
+    void change_sheet_image(ui::Id view, std::size_t page);
+    void sheet_display(SheetDisplay);
+    BrowserImages browser_images;
+    bool picture_browser(ui::Id, ui::Rect, bool, std::string&);
+    void open_reference_folder(ui::Id);
+    void import_reference_folder(ui::Id, fs::path, std::shared_ptr<void> lease = {});
+    void detach_reference_views();
+    void poll_picture_browser();
+    bool layer_bar(ui::Id,ui::Rect);
+    ui::Picture browser_source(ui::Id);
+    void open_browser(ui::Id, bool);
+    void choose_picture(ui::Id, const BrowserItem&);
+    void organize_references(ui::Id, ui::Id, ui::Point);
+    GalleryView gallery;
+    void poll_gallery();
+    void drop_file(ui::DroppedFile);
+    void open_reference_photos(ui::Id);
+    void open_reference_image(ui::Id,std::uint64_t replace=0);
+    void import_reference_image(ui::Id,fs::path,std::uint64_t,std::shared_ptr<void>);
+    void gallery_menu(ui::Id,ui::Id,ui::Point);
+    void subview_sheet(ui::Id,ui::Rect);
+    ui::Picture subview_source(ui::Id,DrawingId);
+    struct Replacement {
+        std::string source,destination,notice;
+        bool selected{};
+        std::vector<DrawingId> drawings;
+        std::future<std::unique_ptr<ColorReplaceTransaction>> job;
+        std::unique_ptr<ColorReplaceTransaction> preview;
+        std::stop_source cancel;
+        std::size_t rule{};
+        ColorReplaceRules rules;
+        bool canceled{};
+    };
+    std::optional<Replacement> replacement;
+    void open_replace();
+    void replace_dialog(ui::Rect);
+    void replace_select(std::size_t);
+    void replace_file(bool save);
+    void publish_replacement();
+    void replace_preview();
+    void poll_replace();
+    void subview_panel(ui::Rect, bool navigator);
+    void icon(ui::Id,
+              ui::Id,
+              ui::Rect,
+              Glyph,
+              std::string,
+              std::function<void()>,
+              bool selected = false,
+              bool enabled = true,
+              float size = 18);
+    void pick_file(bool);
+    void reset_view();
+    void zoom_at(ui::Point, double factor);
+    void rotate(double);
+    void mirror(bool);
+    std::unique_ptr<media::Player> player;
+    std::shared_ptr<const media::VideoFrames> video_frame, pending_video;
+    std::string media_error;
+    struct MediaEditor {
+        std::optional<MediaClip> draft;
+        std::uint64_t serial{};
+        std::string start,trim,sound,volume,notice;
+        bool importing{},relink{};
+        std::future<MediaClip> importing_file;
+    } media_editor;
+    struct MediaDrag {
+        ui::Id control{};
+        std::uint64_t id{};
+        bool sound{};
+        float axis{};
+        int start{};
+        bool moved{};
+    };
+    std::optional<MediaDrag> media_drag;
+    void open_media(std::uint64_t id=0);
+    void pick_media(fs::path file={},bool relink=false);
+    void media_dialog(ui::Rect);
+    void media_draft(MediaClip);
+    void media_change();
+    void poll_media();
+    void apply_media_draft();
+    void media_lane(ui::Rect,float label,float step,bool portrait);
+    bool media_open{};
+    bool media_underlay() const;
+    std::optional<MediaClip> native_audio()const;
+    bool matches_video(const std::shared_ptr<const media::VideoFrames>&, std::size_t) const;
+    bool accept_motion_video(std::size_t);
+    bool media_ready() const;
+    void media_tick();
+    void apply_media(std::span<PreviewPixel>, Rect);
+    void paint_footage(ui::Painter&,int width,int height);
+    void motion_toggle();
+    void motion_stop();
+    void motion_tick();
+    void motion_start(bool play = true, std::optional<PlaybackPreset> preset={},
+                      std::optional<std::size_t> resume={});
+    void quick_motion(std::size_t);
+    void store_motion();
+    void load_motion(std::size_t);
+    void preview_cel();
+    void motion_seek(std::size_t);
+    void motion_panel(ui::Rect);
+    void open_motion_options();
+    void motion_paint(ui::Painter&, ui::Rect);
+    void motion_step(int, bool);
+    bool profile_key(const ui::Event&);
+    bool request_cancel();
+    std::size_t last_light_index{};
+    void shortcut_panel(ui::Rect);
+    void return_preview();
+    void activate_page(DrawingId);
+    void cycle_reference(int);
+    bool edit_command(std::string_view);
+    std::shared_ptr<const SelectionCopyPacket> clipboard;
+    std::weak_ptr<Document> clipboard_source;
+    bool show_selection{true};
+    struct Alignment {
+        DrawingId target{};
+        std::array<DrawingId, 2> refs{};
+        bool four{},choosing{};
+        std::array<DrawingId,2> chosen{};
+        bool ready() const {return !choosing && (!four || count==4);}
+        std::array<ContinuousViewPoint, 4> points{};
+        std::array<ReferencePose, 2> poses{};
+        std::size_t count{};
+        struct Drag {
+            std::size_t point{};
+            ui::Point start;
+            ContinuousViewPoint source;
+            std::array<ReferencePose, 2> frozen;
+        };
+        std::optional<Drag> drag;
+        unsigned selected{};
+        float zoom{1};
+        ui::Point pan{};
+        std::optional<ui::Point> panning;
+        std::array<ReferencePose, 2> previous{};
+        std::string numerator{"1"}, denominator{"2"}, notice;
+    };
+    std::optional<Alignment> alignment;
+    void prepare_alignment();
+    void alignment_choices(ui::Rect);
+    void current_alignment(ui::Rect);
+    void reference_linear(DrawingId,double scale,double angle);
+    void start_alignment();
+    void commit_alignment();
+    void alignment_dialog(ui::Rect);
+    void alignment_preview();
+    std::array<DrawingId, 2> alignment_pair() const;
+    std::optional<DrawingId> moving_reference;
+    std::vector<Reference> drag_references;
+    std::vector<Reference> reference_group() const;
+    void check_light(const Reference&);
+    void forget_light_checks();
+    void transform_lights(const Reference&,double,double);
+
+    void toggle_page_others();
+    void light_page(std::size_t, bool temporary);
+    void local_pointer(const ui::Event&, ui::Point, bool);
+    void paint_helpers(ui::Painter&);
+    void cancel_helpers();
+    void draw_rulers(ui::Painter&, ui::Rect);
+    void sheet_inspector(float width, float& y);
+    void drawing_inspector(ui::Rect bounds, float& y);
+    void sync_inspection(bool temporary=false);
+    bool inspection_editable() const;
+    void inspect_pointer(ui::Input,ContinuousViewPoint,float scale);
+    void edit_inspection(brush::NativeStroke,std::string label,std::string preset={},PointEdit point={});
+    Output point_operation()const;
+    void adjust_inspection_width(bool node,double amount);
+    void inspect_at(ContinuousViewPoint);
+    void inspection_panel(float width, float& y);
+    void paint_inspection(ui::Painter&, float scale);
+    void tool_options(Tool, float width, float& y);
+    void correction_options(Tool, float width, float& y, Subtool*);
+    void save_correction_options(bool units = false);
+    struct CorrectionOutline;
+    std::shared_ptr<CorrectionOutline> correction;
+    bool correction_input(const ui::Event&, ui::Point);
+    void paint_correction(ui::Painter&);
+    bool polygon_pending() const;
+    void back_polygon();
+    void finish_polygon();
+    void swatches(float width, float& y);
+    void film(ui::Rect);
+    void tools(ui::Rect);
+    void header(ui::Rect);
+    void plugin_controls(unsigned, ui::Id parent, float& y, float width);
+};
+enum : ui::Id {
+    Workspace = 1,
+    Canvas = 2,
+    Top = 3,
+    Tools = 4,
+    Inspector = 5,
+    Film = 6,
+    Timeline = 7,
+    MemoryUsage = 24311,
+    Status = 8,
+    Info = 9,
+    Progress = 10,
+    EditCell = 11,
+    Dlg = 12,
+    ModeSwitch = 13,
+    Flip = 14,
+    ZoomLabel = 15,
+    InspectorBody = 16,
+    ToolsBody = 17,
+    PropertyBody = 18,
+    PropertyRoot = 19,
+    Subview = 20,
+    SubviewImage = 21,
+    LayersPanel = 22,
+    ColorTarget = 23,
+    ColorFields = 24,
+    DocTabs = 25,
+    Manager = 26,
+    DockGhost = 27,
+    DrawingRoot = 28,
+    SheetRoot = 29,
+    ToolStart = 30,
+    PanelTab = 750,
+    PanelMore = 751,
+    PanelClose = 752,
+    PanelCollapse = 753,
+    PanelScroll = 754,
+    NavigatorImage = 755,
+    PanelPin = 756, PanelSizer = 757,
+    ColorMode = 980,
+    ColorInk = 981,
+    ColorSliders = 12000,
+    LiquidRing = 14500,
+    TopMenu = 14501,
+    LiquidMenu = 14502,
+    LiquidExit = 14503,
+    LiquidGroup = 14504,
+    LiquidToast = 14505,
+    FileMode = 23700, FileArea = 23701, FileList = 23702, FileRows = 23703,
+    FileRoot = 23704, FileParent = 23705, FileReload = 23706, FileNew = 23707, FileChoose = 23708,
+    FileChange = 23709, FileOpen = 23710, FileName = 23711, FileConfirm = 23712, FileSkip = 23713,
+    FileReplace = 23714, FileDone = 23715, FileCancel = 23716, FileLabel = 23717,
+    FilmMultiple = 21015, FilmCompletion = 21016,
+    CanvasCompletion = 21014,
+    HomeButton = 21013,
+    SheetCanvas = 15000,
+    SheetGrid = 15001,
+    SheetEntry = 15002,
+    SheetToggle = 15003,
+    ProjectMenu = 15004,
+    SheetNotice = 15005,
+    ThumbStart = 1000,
+    TrackDisplay = 20606, TrackDisplayInSettings = 20607,
+    TrackFlyout = 25000, TrackFlyoutClose, TrackFlyoutReset, TrackFlyoutScroll, TrackFlyoutTitle,
+    TrackFlyoutHint, TrackFlyoutAll, TrackFlyoutMaster, TrackFlyoutMasterValue, TrackFlyoutSwatches,
+    TrackFlyoutRow = 25100, TrackFlyoutStride = 10,
+    TimeStart = 100000,
+    SheetOriginal = 23100,
+    SheetCompare = 23101,
+    SubviewGrid = 23102,
+    SubviewOriginal = 23103,
+    SheetImageBox = 23120,
+    SubviewSheetBox = 23140,
+    BrowserHost = 23200,
+    BrowserGrid = 23201,
+    BrowserFolders = 23202,
+    BrowserImport = 23203,
+    BrowserOrganize = 23204,
+    BrowserScale = 23205,
+    BrowserName = 23206,
+    BrowserConfirm = 23207,
+    BrowserBack = 23208,
+    BrowserToggle = 23209,
+    BrowserOpen = 23210,
+    BrowserLayers = 23212, BrowserPreviousLayer = 23213, BrowserNextLayer = 23214, BrowserImportClip = 23215,
+    BrowserPhotos = 23211,
+    DynamicStart = ui::Id{1} << 32,
+    ModalStart = 300000
+};
+} // namespace retas::studio

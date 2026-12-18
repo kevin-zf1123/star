@@ -1,0 +1,192 @@
+#pragma once
+#include "icons.hpp"
+#include <spiderui/switch.hpp>
+#include <spiderui/floating.hpp>
+#include "pager.hpp"
+#include <chrono>
+#include <optional>
+
+namespace retas::studio {
+using Clock = std::chrono::steady_clock;
+struct OrbContact {
+    ui::Id view{}, widget{};
+    ui::Point down{}, position{};
+    ui::Point home{};
+    OrbPlacement original;
+    Clock::time_point since;
+    bool resize{}, moved{};
+    ui::GlassCircle initial_cap{};
+};
+enum class RingKind { Panel, Orb, Tool, Subtool, Add, Color, Clipboard, Timing, Presets, PinGroup };
+struct OrbGroup {
+    std::string tag;
+    Glyph icon;
+    const char* title;
+    std::vector<Tool> tools;
+};
+struct OrbTool {
+    Tool tool;
+    std::string slot;
+    std::string title;
+    std::size_t ordinal{};
+    std::string key() const;
+};
+const OrbGroup& orb_group(Tool);
+const OrbGroup& orb_group(std::string_view,Tool fallback);
+std::vector<const OrbGroup*> orb_groups(const LiquidSettings&);
+struct RingItem {
+    Glyph glyph;
+    std::string title;
+    std::function<void()> action;
+    bool selected{};
+    std::optional<Tool> tool;
+    std::optional<unsigned> color;
+    std::vector<RingItem> choices;
+    std::string slot;
+};
+struct Bubble {
+    std::size_t index{};
+    ui::Point center{};
+    float radius{}, opacity{};
+};
+struct Ring {
+    RingKind kind{};
+    ui::Id view{};
+    ui::Point center{}, pointer{}, origin{}, axis{}, inward{}, down{};
+    float pitch{}, focus{}, base_focus{}, progress{}, extent{}, nub_radius{};
+    bool closing{}, scrolling{}, pressed{}, origin_held{};
+    Clock::time_point started{};
+    std::unique_ptr<Ring> child;
+    std::size_t parent_index{};
+    std::optional<std::size_t> next_child;
+    float first_offset{};
+    bool child_input{};
+    std::optional<std::size_t> pressed_item;
+    std::function<void()> next;
+    std::size_t visible{}, color_page{};
+    float expansion{};
+    std::vector<Bubble> bubbles(float open = 1) const;
+    std::optional<std::size_t> hit(ui::Point) const;
+    ui::Rect damage() const;
+    float radius{};
+    std::vector<RingItem> items;
+    std::optional<std::size_t> hovered;
+};
+struct CanvasPose {
+    double zoom{1}, angle{};
+    ui::Point pan{};
+};
+struct ContactView {
+    CanvasPose before;
+    ui::Point center{};
+    bool changed{}, canvas{}, rapid{};
+    std::size_t count{};
+    Clock::time_point repeat{};
+};
+struct DropPose {
+    Clock::time_point last{};
+    ui::Point anchor{}, adhesion{}, velocity{};
+    float direction{}, turn{}, radius{};
+    ui::Contour contour;
+    ui::Rect outer{};
+    bool advance(Clock::time_point, ui::Rect safe, ui::Rect walls, const OrbPlacement&, bool immediate);
+};
+struct SwitchChoice {
+    ui::Id id{};
+    std::string name;
+    std::function<void()> choose;
+    std::optional<Glyph> icon;
+    bool enabled{true};
+    std::string tip;
+};
+struct SwitchView {
+    ui::Switch control;
+    ui::Id widget{};
+};
+struct SatelliteMotion {
+    float start{},shift{},from{},target{};
+    ui::Point press{};
+    ui::Id capture{},overlay{};
+    std::string group;
+    Clock::time_point released{};
+    std::size_t count{};
+    bool scrolling{};
+    bool moving() const {return scrolling || released!=Clock::time_point{};}
+};
+struct ModifierPad {
+    struct Key {ui::Id view{}; unsigned bit{};};
+    // Native keyboard flags and held orb contacts have separate lifetimes.
+    // Several fingers may own the same key, even on different pads.
+    struct Press {
+        ui::Id view{};
+        unsigned mask{}; // Zero consumes the rest of a contact donated to a drag.
+        ui::Point down{},at{};
+        bool dragging{};
+        std::uint64_t sequence{};
+    };
+    struct Flight {
+        ui::Id view{};
+        unsigned bit{};
+        ui::Point from{};
+        Clock::time_point since{};
+        std::uint64_t destination{}; // Zero returns to the original socket.
+    };
+    std::map<ui::Id,Key> controls;
+    std::map<std::pair<ui::Device,std::uint64_t>,Press> contacts;
+    std::vector<Flight> flights;
+    ui::Id overlay{};
+    std::uint64_t sequence{};
+    unsigned held{};
+    static constexpr unsigned space=16;
+#ifdef __APPLE__
+    static constexpr unsigned primary=ui::Command;
+#else
+    static constexpr unsigned primary=ui::Control;
+#endif
+};
+struct LiquidUI {
+    ModifierPad modifiers;
+    std::map<std::pair<ui::Id,ui::Id>,std::shared_ptr<SwitchView>> switches;
+    std::map<ui::Id,SatelliteMotion> wheels;
+    ui::FloatingLayout floating;
+    std::map<ui::Id,ui::Id> panel_frames;
+    std::map<ui::Id,ui::Point> displaced;
+    std::map<ui::Id,ui::Rect> panel_homes;
+    bool picking{},pager_settings{};
+    PagerState pages;
+    std::optional<OrbContact> contact;
+    std::optional<Ring> ring;
+    std::optional<std::pair<ui::Id, Clock::time_point>> tap;
+    std::map<ui::Id, DropPose> poses;
+    ui::Rect walls{};
+    std::map<ui::Id, ui::Id> handles;
+    std::map<ui::Id,ui::Id> arcs;
+    std::optional<std::pair<ui::Id,unsigned>> adjusting;
+    std::map<ui::Id, std::vector<ui::Id>> satellites;
+    bool menu{}, settings{}, borderless{};
+    ui::Rect safe{}, free{};
+    bool order_tab{};
+    std::string order_group;
+    float order_scroll{};
+    std::map<std::string,OrbTool> last_member;
+    std::string unpinned_group;
+    std::optional<Tool> last_brush;
+    bool gesture_tab{}, pending_pencil{};
+    std::size_t color_page{};
+    std::optional<CanvasPose> before_fit;
+    std::optional<ContactView> navigation;
+    std::optional<Clock::time_point> toast_until, layout_due;
+    bool suppress_touch_tap{};
+    ui::Id active{}, long_press{};
+    std::size_t choice{}, item{};
+};
+ui::Point orb_point(ui::Rect safe, const OrbPlacement&);
+ui::Rect orb_bounds(ui::Rect safe, const OrbPlacement&);
+std::vector<ui::Rect> satellite_bounds(ui::Rect safe,
+                                       const OrbPlacement&,
+                                       std::size_t count,
+                                       std::optional<float> direction = {},
+                                       const StudioLayout* workspace = nullptr);
+ui::DockEdge snap_edge(ui::Rect safe, ui::Point position);
+ui::Rect orb_timeline_bounds(ui::Rect safe, const OrbPlacement&);
+} // namespace retas::studio

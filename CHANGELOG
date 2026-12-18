@@ -1,0 +1,15 @@
+STAR 0.5.48
+
+Drawing
+- Draw on vector and raster planes with pressure-sensitive brushes.
+- Use selection, curve editing, erasers, fill, liquify and layer masks.
+- Switch between the full workspace and floating controls for pen and touch.
+
+Animation
+- Edit exposures, move drawings between tracks and compare alternate versions.
+- Align drawings on the light table, preview motion and export a cut and XDTS.
+- Reopen recent projects at the last drawing and restore the desktop window.
+
+Distribution
+- Build Linux x64, Windows x64 and macOS arm64 desktop packages.
+- Include the application, component licenses and source trees in each ZIP.
