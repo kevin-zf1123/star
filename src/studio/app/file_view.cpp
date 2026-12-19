@@ -1040,10 +1040,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             v.right = side;
             v.drag.reset();
             if (i) {
-                auto& drag = v.drag.emplace();
-                drag.right = side;
-                drag.start = e.position;
-                drag.source = rows->at(*i);
+                v.drag = FileView::Drag{.right = side, .start = e.position, .source = rows->at(*i)};
                 // The leading icon also works as a finger drag grip. A
                 // vertical swipe over the name remains ordinary scrolling.
                 if (e.device != Device::Touch || x < 34)
