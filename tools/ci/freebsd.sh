@@ -22,6 +22,14 @@ export DISPLAY=:91
 Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp >"$work/xserver.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; rm -rf "$work"' EXIT
+# rsync preserves the Ubuntu runner's owner in the FreeBSD guest. Limit
+# Git's ownership exceptions to the three source trees in this job.
+export GIT_CONFIG_GLOBAL="$work/gitconfig"
+checkout=$(pwd -P)
+for repo in "$checkout" "$checkout/external/photospider" "$checkout/external/spiderUI"; do
+    git config --file "$GIT_CONFIG_GLOBAL" --add safe.directory "$repo"
+    git -C "$repo" rev-parse --verify 'HEAD^{tree}' >/dev/null
+done
 i=0
 until xdpyinfo >/dev/null 2>&1; do
     i=$((i+1))
