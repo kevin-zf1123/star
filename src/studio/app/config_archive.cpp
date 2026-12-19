@@ -201,7 +201,12 @@ Version describe_version(const fs::path& path) {
         const auto ext = suffix(path);
         if (legacy(ext)) {
             info.kind = ext == ".smods" ? Kind::Modifiers : ext == ".rbackup" ? Kind::All : Kind::Shortcuts;
-            auto time = fs::file_time_type::clock::to_sys(fs::last_write_time(path));
+#ifdef _MSVC_STL_VERSION
+            // Microsoft's file clock exposes a UTC conversion instead of to_sys.
+            auto time = std::chrono::clock_cast<std::chrono::system_clock>(info.modified);
+#else
+            auto time = fs::file_time_type::clock::to_sys(info.modified);
+#endif
             info.created = timestamp(std::chrono::system_clock::to_time_t(
                 std::chrono::time_point_cast<std::chrono::system_clock::duration>(time)));
             info.details = "Stylos " + ext;

@@ -88,7 +88,8 @@ struct Run {
         }
     }
     void click(Id id, Device device = Device::Touch) {
-        require(s().contains(id), "button missing");
+        if (!s().contains(id))
+            throw std::runtime_error("Missing button " + std::to_string(id));
         auto pos = center(s().bounds(id));
         auto hit = s().hit(pos);
         if (hit != id)
@@ -1676,14 +1677,20 @@ struct Run {
         require(!a.calibration && settings.response(1386).map(.4f) == expected &&
                     settings.response(9580).map(.4f) == .4f && a.project.current(original),
                 "device curve not isolated");
-        a.pen_rate.vendor = 1386;
+        stage = "discard a reset of the calibrated pressure curve";
         a.open_pressure();
+        // A completed hardware scan can select the generic curve on a
+        // machine without tablets. Reset the profile we actually saved.
+        a.choose_tablet({1386, 0});
         layout();
+        require(a.calibration->curve.map(.4f) == expected, "calibration did not reopen the saved pressure curve");
         click(3750);
         click(3752);
+        require(a.settings_prompt.has_value(), "resetting the saved pressure curve did not prompt on close");
         click(SettingsDiscard);
         require(a.preferences_.response(1386).map(.4f) == expected && a.project.current(original),
                 "cancel leaked pressure curve");
+        stage = "float tilt calibration";
         a.open_pressure(true);
         layout();
         a.choose_tablet({1386,0});

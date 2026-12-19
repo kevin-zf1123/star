@@ -76,6 +76,12 @@ void legacy_profiles(const fs::path& dir) {
     config::Version meta;
     auto keys = archive(dir / "keys.skeys", "version.json",
                         {{"format", "retas.shortcuts/1"}, {"hash", identifier(data)}}, "shortcut.rac", data);
+    const auto current = describe_version(dir / "keys.skeys");
+    fs::last_write_time(dir / "keys.skeys", current.modified - std::chrono::hours(48));
+    const auto earlier = describe_version(dir / "keys.skeys");
+    require(current.error.empty() && earlier.error.empty() && current.kind == Kind::Shortcuts &&
+                !earlier.created.empty() && earlier.created < current.created,
+            "legacy backup dates did not follow file modification times");
     auto wrapped = [&](const Bytes& payload, const char* type) {
         archive(dir / "mixed.rbackup", "config.json",
                 {{"format", "retas.config/1"}, {"provider", type}, {"digest", identifier(payload)}}, "payload",
