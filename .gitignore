@@ -43,11 +43,6 @@
 !resources/studio/AppIcon.ico
 !resources/studio/PrivacyInfo.xcprivacy
 
-# Shared repository editor settings.
-!.vscode/
-!.vscode/c_cpp_properties.json
-!.vscode/settings.json
-
 # Public headers.
 !include/
 !include/**/
@@ -138,6 +133,7 @@ docs/openspec-zh/
 feedback/
 
 # Generated local state.
+.vscode/
 build/
 build-*/
 dist/
