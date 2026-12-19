@@ -1,3 +1,4 @@
+#include "command_support.hpp"
 #include "retas/native_preference_host.hpp"
 #include "retas/tool_preferences.hpp"
 #include "retas/line_tool_preferences.hpp"
@@ -7,9 +8,6 @@
 #include "retas/stamp_tool_preferences.hpp"
 #include "retas/consecutive_fill_archive.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <bit>
 #include <iostream>
 #include <limits>
@@ -177,10 +175,10 @@ void staged_save(const std::filesystem::path& root){
     const auto retained=decode_preference_archive(read_file(file));
     check(retained.size()>100000&&retained.back().payload==Bytes{0x99},"derived stage retains unknown records after a large base save");
 }
-QString qpath(const std::filesystem::path& path){return QString::fromStdString(path.string());}
-void cli(const std::filesystem::path& root,const QString& executable){
-    const auto run=[&](QStringList arguments,bool success=true){QProcess process;process.start(executable,arguments);const auto finished=process.waitForFinished(30000);if(!finished||process.exitStatus()!=QProcess::NormalExit||(process.exitCode()==0)!=success)throw std::runtime_error(process.readAllStandardError().toStdString());check(true,"native owner CLI exit matches expected result");return process.readAllStandardError();};
-    struct Case {const char* operation;const char* owner;const Bytes* wire;QStringList options;};
+std::string qpath(const std::filesystem::path& path){return std::string(path.string());}
+void cli(const std::filesystem::path& root,const std::string& executable){
+    const auto run=[&](test_cli::Arguments arguments,bool success=true){const auto process=test_cli::invoke(executable,arguments);if((process.code==0)!=success)throw std::runtime_error(process.error);check(true,"native owner CLI exit matches expected result");return process.error;};
+    struct Case {const char* operation;const char* owner;const Bytes* wire;test_cli::Arguments options;};
     const Case cases[]{
         {"shape-prefs-native","ShapeTool",&shape_wire,{"--start-center","-8","--pen-px","-3","--pen-mm","0.25","--create-line","-2"}},
         {"polyline-prefs-native","PolylineTool",&polyline_wire,{"--curve","-6","--close-shape","7"}},
@@ -193,7 +191,7 @@ void cli(const std::filesystem::path& root,const QString& executable){
         auto input=*item.wire;const auto size=std::size_t(input[0])*256+input[1];input[0]=std::uint8_t((size+2)>>8);input[1]=std::uint8_t(size+2);input.insert(input.begin()+std::ptrdiff_t(size+2),{0,0xfe});
         const auto input_only=hex("000149000111");input.insert(input.end(),input_only.begin(),input_only.end());input.insert(input.end(),{0,0,0xff});write(source/"Tool"/item.owner/"pref.pff",input);
         write(target/"Tool"/item.owner/"pref.pff",hex("0009556e6b6e6f776e0058000280ff"));
-        QStringList args{qpath(source),qpath(target),item.operation};args.append(item.options);run(args);
+        test_cli::Arguments args{qpath(source),qpath(target),item.operation};args<<item.options;run(args);
         const auto saved=decode_preference_archive(read_file(target/"Tool"/item.owner/"pref.pff"));
         check(saved.back()==PrefRecord{ascii("Unknown"),{0x80,0xff}}&&std::ranges::none_of(saved,[](const auto& r){return r.label==ascii("I");}),"native CLI Close merges only output unknown fields and recodes their labels");
         if(std::string_view(item.owner)=="ShapeTool"){const auto s=load_shape_tool_preferences(saved);check(s.start_center==-8&&s.pen_width_px==-3&&s.pen_width_mm==0.25&&s.create_line==-2&&s.pen_color==0x0123456789abcdefull,"Shape CLI overlays raw values and retains loaded colors");}
@@ -245,13 +243,13 @@ void cli(const std::filesystem::path& root,const QString& executable){
     write(leaf,hex("ff"));run({qpath(batch),"-","pff-close-native","--pref-subkey","BatchList1\\BatchItem2"});check(read_file(leaf)==hex("ff"),"explicit Close CLI preserves damaged BFIL leaf with no pending values");
 }
 }
-int main(int argc,char** argv){QCoreApplication application(argc,argv);try{
-    QTemporaryDir temp;check(temp.isValid(),"temporary native owner root exists");const auto root=std::filesystem::path(temp.path().toStdString());
+int main(int argc,char** argv){try{
+    test_cli::TemporaryDirectory temp;const auto root=std::filesystem::path(temp.path());
     owner_contracts<ShapeToolSettings>(root/"shape","ShapeTool",shape_wire,[](auto& h,auto s){return load_shape_tool_preferences(h,s);},append_shape_tool_preferences);
     owner_contracts<PolylineToolSettings>(root/"polyline","PolylineTool",polyline_wire,[](auto& h,auto s){return load_polyline_tool_preferences(h,s);},append_polyline_tool_preferences);
     owner_contracts<LineToolSettings>(root/"line","LineTool",line_wire,[](auto& h,auto s){return load_line_tool_preferences(h,s);},append_line_tool_preferences);
     owner_contracts<GradationToolSettings>(root/"grad","GradationTool",gradation_wire,[](auto& h,auto s){return load_gradation_tool_preferences(h,s);},append_gradation_tool_preferences);
     owner_contracts<StampToolSettings>(root/"stamp","StampTool",stamp_wire,[](auto& h,auto s){return load_stamp_tool_preferences(h,s);},append_stamp_tool_preferences);
-    dynamic_fields(root/"dynamic");budgets(root/"budget");staged_save(root/"staged");if(argc>1)cli(root/"cli",QString::fromLocal8Bit(argv[1]));
+    dynamic_fields(root/"dynamic");budgets(root/"budget");staged_save(root/"staged");if(argc>1)cli(root/"cli",test_cli::executable(argv[1]));
     std::cout<<checks<<" native preference owner checks passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

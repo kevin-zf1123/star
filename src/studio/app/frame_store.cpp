@@ -264,6 +264,10 @@ FrameToken FrameStore::token(const RenderKey& key) const {
     w.i32(id.height);
     w.u8(key.minimum_width);
     w.u8(key.antialias);
+    // Motion sources and their composites now resolve drawing-plane inks.
+    // Retire both old disk keys, including the no-shadow variant.
+    if (key.motion_check)
+        w.u8(2);
     if (key.motion_check && key.motion_show_shadow)
         w.u8(1);
     {
@@ -279,6 +283,7 @@ FrameStore::exposure(std::span<const DrawingKey> layers, int width, int height, 
     FrameToken id{FrameToken::Exposure, size[0], size[1]};
     Writer w;
     w.u8(id.kind);
+    w.u8(4); // Plane inks, disjoint from the former 1..3 option flags.
     if (limit.transparent || limit.show_shadow)
         w.u8((limit.transparent ? 1 : 0) | (limit.show_shadow ? 2 : 0));
     id.inputs.assign(layers.begin(), layers.end());

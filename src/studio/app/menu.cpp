@@ -25,6 +25,8 @@ ui::MenuItem App::recent_menu() const {
     return group;
 }
 void App::update_menus() {
+    if (!temporary_color && std::ranges::none_of(parked, [](auto& row) { return row.second.temporary_color.has_value(); }))
+        temporary_settings.erase(SettingsArea::Color);
     std::vector<ui::MenuItem> menu;
     auto heading = [&](const char* key) { menu.push_back({tr(key)}); };
     auto add = [&](std::string action, std::string label, bool enabled = true, bool selected = false) {
@@ -55,6 +57,7 @@ void App::update_menus() {
     add("STUDIO_NEW_VIEW",tr("views.new"),project_serial && !opening.valid());
     add("STUDIO_FLOAT_VIEW",tr("views.float"),project_serial && !opening.valid());
     add("STUDIO_ADD_DRAWING", tr("cut.add"), ready && sheet);
+    add("STUDIO_QUICK_DRAFT",tr("draft.quick"),ready && sheet && !motion);
     divider();
     add("STUDIO_FILES",tr("files.title"),file_mode_available(),file_view.open);
     add("STUDIO_FILM_NUMBER", tr("files.edit_number"), number_target() != 0);
@@ -102,7 +105,10 @@ void App::update_menus() {
     divider();
     add("EDIT_CUT", tr("drawing_tools.cut"), grid || drawing);
     add("EDIT_COPY", tr("key_manager.copy"), grid || drawing);
-    add("EDIT_PASTE", tr("drawing_tools.paste"), grid ? !xview.clipboard.empty() : drawing && clipboard);
+    add("EDIT_PASTE", tr(grid?"drawing_tools.paste":"drawing_tools.paste_new"),
+        grid ? !xview.clipboard.empty() : drawing && clipboard);
+    if (!grid)
+        add("EDIT_SELECTPASTE",tr("drawing_tools.paste_to_current_plane"),drawing && clipboard && drawing->data.active_plane());
     add("EDIT_CONVERTPASTE",tr("key_manager.convert_paste"),!grid && clipboard && drawing);
     add("FILTER_DUST",tr("key_manager.remove_dust"),drawing && !grid && supports(Tool::Dust));
     add("EDIT_CLEAR",
@@ -121,6 +127,9 @@ void App::update_menus() {
     add("STUDIO_PRESSURE", tr("pressure.title"));
     add("EDIT_PREFERENCE", tr("key_manager.settings"));
     menu.back().children.back().role = ui::MenuRole::Settings;
+    add("STUDIO_CONFIG_BACKUPS", tr("backup.title"));
+    if (!temporary_settings.empty())
+        add("STUDIO_SESSION_SETTINGS", tr("settings.session") + " (" + std::to_string(temporary_settings.size()) + ")");
     heading("key_manager.drawing");
     add("MODE_STYLOS", tr("layout.stylos_draw"), true, mode == Mode::Stylos);
     add("MODE_PAINTMAN", tr("layout.paintman_paint"), true, mode == Mode::PaintMan);
@@ -201,12 +210,14 @@ void App::update_menus() {
     add("VIEW_ROTATE_0", tr("layout.reset_view_rotation"));
     add("VIEW_REVERSE_HORZ", tr("layout.mirror_view_horizontally"), true, flip_x);
     add("VIEW_REVERSE_VERT", tr("layout.mirror_view_vertically"), true, flip_y);
+    add("VIEW_LAYER_CAMERAFRAME", tr("key_manager.show_camera"), project.active_id() && !grid && !motion &&
+        !file_view.open && !home.visible, preferences_.paper_guides);
     divider();
     auto& display=menu.back().children.emplace_back();
     display.title=tr("layers.groups");
     for (auto [id,key] : {std::pair{"VIEW_LAYER_DRAW","key_manager.show_drawing"},
            {"VIEW_LAYER_DRAFT","key_manager.show_draft"},{"VIEW_LAYER_INDICATE","key_manager.show_guides"},
-           {"VIEW_LAYER_CAMERAFRAME","key_manager.show_camera"},{"VIEW_LAYER_VANISHINGPOINT","key_manager.show_vanishing"},
+           {"VIEW_LAYER_VANISHINGPOINT","key_manager.show_vanishing"},
            {"VIEW_LAYER_MODIFY_1","key_manager.show_correction"},{"VIEW_LAYER_MODIFY_2","key_manager.show_correction"},
            {"VIEW_LAYER_MODIFY_3","key_manager.show_correction"}}) {
         std::string title=tr(key);
@@ -250,7 +261,8 @@ void App::update_menus() {
                 const auto& k = item.action;
                 return !k.empty() && k!="STUDIO_HOME" && k!="FILE_NEW_CUTFOLDER" && k!="FILE_OPEN_CUTFOLDER" &&
                        k!="STUDIO_EXAMPLE" && k!="FILE_OPEN_CEL" && k!="FILE_QUIT" && k!="EDIT_PREFERENCE" &&
-                       k!="STUDIO_SHORTCUTS" && k!="STUDIO_MODIFIERS" && k!="STUDIO_PRESSURE" && k!="STUDIO_TILT" && k!="STUDIO_BRUSHES" && k!="STUDIO_TOOL_IO";
+                       k!="STUDIO_SHORTCUTS" && k!="STUDIO_MODIFIERS" && k!="STUDIO_PRESSURE" && k!="STUDIO_TILT" && k!="STUDIO_BRUSHES" && k!="STUDIO_TOOL_IO" &&
+                       k!="STUDIO_SESSION_SETTINGS" && k!="STUDIO_CONFIG_BACKUPS";
             });
     }
 #if defined(__APPLE__) && !defined(RETAS_IPAD)
@@ -260,8 +272,7 @@ void App::update_menus() {
 #endif
 }
 void App::menu_bar(std::vector<ui::MenuItem> groups) {
-    auto safe = window->safe_area();
-    if (safe.empty())safe=scene().viewport();
+    const auto safe = liquid.walls;
     auto x=safe.x+5;
     const float width=std::min(99.f,(safe.w-10)/std::max<std::size_t>(1,groups.size()));
     for (auto& group:groups) {
@@ -288,6 +299,10 @@ void App::menu_action(std::string_view name) {
     }
     if (dialog || gesture || dragging || helper_drag || scene().captured() || scene().modal() || opening.valid())
         return;
+    if (name == "STUDIO_SESSION_SETTINGS" || name == "STUDIO_CONFIG_BACKUPS") {
+        open_configuration(name == "STUDIO_SESSION_SETTINGS" ? config::Origin::Session : config::Origin::Menu);
+        return;
+    }
     if (name.starts_with("RECENT/")) {
         if (scene().popup()) scene().dismiss();
         open_recent(path_of(std::string(name.substr(7))));

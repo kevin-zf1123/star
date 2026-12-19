@@ -402,18 +402,12 @@ void App::update_previews() {
     }
 }
 void App::preview_panel(ui::Rect v) {
+    begin_environment();
     const auto w = std::min(576.f, v.w - 24), h = std::min(364.f, v.h - 24);
-    const auto close = [this] {
-        modal_previews = false;
-        rebuild = true;
-    };
+    const auto close = [this] { exit_environment([this] { modal_previews = false; }); };
     ui::Widget panel{Dlg, 0, ui::Kind::Modal, {(v.w - w) / 2, (v.h - h) / 2, w, h}, 22};
     panel.translucent = preferences_.placement != GlassPlacement::Off;
-    panel.on_event = [close](auto&, auto, const ui::Event& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(panel);
+    settings_modal(std::move(panel), SettingsClose, close);
     auto usage = preview_usage();
     label(730, Dlg, {22, 14, w - 44, 32}, tr("previews.preview_cache"), 19);
     label(732, Dlg, {22, 52, w - 44, 24}, activity(*this, usage));

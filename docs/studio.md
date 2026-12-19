@@ -8,6 +8,8 @@ Choose **Stylos · Draw** for drawing or **PaintMan · Paint** for painting. The
 
 Start at **Recent**. Open a listed cut, create a new one or use **Continue last work** to recover the saved session. A path passed on the command line opens directly. On the home screen the × on a recent item removes its listing and keeps the file.
 
+Hover over **STAR** on the home screen to see the version number. It fades out when the pointer leaves. Click or tap the title to keep the number visible, then click or tap again to hide it. **Reduce motion** makes the change immediate.
+
 1. Open **Project > Open sample**. On iPad, tap the canvas with four fingers to show the top menu. The sample has seven drawings with an independent history for each one.
 2. Draw twice on A4. Move to A5 and back, then undo. Only the second stroke on A4 should disappear. Choose **Save project** to create a working copy or use the desktop drawing inspector to save a separate DGA.
 3. Open **Xsheet**, change an exposure and undo again. This time only the sheet should change. Double-click or double-tap a cell to return to its drawing. Run the motion check from the timeline or the top menu.
@@ -51,7 +53,21 @@ The folder with an × at the end of the file controls opens **Close Current Proj
 
 Reopen a project from Home, **File > Open Recent** or the file picker to return to the last drawing and frame. Home shows the drawing name under the project title. A folder and its ZIP keep separate positions on this device. If someone changes the timing, STAR looks for the drawing again. A drawing without an exposure opens independently. If the drawing is missing, STAR falls back to the project's starting view.
 
-The original window keeps its own drawing, Xsheet and project files view when a second canvas floats. In **Project files**, drop files on a folder or the root to copy them. If a name already exists, you can keep both. Compatible drawings dropped into a track are registered without changing exposures. **Edit cel number** can give `1.jpg` the label `a0.5`. It leaves the filename and existing sheet text unchanged.
+### Organize project files
+
+Open **Files** and choose **Split view** to browse two folders side by side. Each pane keeps its own selection and scroll position. Click the path above a pane to copy it. For a packaged cut the path starts with the archive name and location, followed by the folder inside it. Right-click a folder and choose **Open in other pane** to compare directories.
+
+Drag a file or folder onto a folder, the parent or root button, or empty space in the other pane to move it within the cut. On a touch screen, start the drag on the item icon. A matching filename at the destination stops the move. Files dragged in from another application are copied, with an option to keep both copies.
+
+STAR registers compatible drawings dropped into a track. When a single film moves to a track that already uses its number, STAR assigns a free number. A folder move stops if its numbers would conflict with another track. **Edit cel number** can give `1.jpg` the label `a0.5` while keeping the filename and sheet text.
+
+To keep the numbers on the sheet but disconnect their images, select a file or folder and choose **Unlink from Xsheet** in the footer or context menu. Check the film and exposure counts before confirming. A folder includes its subfolders. **Keep links** leaves everything in place.
+
+STAR records this choice in the project metadata immediately. The drawing files, registered numbers and SXF cells stay intact. Reopening the cut leaves the numbers unmatched, including repeated exposures and manual links to the selected files. To reconnect a number, right-click its cell on the Xsheet or timeline, choose **Assign film** and confirm the drawing. This restores matching for that number in the same bank and column.
+
+Click an icon to select the item, then press **Delete** or choose **Delete** from its context menu. Confirming a folder removes its contents too. STAR protects project metadata, unsaved work and linked drawings. Move exposed drawings between tracks from the timeline. File operations update the folder or archive immediately.
+
+On macOS, look for deleted items in the system Trash. On other platforms, or when the system Trash is unavailable, STAR keeps the original path under a hidden `.STAR-Trash` folder. Look inside the cut directory for a folder project or beside the archive for a packaged project.
 
 ## Xsheet and playback
 
@@ -82,11 +98,23 @@ In a sub view, choose **Xsheet > Reference**. You can keep that page open while 
 
 ### Move exposures and use draft tracks
 
+To clear one exposure, right-click its first frame or any held frame on the Xsheet or timeline and choose **Remove exposure**. The menu shows the affected frames. STAR marks that interval blank and keeps the drawing file and other occurrences of the same drawing. **Undo sheet** restores the interval. On the timeline, enable timing edits first. Draft tracks use the same command.
+
+With **Enable timing edits** on, right-click a timeline cell and choose **Assign film** to place an existing drawing there. A right-click on the track name targets the playhead. Check the preview, expand the search to the entire cut if needed and confirm. If the number already identifies a different drawing on this track, enter an unused number. The new exposure lasts until the next drawing or blank.
+
+Move the pointer to the start or end of an exposure. A double arrow points left and right on a horizontal timeline, or up and down on a vertical timeline. Drag to change that end. The opposite end stays fixed and at least one frame remains. Shortening leaves a blank. Extending into another exposure asks for confirmation and preserves the rest of that exposure. Release outside the grid to cancel. Use sheet undo for assignments and trims.
+
+When a drawing number does not fit its first frame, STAR uses the space across the hold. If the whole number still does not fit, zoom in to see it. This applies to both timeline orientations.
+
 1. Turn on **Enable timing edits** in the timeline. Select a drawing or extend the selection with the range and multi-select modifiers. On a touch screen, select a cell before dragging it. A drag starting on an unselected cell pans the strip.
-2. Drag a selected cell along the track or onto another track. The preview preserves the length of each hold and the spacing between holds. Hold Option or Alt to make an independent copy. At an occupied destination, **Cancel** is the default. Confirming replaces just the overlapping exposures and keeps their existing film files.
+2. Drag from the middle of a selected exposure along the track or onto another track. The preview preserves the length of each hold and the spacing between holds. Hold Option or Alt to make an independent copy. At an occupied destination, **Cancel** is the default. Confirming replaces just the overlapping exposures and keeps their existing film files.
 3. Save the project to publish the change. Moving every exposure of A3 to B moves the film. If another exposure still needs A3, B gets a copy. STAR fills unused positive numbers first. With B1, B2 and B4 present, the next two drawings become B3 and B5.
 
 Open **Track and sheet options** to lock one track or the whole sheet. A lock on either end prevents the move. **Add draft track** creates a row you can drag to and from. Drafts are saved with the project and can appear on the canvas and in motion checks. Production sheets and finished output exclude draft tracks.
+
+With a cut open, press **Shift + D** or choose **File > Quick draft**. STAR creates a vector drawing for just the current frame. It uses a visible, unlocked draft track with a free cell when possible. Otherwise it adds a draft track. The playhead stays in place. Undo the new exposure in sheet history.
+
+If a draft already covers the frame, the default action switches to it. In **Orbs & gestures > Gestures & Apple Pencil > Existing draft here**, choose **Add a layer** to work on the same drawing or **Add a draft track** to keep an independent drawing. Adding a layer uses drawing undo. The same settings page controls the three-finger upward swipe. In compact mode, hold the canvas and add a **Quick draft** orb for one-tap access.
 
 Right-click or hold a cell and choose **Insert blank ×**. The drawing disappears from that frame until the next exposure. The shaded interval has one continuous cross. Its ends stay attached to the interval as you scroll or zoom.
 
@@ -149,17 +177,25 @@ Switching between the standard, focused and compact workspaces preserves the sca
 
 On a normal desktop quit, STAR remembers the main window's size, position and maximised state in the local settings file. Quitting while minimised or in full screen preserves the last windowed size. When the display is missing or smaller, STAR fits the window to an available desktop. On Wayland the compositor chooses the position. iPadOS manages its own windows. A launch with `--window-size` uses the supplied dimensions for that run and leaves the saved position alone.
 
+Use the orientation button in a floating timeline or filmstrip header to switch between horizontal and vertical. A standalone window turns around its center. In a group, only the current view changes direction. In a vertical filmstrip, the up arrow selects the previous drawing and the down arrow selects the next.
+
+Drag a divider between panels to adjust the layout. The pointer shows a left-right arrow for column widths and an up-down arrow for row heights. It keeps that direction until you release the divider.
+
 Pin a floating panel from its header menu to keep it visible when Tab hides the rest of the workspace. Unpin it to follow the other panels. A panel shortcut can expand a collapsed floating view.
 
 Duplicate views share artwork, tools, colors and timing. They can have different positions, tabs, density and channel models. **Workspace layouts** saves named arrangements. Studio also records the current arrangement after changes. Text, menus and tool captions switch between Simplified Chinese, Japanese and English in preferences. Save settings to retain the language.
 
 On macOS, **Command + Shift + Option + K** opens the shortcut editor in the supplied presets. Its five sections cover main menu commands, pop-up panels, tool options, tools and auto actions. Expand a tool and bind a preset directly. For example, assign B, N and M to three pens after checking the existing bindings. The editor offers reassignment or cycling for compatible tools. The dock, filmstrip and playback hints show the active assignments. An imported entry marked **binding only** retains its key for inspection or reassignment. Assign a numbered quick-play entry to invoke a saved playback slot.
 
+Click **Find shortcut** and press a key combination. STAR searches the open draft across all five categories, expands the parent group and scrolls to the matching row. A key can have several uses. For example, Right Arrow can have separate assignments during playback and on the Xsheet. Click the match counter to visit the next one. Double-click a command, tool or preset to add a shortcut alongside its existing assignments. **Edit shortcut** replaces the selected binding.
+
 The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. The latter only applies during a motion check. Holding Space for a temporary tool while drawing does not start playback.
 
 Expand the combined pen group to see native and material presets together. The group shortcut restores the last pen used, just like the toolbar icon. A shortcut for an individual preset selects that preset directly. Existing material-only bindings remain available in the same list.
 
 A modifier rule can target a tool or an individual preset. Choose a source tool, a layer family or a combination, hold a modifier and select the temporary target. A subtool override can take Shift from the parent pen and select eraser 1 instead of eraser 2. **Inherit again** removes just the override. **Key mapping** changes Command handling, Space, light-table paging, selection and drag modifiers.
+
+Press the modifiers together in **Modifier keys** to select their combination. The selection stays in place when you release the keys. You can also click the individual buttons. STAR remembers the last scope, including **Common**, independently of changes to the bindings.
 
 Click **Import Stylos**, choose `shortcut.rac` and review the counts before accepting. The importer keeps custom modifiers, direct subtool bindings and conflicting STAR-specific keys. The Apple importer maps source Ctrl to Command and source Alt to Option under the independent key mapping. Use the key-mapping page to change that mapping. Modifier actions also allow dragging to rotate the view, zoom or resize the active brush. The following table compares factory bindings with an optional CrossOver profile.
 
@@ -182,6 +218,24 @@ build/studio/STAR --demo --input /tmp/stylos-input.json --settings /tmp/retas-tr
 
 The other mapping choices are `control` and `independent`. The UI stores edits in `settings.input.json` next to `settings.json`. This saved profile takes precedence over an imported preset. Reset in the shortcut editor restores the session's starting preset on confirmation. CrossOver preferences stay separate.
 
+### Comparing settings and backups
+
+Close a settings window with **×**, Esc or a click outside the panel. If a shortcut search or recording is waiting for a key, Esc is itself a valid key. Click the active search or recording button to stop listening. When settings have changed, **Save and close** keeps the changes for future sessions, **This session** applies them until STAR quits, and **Don’t save** restores the values from when the panel opened. Closing the confirmation returns to editing.
+
+Open **Edit > Configuration backups** to choose a folder, enter a title and create a backup. A blank title uses the category and time. The initial folder is `Backups` beside `settings.json`. Choose a category to filter the list. To rename a STAR backup, select it, enter the new title above the list and click **Rename**. Deletion requires confirmation. The backup button in the shortcut editor and the history icon in preferences work with the open draft. Review the draft again before saving it.
+
+Double-click a version to compare it with the current settings. Click a setting name for details. Select a value on the left to load it or a value on the right to keep the current setting. The column headers select that side for all available differences, including rows hidden by the filter. Click a selected cell again to clear its choice. Resolve duplicate assignments within the same scope by choosing an owner, sharing a key among compatible tools or skipping the conflicting group. Choices and resolutions stay in the comparison until **Apply**.
+
+For temporary settings, open **Edit > Session settings**. The left column reverts a change and the right column saves it. You can mix both decisions in one application. Unselected changes stay temporary.
+
+Saving settings from the close prompt keeps the selected options without starting playback, printing or exporting. STAR keeps saved playback ranges and track selections with the recent project. Temporary onion-skin colors and light-table display choices stay out of project files and recovery checkpoints.
+
+Choose **Tool groups** to transfer a palette in one `.starbackup` file. It includes group membership and order, selected subtools, cycling order, tool shortcuts and tool-specific modifiers. Each subtool retains its name, visible properties, registered input and output, and settings for each output. The file also carries the vector selection mode, fill options and SUT import setting. Panel positions, gestures and global key assignments stay local.
+
+**Tool groups** and **All settings** include brush tips, paper textures and secondary brushes. Click a tip or texture name in the comparison to inspect the images. When restoring a tool that uses a brush missing from this device, select the brush too. Backups labelled **Tool input and output** use local materials and leave group order and key assignments unchanged.
+
+An **All settings** backup also contains preferences and the workspace background, shortcuts and actions, modifier rules and extension enablement. A backup carries no extension binaries or folder access grants. Restoring an enabled extension uses the locally discovered extension in a separate process. The manager also reads supported Stylos shortcuts and modifier rules from `.rac`, `.skeys`, `.smods` and the corresponding `.rbackup` archives. Unavailable targets are marked in the comparison.
+
 ## iPad compact mode
 
 Four fingers toggle the top menu. It stays open for repeated undo, redo and drawing switches. Tap the canvas or retract the menu to hide it. A long press on a navigator orb also leads to the top-menu command. **Project** contains save, export and close controls.
@@ -189,9 +243,9 @@ Four fingers toggle the top menu. It stays open for repeated undo, redo and draw
 - The large orb represents a tool group. Tap or swipe the first ring to choose a subtool. Long-press the main orb to change groups. The final **…** opens panel commands. Tapping back from the eraser restores the last brush, including material presets.
 - In **Orbs & gestures**, pin extra tool groups and order the groups, members and tap cycle independently. Drag the inner brush arc for size and the outer arc for opacity.
 - **Modifier orb** has four keys around the keyboard button. Hold a key while drawing. Slide onto the other keys with the same finger, or start dragging one key and tap additional keys with a second finger. Release the dragging finger to release the chord. If neither finger drags, you can release each key separately. Tap the keyboard button to edit the bindings. Space only acts as a modifier. The orb uses Command and Option on Apple devices, Ctrl and Alt elsewhere.
-- Hold on the canvas to add an orb at the contact. Drag the center to move an orb or its rim to resize. Long-press a panel header to add its orb. Use **Add orb** for another view. Drag the timeline orb toward an edge to expand it with a gap. A horizontal flick selects a horizontal edge, a vertical flick selects a side. Orbs in its path move inward. Closing the timeline lets them return to their anchors. On a narrow side panel the scope and zoom controls share a separate row.
+- Hold on the canvas to add an orb at the contact. Drag the center to move an orb or its rim to resize. Long-press a panel header to add its orb. Use **Add orb** for another view. Drag the timeline orb toward an edge to expand it with a gap. A horizontal flick selects a horizontal edge, a vertical flick selects a side. An expanding panel moves other floating panels and orbs out of its way when space permits. Retracting it lets them return to their anchors. On a narrow side panel the scope and zoom controls share a separate row.
 - The color orb opens the ring. Register or remove the active color and switch between hues and favorites.
-- Palm rejection reserves drawing for the pen. Fingers still operate the UI, pan, pinch and rotate. A quick inward pinch fits the paper. A quick spread restores the prior view. Two and three finger taps undo and redo, or move between drawings if configured. A three-finger swipe down opens clipboard actions.
+- Palm rejection reserves drawing for the pen. Fingers still operate the UI, pan, pinch and rotate. A quick inward pinch fits the paper. A quick spread restores the prior view. Two and three finger taps undo and redo, or move between drawings if configured. Swipe up with three fingers for a quick draft or down for clipboard actions.
 - Apple Pencil double-tap switches pen and eraser by default. The setting also allows the configured cycle or no action. A toggle during a stroke waits for release. With all touch disabled, use the pen or a mouse to restore touch input.
 
 ### Draw while flipping
@@ -210,7 +264,13 @@ Tap **Auto-select line color**, sweep across an editable line and lift the pen. 
 
 ## Drawing and color
 
-Start a stroke on the grey area and continue onto the paper. Crossing the edge twice in one stroke still takes one undo. A bucket fill or a colour sample needs a point on the paper. On a translucent vector correction layer, **Delete** and **Command + Backspace** cut the lines at the selection boundary and keep the paper colour and opacity.
+Start a stroke on the grey area and continue onto the paper. Crossing the edge twice in one stroke still takes one undo. A bucket fill or a colour sample needs a point on the paper.
+
+Choose **View > Camera frames, crop guides and peg holes** to show or hide the paper guides together. The origin frame carries a central round hole and two slots. The crop follows the paper margins. A saved camera frame keeps its position, angle, scale and safe area. These guides follow the canvas view and stay out of the drawing and playback.
+
+In a selection tool's properties, **Vector lines** controls which parts of a drawing or correction line are selected. **Only parts inside** cuts at the selection boundary. **Whole lines that touch** includes a crossing line from end to end. **Fully enclosed lines** excludes it. Switch modes after drawing a marquee or lasso to see the highlighted lines change without redrawing the selection. Move, transform, copy, cut and delete use that choice. Deleting ink on a translucent correction layer preserves the paper colour and opacity.
+
+**Ctrl + V** pastes onto a new plane when copying one vector drawing plane to a compatible layer. Other artwork goes onto new layers. **Ctrl + Shift + V** pastes directly onto the active plane. Pasting onto a fixed-color drawing plane uses the destination ink. Each paste takes one undo. The factory Apple profile also accepts Command in place of Ctrl.
 
 Use `[` and `]` to step through brush sizes. A material brush in pixels starts at 0.5 and uses a reversible sequence such as 10, 12, 15, 18, 20. Native pixel tools use whole pixels. Tools set in millimetres keep their physical increments.
 
@@ -352,6 +412,10 @@ Choose the control-point inspector and click a span on the visible drawing plane
 
 The DGA eraser can cut the touched area, delete a stroke or trim to intersections. A lost focus cancels the active gesture. **Batch edit lines** applies the selected width, smoothing or color operation to a group of drawings. Use **File > Export finished cut** to create a separate delivery with per-track images such as Targa and a CoreRETAS sheet.
 
+Choose **Edit** beside a drawing category. **Drawing** shows the source on the left. **Output preview** on the right updates as you change the drawing method, line width, exported layers or main ink. Motion checks, drawing previews and finished images use each drawing plane's color. A main ink override applies only to the output.
+
+Scroll or pinch over either image to zoom about that point. Drag to pan both views together. The slider runs from 50% to 3200% relative to the fitted page, doubling the zoom every sixth of its length. Double-click either image or use the fit control to return to the whole page. At high zoom you can inspect the delivered raster pixels. Plain vector pages redraw the visible region at display resolution.
+
 In **Free transform**, all eight handles scale uniformly. Hold Command on Apple platforms or Ctrl on Windows to move a corner for perspective or move a whole edge by its midpoint. Keep the quadrilateral convex. The blue handle rotates the artwork. The orange handle adjusts the frame orientation. Drag the cross to move the pivot independently. Option or Alt adjusts only the frame. The on-screen controls also work without a keyboard.
 
 Set these keys under **Key mapping**. A handle or rim has priority when hit. Elsewhere a configured temporary action still works. Panning leaves the transformation open. An editing gesture on transformed artwork commits the transformation first, so the two edits can be undone separately.
@@ -384,7 +448,7 @@ Turn on **Show all** in the panel or flipper to keep other references visible wh
 
 Save the project to retain the light table, reference transforms, onion-skin colors and registered offsets with the sheet. Personal panel arrangements and gesture choices stay in application settings.
 
-Select **Move, rotate and scale light table** in the toolbar or press **L**. Drag inside the small frame to translate the checked references. Drag the circle to rotate, or hold Command or Ctrl while dragging the circle to scale. The eight handles also scale uniformly. Drag the centre cross to reposition the frame and pivot together. Option or Alt moves the frame alone. The expanded reference row shows each drawing's actual X, Y, angle and scale while you drag. Confirm or switch tools to keep the placement. Cancel restores all affected rows. This tool preserves the proportions of each reference.
+Select **Move, rotate and scale light table** in the toolbar or press **L**. Drag inside the small frame to translate the checked references. Drag the circle to rotate, or hold Command or Ctrl while dragging the circle to scale. The eight handles also scale uniformly. Drag the centre cross to reposition the frame and pivot together. Option or Alt moves the frame alone. The expanded reference row shows each drawing's actual X, Y, angle and scale while you drag. Release to keep the placement. Closing the controls, pressing Escape or switching tools preserves completed drags. A cancelled pointer restores the start of that drag. The tool preserves the proportions of each reference and leaves the drawing unchanged.
 
 Follow-original uses the current exposure and the original binding recorded for it. When a manual ATS path refers to a moved cut, STAR looks for an unambiguous match among the loaded drawings. Verify missing or ambiguous links before aligning.
 
@@ -392,11 +456,17 @@ With **Set opacity automatically** enabled, a newly followed key uses the initia
 
 For rotation and scale alignment, choose two references when the table contains more than two. The default uses their current placement. Enable **Four-point alignment** to mark two corresponding landmarks on each drawing, preview the interpolated placement and apply it to the references.
 
+In **Settings > Light table**, enable **Apply 1/2 without choosing a ratio** to place the two references halfway between their current positions. Four-point alignment still requires the four landmarks and applies the midpoint after the last one. With the option off, edit **Inbetween ratios** to add, replace, delete or reorder fractions. The first three appear as shortcuts where space permits. The complete list is in the dropdown. For example, adding `2/6` selects an existing `1/3`. The list accepts up to 64 distinct values from 0 through 1, with denominators from 1 to 10,000.
+
 **Light table > Pin file** attaches a read-only CEL or DGA snapshot. For a shared folder, use a path already mounted on the computer. On focus return and **Check now**, a background task compares the external bytes with the last version seen. **Update** replaces the pinned version explicitly. An unreadable or invalid replacement leaves the prior version available. File version numbers describe this editing session.
 
 [ReviewBoard](../include/retas/studio/review.hpp) implements concurrent proposals, per-asset grants and explicit review in memory. A submission retains its base version. Publishing requires review against the current head. A diverged branch needs an explicit replacement decision. This API expects a caller to supply authenticated principals. It does not provide a network listener, authentication service, persistent repository or a distributed writer lock.
 
 ## Preferences and command-line options
+
+In **Settings > Display**, choose a **Background image** and adjust its opacity. STAR scales and crops the image around its center to fill the workspace. Use the trash button beside the picker to clear it. **Save settings** stores a local PNG copy with a maximum long edge of 4,096 pixels. The original image stays in place.
+
+**Xsheet color** follows the application theme by default. Choose **Light**, **Dark** or **Custom color** to set the grid independently. For a custom paper color, use a swatch, the RGB sliders or a value such as `#DFF5EA`. The main sheet and sub views share this choice. Scans, artwork and exports keep their original colors. Choose **This session** to try either setting until you quit.
 
 **Settings > Performance** sets separate memory limits for film and motion sources, composited exposures and thumbnails across open projects. Set a value to zero for automatic sizing. Automatic film and exposure limits follow paper size, prefetch distance and frame rate. A manually entered limit takes precedence. Configure the disk cache directory here. During motion playback, a missing disk image triggers a render of that exposure alone. The previous picture stays visible while the replacement is prepared. The default Mac cache is `~/Library/Caches/STAR`.
 
@@ -404,13 +474,13 @@ For rotation and scale alignment, choose two references when the table contains 
 
 The default full-resolution set includes the active drawing, visible references and adjacent exposures. **Entire cut** requests additional previews within the available budget. Opening a large cut can require more memory than the cache limits. Native tiles, history, active surfaces and in-flight work have separate owners. Closing a project releases its disposable previews. Unchanged disk entries can still speed up a later open.
 
-The settings directory is `~/Library/Application Support/STAR` on macOS, `%APPDATA%\STAR` on Windows and `$XDG_CONFIG_HOME/STAR` on Linux, with `~/.config/STAR` as the fallback. It holds preferences, layouts and session data.
+The settings directory is `~/Library/Application Support/STAR` on macOS, `%APPDATA%\STAR` on Windows and `$XDG_CONFIG_HOME/STAR` on Linux and FreeBSD, with `~/.config/STAR` as the fallback. It holds preferences, layouts and session data.
 
 Click **Full / Thumbs** in the status strip to see retained full images, thumbnails, pending jobs and pixel payload sizes. The full-size count includes raw preview pixels and their display RGBA buffers. Thumbnails have their own total. Documents, history, shared memory, temporary compositions and GPU textures are outside both counts. You can change residency here and persist it through **Settings > Save settings**. An explicit `--preview-bytes` takes precedence.
 
 The **Memory** readout in the footer combines the app and available renderer process figures. It opens background tasks for the breakdown. Shared pages may contribute to both processes. On iPad the renderer runs in the app process.
 
-**Settings > Display > Glass** defaults to tool and inspector panels plus overlays, frost 2.5 pt, index difference 0.128, caustic intensity 0 and bevel radius 16 pt. These are application preferences. **This session** keeps changes in memory. **Save settings** writes the application settings. The library's defaults are independent.
+**Settings > Display > Glass** applies to tool and inspector panels and overlays by default. The initial frost is 2.5 pt, index difference 0.128, caustic intensity 0 and bevel radius 16 pt. **Rim tension** controls the raised edge. A value of zero gives a round edge. **Daylight spectrum** samples the white component at 3, 5 or 15 bands. Use **Fast** for fewer samples, **Balanced** for a finer transition or **Realistic** to separate narrow highlights. Set the index difference to zero to turn off dispersion. Glass affects only the interface. **This session** keeps changes in memory. **Save settings** writes them to the local settings file.
 
 ### Desktop command line
 

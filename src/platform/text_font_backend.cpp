@@ -9,67 +9,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#ifdef RETAS_HAS_QT_TEXT
-#include <QFont>
-#include <QFontMetrics>
-#include <QDir>
-#include <QGuiApplication>
-#include <QImage>
-#include <QPainter>
-#include <QThread>
-#if defined(__APPLE__)
-#include <pthread.h>
-#elif defined(__linux__)
-#include <sys/syscall.h>
-#include <unistd.h>
+#ifdef RETAS_HAS_PLATFORM_TEXT
+#include <spiderui/text.hpp>
 #endif
-#endif
-
 namespace retas {
-#ifdef RETAS_HAS_QT_TEXT
+#ifdef RETAS_HAS_PLATFORM_TEXT
 namespace {
 using resolution_detail::Budget;
-void main_thread(){
-    // Qt's main-thread id is initially unset before the first adopted thread.
-    // Establish it only after checking the OS on standalone supported hosts.
-#if defined(__APPLE__)
-    if(!pthread_main_np())throw std::logic_error("Text font backend requires the main thread");
-    (void)QThread::currentThread();
-#elif defined(__linux__)
-    if(syscall(SYS_gettid)!=getpid())throw std::logic_error("Text font backend requires the main thread");
-    (void)QThread::currentThread();
-#endif
-    if(!QThread::isMainThread())throw std::logic_error("Text fonts require an initialized Qt application main thread");
-}
-struct Application {
-    int argc{3};
-    char name[21]{"paintman-text-font"},platform[10]{"-platform"},offscreen[10]{"offscreen"};
-    char* argv[4]{name,platform,offscreen,nullptr};
-    std::unique_ptr<QGuiApplication> owned;
-    Application(){
-        if(auto* app=QCoreApplication::instance()){
-            if(!qobject_cast<QGuiApplication*>(app))throw std::logic_error("Text fonts require QGuiApplication, not QCoreApplication");
-        }else {
-#ifdef RETAS_TEXT_QT_PLUGIN_PATH
-            QCoreApplication::addLibraryPath(QString::fromUtf8(RETAS_TEXT_QT_PLUGIN_PATH));
-#endif
-            bool found=false;for(const auto& path:QCoreApplication::libraryPaths())
-                if(!QDir(path+"/platforms").entryList({"*offscreen*"},QDir::Files).isEmpty())found=true;
-            if(!found)throw std::runtime_error("Qt offscreen platform plugin is unavailable");
-            owned=std::make_unique<QGuiApplication>(argc,argv);
-        }
-    }
-};
-std::shared_ptr<Application> application(){
-    main_thread();static std::weak_ptr<Application> shared;
-    auto result=shared.lock();if(!result){result=std::make_shared<Application>();shared=result;}return result;
-}
 int coordinate(double value){
     if(!std::isfinite(value)||std::abs(value)>1000000)throw std::length_error("Text coordinate exceeds the bounded font profile");
     return int(value); // native __ftol2 truncates the DPI-mapped anchor
 }
-QString unicode(std::span<const std::uint8_t> bytes){return QString::fromStdString(decode_cp936(bytes));}
-QColor color(std::uint32_t value){return QColor(value&255,(value>>8)&255,(value>>16)&255);}
 Bytes runtime_string(const Bytes& wire,Budget& budget){
     // RCArchive::ReadString tests i+2 and moves strlen(i+1), excluding NUL.
     // Keep the complete retained wire until after this mutation: a CR may
@@ -93,20 +43,103 @@ int font_pixels(const TextParameters& p,double dpi){
     if(p.font_size<1||p.font_size>4096||!pixels||*pixels<1||*pixels>8192)throw std::length_error("Text point/pixel size exceeds the bounded font profile");
     return *pixels;
 }
-struct FontLayout {QFont font;std::vector<QString> lines;int width{},height{},line_height{},ascent{};};
-FontLayout font_layout(const TextParameters& p,int pixels,std::span<const std::uint8_t> expanded,Budget& budget){
-    const auto glyph_work=std::max<std::uint64_t>(1,expanded.size())*std::uint64_t(pixels)*std::uint64_t(pixels);
-    budget.visit(glyph_work);budget.allocate(glyph_work*4); // conservative font-engine scratch admission
-    QFont font(unicode(runtime_string(p.font_name,budget)));font.setPixelSize(pixels);font.setStyleStrategy(QFont::NoAntialias);
-    const QFontMetrics metrics(font);
-    std::vector<QString> lines;int width{},height{};std::size_t begin{};
-    for(std::size_t at=0;at<=expanded.size();++at)if(at==expanded.size()||expanded[at]=='\n'){
-        auto end=at;if(end>begin&&expanded[end-1]=='\r')--end;
-        auto line=unicode(expanded.subspan(begin,end-begin));
-        width=std::max(width,metrics.horizontalAdvance(line));height=coordinate(double(height)+metrics.height());
-        lines.push_back(std::move(line));begin=at+1;budget.poll();
+struct FontLayout {
+    std::vector<spiderui::Picture> lines;
+    int width{},height{},line_height{};
+};
+FontLayout font_layout(const TextParameters& p,int pixels,std::span<const std::uint8_t> expanded,Budget& budget) {
+    const auto work=std::max<std::uint64_t>(1,expanded.size())*std::uint64_t(pixels)*pixels;
+    budget.visit(work);
+    budget.allocate(work*4);
+    auto family=decode_cp936(runtime_string(p.font_name,budget));
+    FontLayout result;
+    std::size_t begin=0;
+    for(std::size_t i=0;i<=expanded.size();++i) {
+        if(i!=expanded.size() && expanded[i]!='\n')continue;
+        budget.poll();
+        auto end=i;
+        if(end>begin && expanded[end-1]=='\r')--end;
+        auto line=decode_cp936(expanded.subspan(begin,end-begin));
+        auto glyphs=spiderui::rasterize_text(line.empty()?" ":line,float(pixels),family);
+        if(!glyphs || glyphs->height>capacity::extent || glyphs->width>capacity::extent)
+            throw std::length_error("Text line exceeds the bounded font profile");
+        result.line_height=std::max(result.line_height,int(glyphs->height));
+        if(!line.empty())result.width=std::max(result.width,int(glyphs->width));
+        result.lines.push_back(line.empty()?nullptr:std::move(glyphs));
+        begin=i+1;
     }
-    return {std::move(font),std::move(lines),width,height,metrics.height(),metrics.ascent()};
+    result.height=coordinate(double(result.line_height)*result.lines.size());
+    return result;
+}
+struct Bounds {
+    int x,y,w,h;
+    Bounds including(int a,int b,int c,int d) const {
+        if(a==c || b==d)return *this;
+        int left=std::min({x,a,c}),top=std::min({y,b,d});
+        return {left,top,std::max({x+w,a,c})-left,std::max({y+h,b,d})-top};
+    }
+};
+text_font_detail::Mask mask(Bounds b,double dpi,Budget& budget,std::uint64_t& admitted) {
+    if(b.w<1 || b.h<1 || b.w>capacity::extent || b.h>capacity::extent)
+        throw std::length_error("Text mask dimensions exceed the bounded font profile");
+    const auto slots=((std::uint64_t(b.w)+255)/256)*((std::uint64_t(b.h)+255)/256)*65536;
+    if(slots>capacity::pixels-admitted)throw std::length_error("Text masks size overflow");
+    admitted+=slots;
+    budget.allocate(slots/8+slots/65536*128);
+    budget.visit(std::uint64_t(b.w)*b.h);
+    return {Raster(b.w,b.h,1,dpi),{b.x,b.y}};
+}
+void set_bit(text_font_detail::Mask& bitmap,int x,int y) {
+    x-=bitmap.origin[0];
+    y-=bitmap.origin[1];
+    auto& r=bitmap.raster;
+    if(x<0 || y<0 || x>=r.width || y>=r.height)return;
+    auto& tile=r.tiles[{x/256,y/256}];
+    if(!tile)tile=std::make_shared<Bytes>(8192,0);
+    (*tile)[std::size_t(y%256)*32+x%256/8]|=std::uint8_t(0x80u>>(x%8));
+}
+void glyphs(const FontLayout& layout,int left,int top,Budget& budget,text_font_detail::Mask& target) {
+    for(const auto& line:layout.lines) {
+        if(line)for(unsigned y=0;y<line->height;++y) {
+            budget.poll();
+            const auto* row=line->rgba.data()+std::size_t(y)*line->width*4;
+            for(unsigned x=0;x<line->width;++x)
+                if(row[4*x+3]>=128)set_bit(target,left+int(x),top+int(y));
+        }
+        top+=layout.line_height;
+    }
+}
+void line_mask(int x0,int y0,int x1,int y1,int width,Budget& budget,text_font_detail::Mask& target) {
+    // Rasterize a square-ended leader with binary coverage. Bound the loop
+    // by the admitted destination even when the anchor is far outside it.
+    const double dx=x1-x0,dy=y1-y0,length=std::hypot(dx,dy);
+    const double r=width*.5;
+    const auto left=std::max(target.origin[0],std::min(x0,x1)-width);
+    const auto right=std::min(target.origin[0]+target.raster.width,std::max(x0,x1)+width+1);
+    const auto top=std::max(target.origin[1],std::min(y0,y1)-width);
+    const auto bottom=std::min(target.origin[1]+target.raster.height,std::max(y0,y1)+width+1);
+    const auto half=width%2?0.:.5;
+    for(int y=top;y<bottom;++y) {
+        budget.poll();
+        for(int x=left;x<right;++x) {
+            const double a=x-x0+half,b=y-y0+half;
+            const double along=a*dx+b*dy;
+            if(length==0 ? std::max(std::abs(a),std::abs(b))<r :
+               along>=-r*length && along<=(length+r)*length && std::abs(a*dy-b*dx)<=r*length)
+                set_bit(target,x,y);
+        }
+    }
+}
+void paint_mask(const text_font_detail::Mask& layer,std::uint32_t word,Raster& result,Budget& budget) {
+    const auto color=Pixel::rgba8(word&255,(word>>8)&255,(word>>16)&255);
+    const auto& bits=layer.raster;
+    for(const auto& [key,bytes]:bits.tiles) {
+        budget.poll();
+        const int ox=key.x*256,oy=key.y*256;
+        for(int y=0;y<std::min(256,bits.height-oy);++y)
+            for(int x=0;x<std::min(256,bits.width-ox);++x)
+                if((*bytes)[std::size_t(y)*32+x/8]&(0x80u>>(x%8)))result.set_pixel(ox+x,oy+y,color);
+    }
 }
 Rendered render(const Candidate& item,double dpi,Budget& budget,std::uint64_t& admitted_pixels){
     const auto& p=item.parameters;const int pixels=font_pixels(p,dpi);
@@ -117,64 +150,36 @@ Rendered render(const Candidate& item,double dpi,Budget& budget,std::uint64_t& a
     const int px=coordinate(p.line_anchor[0]),py=coordinate(p.line_anchor[1]);
     const int left=p.line_enabled&&tx<px?coordinate(double(tx)-width):tx;
     const int right=coordinate(double(left)+width),bottom=coordinate(double(ty)+height),join_y=bottom-1;
-    const QRect text_rect(left,ty,width,height);
-    QRect bounds=text_rect;
-    if(p.line_enabled){const QRect line_rect(std::min(tx,px),std::min(join_y,py),std::abs(tx-px),std::abs(join_y-py));
-        if(line_rect.width()>0&&line_rect.height()>0)bounds=width>0&&height>0?text_rect.united(line_rect):line_rect;}
-    const std::array<int,4> coordinates{std::min({tx,px,left,bounds.x()}),std::min({ty,py,bounds.y()}),std::max({tx,px,right,bounds.x()+bounds.width()}),std::max({ty,py,bottom,bounds.y()+bounds.height()})};
+    const Bounds text_rect{left,ty,width,height};
+    const auto bounds=p.line_enabled?text_rect.including(tx,join_y,px,py):text_rect;
+    const std::array<int,4> coordinates{std::min({tx,px,left,bounds.x}),std::min({ty,py,bounds.y}),
+        std::max({tx,px,right,bounds.x+bounds.w}),std::max({ty,py,bottom,bounds.y+bounds.h})};
     const auto& owner=item.owner->common;
     if(std::int64_t(owner.x)+coordinates[0]<INT32_MIN||std::int64_t(owner.y)+coordinates[1]<INT32_MIN
        ||std::int64_t(owner.x)+coordinates[2]>INT32_MAX||std::int64_t(owner.y)+coordinates[3]>INT32_MAX)
         throw std::length_error("Text owner plus local coordinates exceed signed32");
-    const int w=std::max(1,bounds.width()),h=std::max(1,bounds.height());
-    if(w>retas::capacity::extent||h>retas::capacity::extent)throw std::length_error("Text cache dimensions exceed the bounded font profile");
+    const auto w=bounds.w,h=bounds.h;
+    auto glyph=mask(bounds,dpi,budget,admitted_pixels);
     const auto backing=((std::uint64_t(w)+255)/256)*((std::uint64_t(h)+255)/256)*65536;
-    const auto mask_count=p.line_enabled?2ull:1ull;
-    if(backing*(1+mask_count)>retas::capacity::pixels-admitted_pixels)throw std::length_error("Text caches size overflow");admitted_pixels+=backing*(1+mask_count);
-    budget.allocate(backing*4+backing/8*mask_count+std::uint64_t(w)*h*4+backing/65536*128*(1+mask_count)+sizeof(text_font_detail::ExportMasks));budget.visit(std::uint64_t(w)*h*2);
-    QImage image(w,h,QImage::Format_ARGB32);if(image.isNull())throw std::bad_alloc();image.fill(Qt::transparent);
-    Raster result(w,h,32,dpi);
-    text_font_detail::ExportMasks masks{{Raster(w,h,1,dpi),{bounds.x(),bounds.y()}},{},p.text_color,p.line_color};
-    if(p.line_enabled)masks.leader=text_font_detail::Mask{Raster(w,h,1,dpi),{bounds.x(),bounds.y()}};
-    const auto configure=[&](QPainter& painter){
-        if(!painter.isActive())throw std::runtime_error("Cannot start offscreen Text painter");
-        painter.setRenderHint(QPainter::TextAntialiasing,false);painter.setRenderHint(QPainter::Antialiasing,false);painter.setFont(layout.font);painter.translate(-bounds.x(),-bounds.y());
-    };
-    const auto transfer=[&](std::uint32_t pigment,Raster& mask){const auto c=color(pigment);
-        for(int y=0;y<h;++y){budget.poll();const auto* row=reinterpret_cast<const QRgb*>(image.constScanLine(y));
-            for(int x=0;x<w;++x)if(qAlpha(row[x])){result.set_pixel(x,y,Pixel::rgba8(c.red(),c.green(),c.blue()));
-                auto& tile=mask.tiles[{x/256,y/256}];if(!tile)tile=std::make_shared<Bytes>(8192,0);
-                (*tile)[std::size_t(y%256)*32+x%256/8]|=std::uint8_t(0x80u>>(x%8));}}
-    };
-    // Native glyphs are visited before the line, and opaque destination pixels
-    // win. Drawing the line first reproduces that priority at density100.
-    if(p.line_enabled&&bounds.width()>0&&bounds.height()>0){
-        {QPainter painter(&image);configure(painter);painter.setClipRect(bounds);painter.setPen(QPen(Qt::black,1,Qt::SolidLine,Qt::SquareCap));
-            painter.drawLine(px,py,tx,join_y);painter.drawLine(left,join_y,right,join_y);}
-        transfer(p.line_color,masks.leader->raster);image.fill(Qt::transparent);
+    if(backing>capacity::pixels-admitted_pixels)throw std::length_error("Text caches size overflow");
+    admitted_pixels+=backing;
+    budget.allocate(backing*4+backing/65536*128+sizeof(text_font_detail::ExportMasks));
+    budget.visit(std::uint64_t(w)*h);
+    Raster image(w,h,32,dpi);
+    text_font_detail::ExportMasks masks{std::move(glyph),{},p.text_color,p.line_color};
+    if(p.line_enabled) {
+        masks.leader=mask(bounds,dpi,budget,admitted_pixels);
+        line_mask(px,py,tx,join_y,1,budget,*masks.leader);
+        line_mask(left,join_y,right,join_y,1,budget,*masks.leader);
+        paint_mask(*masks.leader,p.line_color,image,budget);
     }
-    {QPainter painter(&image);configure(painter);painter.setClipRect(text_rect);painter.setPen(Qt::black);
-        int y=ty;for(const auto& line:layout.lines){budget.poll();if(!line.isEmpty())painter.drawText(QPoint(left,y+layout.ascent),line);y+=layout.line_height;}}
-    transfer(p.text_color,masks.glyph.raster); // font color layers cannot override native COLORREF
-    return {std::move(result),{bounds.x(),bounds.y()},coordinates,std::make_shared<const text_font_detail::ExportMasks>(std::move(masks))};
-}
-text_font_detail::Mask bitmap_mask(const QRect& bounds,double dpi,Budget& budget,std::uint64_t& padded_pixels,const std::function<void(QPainter&)>& draw){
-    const int w=bounds.width(),h=bounds.height();
-    if(w<1||h<1||w>retas::capacity::extent||h>retas::capacity::extent)throw std::length_error("Text mask dimensions exceed the bounded font profile");
-    const auto backing=((std::uint64_t(w)+255)/256)*((std::uint64_t(h)+255)/256)*65536;
-    if(backing>retas::capacity::pixels-padded_pixels)throw std::length_error("Text masks size overflow");padded_pixels+=backing;
-    budget.allocate(backing/8+backing/65536*128+std::uint64_t(w)*h*4);budget.visit(std::uint64_t(w)*h);
-    QImage image(w,h,QImage::Format_ARGB32);if(image.isNull())throw std::bad_alloc();image.fill(Qt::transparent);
-    {QPainter painter(&image);if(!painter.isActive())throw std::runtime_error("Cannot start offscreen Text mask painter");
-        painter.setRenderHint(QPainter::TextAntialiasing,false);painter.setRenderHint(QPainter::Antialiasing,false);painter.translate(-bounds.x(),-bounds.y());draw(painter);}
-    Raster raster(w,h,1,dpi);
-    for(int y=0;y<h;++y){budget.poll();const auto* row=reinterpret_cast<const QRgb*>(image.constScanLine(y));
-        for(int x=0;x<w;++x)if(qAlpha(row[x])){auto& tile=raster.tiles[{x/256,y/256}];if(!tile)tile=std::make_shared<Bytes>(8192,0);
-            (*tile)[std::size_t(y%256)*32+x%256/8]|=std::uint8_t(0x80u>>(x%8));}}
-    return {std::move(raster),{bounds.x(),bounds.y()}};
+    glyphs(layout,left,ty,budget,masks.glyph);
+    paint_mask(masks.glyph,p.text_color,image,budget);
+    return {std::move(image),{bounds.x,bounds.y},coordinates,
+            std::make_shared<const text_font_detail::ExportMasks>(std::move(masks))};
 }
 }
-struct TextFontBackend::Impl {std::shared_ptr<Application> app=application();};
+struct TextFontBackend::Impl {};
 bool text_font_backend_available() noexcept{return true;}
 TextFontBackend::TextFontBackend():impl_(std::make_unique<Impl>()){}
 TextFontBackend::~TextFontBackend()=default;
@@ -185,8 +190,7 @@ std::size_t TextFontBackend::prepare_image(DocumentData& data,std::stop_token st
     return prepare_impl(data,stop,true);
 }
 std::size_t TextFontBackend::prepare_impl(DocumentData& data,std::stop_token stop,bool image) const {
-    main_thread();Budget budget{0,0,stop};budget.poll();
-    if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))throw std::logic_error("Text font application lifetime has ended");
+    Budget budget{0,0,stop};budget.poll();
     const double dpi=data.base.dpi;if(!std::isfinite(dpi)||dpi<1||dpi>9600)throw std::invalid_argument("Invalid Text document DPI");
     std::uint64_t pixels{};std::vector<Candidate> candidates;
     for(auto& owner:data.layers)for(auto& plane:owner.planes){budget.visit(1);
@@ -220,8 +224,7 @@ std::size_t TextFontBackend::prepare_impl(DocumentData& data,std::stop_token sto
     return candidates.size();
 }
 text_font_detail::ExportMasks text_font_detail::export_masks(const TextFontBackend& backend,const Layer& owner,const Plane& plane,double dpi,Budget& budget,std::uint64_t& padded_pixels){
-    (void)backend;main_thread();budget.poll();
-    if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))throw std::logic_error("Text font application lifetime has ended");
+    (void)backend;budget.poll();
     if(plane.opaque||plane.family!=0x40000004||plane.raster||!std::isfinite(dpi)||dpi<1||dpi>9600||!std::isfinite(plane.common.resolution)||plane.common.resolution<=0)
         throw std::invalid_argument("Unsupported Text export mask source");
     if(plane.specific.size()>retas::capacity::bytes)throw std::length_error("Text payload size overflow");
@@ -237,30 +240,28 @@ text_font_detail::ExportMasks text_font_detail::export_masks(const TextFontBacke
     const auto anchor=projected(p.text_anchor);const auto endpoint=p.line_enabled?projected(p.line_anchor):anchor;
     const int left=p.line_enabled&&anchor[0]<endpoint[0]?coordinate(double(anchor[0])-width):anchor[0];
     const int right=coordinate(double(left)+width),bottom=coordinate(double(anchor[1])+height),join_y=bottom-1;
-    const QRect glyph_rect(left,anchor[1],width,height);
-    ExportMasks result;result.text_color=p.text_color;result.line_color=p.line_color;
-    result.glyph=bitmap_mask(glyph_rect,dpi,budget,padded_pixels,[&](QPainter& painter){
-        painter.setClipRect(glyph_rect);painter.setFont(layout.font);painter.setPen(Qt::black);int y=anchor[1];
-        for(const auto& line:layout.lines){budget.poll();if(!line.isEmpty())painter.drawText(QPoint(left,y+layout.ascent),line);y+=layout.line_height;}
-    });
-    if(p.line_enabled){
-        const QRect line_rect(std::min(anchor[0],endpoint[0]),std::min(join_y,endpoint[1]),std::abs(anchor[0]-endpoint[0]),std::abs(join_y-endpoint[1]));
-        const QRect bounds=line_rect.width()>0&&line_rect.height()>0?glyph_rect.united(line_rect):glyph_rect;
-        if(!std::isfinite(ratio)||ratio>8192)throw std::length_error("Text leader width exceeds the bounded font profile");
-        result.leader=bitmap_mask(bounds,dpi,budget,padded_pixels,[&](QPainter& painter){
-            painter.setClipRect(bounds);painter.setPen(QPen(Qt::black,std::max(1,int(ratio)),Qt::SolidLine,Qt::SquareCap));
-            painter.drawLine(endpoint[0],endpoint[1],anchor[0],join_y);painter.drawLine(left,join_y,right,join_y);
-        });
+    const Bounds bounds{left,anchor[1],width,height};
+    ExportMasks result;
+    result.text_color=p.text_color;
+    result.line_color=p.line_color;
+    result.glyph=mask(bounds,dpi,budget,padded_pixels);
+    glyphs(layout,left,anchor[1],budget,result.glyph);
+    if(p.line_enabled) {
+        if(!std::isfinite(ratio) || ratio>8192)throw std::length_error("Text leader width exceeds the bounded font profile");
+        const auto stroke=std::max(1,int(ratio));
+        result.leader=mask(bounds.including(anchor[0],join_y,endpoint[0],endpoint[1]),dpi,budget,padded_pixels);
+        line_mask(endpoint[0],endpoint[1],anchor[0],join_y,stroke,budget,*result.leader);
+        line_mask(left,join_y,right,join_y,stroke,budget,*result.leader);
     }
     return result;
 }
 #else
 struct TextFontBackend::Impl {};
 bool text_font_backend_available() noexcept{return false;}
-TextFontBackend::TextFontBackend(){throw std::runtime_error("Qt Text font backend is unavailable in this build");}
+TextFontBackend::TextFontBackend(){throw std::runtime_error("System text rasterizer is unavailable in this build");}
 TextFontBackend::~TextFontBackend()=default;
-std::size_t TextFontBackend::prepare(DocumentData&,std::stop_token) const {throw std::runtime_error("Qt Text font backend is unavailable in this build");}
-std::size_t TextFontBackend::prepare_image(DocumentData&,std::stop_token) const {throw std::runtime_error("Qt Text font backend is unavailable in this build");}
-text_font_detail::ExportMasks text_font_detail::export_masks(const TextFontBackend&,const Layer&,const Plane&,double,resolution_detail::Budget&,std::uint64_t&){throw std::runtime_error("Qt Text font backend is unavailable in this build");}
+std::size_t TextFontBackend::prepare(DocumentData&,std::stop_token) const {throw std::runtime_error("System text rasterizer is unavailable in this build");}
+std::size_t TextFontBackend::prepare_image(DocumentData&,std::stop_token) const {throw std::runtime_error("System text rasterizer is unavailable in this build");}
+text_font_detail::ExportMasks text_font_detail::export_masks(const TextFontBackend&,const Layer&,const Plane&,double,resolution_detail::Budget&,std::uint64_t&){throw std::runtime_error("System text rasterizer is unavailable in this build");}
 #endif
 }

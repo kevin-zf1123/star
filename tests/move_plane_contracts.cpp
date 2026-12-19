@@ -1,12 +1,9 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/move_plane.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/fill.hpp"
 #include "../src/document/selection/selection_raster.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QTemporaryDir>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <iostream>
 
 using namespace retas;
@@ -84,6 +81,6 @@ void dpi_roundtrip_and_masks(){
     d=source(258,6);for(auto& p:d.layers[0].planes)surface(p,258,6,32,432);put(d.layers[0].planes[0],256,0,0xff123456);s=rectangle_selection({0,0,86,2},{},{86,2});mask=std::make_shared<BinaryMask>(86,2);mask->set(85,0);s.mask=mask;s.state=SelectionLayerState::Mask;s.carrier_dpi=144;Document unsafe(d);unsafe.set_region_selection(s);const auto before=encode_cel(unsafe.data);reject([&]{unsafe.move_plane();});check(encode_cel(unsafe.data)==before&&!unsafe.can_undo(),"native scaled cursor outside locked backing rejects the entire command");
 }
 void floating(){auto d=source(8,4);put(d.layers[0].planes[0],1,1,0xff123456);Document doc(d);doc.set_region_selection(rectangle_selection({1,1,1,1},{},{8,4}));check(doc.begin_floating_selection_move("capture"),"floating precondition");doc.move_floating_selection(2,0);const auto s=doc.region_selection;const auto out=doc.move_plane();check(out.performed&&out.floating_settled&&!doc.has_floating_selection()&&doc.region_selection==s,"MovePlane settles floating before selecting/capturing and keeps resulting selection");check(get(doc.data.layers[0].planes[1],3,1)==0xff123456,"MovePlane consumes settled floating pixels");doc.undo();check(get(doc.data.layers[0].planes[0],3,1)==0xff123456,"first undo replays MovePlane raster item");}
-void cli(const QString& exe){QTemporaryDir temp;check(temp.isValid(),"temp directory");const std::filesystem::path dir=temp.path().toStdString(),input=dir/"in.cel",output=dir/"out.dga";auto d=source();put(d.layers[0].planes[0],1,1,0xff123456);write_file_atomic(input,encode_cel(d));const auto original=read_file(input);for(const QString op:{QString("move-plane"),QString("EDIT_MOVEPLANE")}){QProcess p;p.start(exe,{QString::fromStdString(input.string()),QString::fromStdString(output.string()),op,"--selection-all"});check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit&&p.exitCode()==0,"actual native/friendly CLI completes");const auto result=QJsonDocument::fromJson(p.readAllStandardOutput()).object();check(result["performed"].toBool()&&result["raster_items"].toInt()==2&&result["history_recorded"].toBool(),"CLI reports raster transaction");const auto loaded=decode_cel(read_file(output));check(loaded.dga&&get(loaded.layers[0].planes[1],1,1)==0xff123456&&loaded.layers[0].planes[0].raster->tiles.empty()&&read_file(input)==original,"CLI saves DGA pixels and preserves source");}}
+void cli(const std::string& exe){test_cli::TemporaryDirectory temp;const std::filesystem::path dir=temp.path(),input=dir/"in.cel",output=dir/"out.dga";auto d=source();put(d.layers[0].planes[0],1,1,0xff123456);write_file_atomic(input,encode_cel(d));const auto original=read_file(input);for(const std::string op:{std::string("move-plane"),std::string("EDIT_MOVEPLANE")}){const auto p=test_cli::invoke(exe,{std::string(input.string()),std::string(output.string()),op,"--selection-all"});check(p.code==0,"actual native/friendly CLI completes");const auto result=nlohmann::json::parse(p.out);check(result["performed"].get<bool>()&&result["raster_items"].get<int>()==2&&result["history_recorded"].get<bool>(),"CLI reports raster transaction");const auto loaded=decode_cel(read_file(output));check(loaded.dga&&get(loaded.layers[0].planes[1],1,1)==0xff123456&&loaded.layers[0].planes[0].raster->tiles.empty()&&read_file(input)==original,"CLI saves DGA pixels and preserves source");}}
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{query_and_scan();selections();modes_and_depths();geometry_and_failure();cross_depth();dpi_roundtrip_and_masks();floating();if(argc>1)cli(QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" MovePlane checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"MovePlane check "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{query_and_scan();selections();modes_and_depths();geometry_and_failure();cross_depth();dpi_roundtrip_and_masks();floating();if(argc>1)cli(test_cli::executable(argv[1]));std::cout<<checks<<" MovePlane checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"MovePlane check "<<checks<<": "<<e.what()<<'\n';return 1;}}

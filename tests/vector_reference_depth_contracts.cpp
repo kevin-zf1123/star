@@ -4,7 +4,6 @@
 #include "retas/text_tool.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
@@ -19,7 +18,7 @@ constexpr std::uint64_t blue=0x80ffffff00ff00ffull; // Distinct low bytes, high 
 void check(bool value,const char* why){++checks;if(!value)throw std::runtime_error(why);}
 template<class F>void rejects(F f,const char* why){bool bad{};try{f();}catch(const std::exception&){bad=true;}check(bad,why);}
 bool paint(unsigned family){return family==0x21200000||family==0x20800000;}
-Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,q,{});}
+Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,q,{});}
 DocumentData sample(unsigned family,unsigned alias=0x21210001){
     auto d=decode_cel(paint(family)?vector_paint_fixture(64,family):vector_stored_line_fixture(64,2,false,false,true,family,alias));
     auto& l=d.layers[0];
@@ -40,7 +39,7 @@ Raster compare32(const DocumentData& d,LightTableVectorQuality q){
 Layer inverse(const BaseInfo& base){LayerCreateOptions o;o.family=0x40000200;auto l=make_layer(base,o);AdjustParameters p;p.kind=FilterKind::Level;LevelSettings s;s.channels[0].output_low=255;s.channels[0].output_high=0;p.settings=s;l.planes[0].specific=encode_adjust_parameters(p);return l;}
 Layer text(){Layer l;l.family=0x40000800;l.common.width=64;l.common.height=32;l.common.resolution=72;l.common.opacity=50;Plane p;p.family=0x40000004;p.common.resolution=144;TextParameters t;t.text=ascii("Hg");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={3,3};t.text_color=0x00332211;p.specific=encode_text_parameters(t);l.planes.push_back(p);return l;}
 void lazy(){
-    int argc=1;char name[]="reference-depth-core";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);
+
     for(auto family:families)for(auto quality:{LightTableVectorQuality::Normal1,LightTableVectorQuality::AA2}){
         auto d=sample(family);const auto at=ink(family);const auto out=compare32(d,quality);
         check(out.pixel(at[0],at[1])==Pixel::rgba8(0,0,255,128),"owner64 solid LC/Face takes high BYTEs without promoting low WORD bytes");
@@ -85,8 +84,8 @@ void failures(){
     for(auto family:families){auto d=sample(family);const auto wire=encode_cel(d);
         d.layers[0].planes[0].common.flags[1]=0;d.layers[0].planes[0].specific={0xff};rejects([&]{source(d);},"owner64 validates hidden malformed graphs");
         d=sample(family);d.layers[0].runtime_vector_cache_present=false;rejects([&]{source(d);},"owner64 retains direct redraw absent-carrier safety");
-        d=sample(family);std::stop_source late;cancel_on_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,LightTableVectorQuality::AA2,late.get_token());},"owner64 cancellation during private tile preparation publishes nothing");cancel_on_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"owner64 cancellation preserves source bytes");
-        PreviewOptions o;o.reference_source=true;o.reference_qt_text_fonts=true;o.reference_vector_aa2=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);
+        d=sample(family);std::stop_source late;cancel_on_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,LightTableVectorQuality::AA2,late.get_token());},"owner64 cancellation during private tile preparation publishes nothing");cancel_on_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"owner64 cancellation preserves source bytes");
+        PreviewOptions o;o.reference_source=true;o.reference_platform_text_fonts=true;o.reference_vector_aa2=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);
         for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"owner64 direct sources share preceding storage/work without source-depth scaling");}
     }
     auto d=decode_cel(vector_paint_fixture(64,0x21200000,0,0,4,vector_shape_texture_leaf(32,true)));const VectorRenderContext ctx{32,24,32,144,16,{},std::nullopt,2};
@@ -95,6 +94,7 @@ void failures(){
     d=sample(0x22100000);rejects([&]{prepare_light_table_source(d);},"None ordinary Line display-cache depth certificate is unchanged");
 }
 }
-void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
 int main(){try{lazy();TextFontBackend fonts;materials();geometry_and_rows();failures();std::cout<<checks<<" vector reference depth CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

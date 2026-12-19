@@ -3,15 +3,11 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
-#include <QCoreApplication>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -77,11 +73,9 @@ void resources(){
     }
 }
 void adapter(){
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:{0x22100000u,0x24400000u,0x20000200u})for(int depth:{32,64})for(bool inverse:{false,true}){auto d=single(root,0x21210001,depth);d.layers[0].common.opacity=50;if(inverse)d.layers.push_back(adjust(d.base,true));const auto out=print(d);const auto image=paintman::cel_print_image(d,{},{},CelPrintPlaneMode::LayerPalette);for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"actual explicit QImage consumer retains ordinary omission and Temp colored WORD/BYTE terminal");}check(paintman::cel_print_image(d,{},QSize{17,13},CelPrintPlaneMode::LayerPalette)==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed LAYP vector QImage scaling uses completed opaque paper");check(paintman::cel_print_image(d,{})==paintman::cel_print_image(d,{},{},CelPrintPlaneMode::Color),"legacy QImage overload retains explicit Color behavior");}
-#endif
 }
 }
-void* operator new(std::size_t n){if(n==65536||n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(n==65536||n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}void operator delete[](void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{ordinary();temporary();dpi_and_storage();resources();adapter();std::cout<<checks<<" CEL Line/Vert/Temp LAYP print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{ordinary();temporary();dpi_and_storage();resources();adapter();std::cout<<checks<<" CEL Line/Vert/Temp LAYP print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

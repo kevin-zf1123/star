@@ -159,7 +159,7 @@ bool requires_native_paint_image(const DocumentData& data){
         &&(l.common.opacity!=100||(l.common.opacity_mode!=1&&l.common.opacity_mode!=4));});
 }
 bool supports_native_line_document(const DocumentData& data,LineDocumentOutput purpose){return bool(admitted_layers(data,purpose));}
-std::optional<Raster> render_native_line_document(const DocumentData& data,int depth,LineDocumentOutput purpose,std::stop_token stop,StoredLineCacheCosts* ledger,bool minimum_line_width,StylosInputPlatform platform){
+std::optional<Raster> render_native_line_document(const DocumentData& data,int depth,LineDocumentOutput purpose,std::stop_token stop,StoredLineCacheCosts* ledger,bool minimum_line_width,StylosInputPlatform platform,bool drawing_plane_inks){
     const auto poll=[&]{if(stop.stop_requested())throw std::runtime_error("Native Line output cancelled");};poll();
     if(depth!=32&&depth!=64)throw std::invalid_argument("Native Line output requires32/64 target");
     StoredLineOutputSampling sampling;bool force_white{};std::optional<Pixel> background;
@@ -219,7 +219,9 @@ std::optional<Raster> render_native_line_document(const DocumentData& data,int d
         context.minimum_line_width=stylos_preview(data,purpose)&&minimum_line_width;context.minimum_width_platform=platform;
         const bool mixed=(l.family==0x22100000||l.family==0x24400000)&&
             std::ranges::any_of(l.planes,[](const auto& p){return p.family==0x11240001;});
-        const auto planes=mixed?decode_drawing_output_planes(l):decode_stored_line_planes(l);
+        auto planes=mixed?decode_drawing_output_planes(l):decode_stored_line_planes(l);
+        if (drawing_plane_inks && (l.family==0x22100000 || l.family==0x24400000))
+            use_drawing_inks(planes);
         std::vector<std::uint8_t> visible_planes;visible_planes.reserve(l.planes.size());
         for(const auto& p:l.planes)visible_planes.push_back(owner.visible&&p.common.flags[1]);
         const auto children=mixed?std::span<const Plane>(l.planes):std::span<const Plane>{};

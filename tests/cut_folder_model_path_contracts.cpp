@@ -1,12 +1,8 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/cut_folder_model_path.hpp"
 #include "retas/mn6_archive.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -68,15 +64,15 @@ void save_paths(){
     rejects<std::invalid_argument>([]{save_cut_folder_model_path("C:\\Root","C:\\bad\npath");},"control characters are outside ordinary model path profile");
     std::stop_source stop;stop.request_stop();rejects([&]{save_cut_folder_model_path("C:\\Root","",stop.get_token());},"cancelled save rejects before empty binding shortcut");
 }
-void cli(const QString& executable,const Path& parent){
+void cli(const std::string& executable,const Path& parent){
     auto archive=make_mn6_archive(2,{});archive.selected_model=-9;archive.tail={0xde,0xad};Mn6Model m;m.image_path=ascii("a:b.bmp");m.relative_path_flag=-7;m.suffix={1,2};m.text_54={0xff};archive.models={m,m};archive.models[1].image_path=ascii("D:\\outside.bmp");archive.models[1].relative_path_flag=0;
     const auto source=parent/"source.mn6",output=parent/"out.mn6";write_file_atomic(source,encode_mn6_archive(archive));const auto original=read_file(source);
-    const auto q=[](const Path& p){return QString::fromStdString(p.string());};
-    const auto run=[&](QStringList args,bool success=true){QProcess p;p.start(executable,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit&&(p.exitCode()==0)==success,p.readAllStandardError().constData());const auto bytes=p.readAllStandardOutput();if(!success){check(bytes.isEmpty(),"failed path operations do not publish partial JSON");return QJsonObject{};}QJsonParseError error;const auto result=QJsonDocument::fromJson(bytes,&error);check(error.error==QJsonParseError::NoError&&result.isObject(),"path CLI emits complete JSON");return result.object();};
-    const auto info=run({q(source),"-","mn6-model-paths","--model-root","C:\\Root"});const auto models=info.value("models").toArray();check(models.size()==2&&models[0].toObject().value("path")=="C:\\Root\\a\\b.bmp"&&models[1].toObject().value("path")=="D:\\outside.bmp","CLI consumes actual CT06 model references without projecting unrelated fields");check(read_file(source)==original,"model path inspection leaves archive unchanged");
+    const auto q=[](const Path& p){return std::string(p.string());};
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto p=test_cli::invoke(executable,args);check((p.code==0)==success,p.error.c_str());const auto bytes=p.out;if(!success){check(bytes.empty(),"failed path operations do not publish partial JSON");return nlohmann::json{};}const auto result=nlohmann::json::parse(bytes);check(result.is_object(),"path CLI emits complete JSON");return result;};
+    const auto info=run({q(source),"-","mn6-model-paths","--model-root","C:\\Root"});const auto models=info.at("models");check(models.size()==2&&models[0].at("path")=="C:\\Root\\a\\b.bmp"&&models[1].at("path")=="D:\\outside.bmp","CLI consumes actual CT06 model references without projecting unrelated fields");check(read_file(source)==original,"model path inspection leaves archive unchanged");
     run({q(source),q(output),"mn6-model-repath","--model-root","C:\\Root","--model-bound-path","0","C:\\Root\\first.bmp","--model-bound-path","0","c:\\root\\last.bmp","--model-bound-path","1",""});auto expected=archive;expected.models[0].image_path=ascii("c::root:last.bmp");expected.models[0].relative_path_flag=1;expected.models[1].image_path.clear();expected.models[1].relative_path_flag=0;check(decode_mn6_archive(read_file(output))==expected,"CLI repath changes only selected path fields, last action wins and empty binding clears");
     const auto before=read_file(output);run({q(source),q(output),"mn6-model-repath","--model-root","C:\\Root","--model-bound-path","0","C:\\Root\\valid.bmp","--model-bound-path","2",""},false);check(read_file(output)==before,"late invalid model index preserves the prior output");
     run({q(source),"-","mn6-model-paths"},false);run({q(source),"-","mn6-model-paths","--model-root","C:\\Root","--mn6-kind","2"},false);run({q(source),q(output),"mn6-model-repath","--model-root","C:\\Root"},false);run({q(source),q(output),"mn6-model-paths","--model-root","C:\\Root"},false);
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{load_paths();save_paths();QTemporaryDir temp;check(temp.isValid(),"temporary directory exists");if(argc>1)cli(QString::fromLocal8Bit(argv[1]),temp.path().toStdString());std::cout<<checks<<" CutFolder model path checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{load_paths();save_paths();test_cli::TemporaryDirectory temp;if(argc>1)cli(test_cli::executable(argv[1]),temp.path());std::cout<<checks<<" CutFolder model path checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

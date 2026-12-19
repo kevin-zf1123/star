@@ -195,6 +195,27 @@ LightSnapshot read(const Json& root) {
 }
 } // namespace light_archive
 
+void Project::preview_light_display(const LightDisplay& retained) {
+    if (retained == display_) light_preview_.reset();
+    else light_preview_ = LightPreview{retained, display_};
+}
+LightVersion Project::light_version() const {
+    LightVersion result{light_revision_, display_};
+    if (!light_preview_) return result;
+    // Do not mask subsequent document edits to unrelated display controls.
+    const auto& [before, preview] = *light_preview_;
+    auto keep = [&](auto member) {
+        if (before.*member != preview.*member && display_.*member == preview.*member)
+            result.display.*member = before.*member;
+    };
+    keep(&LightDisplay::show_all);
+    keep(&LightDisplay::onion);
+    keep(&LightDisplay::color_onion);
+    keep(&LightDisplay::earlier);
+    keep(&LightDisplay::later);
+    keep(&LightDisplay::steps);
+    return result;
+}
 void Project::set_light_defaults(bool through,const std::set<int>& steps) {
     if (restored_light_) return;
     display_.steps=steps;
@@ -338,6 +359,7 @@ void Project::restore_light(const LightSnapshot& view,std::map<std::string,Drawi
         ++light_revision_;
     manual_.swap(global);
     local_.swap(locals);
+    light_preview_.reset();
     display_=view.version.display;
     follow_=view.following;
     table_opacity_=view.opacity;

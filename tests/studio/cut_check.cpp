@@ -102,8 +102,26 @@ void compatible_image(Project& p, DrawingId id, const fs::path& destination, con
             "compatible image changed source or history");
     auto decoded = png->decode("png", read_file(copy), {});
     const auto* image = decoded.data.active_plane();
-    require(image && image->raster && image->raster->same_pixels(render_retas_image_base(reopened, 32)),
-            "decoded PNG differs from the reopened DGA standard image");
+    // Construct the expected image independently from the saved ownership
+    // lists. Moving a line can leave a different RGB value in its LC record.
+    auto expected = reopened;
+    for (auto& layer : expected.layers) {
+        if (layer.opaque || (layer.family != 0x22100000 && layer.family != 0x24400000))
+            continue;
+        auto graph = decode_vector_line_archive(layer);
+        std::map<int, VectorLine*> by_id;
+        for (auto& line : graph.lines)
+            by_id.emplace(line.index, &line.value);
+        for (const auto& plane : layer.planes) {
+            if (!plane.common.flags[1] || (plane.family != 0x21210001 && plane.family != 0x21220001))
+                continue;
+            for (int id : vector_line_plane_references(plane))
+                by_id.at(id)->color = plane.common.color | 0xffff000000000000ull;
+        }
+        layer.specific = encode_vector_line_archive(graph);
+    }
+    require(image && image->raster && image->raster->same_pixels(render_retas_image_base(expected, 32)),
+            "decoded PNG differs from the reopened drawing's plane inks");
 }
 std::size_t editable(RenderService& renderer,
                      Project& p,

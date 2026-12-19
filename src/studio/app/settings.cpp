@@ -7,7 +7,7 @@
 #include "workspace.hpp"
 #include <cmath>
 #include "../../canvas/raster/native_storage.hpp"
-#include "../strict_json.hpp"
+#include "config_values.hpp"
 
 namespace retas::studio {
 namespace {
@@ -199,9 +199,15 @@ ui::Point Preferences::tilt(unsigned vendor,float x,float y,unsigned product) co
     return {x/raw*mapped,y/raw*mapped};
 }
 Preferences Preferences::read(const fs::path& path) {
+    return config::decode_preferences(read_settings(path));
+}
+Preferences config::decode_preferences(const Json& j) {
     Preferences prefs;
-    auto j = read_settings(path);
     prefs.language = j.value("language", prefs.language);
+    if (auto it = j.find("backupFolder"); it != j.end() && it->is_string()) {
+        const auto& text = it->get_ref<const std::string&>();
+        if (text.find('\0') == text.npos && path_of(text).is_absolute()) prefs.backup_folder = path_of(text);
+    }
     for (auto c : j.value("traceColors", std::vector<unsigned>{}))
         if (c <= 0xffffff && std::ranges::find(drawing_colors, c) == drawing_colors.end() &&
             std::ranges::find(prefs.trace_colors, c) == prefs.trace_colors.end())
@@ -225,6 +231,9 @@ Preferences Preferences::read(const fs::path& path) {
         options.rotate = l.value("rotate", true);
         options.quick_fit = l.value("quickFit", true);
         options.clipboard = l.value("clipboard", true);
+        options.draft_swipe=l.value("swipeToDraft",true);
+        const auto action=l.value("draftAction",std::string("switch"));
+        options.draft=action=="layer"?DraftAction::Layer:action=="track"?DraftAction::Track:DraftAction::Switch;
         options.rapid = l.value("rapid", false);
         options.reduce_motion = l.value("reduceMotion", false);
         for (auto c : l.value("favoriteColors", std::vector<unsigned>{}))
@@ -244,6 +253,22 @@ Preferences Preferences::read(const fs::path& path) {
     auto snap = j.value("floatingDock", "hold");
     prefs.snap = snap == "free" ? DockSnap::Free : snap == "instant" ? DockSnap::Immediate : DockSnap::Deliberate;
     prefs.light = j.value("light", prefs.light);
+    if(auto it=j.find("workspaceAppearance");it!=j.end() && it->is_object()) {
+        auto& style=prefs.appearance;
+        using Tone=WorkspaceAppearance::Sheet;
+        if(auto mode=it->find("sheet");mode!=it->end())
+            style.sheet=*mode=="light"?Tone::Light:*mode=="dark"?Tone::Dark:*mode=="custom"?Tone::Custom:Tone::Follow;
+        if(auto paper=it->find("paper");paper!=it->end() && paper->is_number_unsigned() && *paper<=0xffffff)
+            style.paper=paper->get<unsigned>();
+        else if(style.sheet==Tone::Custom)style.sheet=Tone::Follow;
+        if(auto image=it->find("background");image!=it->end() && image->is_string() &&
+           WorkspaceAppearance::managed_image(image->get_ref<const std::string&>())) {
+            style.background=image->get<std::string>();
+            if(auto name=it->find("name");name!=it->end() && name->is_string())style.name=name->get<std::string>();
+        }
+        if(auto alpha=it->find("opacity");alpha!=it->end() && alpha->is_number_unsigned() && *alpha<=100)
+            style.opacity=alpha->get<unsigned>();
+    }
     prefs.vertical = j.value("vertical", prefs.vertical);
     prefs.vsync = j.value("vsync", prefs.vsync);
     prefs.suggest_mapping = j.value("suggestMissingDrawings", prefs.suggest_mapping);
@@ -364,6 +389,11 @@ Preferences Preferences::read(const fs::path& path) {
     prefs.normalize_sut_multiply = j.value("normalizeSutMultiply", true);
     prefs.implicit_canvas = j.value("useCanvasWithoutSelection",false);
     prefs.canvas_antialias = j.value("canvasAntialias",true);
+    prefs.paper_guides = j.value("paperGuides",true);
+    if (auto scope = j.find("modifierScope"); scope != j.end() && scope->is_number_unsigned() && *scope < 6)
+        prefs.modifier_scope = scope->get<std::size_t>();
+    auto selection = j.value("lineSelection", 0x321u);
+    if (selection == 0x322 || selection == 0x324) prefs.line_selection = selection;
     prefs.auto_shadow = j.value("autoShadowBoundary", true);
     prefs.live_antialias = j.value("liveAntialias", true);
     prefs.film_cache = j.value("backgroundFilm", true);
@@ -403,6 +433,8 @@ Preferences Preferences::read(const fs::path& path) {
     prefs.all_tracks = j.value("showOtherTracks", true);
     prefs.background_opacity = unsigned(std::clamp(j.value("otherTrackOpacity", 100), 0, 100));
     prefs.timeline_thumbnails = j.value("timelineThumbnails", true);
+    prefs.timeline_edits = j.value("timelineEdits", true);
+    prefs.timeline_solo = j.value("timelineSolo", false);
     if(auto it=j.find("lightTable");it!=j.end()){
         auto& o=prefs.table;
         auto read_value=[&](const char* key,unsigned fallback){return unsigned(std::clamp(it->value(key,int(fallback)),0,100));};
@@ -420,6 +452,17 @@ Preferences Preferences::read(const fs::path& path) {
     prefs.four_point = j.value("pickAlignmentLandmarks",false);
     prefs.drag_align = j.value("liveRegistration", true);
     prefs.skip_align_preview = j.value("skipRegistrationPreview", false);
+    prefs.direct_half=j.value("directHalfInbetween",false);
+    if(auto it=j.find("inbetweenRatios");it!=j.end() && it->is_array()) {
+        std::vector<std::string> ratios;
+        for(const auto& entry:*it) {
+            if (!entry.is_string())continue;
+            auto ratio=InbetweenRatios::canonical(entry.get_ref<const std::string&>());
+            if(ratio && std::ranges::find(ratios,*ratio)==ratios.end())ratios.push_back(*ratio);
+            if(ratios.size()==InbetweenRatios::limit)break;
+        }
+        if(!ratios.empty())prefs.inbetween.values=std::move(ratios);
+    }
     prefs.keep_all_previews = j.value("keepAllPreviews", prefs.keep_all_previews);
     if (j.contains("savedMinimumLineWidth") && !j.at("savedMinimumLineWidth").is_null())
         prefs.saved_minimum_width = j.at("savedMinimumLineWidth").get<bool>();
@@ -437,6 +480,8 @@ Preferences Preferences::read(const fs::path& path) {
         g.dispersion = object.value("dispersion", g.dispersion);
         g.caustic = object.value("caustic", g.caustic);
         g.bevel = object.value("bevel", g.bevel);
+        g.tension = object.value("tension", g.tension);
+        g.wavelengths = object.value("wavelengths", g.wavelengths);
         validate(g);
     }
     return prefs;
@@ -449,55 +494,82 @@ void Preferences::save_colors(const fs::path& path) const {
     write_settings(path, j);
 }
 void Preferences::save(const fs::path& path) const {
+    if (!held.empty()) {
+        auto persistent = *this;
+        persistent.held.clear();
+        for (const auto& [area, before] : held)
+            persistent.restore(area, *before);
+        persistent.save(path);
+        return;
+    }
     if (path.empty())
         throw std::invalid_argument("No application settings directory");
-    validate(glass);
-    auto j = read_settings(path);
+    write_settings(path, config::encode_preferences(*this, read_settings(path)));
+}
+Json config::encode_preferences(const Preferences& p, Json j) {
+    validate(p.glass);
     j["application"] = "STAR";
-    j["language"] = language;
-    j["traceColors"] = trace_colors;
+    j["language"] = p.language;
+    if (!p.backup_folder.empty()) j["backupFolder"] = utf8(p.backup_folder);
+    j["traceColors"] = p.trace_colors;
     auto& l = j["liquid"];
-    l["pageReturn"]=liquid.page_return==PageReturn::Sequential?"pages":liquid.page_return==PageReturn::Direct?"direct":"stay";
-    l["singleExposureStage"]=liquid.single_stage;
-    l["stageSuffixes"]=liquid.suffixes;
-    l["showBackground"]=liquid.show_background;
-    l["subtools"] = liquid.subtools;
-    l["groupOrder"] = liquid.group_order;
-    l["childOrder"] = liquid.child_order;
-    l["tools"] = liquid.tools;
-    l["presets"] = liquid.presets;
-    l["touch"] = liquid.touch == TouchPolicy::Off ? "off" : liquid.touch == TouchPolicy::Draw ? "draw" : "pen";
-    l["fingerTaps"] = liquid.taps == FingerTaps::Disabled       ? "off"
-                      : liquid.taps == FingerTaps::PreviousNext ? "drawings"
+    l["pageReturn"]=p.liquid.page_return==PageReturn::Sequential?"pages":p.liquid.page_return==PageReturn::Direct?"direct":"stay";
+    l["singleExposureStage"]=p.liquid.single_stage;
+    l["stageSuffixes"]=p.liquid.suffixes;
+    l["showBackground"]=p.liquid.show_background;
+    l["subtools"] = p.liquid.subtools;
+    l["groupOrder"] = p.liquid.group_order;
+    l["childOrder"] = p.liquid.child_order;
+    l["tools"] = p.liquid.tools;
+    l["presets"] = p.liquid.presets;
+    l["touch"] = p.liquid.touch == TouchPolicy::Off ? "off" : p.liquid.touch == TouchPolicy::Draw ? "draw" : "pen";
+    l["fingerTaps"] = p.liquid.taps == FingerTaps::Disabled       ? "off"
+                      : p.liquid.taps == FingerTaps::PreviousNext ? "drawings"
                                                                 : "history";
-    l["pencilDoubleTap"] = liquid.pencil == PencilTap::Disabled ? "off"
-                           : liquid.pencil == PencilTap::Cycle  ? "cycle"
+    l["pencilDoubleTap"] = p.liquid.pencil == PencilTap::Disabled ? "off"
+                           : p.liquid.pencil == PencilTap::Cycle  ? "cycle"
                                                                 : "eraser";
-    l["rotate"] = liquid.rotate;
-    l["quickFit"] = liquid.quick_fit;
-    l["clipboard"] = liquid.clipboard;
-    l["rapid"] = liquid.rapid;
-    l["reduceMotion"] = liquid.reduce_motion;
-    l["favoriteColors"] = liquid.favorites;
-    j["floatingDock"] = snap == DockSnap::Free ? "free" : snap == DockSnap::Immediate ? "instant" : "hold";
-    j["light"] = light;
-    j["vertical"] = vertical;
-    j["vsync"] = vsync;
-    j["suggestMissingDrawings"] = suggest_mapping;
-    j["cursors"] = {{"shape", cursors.shape},
-                    {"tiny", cursors.tiny},
-                    {"dynamics", cursors.dynamics},
-                    {"direction", cursors.direction},
-                    {"nativeTip", cursors.platform},
-                    {"hover", cursors.hover},
-                    {"hideDrawing", cursors.hide_drawing}};
+    l["rotate"] = p.liquid.rotate;
+    l["quickFit"] = p.liquid.quick_fit;
+    l["clipboard"] = p.liquid.clipboard;
+    l["swipeToDraft"]=p.liquid.draft_swipe;
+    l["draftAction"]=p.liquid.draft==DraftAction::Layer?"layer":p.liquid.draft==DraftAction::Track?"track":"switch";
+    l["rapid"] = p.liquid.rapid;
+    l["reduceMotion"] = p.liquid.reduce_motion;
+    l["favoriteColors"] = p.liquid.favorites;
+    j["floatingDock"] = p.snap == DockSnap::Free ? "free" : p.snap == DockSnap::Immediate ? "instant" : "hold";
+    j["light"] = p.light;
+    using Tone=WorkspaceAppearance::Sheet;
+    auto& style=j["workspaceAppearance"];
+    if(!style.is_object())style=Json::object();
+    style["sheet"]=p.appearance.sheet==Tone::Light?"light":p.appearance.sheet==Tone::Dark?"dark":
+                   p.appearance.sheet==Tone::Custom?"custom":"follow";
+    style["paper"]=p.appearance.paper;
+    style["opacity"]=p.appearance.opacity;
+    if(WorkspaceAppearance::managed_image(p.appearance.background)) {
+        style["background"]=p.appearance.background;
+        style["name"]=p.appearance.name;
+    } else {
+        style.erase("background");
+        style.erase("name");
+    }
+    j["vertical"] = p.vertical;
+    j["vsync"] = p.vsync;
+    j["suggestMissingDrawings"] = p.suggest_mapping;
+    j["cursors"] = {{"shape", p.cursors.shape},
+                    {"tiny", p.cursors.tiny},
+                    {"dynamics", p.cursors.dynamics},
+                    {"direction", p.cursors.direction},
+                    {"nativeTip", p.cursors.platform},
+                    {"hover", p.cursors.hover},
+                    {"hideDrawing", p.cursors.hide_drawing}};
     j["trackpad"] = {
-        {"pan", trackpad_pan}, {"zoom", trackpad_zoom}, {"rotate", trackpad_rotate}, {"swipe", trackpad_swipe}};
-    j["slideFill"]={{"enabled",slide_fill},{"overwrite",fill_over},{"bridge",bool(bucket.close_gap_on)},
-        {"gap",bucket.close_gap_distance_px},{"margin",bucket.color_margin},
-        {"stopLeak",bool(bucket.stop_if_leaked)},{"separated",bool(bucket.fill_separated)},
-        {"lightLine",bool(bucket.use_light_line)},{"lightColor",bool(bucket.use_light_color)}};
-    const auto& o = finish_export;
+        {"pan", p.trackpad_pan}, {"zoom", p.trackpad_zoom}, {"rotate", p.trackpad_rotate}, {"swipe", p.trackpad_swipe}};
+    j["slideFill"]={{"enabled",p.slide_fill},{"overwrite",p.fill_over},{"bridge",bool(p.bucket.close_gap_on)},
+        {"gap",p.bucket.close_gap_distance_px},{"margin",p.bucket.color_margin},
+        {"stopLeak",bool(p.bucket.stop_if_leaked)},{"separated",bool(p.bucket.fill_separated)},
+        {"lightLine",bool(p.bucket.use_light_line)},{"lightColor",bool(p.bucket.use_light_color)}};
+    const auto& o = p.finish_export;
     j["finishExport"] = {{"format", int(o.format)}, {"groups",o.selected}, {"white",o.white},
                          {"margins",o.margins}, {"skipEmpty",o.skip_empty}, {"exposedOnly",o.exposed},
                          {"enabledOnly",o.enabled}, {"tsf",o.core_sheet}, {"sheetImages",o.sheet_images},
@@ -507,19 +579,19 @@ void Preferences::save(const fs::path& path) const {
         j["finishExport"]["profiles"].push_back({{"include",s.include},{"vectors",int(s.vectors)},
             {"vectorLevel",s.vector_level},{"rasterLevel",s.raster_level},{"binary",s.binary_raster},
             {"changeMain",s.change_main},{"main",s.main_color},{"join",s.join},{"gap",s.gap_mm}});
-    const auto& movie=video_export;
+    const auto& movie=p.video_export;
     j["motionExport"]={{"format",int(movie.format)},{"ask",movie.ask},{"playbackOnly",movie.range},
                        {"showShadow",movie.show_shadow},{"audio",movie.sound},{"video",movie.underlay},{"folder",movie.folder},
                        {"layers",movie.layers},{"lo",movie.lo},{"base",movie.base},
                        {"directory",utf8(movie.directory)},{"bookmark",movie.bookmark}};
-    j["copyReferences"]=store_references;
-    j["print"]={{"paper",int(page.paper)},{"landscape",page.landscape},{"fit",page.fit},
-                {"frames",page.frames},{"margin",page.margin_mm},{"rows",page.rows},{"tracks",page.tracks}};
-    j["reopen"] = reopen;
-    j["autosaveOriginals"] = write_back;
-    j["autosaveEveryStep"]=every_step;
-    j["autosaveSeconds"] = autosave_seconds;
-    j["brushUnit"] = physical_width ? "mm" : "px";
+    j["copyReferences"]=p.store_references;
+    j["print"]={{"paper",int(p.page.paper)},{"landscape",p.page.landscape},{"fit",p.page.fit},
+                {"frames",p.page.frames},{"margin",p.page.margin_mm},{"rows",p.page.rows},{"tracks",p.page.tracks}};
+    j["reopen"] = p.reopen;
+    j["autosaveOriginals"] = p.write_back;
+    j["autosaveEveryStep"]=p.every_step;
+    j["autosaveSeconds"] = p.autosave_seconds;
+    j["brushUnit"] = p.physical_width ? "mm" : "px";
     auto save_curves=[&](const char* name,const auto& profiles) {
         auto& response = j[name];
         response = Json::array();
@@ -533,51 +605,60 @@ void Preferences::save(const fs::path& path) const {
     };
     auto& buttons=j["penEraserButtons"];
     buttons=Json::array();
-    for (const auto& [model,mask]:eraser_buttons)
+    for (const auto& [model,mask]:p.eraser_buttons)
         buttons.push_back({{"vendor",model.vendor},{"product",model.product},{"mask",mask}});
-    save_curves("pressureCurves",pressure_curves);
-    save_curves("tiltCurves",tilt_curves);
-    j["bridgeDragGaps"] = bridge_drag_gaps;
-    j["normalizeSutMultiply"] = normalize_sut_multiply;
-    j["useCanvasWithoutSelection"] = implicit_canvas;
-    j["canvasAntialias"] = canvas_antialias;
-    j["autoShadowBoundary"] = auto_shadow;
-    j["liveAntialias"] = live_antialias;
-    j["backgroundFilm"] = film_cache;
-    j["motionShowShadow"] = motion_shadow;
-    j["motionStartAtPlayhead"] = motion_playhead;
-    j["gpuExposures"]=gpu_exposures;
-    j["backgroundExposures"] = exposure_cache;
-    j["renderCache"]={{"filmBytes",cache_policy.film},{"exposureBytes",cache_policy.exposures},
-                      {"thumbnailBytes",cache_policy.thumbnails},{"directory",utf8(cache_policy.directory)},
-                      {"lookahead",cache_policy.lookahead},{"allTracks",cache_policy.all_tracks}};
-    j["onionExtraLimit"]=extra_onions;
-    j["onionSteps"]=onion_steps;
-    j["animationNumbering"]=numbering==NumberingOrder::KeyNumber?"keyNumber":"appearance";
-    j["showOtherTracks"] = all_tracks;
-    j["otherTrackOpacity"] = background_opacity;
-    j["timelineThumbnails"] = timeline_thumbnails;
-    j["lightTable"]={{"neighbors",table.neighbors},{"startPercent",table.initial},{"decreasePercent",table.decrease},
-                     {"clearBeforeRegister",table.clear},{"automaticOpacity",table.automatic},
-                     {"multiply",table.multiply},{"transparentOverlap",table.see_through},{"qualityTransform",table.quality},
-                     {"includeOriginal",table.original},{"throughOnFlip",table.through_on_flip}};
-    j["pickAlignmentLandmarks"]=four_point;
-    j["liveRegistration"] = drag_align;
-    j["skipRegistrationPreview"] = skip_align_preview;
-    j["keepAllPreviews"] = keep_all_previews;
-    if (saved_minimum_width)
-        j["savedMinimumLineWidth"] = *saved_minimum_width;
+    save_curves("pressureCurves",p.pressure_curves);
+    save_curves("tiltCurves",p.tilt_curves);
+    j["bridgeDragGaps"] = p.bridge_drag_gaps;
+    j["normalizeSutMultiply"] = p.normalize_sut_multiply;
+    j["useCanvasWithoutSelection"] = p.implicit_canvas;
+    j["canvasAntialias"] = p.canvas_antialias;
+    j["paperGuides"] = p.paper_guides;
+    j["modifierScope"] = p.modifier_scope;
+    j["lineSelection"] = p.line_selection;
+    j["autoShadowBoundary"] = p.auto_shadow;
+    j["liveAntialias"] = p.live_antialias;
+    j["backgroundFilm"] = p.film_cache;
+    j["motionShowShadow"] = p.motion_shadow;
+    j["motionStartAtPlayhead"] = p.motion_playhead;
+    j["gpuExposures"]=p.gpu_exposures;
+    j["backgroundExposures"] = p.exposure_cache;
+    j["renderCache"]={{"filmBytes",p.cache_policy.film},{"exposureBytes",p.cache_policy.exposures},
+                      {"thumbnailBytes",p.cache_policy.thumbnails},{"directory",utf8(p.cache_policy.directory)},
+                      {"lookahead",p.cache_policy.lookahead},{"allTracks",p.cache_policy.all_tracks}};
+    j["onionExtraLimit"]=p.extra_onions;
+    j["onionSteps"]=p.onion_steps;
+    j["animationNumbering"]=p.numbering==NumberingOrder::KeyNumber?"keyNumber":"appearance";
+    j["showOtherTracks"] = p.all_tracks;
+    j["otherTrackOpacity"] = p.background_opacity;
+    j["timelineThumbnails"] = p.timeline_thumbnails;
+    j["timelineEdits"] = p.timeline_edits;
+    j["timelineSolo"] = p.timeline_solo;
+    j["lightTable"]={{"neighbors",p.table.neighbors},{"startPercent",p.table.initial},{"decreasePercent",p.table.decrease},
+                     {"clearBeforeRegister",p.table.clear},{"automaticOpacity",p.table.automatic},
+                     {"multiply",p.table.multiply},{"transparentOverlap",p.table.see_through},{"qualityTransform",p.table.quality},
+                     {"includeOriginal",p.table.original},{"throughOnFlip",p.table.through_on_flip}};
+    j["pickAlignmentLandmarks"]=p.four_point;
+    j["liveRegistration"] = p.drag_align;
+    j["skipRegistrationPreview"] = p.skip_align_preview;
+    j["directHalfInbetween"]=p.direct_half;
+    j["inbetweenRatios"]=p.inbetween.values;
+    j["keepAllPreviews"] = p.keep_all_previews;
+    if (p.saved_minimum_width)
+        j["savedMinimumLineWidth"] = *p.saved_minimum_width;
     else
         j.erase("savedMinimumLineWidth");
     auto& material = j["glass"];
-    material["placement"] = placement == GlassPlacement::Panels     ? "panels"
-                            : placement == GlassPlacement::Overlays ? "overlays"
+    material["placement"] = p.placement == GlassPlacement::Panels     ? "panels"
+                            : p.placement == GlassPlacement::Overlays ? "overlays"
                                                                     : "off";
-    material["frost"] = glass.frost;
-    material["dispersion"] = glass.dispersion;
-    material["caustic"] = glass.caustic;
-    material["bevel"] = glass.bevel;
-    write_settings(path, j);
+    material["frost"] = p.glass.frost;
+    material["dispersion"] = p.glass.dispersion;
+    material["caustic"] = p.glass.caustic;
+    material["bevel"] = p.glass.bevel;
+    material["tension"] = p.glass.tension;
+    material["wavelengths"] = p.glass.wavelengths;
+    return j;
 }
 namespace {
 void check(bool ok) {
@@ -778,7 +859,7 @@ StudioLayout decode_layout(const Json& j) {
                               ui::DockEdge(edge),
                               b.value("open", false)};
             const auto role=b.value("role",0u);
-            check(role<=unsigned(OrbRole::Modifiers));
+            check(role<=unsigned(OrbRole::Draft));
             ball.role=OrbRole(role);
             ball.attached=b.contains("parent")?number(b.at("parent")):0;
             ball.pager_vertical=b.value("verticalPager",false);

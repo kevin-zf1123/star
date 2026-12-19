@@ -1,12 +1,8 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "../src/io/project/catalog_compare.hpp"
 #include "retas/batch_set_archive.hpp"
 #include "../src/io/preferences/native_preference_encoding.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonArray>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -16,7 +12,7 @@ template<class F>void rejects(F action,const char* why){bool caught{};try{action
 std::string utf8(const Path& p){const auto t=p.generic_u8string();return {reinterpret_cast<const char*>(t.data()),t.size()};}
 std::string encode(std::string_view s,NativePreferenceEncoding e){const auto b=encode_native_preference_text(s,e);return {b.begin(),b.end()};}
 std::string raw(const Path& p,NativePreferenceEncoding e){return encode(utf8(p),e);}
-QString q(const Path& p){return QString::fromStdString(utf8(p));}
+std::string q(const Path& p){return std::string(utf8(p));}
 void put(const Path& p,const Bytes& bytes){std::filesystem::create_directories(p.parent_path());write_file_atomic(p,bytes);}
 void cel(const Path& p){auto d=make_document(2,2);d.trailing={17,34};put(p,encode_cel(d));}
 BatchInputItem& in(BatchSet& s){return std::get<BatchInputItem>(s.lists[0].list->items.front().value);}
@@ -78,13 +74,13 @@ void catalog(const Path& root,const Path& word,NativePreferenceEncoding e){
     out(s).path="C:\\unmapped";save_native_batch_set_preferences(prefs,s,{},e);const auto before=read_file(prefs/"BatchSet/BatchList1/BatchItem2/pref.pff");rejects([&]{load_native_batch_set_environment(prefs,env,{}, {},e);},"unmapped Windows path rejects rather than using Documents");check(read_file(prefs/"BatchSet/BatchList1/BatchItem2/pref.pff")==before,"mapping failure leaves stored ACP profile intact");
 #endif
 }
-void cli(const Path& root,const Path& word,NativePreferenceEncoding e,const QString& executable){
-    const auto run=[&](QStringList args,bool ok=true){QProcess p;p.start(executable,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit&&(p.exitCode()==0)==ok,p.readAllStandardError().constData());return QJsonDocument::fromJson(p.readAllStandardOutput()).object();};
-    const auto file=root/named(word,".cel"),dest=root/named(word,"-out"),prefs=root/"prefs",copy=root/"copy";cel(file);std::filesystem::create_directory(dest);const auto cp=QString::number(e.code_page);
+void cli(const Path& root,const Path& word,NativePreferenceEncoding e,const std::string& executable){
+    const auto run=[&](test_cli::Arguments args,bool ok=true){const auto p=test_cli::invoke(executable,args);check((p.code==0)==ok,p.error.c_str());if(!ok){check(!p.error.empty(),"rejected command reports a diagnostic");return nlohmann::json{};}return nlohmann::json::parse(p.out);};
+    const auto file=root/named(word,".cel"),dest=root/named(word,"-out"),prefs=root/"prefs",copy=root/"copy";cel(file);std::filesystem::create_directory(dest);const auto cp=test_cli::number(e.code_page);
     run({"-",q(prefs),"batch-set-prefs-native","--pref-code-page",cp,"--batch-input",q(file),"--batch-output",q(dest),"--batch-prefix",q(word),"--batch-number","7","--batch-number-kind","0","--name",q(word),"--fill-family","1","--fill-row","ffff00000000ffff","0","0","1"});
     run({q(prefs),q(copy),"batch-set-copy-native","--pref-code-page",cp});auto loaded=load_native_batch_set_preferences(copy,{}, {},e);check(in(loaded).files[0]==raw(file,e)&&loaded.lists[0].list->name==raw(word,e),"native CLI create/copy converts UTF8 arguments to ACP raw tree");
-    auto normalized=run({q(copy),"-","batch-set-resolve-native","--pref-code-page",cp,"--batch-documents",q(root)});check(normalized["lists"].toInt()==1,"native resolve accepts selected encoding");
-    const auto status=run({q(copy),"-","batch-set-run-native","--pref-code-page",cp});check(status["completed"].toBool()&&status["changed_pixels"].toInt()==4&&decode_cel(read_file(dest/named(word,"0007.cel"))).active_plane()->raster->pixel(0,0)==Pixel::rgba8(255,0,0),"native ACP CLI reaches BFIL pixels and actual numbered save");
+    auto normalized=run({q(copy),"-","batch-set-resolve-native","--pref-code-page",cp,"--batch-documents",q(root)});check(normalized["lists"].get<int>()==1,"native resolve accepts selected encoding");
+    const auto status=run({q(copy),"-","batch-set-run-native","--pref-code-page",cp});check(status["completed"].get<bool>()&&status["changed_pixels"].get<int>()==4&&decode_cel(read_file(dest/named(word,"0007.cel"))).active_plane()->raster->pixel(0,0)==Pixel::rgba8(255,0,0),"native ACP CLI reaches BFIL pixels and actual numbered save");
     run({q(copy),"-","batch-current","--native","--pref-code-page",cp,"--document",q(file)});
     out(loaded).source_kind=2;save_native_batch_set_preferences(copy,loaded,{},e);
     run({q(copy),"-","batch-files","--native","--pref-code-page",cp});
@@ -96,9 +92,9 @@ void cli(const Path& root,const Path& word,NativePreferenceEncoding e,const QStr
     run({q(copy),q(root/"reject"),"batch-set-copy-native"},false);check(!std::filesystem::exists(root/"reject"),"default ASCII CLI does not rewrite an ACP tree");
     run({q(copy),"-","batch-set-run","--pref-code-page",cp},false);
 }
-void standalone_cli(const Path& root,const Path& word,NativePreferenceEncoding e,const QString& executable){
-    const auto run=[&](QStringList args,bool ok=true,QString expected_error={}){QProcess p;p.start(executable,args);const bool finished=p.waitForFinished(30000);const auto error_bytes=p.readAllStandardError();check(finished&&p.exitStatus()==QProcess::NormalExit&&(p.exitCode()==0)==ok,error_bytes.constData());if(!expected_error.isEmpty())check(error_bytes.contains(expected_error.toUtf8()),"specific CLI admission failure");const auto bytes=p.readAllStandardOutput();if(!ok)return QJsonObject{};QJsonParseError error;const auto json=QJsonDocument::fromJson(bytes,&error);check(error.error==QJsonParseError::NoError&&json.isObject(),"standalone CLI emits valid UTF8 JSON");return json.object();};
-    std::filesystem::create_directories(root);const auto cp=QString::number(e.code_page),name=q(named(word,"12b.cel")),label=q(word);const auto p=root/"cfinfo.cf6",other=root/"other.cf6";
+void standalone_cli(const Path& root,const Path& word,NativePreferenceEncoding e,const std::string& executable){
+    const auto run=[&](test_cli::Arguments args,bool ok=true,std::string expected_error={}){const auto p=test_cli::invoke(executable,args);const auto error_bytes=p.error;check((p.code==0)==ok,error_bytes.c_str());if(!expected_error.empty())check(error_bytes.contains(expected_error),"specific CLI admission failure");const auto bytes=p.out;if(!ok)return nlohmann::json{};const auto json=nlohmann::json::parse(bytes);check(json.is_object(),"standalone CLI emits valid UTF8 JSON");return json;};
+    std::filesystem::create_directories(root);const auto cp=test_cli::number(e.code_page),name=q(named(word,"12b.cel")),label=q(word);const auto p=root/"cfinfo.cf6",other=root/"other.cf6";
     const auto literal=e.code_page==932?Bytes{0x83,0x5c}:Bytes{0xd6,0xd0,0xce,0xc4};auto filename=literal;const auto tail=ascii("12b.cel");filename.insert(filename.end(),tail.begin(),tail.end());
     run({"-",q(p),"cf6-write","--cf6-entry",name,label,"-3","--pref-code-page",cp});
     run({"-",q(other),"cf6-write","--pref-code-page",cp,"--cf6-entry",name,label,"-3"});
@@ -107,26 +103,26 @@ void standalone_cli(const Path& root,const Path& word,NativePreferenceEncoding e
     run({q(p),q(p),"cf6-write","--cf6-field70","71","--pref-code-page",cp});metadata=decode_cel_folder_metadata(read_file(p));
     check(metadata.field_70==71&&metadata.records[0].filename==filename&&metadata.records[0].number==literal,"native field-only edit preserves loaded raw ACP without double encoding");
     const auto before=read_file(p);run({"-",q(p),"cf6-write","--cf6-entry",name,label,"0"},false);check(read_file(p)==before,"default ASCII rejects Unicode arguments without replacing destination");
-    run({"-",q(p),"cf6-write","--cf6-entry",name,QString::fromUtf8("😀"),"0","--pref-code-page",cp},false);check(read_file(p)==before,"unrepresentable CLI text preserves destination");
+    run({"-",q(p),"cf6-write","--cf6-entry",name,std::string("😀"),"0","--pref-code-page",cp},false);check(read_file(p)==before,"unrepresentable CLI text preserves destination");
     run({"-",q(root/"zero.cf6"),"cf6-write","--pref-code-page","0"},false);check(!std::filesystem::exists(root/"zero.cf6"),"unsupported code page rejects empty create before write");
     cel(root/named(word,"12b.cel"));auto info=run({q(root),"-","cf6-refresh","--pref-code-page",cp});
-    const auto row=info["entries"].toArray()[0].toObject();check(!info["created"].toBool()&&row["filename"]==name&&row["number"]==label&&read_file(p)==before,"refresh JSON decodes existing ACP strings while clean Close retains bytes");
+    const auto row=info["entries"][0];check(!info["created"].get<bool>()&&row["filename"]==name&&row["number"]==label&&read_file(p)==before,"refresh JSON decodes existing ACP strings while clean Close retains bytes");
     const auto fresh=root/"fresh";cel(fresh/named(word,"12b.cel"));info=run({q(fresh),"-","cf6-refresh","--pref-code-page",cp});
-    check(info["created"].toBool()&&info["entries"].toArray()[0].toObject()["filename"]==name&&info["entries"].toArray()[0].toObject()["number"]=="12B"&&decode_cel_folder_metadata(read_file(fresh/"cfinfo.cf6")).records[0].filename==filename,"fresh CLI refresh writes raw ACP metadata and Unicode JSON numeric projection");
+    check(info["created"].get<bool>()&&info["entries"][0]["filename"]==name&&info["entries"][0]["number"]=="12B"&&decode_cel_folder_metadata(read_file(fresh/"cfinfo.cf6")).records[0].filename==filename,"fresh CLI refresh writes raw ACP metadata and Unicode JSON numeric projection");
     const auto dirty=root/"dirty",index=dirty/"cfinfo.cf6";put(dirty/"keep.bin",{});cel(dirty/named(word,"12b.cel"));CelFolderMetadata invalid;invalid.version=0x1fe;invalid.records={{ascii("keep.bin"),Bytes{0x81},7,{0xa5}}};invalid.body_suffix={0xb6};invalid.file_suffix={0xc7};const auto original=encode_cel_folder_metadata(invalid);put(index,original);
     run({q(dirty),"-","cf6-refresh","--pref-code-page",cp},false);check(read_file(index)==original,"invalid retained number JSON rejects before dirty Close, preserving version and suffixes");
-    const auto copied=root/"raw.cf6";run({q(index),q(copied),"cf6-copy"});info=run({q(copied),"-","cf6-info"});check(read_file(copied)==original&&info["entries"].toArray()[0].toObject()["number_hex"]=="81","raw copy/info transport opaque ACP and all suffixes independently");
+    const auto copied=root/"raw.cf6";run({q(index),q(copied),"cf6-copy"});info=run({q(copied),"-","cf6-info"});check(read_file(copied)==original&&info["entries"][0]["number_hex"]=="81","raw copy/info transport opaque ACP and all suffixes independently");
     run({q(index),q(copied),"cf6-copy","--pref-code-page",cp},false);run({q(index),"-","cf6-info","--pref-code-page",cp},false);check(read_file(copied)==original,"raw routes reject encoding options without writing");
-    std::filesystem::remove(dirty/"keep.bin");info=run({q(dirty),"-","cf6-refresh","--pref-code-page",cp});check(info["pending_write_before_close"].toBool()&&info["entries"].toArray().size()==1&&info["entries"].toArray()[0].toObject()["number"]=="12B","pruned invalid raw number is not decoded or exposed");
+    std::filesystem::remove(dirty/"keep.bin");info=run({q(dirty),"-","cf6-refresh","--pref-code-page",cp});check(info["pending_write_before_close"].get<bool>()&&info["entries"].size()==1&&info["entries"][0]["number"]=="12B","pruned invalid raw number is not decoded or exposed");
     const auto catalog=root/"catalog",child=catalog/word;cel(child/named(word,"12b.cel"));management(catalog/named(word,".mng"));info=run({q(catalog),"-","mng-catalog","--pref-code-page",cp});
-    check(info["management_found"].toBool()&&info["folders"].toArray()==QJsonArray{q(child)}&&decode_cel_folder_metadata(read_file(child/"cfinfo.cf6")).records[0].filename==filename,"standalone MNG propagates code page to CF06 and emits Unicode host paths");
+    check(info["management_found"].get<bool>()&&info["folders"]==nlohmann::json{q(child)}&&decode_cel_folder_metadata(read_file(child/"cfinfo.cf6")).records[0].filename==filename,"standalone MNG propagates code page to CF06 and emits Unicode host paths");
     const auto existing=read_file(child/"cfinfo.cf6");run({q(catalog),"-","mng-catalog"},false);check(read_file(child/"cfinfo.cf6")==existing,"legacy MNG CLI remains ASCII and preserves existing ACP metadata");
     const auto zero=root/"zero";std::filesystem::create_directory(zero);run({q(zero),"-","cf6-refresh","--pref-code-page","0"},false);check(!std::filesystem::exists(zero/"cfinfo.cf6"),"invalid refresh encoding rejects before fresh CF06 creation");run({q(zero),"-","mng-catalog","--pref-code-page","0"},false);
     const auto second=catalog/named(word,"-second");std::filesystem::create_directory(second);const auto ordered=run({q(catalog),"-","mng-catalog","--pref-code-page",cp});
-    check(ordered["folders"].toArray()==QJsonArray{q(child),q(second)}&&std::filesystem::exists(second/"cfinfo.cf6"),"production CLI sorts both ACP folders and publishes CF06");
+    check(ordered["folders"]==nlohmann::json{q(child),q(second)}&&std::filesystem::exists(second/"cfinfo.cf6"),"production CLI sorts both ACP folders and publishes CF06");
     if(e.code_page==932){
 #ifndef _WIN32
-        const auto large=root/"large.cf6";const auto text=QString(32767,QChar(0x30bd))+"X";
+        const auto large=root/"large.cf6";const auto text=test_cli::repeated("ソ",32767)+"X";
         run({"-",q(large),"cf6-write","--cf6-entry",text,"","0","--pref-code-page",cp});const auto saved=read_file(large);
         check(decode_cel_folder_metadata(saved).records[0].filename.size()==65535,"CF06 CLI limit counts encoded bytes rather than longer UTF8 arguments");
         run({"-",q(large),"cf6-write","--pref-code-page",cp,"--cf6-entry",text+"X","","0"},false);check(read_file(large)==saved,"one encoded byte beyond u16 string limit preserves output");
@@ -142,12 +138,12 @@ void standalone_cli(const Path& root,const Path& word,NativePreferenceEncoding e
         CelFolderMetadata many;many.records.resize(350,{ascii("keep.bin"),Bytes(65535,1),0,{}});const auto unchanged=encode_cel_folder_metadata(many);put(target,unchanged);
         const auto refreshed=run({q(bounded),"-","cf6-refresh","--pref-code-page",cp});
         const auto many_saved=decode_cel_folder_metadata(read_file(target));
-        check(refreshed["entries"].toArray().size()==351&&many_saved.records.size()==351&&
+        check(refreshed["entries"].size()==351&&many_saved.records.size()==351&&
               many_saved.records[0].number==many.records[0].number,
               "a large escaped JSON result preserves the complete native index and the new drawing");
     }
 }
-void sbcs_comparison(const Path& root,const QString& executable){
+void sbcs_comparison(const Path& root,const std::string& executable){
     using native_preference_detail::compare_c_locale;
     const auto byte=[](unsigned c){return std::string(1,char(c));};
     check(compare_c_locale("ABC","abc")==0&&compare_c_locale(std::string("A\0\xff",3),"a")==0,"C-locale comparator folds ASCII and stops at embedded NUL");
@@ -181,18 +177,18 @@ void sbcs_comparison(const Path& root,const QString& executable){
     check(out(resolved.set).cut_folder_name==byte(0x80)&&resolved.outputs[0].catalog.folders.front()==scan/Path(u8"€"),"native Output load stores first CP1252-sorted basename as raw Euro byte80");
     BatchSetRuntime runtime;runtime.text_encoding=encoding;runtime.output_catalog=resolved.outputs[0].catalog;const auto result=execute_batch_set_files(resolved.set,0,runtime);
     check(result.completed&&std::filesystem::exists(scan/Path(u8"€")/Path(u8"€0007.cel")),"CP1252 fallback order reaches actual BatchSet directory and numbered file publication");
-    if(!executable.isEmpty()){
-        const auto run=[&](QStringList args){QProcess p;p.start(executable,args);const bool finished=p.waitForFinished(30000);const auto error=p.readAllStandardError();check(finished&&p.exitStatus()==QProcess::NormalExit&&p.exitCode()==0,error.constData());QJsonParseError json_error;const auto json=QJsonDocument::fromJson(p.readAllStandardOutput(),&json_error);check(json_error.error==QJsonParseError::NoError&&json.isObject(),"CP1252 production CLI JSON");return json.object();};
-        const auto info=run({q(scan),"-","mng-catalog","--pref-code-page","1252"});const auto paths=info["folders"].toArray();
+    if(!executable.empty()){
+        const auto run=[&](test_cli::Arguments args){const auto p=test_cli::invoke(executable,args);const auto error=p.error;check(p.code==0,error.c_str());const auto json=nlohmann::json::parse(p.out);check(json.is_object(),"CP1252 production CLI JSON");return json;};
+        const auto info=run({q(scan),"-","mng-catalog","--pref-code-page","1252"});const auto paths=info["folders"];
         const auto native_catalog=scan_mng_output_catalog(scan,MngCatalogOptions{{},{},encoding});
-        QJsonArray native_order;for(const auto& folder:native_catalog.folders)native_order.append(q(folder));
+        nlohmann::json native_order;for(const auto& folder:native_catalog.folders)native_order.push_back(q(folder));
         check(paths==native_order&&paths.size()==3,"real MNG CLI uses the host catalog ordering");
         const auto first=native_catalog.folders.front();
         out(set).number=8;save_native_batch_set_preferences(prefs,set,{},encoding);
         const auto normalized=run({q(prefs),"-","batch-set-resolve-native","--pref-code-page","1252","--batch-documents",q(root)});
-        check(normalized["outputs"].toArray()[0].toObject()["cut_folder_name"]==q(first.filename()),"resolve CLI exposes the native first-basename choice as Unicode");
+        check(normalized["outputs"][0]["cut_folder_name"]==q(first.filename()),"resolve CLI exposes the native first-basename choice as Unicode");
         const auto completed=run({q(prefs),"-","batch-set-run-native","--pref-code-page","1252"});
-        check(completed["completed"].toBool()&&std::filesystem::exists(first/named(first.filename(),"0008.cel")),"native Batch CLI consumes CP1252 comparator through load, routing and save");
+        check(completed["completed"].get<bool>()&&std::filesystem::exists(first/named(first.filename(),"0008.cel")),"native Batch CLI consumes CP1252 comparator through load, routing and save");
     }
 }
 void ordering(const Path& root){
@@ -204,6 +200,9 @@ void ordering(const Path& root){
               "DBCS uppercase maps packed fullwidth Latin pairs");
     }
     management(root/".mng");const auto dot=open_mng_cut_folder(root/".mng");check(dot.archive_path==root/".mn6","native MNG last-dot companion rule includes pure dotfile name");
+    // Windows uses the hidden file attribute. A leading dot alone won't
+    // prevent a second catalog from contributing the same two folders.
+    std::filesystem::remove(root/".mng");
     const NativePreferenceEncoding e{932};const auto half=root/Path(u8"ｱ"),full=root/Path(u8"あ");std::filesystem::create_directories(half);std::filesystem::create_directories(full);management(root/"catalog.mng");
     MngCatalogOptions options;options.text_encoding=e;
     options.compare_paths=[](const auto&,const auto&)->std::optional<int>{return {};};
@@ -212,11 +211,11 @@ void ordering(const Path& root){
     const auto sorted=scan_mng_output_catalog(root,options);check(calls&&sorted.folders==std::vector<Path>{half,full},"explicit comparison supplies native CP932 halfwidth-before-doublebyte order with frozen encoding");
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
-    QTemporaryDir temp;check(temp.isValid(),"temporary root");const auto root=std::filesystem::canonical(Path(temp.path().toStdString()));
+int main(int argc,char** argv){try{
+    test_cli::TemporaryDirectory temp;const auto root=std::filesystem::canonical(Path(temp.path()));
     check(cel_folder_number(std::string("A12")+char(0x83)+char(0x5c)+"b.cel",{932})=="12B","DBCS suffix skip does not consume either native suffix slot");
     check(cel_folder_number("A12!b.cel",{932})=="12","invalid single byte consumes first suffix slot and terminates exposed C-prefix");
-    for(const auto cp:{932u,936u}){const NativePreferenceEncoding e{cp};const auto word=cp==932?Path(u8"ソ"):Path(u8"中文");const auto base=root/std::to_string(cp);profiles(base/"prefs",word,e);runners(base/"run",word,e);catalog(base/"catalog",word,e);if(argc>1){cli(base/"cli",word,e,QString::fromLocal8Bit(argv[1]));standalone_cli(base/"standalone",word,e,QString::fromLocal8Bit(argv[1]));}}
-    sbcs_comparison(root/"sbcs",argc>1?QString::fromLocal8Bit(argv[1]):QString{});
+    for(const auto cp:{932u,936u}){const NativePreferenceEncoding e{cp};const auto word=cp==932?Path(u8"ソ"):Path(u8"中文");const auto base=root/std::to_string(cp);profiles(base/"prefs",word,e);runners(base/"run",word,e);catalog(base/"catalog",word,e);if(argc>1){cli(base/"cli",word,e,test_cli::executable(argv[1]));standalone_cli(base/"standalone",word,e,test_cli::executable(argv[1]));}}
+    sbcs_comparison(root/"sbcs",argc>1?test_cli::executable(argv[1]):std::string{});
     ordering(root/"sort");std::cout<<checks<<" Batch locale checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

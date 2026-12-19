@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cwchar>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -51,8 +52,14 @@ void storage_detail::write_checked(const std::filesystem::path& path,std::span<c
     };
     std::random_device random;
     for(int i=0;i<64;++i) {
-        temporary=windows_filesystem::api_path(path.parent_path()/
-            (L".star-save-"+std::to_wstring(random())+L"-"+std::to_wstring(random())+L".tmp"));
+        // Use a fixed-width leaf. Decimal conversion crossed the short-string
+        // threshold unpredictably, introducing extra allocations during save.
+        wchar_t leaf[40]{};
+        const auto first=static_cast<unsigned>(random());
+        const auto second=static_cast<unsigned>(random());
+        if(std::swprintf(leaf,std::size(leaf),L".star-save-%08x-%08x.tmp",first,second)!=32)
+            fail("Format save temporary",ERROR_INVALID_NAME);
+        temporary=windows_filesystem::api_path(path.parent_path()/leaf);
         file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(file!=INVALID_HANDLE_VALUE)break;
         const DWORD error=GetLastError();

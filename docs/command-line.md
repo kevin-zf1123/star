@@ -9,6 +9,8 @@ commands write a `.pff` file. Successful commands print a JSON summary; invalid
 arguments return status 2 and runtime failures return status 1. The CMake target
 is `paintman_process`.
 
+For CEL text, build with `STAR_PLATFORM_TEXT=ON` and pass `--text-font-backend system` to `render`, `raster-export`, `layer-convert` or `motion-check`. The [platform font backend](text-font-backend-contract.md) uses the installed fonts. With a Studio build, `score-sound-play` can send PCM to the default audio device. Supply `-` as the output and `--sound-device 1`. A WAV output path keeps playback offline. See [Score sound output](score-sound-playback-contract.md#device-adapter-and-cli).
+
 `trim`, `image-size`, and `image-resolution` edit CEL/DGA document geometry. Image Size accepts typed width and height lengths plus a placement; Trim requires an explicit helper rectangle because the headless process has no live selection helper. Image Resolution requires `--resolution-pixels`, `--resolution-dpi`, `--image-width`, and `--image-height`, and accepts `--resample 0|1`; it is the explicit worker adapter, not the interactive dialog. See the [Document Geometry Contract](document-geometry-contract.md) and [Resolution Raster Contract](resolution-raster-contract.md).
 
 ```sh

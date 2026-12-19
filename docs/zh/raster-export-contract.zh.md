@@ -16,7 +16,7 @@ Headless 消费入口为：
 ```sh
 paintman_process input.cel prepared.cel raster-export
 paintman_process input.cel prepared.dga raster-export --export-whole 1
-paintman_process input.cel text.cel raster-export --text-font-backend qt
+paintman_process input.cel text.cel raster-export --text-font-backend system
 paintman_process prepared.cel output.png render
 ```
 
@@ -24,7 +24,7 @@ paintman_process prepared.cel output.png render
 
 ## 参数与页面几何
 
-`RasterExportOptions` 包含尺寸模式、像素宽高、DPI、`whole`、十六个类别开关、整数 `trace_type`/`trace_value` 、可选主线改色及 `text_fonts`（`RasterExportTextFonts::None` 或 `Qt`）。字体默认 `None`；`--text-font-backend qt` 显式选择 Qt 实现。类别默认值与原版 profile0 一致。宽高或 DPI 为零时使用源文档对应初值；其他提供值必须形成有效几何。`whole` 默认为 false。Trace 默认 type1、value100；改色默认关闭，存储颜色为不透明黑。
+`RasterExportOptions` 包含尺寸模式、像素宽高、DPI、`whole`、十六个类别开关、整数 `trace_type`/`trace_value` 、可选主线改色及 `text_fonts`（`RasterExportTextFonts::None` 或 `Platform`）。字体默认 `None`；`--text-font-backend system` 显式选择 平台字体后端。类别默认值与原版 profile0 一致。宽高或 DPI 为零时使用源文档对应初值；其他提供值必须形成有效几何。`whole` 默认为 false。Trace 默认 type1、value100；改色默认关闭，存储颜色为不透明黑。
 
 令 `px(L,D)` 表示原版 Length 换算，包括 `legacy_rt_double_to_int` 舍入。先复制 BaseInfo，再修改下列字段。Dialog DPI、frame mode、scale、flags 和其他 Length 保持源值。
 
@@ -102,7 +102,7 @@ Vector、Ruler、Shape child 使用现有经过认证的 affine materializer，�
 
 ## Text mask 物化
 
-`text_fonts=Qt` 时，普通 Text `40000800`、Indication `48040800` owner 的精确 `40000004` child 使用原版 `642010` 路径。类别与可见性门控先于 Text 解析和可选字体 runtime 创建，因此被排除的损坏 Text 不要求字体。实际准入的请求遵循[字体后端的主线程及 application 生命周期规则](text-font-backend-contract.zh.md)；仅有 QCore 的 host 拒绝。此处独立生成 mask，不要求或消费显示缓存，也不向源发布缓存指针。
+`text_fonts=Platform` 时，普通 Text `40000800`、Indication `48040800` owner 的精确 `40000004` child 使用原版 `642010` 路径。类别与可见性门控先于 Text 解析和可选字体 runtime 创建，因此被排除的损坏 Text 不要求字体。实际准入的请求遵循[字体后端的资源规则](text-font-backend-contract.zh.md)。此处独立生成 mask，不要求或消费显示缓存，也不向源发布缓存指针。
 
 每个 child 在**源 document DPI** 下生成独立二值字形及可选指示线 mask。共享有界字体 adapter 保留原版 ReadString 变换、字号换算和分行布局；实测宽高为零时先改为一再布局。与普通显示不同，此 terminal 不抑制空 Text 已启用的指示线。Owner 宽高及 DPI 不定义 Text 几何；child DPI 必须有限且为正，document/font 限制与字体后端一致。锚点每个分量先将局部坐标与已减 crop 偏移的 owner 原点相加，检查 signed32，再将整个和乘 `sourceDocumentDPI / childDPI` 并向零截断。Mixed DPI 与裁切时必须保留此顺序。
 
@@ -122,7 +122,7 @@ newChannel = max(0, oldChannel - (255-sourceChannel) * weight / 255)
 
 ## 错误、限制与证据
 
-源必须为有界且已恢复的内容。被消费的 opaque owner/child、损坏物理块、无效数值几何和不支持的 vector consumer 均拒绝。实际准入的 Text 默认拒绝；显式 Qt 选择启用上述普通 Text/Indication terminal，其他 owner family 下的 Text 仍不支持。关闭或不可用的后端仅在准入 Text 确实需要字体时失败。Grid/Guide/Vanishing 及其他没有原生 materializer 的 child 保留已准入的空 sink。这些规则保留现有 renderer 边界，不静默遗漏 Text 像素。
+源必须为有界且已恢复的内容。被消费的 opaque owner/child、损坏物理块、无效数值几何和不支持的 vector consumer 均拒绝。实际准入的 Text 默认拒绝；显式选择平台字体启用上述普通 Text/Indication terminal，其他 owner family 下的 Text 仍不支持。关闭或不可用的后端仅在准入 Text 确实需要字体时失败。Grid/Guide/Vanishing 及其他没有原生 materializer 的 child 保留已准入的空 sink。这些规则保留现有 renderer 边界，不静默遗漏 Text 像素。
 
 复制前先准入源 metadata 和 map node。页面 metadata、Adjust 表、源验证、采样临时图、vector 准备、COW block 与 merge 共同累计字节数和工作量。尺寸和像素数必须能由渲染器和存储类型表示。Line 物理写入若超出临时 backing 则拒绝。取消与全部异常丢弃完整候选，源、history 和已有 CLI 输出均不部分发布。
 

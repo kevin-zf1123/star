@@ -55,11 +55,11 @@ bool query_score_sound_command(int command,const ScoreDocument&,ScoreSoundPlayer
 bool execute_score_sound_command(int command,const ScoreDocument&,ScoreSoundPlayer&,
     ScoreSoundSelection = {},bool backend_available=true,int global_guard=0,
     std::stop_token = {},std::optional<std::uint32_t> native_fixed_rate = {});
-// Optional Qt Multimedia backend. Factory creation performs no device probe;
-// start requires the caller's QCoreApplication/event loop and owning thread.
+// SDL audio support is optional. Creating an output opens no device.
+// Keep start, stop and is_playing on the owning thread.
 bool score_sound_device_available() noexcept;
 ScoreSoundOutput make_score_sound_device_output();
-// CLI owner for QCoreApplication and the output event loop. Opens a device
-// only when explicitly called; returns after completion/error/cancellation.
+// Synchronous command-line playback. Opens the device on demand and
+// releases it on completion, error or cancellation.
 void play_score_sound_device(std::shared_ptr<const ScoreSoundPcm>,std::stop_token = {});
 }

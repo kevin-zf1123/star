@@ -128,6 +128,12 @@ void App::film(Rect b) {
             }
             if (!second) tab_space-=width;
         }
+        if(panels.layout.liquid && view!=popup_view && tab_space>=70) {
+            tab_space-=29;
+            icon(PanelOrientation,PanelScroll,{tab_space,0,27,24},Glyph::Orientation,
+                 tr(state.vertical?"panel_menu.horizontal":"panel_menu.vertical"),
+                 [this,view]{rotate_floating_panel(view);},false,true,17);
+        }
         if(tab_space>=89) {
             tab_space-=29;
             icon(27801,PanelScroll,{tab_space,0,27,24},Glyph::Link,tr("versions.title"),
@@ -175,8 +181,10 @@ void App::film(Rect b) {
     if ((state.vertical ? b.h : b.w) >= 158) {
         auto prev = state.vertical ? Rect{0, b.y, b.w, 24} : Rect{0, b.y, 24, b.h};
         auto next = state.vertical ? Rect{0, b.y + b.h - 24, b.w, 24} : Rect{b.w - 24, b.y, 24, b.h};
-        icon(201, PanelScroll, prev, Glyph::Back, tr("key_manager.previous_drawing"), [this] { step(-1); });
-        icon(202, PanelScroll, next, Glyph::Forward, tr("key_manager.next_drawing"), [this] { step(1); });
+        icon(201, PanelScroll, prev, state.vertical ? Glyph::Up : Glyph::Back,
+             tr("key_manager.previous_drawing"), [this] { step(-1); });
+        icon(202, PanelScroll, next, state.vertical ? Glyph::Down : Glyph::Forward,
+             tr("key_manager.next_drawing"), [this] { step(1); });
         if (state.vertical) {
             b.y += 26;
             b.h -= 52;
@@ -358,7 +366,7 @@ void App::film(Rect b) {
                     if(relative.empty()||*relative.begin()=="..")return;
                     show_files();
                     browse_folder(relative.parent_path());
-                    file_view.selected=relative.filename();
+                    file_view.current().selected=relative.filename();
                 }
             });
             return;

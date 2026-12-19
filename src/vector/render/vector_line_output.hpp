@@ -112,7 +112,7 @@ inline Pixel finish(Pixel cache,int depth,std::optional<Pixel> background,bool c
 // different family/metadata/placement domain; limits and malformed graphs
 // throw before publication. Explicit64 is a target-format kernel extension,
 // not a claim that native61/361/322 choose64 automatically.
-std::optional<Raster> render_native_line_document(const DocumentData&,int,LineDocumentOutput,std::stop_token={},StoredLineCacheCosts* ledger=nullptr,bool minimum_line_width=false,StylosInputPlatform platform=StylosInputPlatform::Win32);
+std::optional<Raster> render_native_line_document(const DocumentData&,int,LineDocumentOutput,std::stop_token={},StoredLineCacheCosts* ledger=nullptr,bool minimum_line_width=false,StylosInputPlatform platform=StylosInputPlatform::Win32,bool drawing_plane_inks=false);
 // Paint owner density/modes outside the legacy normal2 composite require
 // the whole-document native terminal. Other producers retain their own gates.
 bool requires_native_paint_image(const DocumentData&);

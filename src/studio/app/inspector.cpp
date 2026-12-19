@@ -529,6 +529,9 @@ void App::tool_options(Tool tool, float w, float& y) {
     property_group(line_correction(tool)?"shelf.correction":tool==Tool::Ink?"shelf.brush":"shelf.render");
     auto* source=keys.edit_slot(keys.current(family));
     if(tool==Tool::Inspect){inspection_panel(w,y);return;}
+    if(tool==Tool::Rectangle || tool==Tool::Lasso || tool==Tool::Wand || tool==Tool::Trace ||
+       tool==Tool::SelectRegion || tool==Tool::SelectLine)
+        line_selection_options(w,y);
     const auto* operation=source?source->output():native_output(family);
     if(operation && view_operation(operation->output)) {
         if(tool==Tool::Object || tool==Tool::Transform) {

@@ -291,7 +291,7 @@ std::optional<cel_print_detail::PreparedImage> cel_print_detail::prepare(const D
     if(plane_mode!=CelPrintPlaneMode::Color&&plane_mode!=CelPrintPlaneMode::LayerPalette)
         throw std::invalid_argument("Invalid CEL print plane mode");
     modal_detail::poll(stop);
-    if(provider!=CelPrintTextFonts::None&&provider!=CelPrintTextFonts::Qt)throw std::invalid_argument("Invalid CEL print Text font provider");
+    if(provider!=CelPrintTextFonts::None&&provider!=CelPrintTextFonts::Platform)throw std::invalid_argument("Invalid CEL print Text font provider");
     if(excluded.size()>retas::capacity::count)throw std::length_error("CEL print NotPrint list count overflow");
     if(data.layers.empty())return {};
     for(const auto& owner:data.layers){
@@ -387,7 +387,7 @@ std::optional<cel_print_detail::PreparedImage> cel_print_detail::prepare(const D
             if(!std::isfinite(owner.common.resolution)||owner.common.resolution<=0||owner.common.opacity<0||owner.common.opacity>100)
                 throw std::invalid_argument("Unsupported CEL print Text owner");
             if(!include)continue;
-            if(provider!=CelPrintTextFonts::Qt)throw std::invalid_argument("CEL print Text requires explicit Qt fonts");
+            if(provider!=CelPrintTextFonts::Platform)throw std::invalid_argument("CEL print Text requires explicit platform fonts");
             if(!fonts)fonts=std::make_unique<TextFontBackend>();
             const auto image=text_font_detail::export_masks(*fonts,owner,plane,dpi,budget,padded_pixels);
             const auto view=text_font_detail::zero_placement_masks(owner,plane,image,budget);

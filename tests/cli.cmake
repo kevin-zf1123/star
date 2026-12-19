@@ -3,10 +3,7 @@ add_test(NAME paintman_cli_unicode COMMAND "${CMAKE_COMMAND}"
   "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/brush_b_guard_repair.cel"
   "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli-unicode"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_unicode.cmake")
-if(NOT PAINTMAN_BUILD_UI AND NOT RETAS_BUILD_STUDIO)
-  find_package(Qt6 6.9 QUIET COMPONENTS Core)
-endif()
-if(TARGET Qt6::Core)
+if(TARGET nlohmann_json::nlohmann_json)
   foreach(contract
     adjust_render_cli
     batch_locale
@@ -55,7 +52,7 @@ if(TARGET Qt6::Core)
   )
     set(target paintman_${contract}_contracts)
     add_executable(${target} tests/${contract}_contracts.cpp)
-    target_link_libraries(${target} PRIVATE retas_core Qt6::Core)
+    target_link_libraries(${target} PRIVATE retas_core star_command_support nlohmann_json::nlohmann_json)
     add_dependencies(${target} paintman_process)
     add_test(NAME ${target} COMMAND ${target} $<TARGET_FILE:paintman_process>)
   endforeach()

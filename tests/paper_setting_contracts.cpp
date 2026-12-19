@@ -1,3 +1,5 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/paper_setting.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/adjust_plane.hpp"
@@ -6,11 +8,6 @@
 #include "../src/document/selection/selection_raster.hpp"
 #include "../src/canvas/raster/native_storage.hpp"
 #include "../src/document/paper_setting_internal.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -46,7 +43,31 @@ void resolution_and_families(){for(int mode:{0,1}){Document d(source());d.data.b
     auto data=source();LayerCreateOptions options;options.family=0x40000200;auto adjust=make_layer(data.base,options);AdjustParameters parameters;parameters.settings=ContrastSettings{0,10};adjust.planes[0].specific=encode_adjust_parameters(parameters);adjust.planes[0].common.resolution=1;const auto payload=adjust.planes[0].specific;data.layers.push_back(adjust);Document d(data);auto p=request();p.scale_percent=37.5;d.change_paper_setting(p);check(d.data.layers.back().planes[0].common.width==0&&d.data.layers.back().planes[0].common.height==0&&d.data.layers.back().planes[0].common.resolution==2&&d.data.layers.back().planes[0].specific==payload,"Adjust metadata-only child accepts zero extent and retains filter payload through both phases");
     Document fit(data);fit.fit_camera_frame();check(fit.data.layers.back().planes[0].specific==payload,"shared native geometry also admits Adjust under Fit");
 }
-void failures(){auto data=source();data.layers[0].planes[0].raster->set_pixel(2,2,Pixel::rgba8(7,9,11));Document base(data);history(base);auto p=request();p.scale_percent=37.5;auto counted=base;allocations=0;counting=true;counted.change_paper_setting(p);counting=false;const auto count=allocations;check(count>0&&count<1000,"Paper preparation has bounded allocations");for(std::size_t n=0;n<count;++n){auto d=base;const auto before=state(d);bool failed{};try{fail_after=long(n);d.change_paper_setting(p);}catch(const std::bad_alloc&){failed=true;}catch(...){fail_after=-1;throw;}fail_after=-1;check(failed&&same(before,state(d)),"every allocation failure preserves whole composed Paper transaction");}
+void failures(){auto data=source();data.layers[0].planes[0].raster->set_pixel(2,2,Pixel::rgba8(7,9,11));Document base(data);history(base);auto p=request();p.scale_percent=37.5;
+    // Snapshotting or an earlier attempt may have materialized a shared
+    // raster. Sweep the allocations that actually occur until publication.
+    auto reference=base;
+    reference.change_paper_setting(p);
+    const auto expected=state(reference);
+    bool completed=false;
+    for(long index=0;index<1000;++index){
+        auto trial=base;
+        const auto initial=state(trial);
+        try {
+            fail_after=index;
+            trial.change_paper_setting(p);
+        } catch(const std::bad_alloc&) {
+            fail_after=-1;
+            check(same(initial,state(trial)),"allocation failure preserves the complete transaction");
+            continue;
+        } catch(...) {fail_after=-1;throw;}
+        const bool reached_end=fail_after>=0;
+        fail_after=-1;
+        check(index>0 && reached_end && same(expected,state(trial)),"complete transaction commits after allocation sweep");
+        completed=true;
+        break;
+    }
+    check(completed,"allocation sweep reaches successful publication");
     auto bad=base;auto impossible=p;impossible.scale_percent=10;bad.data.base.scale=1e100;const auto before=state(bad);rejects([&]{bad.change_paper_setting(impossible);},"resolution numeric overflow after canvas rejects");check(same(before,state(bad)),"late phase failure rolls back canvas metadata and history");
     auto stopped=base;std::stop_source stop;stop.request_stop();const auto old=state(stopped);rejects([&]{stopped.change_paper_setting(p,true,stop.get_token());},"pre-cancel rejects");check(same(old,state(stopped)),"cancel leaves state intact");
     auto floated=Document(data);floated.set_region_selection(rectangle_selection({1,1,4,4}));floated.begin_floating_selection_move("capture");check(floated.has_floating_selection(),"real floating payload fixture");const auto outcome=floated.change_paper_setting(p);check(outcome.floating_settled&&!floated.has_floating_selection()&&!floated.can_undo(),"Paper settles floating once before clearing history");
@@ -76,8 +97,8 @@ void backup_tests(const fs::path& root){fs::create_directories(root/"a"/"b"/"c")
 void publication(const fs::path& root){fs::create_directory(root);const Bytes bytes{1,2,3},other{9,8,7};const auto output=root/"out";storage_detail::write_new_checked(output,bytes,{});rejects([&]{storage_detail::write_new_checked(output,other,{});},"exclusive publication rejects existing target");check(read_file(output)==bytes,"existing bytes survive no-replace publication");
     const auto stage_dir=root/"stages";fs::create_directory(stage_dir);rejects([&]{storage_detail::write_new_checked(stage_dir/"target",bytes,[&]{for(const auto& e:fs::directory_iterator(stage_dir))if(e.path().filename().string().starts_with(".paintman-backup-"))write_file_atomic(e.path(),other);});},"replaced stage inode rejects publication");check(!fs::exists(stage_dir/"target"),"guard cannot substitute published backup bytes");
     const auto renamed=root/"renamed",moved=root/"moved";fs::create_directory(renamed);rejects([&]{storage_detail::write_new_checked(renamed/"target",bytes,[&]{fs::rename(renamed,moved);fs::create_directory(renamed);});},"renamed backup directory rejects publication");check(!fs::exists(renamed/"target")&&!fs::exists(moved/"target"),"held directory identity prevents publication into replacement directory");}
-QJsonObject run(const QString& exe,const QStringList& args,bool success=true){QProcess p;p.start(exe,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit,"Paper CLI terminates");if((p.exitCode()==0)!=success)throw std::runtime_error(p.readAllStandardError().toStdString());check(true,"Paper CLI expected status");if(!success)return {};const auto j=QJsonDocument::fromJson(p.readAllStandardOutput());check(j.isObject(),"Paper CLI emits JSON");return j.object();}
-void cli(const QString& exe,const fs::path& root){const auto input=root/"cli.cel",output=root/"cli.dga";const auto q=[](const fs::path& p){return QString::fromStdString(p.string());};const auto bytes=encode_cel(source());write_file_atomic(input,bytes);for(const QString name:{"paper-setting","CEL_PAPERSETTING"}){const auto result=run(exe,{q(input),q(output),name,"--paper-ratio","1","1","--paper-scale","37.5","--paper-anchor","9","--paper-frame-position","3","--paper-backup","1"});const auto saved=decode_cel(read_file(output));check(result["accepted"].toBool()&&result["canvas_changed"].toBool()&&result["resolution_applied"].toBool()&&saved.dga&&saved.base.width()==16&&saved.base.height()==12&&read_file(input)==bytes&&fs::exists(result["backup_path"].toString().toStdString()),"both actual CLI aliases execute phases backup and native DGA save");}
-    check(!run(exe,{q(input),q(output),"paper-setting","--geometry-confirm","0"})["accepted"].toBool()&&decode_cel(read_file(output)).base.width()==12,"CLI declined confirmation saves unchanged data");const Bytes sentinel{4,5,6};for(const QStringList bad:std::vector<QStringList>{{"--paper-ratio",".5","1"},{"--paper-scale","9"},{"--paper-frame-position","6"},{"--layer","0"}}){write_file_atomic(output,sentinel);run(exe,QStringList{q(input),q(output),"paper-setting"}+bad,false);check(read_file(output)==sentinel&&read_file(input)==bytes,"invalid CLI packets preserve source and destination");}}
+nlohmann::json run(const std::string& exe,const test_cli::Arguments& args,bool success=true){const auto p=test_cli::invoke(exe,args);if((p.code==0)!=success)throw std::runtime_error(p.error);check(true,"Paper CLI expected status");if(!success)return {};const auto j=nlohmann::json::parse(p.out);check(j.is_object(),"Paper CLI emits JSON");return j;}
+void cli(const std::string& exe,const fs::path& root){const auto input=root/"cli.cel",output=root/"cli.dga";const auto q=[](const fs::path& p){return std::string(p.string());};const auto bytes=encode_cel(source());write_file_atomic(input,bytes);for(const std::string name:{"paper-setting","CEL_PAPERSETTING"}){const auto result=run(exe,{q(input),q(output),name,"--paper-ratio","1","1","--paper-scale","37.5","--paper-anchor","9","--paper-frame-position","3","--paper-backup","1"});const auto saved=decode_cel(read_file(output));check(result["accepted"].get<bool>()&&result["canvas_changed"].get<bool>()&&result["resolution_applied"].get<bool>()&&saved.dga&&saved.base.width()==16&&saved.base.height()==12&&read_file(input)==bytes&&fs::exists(result["backup_path"].get<std::string>()),"both actual CLI aliases execute phases backup and native DGA save");}
+    check(!run(exe,{q(input),q(output),"paper-setting","--geometry-confirm","0"})["accepted"].get<bool>()&&decode_cel(read_file(output)).base.width()==12,"CLI declined confirmation saves unchanged data");const Bytes sentinel{4,5,6};for(const test_cli::Arguments bad:std::vector<test_cli::Arguments>{{"--paper-ratio",".5","1"},{"--paper-scale","9"},{"--paper-frame-position","6"},{"--layer","0"}}){write_file_atomic(output,sentinel);run(exe,test_cli::Arguments{q(input),q(output),"paper-setting"}+bad,false);check(read_file(output)==sentinel&&read_file(input)==bytes,"invalid CLI packets preserve source and destination");}}
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{check(argc==2,"receive production process");settings();canvas();resolution_and_families();failures();QTemporaryDir dir;check(dir.isValid(),"temporary Paper files");const fs::path root=dir.path().toStdString();backup_tests(root);publication(root/"publication");cli(QString::fromUtf8(argv[1]),root);std::cout<<checks<<" Paper Setting checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Paper Setting after "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"receive production process");settings();canvas();resolution_and_families();failures();test_cli::TemporaryDirectory dir;const fs::path root=dir.path();backup_tests(root);publication(root/"publication");cli(test_cli::executable(argv[1]),root);std::cout<<checks<<" Paper Setting checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Paper Setting after "<<checks<<": "<<e.what()<<'\n';return 1;}}

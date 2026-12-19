@@ -45,7 +45,7 @@ PrefArchive store_motion_check_preferences(const MotionCheckSettings& s,std::spa
 }
 static Raster prepare_frame(const DocumentData& data,const MotionFrameRequest& request,std::stop_token stop,std::uint64_t retained){
     poll(stop);validate(request.settings);const auto& settings=request.settings;
-    if(request.text_fonts!=MotionTextFonts::None&&request.text_fonts!=MotionTextFonts::Qt)throw std::invalid_argument("Invalid MotionCheck Text font provider");
+    if(request.text_fonts!=MotionTextFonts::None&&request.text_fonts!=MotionTextFonts::Platform)throw std::invalid_argument("Invalid MotionCheck Text font provider");
     const auto area=settings.show_all?Rect{0,0,data.base.width(),data.base.height()}:request.fixed_area;
     if(area.width<=0||area.height<=0||area.width>retas::capacity::extent||area.height>retas::capacity::extent)throw std::invalid_argument("Invalid MotionCheck frame rectangle");
     const int width=settings.scale<100?scaled(area.width,settings.scale):area.width,height=settings.scale<100?scaled(area.height,settings.scale):area.height;
@@ -62,7 +62,7 @@ static Raster prepare_frame(const DocumentData& data,const MotionFrameRequest& r
     for(int y=0;y<height;++y){poll(stop);for(int x=0;x<width;++x)result.set_pixel(x,y,bg);}
     if(right<=left||bottom<=top)return result;
     PreviewOptions options;options.motion_check=true;options.motion_show_shadow=settings.show_shadow_layer;options.motion_only_line=request.only_line;options.resources={storage,work};
-    options.motion_qt_text_fonts=request.text_fonts==MotionTextFonts::Qt;options.motion_stop=stop;
+    options.motion_platform_text_fonts=request.text_fonts==MotionTextFonts::Platform;options.motion_stop=stop;
     const auto cache=PreviewScene(data,nullptr,{},options).render_layers({left,top,right-left,bottom-top});
     const auto resolved=[&](int x,int y){const auto c=cache.pixel(x,y);auto p=Pixel::rgba8(c.r,c.g,c.b,c.a);
         if(settings.show_light_table&&request.light_table&&x<request.light_table->width&&y<request.light_table->height)p=vector_render_detail::output_terminal::behind_white(p,request.light_table->pixel(x,y),32,false);

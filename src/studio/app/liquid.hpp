@@ -145,10 +145,15 @@ struct ModifierPad {
 #endif
 };
 struct LiquidUI {
+    float gesture_scroll{};
     ModifierPad modifiers;
     std::map<std::pair<ui::Id,ui::Id>,std::shared_ptr<SwitchView>> switches;
     std::map<ui::Id,SatelliteMotion> wheels;
     ui::FloatingLayout floating;
+    ui::FloatingLayout windows;
+    std::vector<ui::EdgePanel> strips;
+    Clock::time_point window_tick{};
+    ui::Id resizing{};
     std::map<ui::Id,ui::Id> panel_frames;
     std::map<ui::Id,ui::Point> displaced;
     std::map<ui::Id,ui::Rect> panel_homes;

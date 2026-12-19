@@ -208,6 +208,14 @@ public:
     void attach_edit(std::shared_ptr<const ScoreAttachment>,bool draft_only);
     std::shared_ptr<const ScoreAttachment> attachment(bool redo) const;
     bool has_attachments() const;
+    // Resources retained by either side of history may be needed again
+    // even if the current sheet no longer exposes them.
+    template<class Predicate> bool any_attachment(Predicate uses) const {
+        for (const auto* stack : {&undo_, &redo_})
+            for (const auto& edit : *stack)
+                if (edit.attachment && uses(*edit.attachment)) return true;
+        return false;
+    }
     void set_cursor(std::int32_t frame,std::int32_t layer);
     // Lazy strict projection. Signed live coordinates survive native low16
     // serialization; opaque input is untouched until an object semantic edit.

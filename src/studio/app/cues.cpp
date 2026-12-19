@@ -250,7 +250,7 @@ void App::cue_columns(ui::Painter& p, ui::Rect b, float step, std::size_t from, 
     const auto& score = *project.sheet();
     const auto& data = score.data();
     const auto& tracks = project.media().tracks();
-    auto palette = ui::palette(scene().theme());
+    auto palette = sheet_colors();
     const float voice = b.w * .34f, camera = b.w * .44f, audio = b.w - voice - camera;
     p.text({b.x, b.y, b.w, 25}, tr("cue.title"), palette.ink, 13, Align::Center);
     p.box({b.x, b.y + 24, b.w, 2}, palette.secondary);

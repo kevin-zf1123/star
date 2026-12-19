@@ -3,13 +3,9 @@
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/document/selection/selection_vector_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -50,9 +46,6 @@ void gates_and_stack(){
     for(int mode:{1,2,4}){d=shape();d.layers[0].common.opacity_mode=mode;d.layers.insert(d.layers.begin(),background());check(print(d).pixel(16,16)==(mode==2?Pixel::rgba8(170,0,83):Pixel::rgba8(128,64,63)),"normal and mode4 continue to lower General; opaque seals Shape cache");}
     d=shape();d.layers[0].common.opacity_mode=2;d.layers[0].runtime_vector_cache_present=false;d.layers.insert(d.layers.begin(),background());check(print(d).pixel(16,16)==Pixel::rgba8(0,255,0),"null Shape cache skips opaque transfer");
     d=shape();d.layers.push_back(inverse(d.base));check(print(d).pixel(16,16)==Pixel::rgba8(128,255,193),"Adjust maps resolved Shape cache once");d.layers[0].common.opacity_mode=2;const auto out=print(d);check(out.pixel(16,16)==Pixel::rgba8(85,255,172)&&out.pixel(0,0)==Pixel::rgba8(0,0,0),"opaque Shape consumes mapped ink and present fresh white A0");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    d=shape();d.layers[0].common.opacity=50;d.layers[0].common.flags[1]=0;const auto pixels=print(d);const auto image=paintman::cel_print_image(d,{});for(int y=0;y<32;++y)for(int x=0;x<32;++x){const auto p=pixels.pixel(x,y);const auto c=image.pixel(x,y);check(qRed(c)==p.r/257&&qGreen(c)==p.g/257&&qBlue(c)==p.b/257&&qAlpha(c)==255,"actual QImage consumer retains Shape density and command flushes");}
-#endif
 }
 void failures_and_costs(){
     for(auto size:{std::array{1,1},std::array{257,1},std::array{257,257}}){auto d=make_document(size[0],size[1]);auto& l=d.layers[0];l.family=0x40002000;l.common.opacity_mode=2;l.planes.clear();l.current_plane=-1;VectorShapeArchive a;a.paint.base.high_water.fill(-1);a.paint.face_high_water.fill(-1);l.specific=encode_vector_shape_archive(a);d.layers.push_back(inverse(d.base));check(print(d).pixel(size[0]-1,size[1]-1)==Pixel::rgba8(0,0,0),"empty fresh Shape edge blocks preserve white A0 before LUT");check(print(decode_cel(encode_cel(d))).pixel(0,0)==Pixel::rgba8(0,0,0),"empty Shape collection reopens with fresh cache semantics");}
@@ -76,4 +69,4 @@ void failures_and_costs(){
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_cache){auto* s=cancel_on_cache;cancel_on_cache=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals();materials_and_companions();gates_and_stack();failures_and_costs();std::cout<<checks<<" CEL Shape print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals();materials_and_companions();gates_and_stack();failures_and_costs();std::cout<<checks<<" CEL Shape print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

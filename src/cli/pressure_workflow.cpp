@@ -2,6 +2,7 @@
 #include "retas/pressure_setting.hpp"
 #include "retas/document.hpp"
 #include <algorithm>
+#include "number.hpp"
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -11,7 +12,6 @@
 
 namespace retas::cli_detail {
 namespace {
-template<class T>T number(const std::string& text){T value{};const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);if(error!=std::errc{}||end!=text.data()+text.size())throw std::invalid_argument("Invalid pressure number");return value;}
 Bytes read(const std::filesystem::path& path,bool external){
     std::ifstream stream(path,std::ios::binary);if(!stream)throw std::runtime_error("Cannot open pressure input");
     if(external){Bytes bytes(292);if(!stream.read(reinterpret_cast<char*>(bytes.data()),292))throw std::runtime_error("Short pressure file");return bytes;}

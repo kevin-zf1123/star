@@ -2126,6 +2126,62 @@ bool Document::paste_clipboard(const SelectionCopyPacket& holder,bool local,cons
         staged.undo_=std::move(history);staged.trim_history();staged.redo_.clear();staged.undo_next_=true;
     });return true;
 }
+bool Document::paste_settled(const SelectionCopyPacket& packet, const std::string& label,
+                             const FloatingTarget* target) {
+    require_no_floating_transform();
+    if (!packet.layers || packet.layers->empty())
+        return false;
+    FloatingSelection exported;
+    exported.kind = FloatingKind::General;
+    exported.layers = packet.layers;
+    exported.tight_bounds = packet.tight_bounds;
+    exported.capture_frame = packet.capture_frame;
+    auto staged = *this;
+    staged.collecting_history_ = true;
+    staged.undo_.clear();
+    staged.redo_.clear();
+    staged.undo_next_ = true;
+    staged.finalize_floating_selection(label);
+    std::optional<FloatingTarget> destination;
+    if (target) {
+        destination = *target;
+    } else if (packet.layers->size() == 1 && staged.data.active_plane()) {
+        const auto& source = packet.layers->front();
+        const auto index = std::size_t(staged.data.current_layer);
+        const auto& owner = staged.data.layers.at(index);
+        if ((owner.family == 0x22100000 || owner.family == 0x24400000) && owner.family == source.family &&
+            !owner.common.flags[0] && owner.common.flags[1] && owner.common.runtime_operable &&
+            owner.appearance.visible() && !owner.appearance.lock_alpha && source.planes.size() == 1) {
+            const auto& p = source.planes.front();
+            if (p.family == 0x21210001 || p.family == 0x21220001) {
+                destination = FloatingTarget{index, owner.planes.size()};
+                staged.insert_plane(index, destination->plane,
+                                    make_plane(owner, p.family, p.common.name, p.common.color), label);
+            }
+        }
+    }
+    if (destination) {
+        const auto& owner = staged.data.layers.at(destination->layer);
+        const auto& p = owner.planes.at(destination->plane);
+        if (owner.common.flags[0] || !owner.common.flags[1] || !owner.common.runtime_operable ||
+            !owner.appearance.visible() || owner.appearance.lock_alpha || p.common.flags[0] || !p.common.flags[1] ||
+            !p.common.runtime_operable)
+            throw std::invalid_argument("transform.locked");
+    }
+    staged.paste_foreign_floating(exported, label, {}, destination ? &*destination : nullptr);
+    staged.finalize_floating_selection(label);
+    // Keep creation, the selection change and the floating writeback together.
+    // Undo must never leave an invisible floating payload over the source.
+    auto group = std::make_shared<const CompoundEdit>(CompoundEdit{std::move(staged.undo_), {}});
+    undo_.push_back({DocumentData{}, label, revision_, HistorySelection::RestoreSnapshot, std::move(group)});
+    staged.undo_ = std::move(undo_);
+    staged.state_generation_ = state_generation_ + 1;
+    staged.collecting_history_ = collecting_history_;
+    staged.trim_history();
+    static_assert(std::is_nothrow_swappable_v<Document>);
+    std::swap(*this, staged);
+    return true;
+}
 bool Document::convert_paste(const SelectionCopyPacket& holder,const ConvertPasteOptions& options,const std::string& label,PasteSelection selection,const FloatingPreviewValidator& validate,std::stop_token stop){
     require_no_floating_transform();const auto candidates=convert_paste_candidates(data,holder,options.current_plane_only);const auto captured=options;
     const auto& choices=captured.new_layer?candidates.layers:candidates.planes;if(std::ranges::find(choices,captured.family)==choices.end())return false;

@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "../render/lettering.hpp"
+#include "retas/brush/engine.hpp"
 #include "retas/numeric.hpp"
 #include <algorithm>
 #include <cmath>
@@ -41,46 +42,93 @@ TransformPreview preview_art(DocumentData frozen, RegionSelection region, ArtTar
     int r = int(std::min<std::int64_t>(frozen.base.width(),std::int64_t(bounds.x)+bounds.width));
     int b = int(std::min<std::int64_t>(frozen.base.height(),std::int64_t(bounds.y)+bounds.height));
     if (r <= l || b <= t) throw std::invalid_argument("transform.outside");
-    const int w = r-l, h = b-t;
-    result.bounds = {l,t,w,h};
     if (auto resolved = lettering::worker_copy(frozen)) frozen = std::move(*resolved);
     auto source = frozen;
-    for(std::size_t n=0;n<source.layers.size();++n) {
-        auto& owner=source.layers[n];
-        const auto entry=targets.find(n);
-        if(entry==targets.end()) {owner.common.flags[1]=false;continue;}
-        for(std::size_t i=0;i<owner.planes.size();++i) {
-            if(std::ranges::find(entry->second,i)==entry->second.end())owner.planes[i].common.flags[1]=false;
-            else frozen.layers[n].planes[i].common.flags[1]=false;
+    bool whole_ink = false;
+    std::vector<std::pair<std::size_t, std::size_t>> masked;
+    for (std::size_t n = 0; n < source.layers.size(); ++n) {
+        auto& owner = source.layers[n];
+        const auto entry = targets.find(n);
+        if (entry == targets.end()) {
+            owner.common.flags[1] = false;
+            continue;
+        }
+        const bool by_line = !(region.vector_flags & 1u) && (owner.family == 0x22100000 || owner.family == 0x24400000);
+        if (by_line) {
+            auto area = split_line_preview(source.base, owner, frozen.layers[n], entry->second, region, stop);
+            if (area.width > 0 && area.height > 0) {
+                whole_ink = true;
+                l = std::min(l, area.x);
+                t = std::min(t, area.y);
+                r = std::max(r, area.x + area.width);
+                b = std::max(b, area.y + area.height);
+            }
+        }
+        for (std::size_t i = 0; i < owner.planes.size(); ++i) {
+            if (std::ranges::find(entry->second, i) == entry->second.end())
+                owner.planes[i].common.flags[1] = false;
+            else if (!by_line || owner.planes[i].raster) {
+                frozen.layers[n].planes[i].common.flags[1] = false;
+                masked.emplace_back(n, i);
+            }
         }
     }
     check();
+    const int w = r - l, h = b - t;
+    result.bounds = {l, t, w, h};
+    if (whole_ink) {
+        brush::synchronize_vectors(source);
+        brush::synchronize_vectors(frozen);
+    }
     PreviewOptions options;
     options.drawing_vector_antialias = antialias;
-    PreviewScene front(source,nullptr,{},options);
-    PreviewScene rest(frozen,nullptr,{},options);
-    auto patch = std::make_shared<ui::Image>(w,h);
-    auto background = std::make_shared<ui::Image>(w,h);
-    auto mask = std::make_shared<ui::Image>(w,h);
+    PreviewScene front(source, nullptr, {}, options);
+    PreviewScene rest(frozen, nullptr, {}, options);
+    // Only whole vector strokes can reach beyond the selection bitmap.
+    // A checked raster stays on the original sheet outside the bitmap.
+    std::optional<PreviewScene> outside_front, outside_rest;
+    if (whole_ink && !masked.empty()) {
+        for (auto [i, j] : masked) {
+            source.layers[i].planes[j].common.flags[1] = false;
+            frozen.layers[i].planes[j].common.flags[1] = true;
+        }
+        outside_front.emplace(source, nullptr, nullptr, options);
+        outside_rest.emplace(frozen, nullptr, nullptr, options);
+    }
+    auto patch = std::make_shared<ui::Image>(w, h);
+    auto background = std::make_shared<ui::Image>(w, h);
+    auto mask = std::make_shared<ui::Image>(w, h);
     patch->color_space = background->color_space = 1;
-    for (int row=0; row<h; row+=Raster::tile_side) {
+    for (int row = 0; row < h; row += Raster::tile_side) {
         check();
-        const int rows = std::min(h-row,Raster::tile_side);
-        const Rect band{l,t+row,w,rows};
+        const int rows = std::min(h - row, Raster::tile_side);
+        const Rect band{l, t + row, w, rows};
         const auto ink = front.render_layers(band);
         const auto other = rest.render_layers(band);
-        const auto offset = std::size_t(row)*w;
-        display_rgba(other.pixels(),std::span(background->rgba).subspan(4*offset,4*std::size_t(rows)*w),paper);
-        for (int y=0;y<rows;++y) {
+        std::optional<PreviewImage> extended;
+        std::vector<std::uint8_t> backing;
+        if (outside_front) {
+            extended = outside_front->render_layers(band);
+            backing.resize(std::size_t(w) * rows * 4);
+            display_rgba(outside_rest->render_layers(band).pixels(), backing, paper);
+        }
+        const auto offset = std::size_t(row) * w;
+        display_rgba(other.pixels(), std::span(background->rgba).subspan(4 * offset, 4 * std::size_t(rows) * w), paper);
+        for (int y = 0; y < rows; ++y) {
             check();
-            for (int x=0;x<w;++x) {
-                const auto index = std::size_t(y)*w+x, at=4*(offset+index);
-                const bool selected = region.contains_document(l+x,t+row+y);
-                const auto pixel = ink.pixels()[index];
-                if (!selected || !pixel.a) background->rgba[at+3]=0;
-                if (!selected) continue;
-                mask->rgba[at+3]=255;
-                straight(patch->rgba.data()+at,pixel);
+            for (int x = 0; x < w; ++x) {
+                const auto index = std::size_t(y) * w + x, at = 4 * (offset + index);
+                const bool selected = region.contains_document(l + x, t + row + y);
+                const auto pixel = (!selected && extended ? *extended : ink).pixels()[index];
+                if (!selected && extended)
+                    std::copy_n(backing.data() + 4 * index, 4, background->rgba.data() + at);
+                if ((!selected && !whole_ink) || !pixel.a)
+                    background->rgba[at + 3] = 0;
+                if (!selected && !whole_ink)
+                    continue;
+                if (selected)
+                    mask->rgba[at + 3] = 255;
+                straight(patch->rgba.data() + at, pixel);
             }
         }
     }
@@ -136,7 +184,7 @@ void App::begin_transform(bool references) {
             auto c = inverse.map({box.x+box.w/2,box.y+box.h/2});
             const double scale = paper.w / doc.data.base.width();
             // Fit the whole circumcircle, including room to grab the lower
-            // rim above the confirmation strip on a short landscape canvas.
+            // rim above the tool strip on a short landscape canvas.
             const double diameter = std::min(.46 * std::min(box.w,box.h),
                 std::max(.28 * box.h, double(box.h) - 2 * (control_height + 5 + touch_radius)));
             const double unit = diameter / (scale * std::hypot(box.w,box.h));
@@ -213,16 +261,15 @@ void App::set_transform_box(const TransformBox& next) {
     }
     session.box=next;
 }
-void App::cancel_transform(bool restore_lights) {
+void App::cancel_transform() {
     if (!free_transform) return;
     if (free_transform->lighting()) {
-        auto& session=*free_transform;
-        if (restore_lights && session.serial==project_serial && session.drawing.id==project.active_id() &&
-            session.light==project.light_revision() && session.placed!=session.lights) {
-            project.configure_references(session.lights);
-            sync_light_fields(session.lights);
-        }
-        if (project_serial == free_transform->serial) light_hidden = free_transform->was_hidden;
+        // Reference poses are live view properties. Only a cancelled pointer
+        // retracts its own unfinished drag. Closing the overlay keeps them.
+        const auto& session=*free_transform;
+        if (session.serial==project_serial && session.drawing.id==project.active_id() &&
+            session.light==project.light_revision() && session.placed==session.lights)
+            light_hidden=session.was_hidden;
         composition.clear();
     }
     free_transform->stop.request_stop();
@@ -246,7 +293,7 @@ void App::accept_transform() {
     }
     try {
         if (active.lighting()) {
-            cancel_transform(false);
+            cancel_transform();
             light_hidden = false;
             refresh_light();
             message(tr("transform.applied_lights"));
@@ -273,7 +320,7 @@ void App::poll_transform() {
         if (same && old.lighting() && keys.target(options.tool)==Tool::LightMove) {
             // Changing the checked set or entering an exact value starts a
             // new placement using the poses that the panel now displays.
-            cancel_transform(false);
+            cancel_transform();
             if (!reference_group().empty() && !alignment) begin_transform(true);
         } else if (same && old.temporary_edit && project.editable() && !gesture && !helper_drag &&
                    has_edit_area()) {
@@ -287,7 +334,7 @@ void App::poll_transform() {
                 free_transform->edit_points=points;
             }
         } else {
-            cancel_transform(false);
+            cancel_transform();
             message(tr("transform.stale"));
         }
     } else if (free_transform && !gesture && !helper_drag) {
@@ -450,7 +497,7 @@ void App::transform_input(const ui::Event& e,Screen doc) {
         set_transform_box(*next);
     if (e.type == ui::Input::Up) {
         active.drag.reset();
-        if (active.lighting()) rebuild=true;
+        if (active.lighting()) refresh_light();
     }
     scene().invalidate(Canvas);
 }
@@ -569,15 +616,15 @@ void App::transform_controls(ui::Rect bounds) {
     const auto& state = *free_transform;
     if (bounds.w<92 || bounds.h<control_height) return;
     const bool light=state.lighting();
-    const float w = std::min(406.f,bounds.w-10);
-    const bool compact = w < 360.f;
+    const float w = std::min(light ? 301.f : 406.f,bounds.w-10);
+    const bool compact = w < (light ? 262.f : 360.f);
     const auto x=(bounds.w-w)/2, y=bounds.h-control_height-5;
     ui::Widget group{bar,Canvas,ui::Kind::Panel,{x,y,w,control_height},2};
     group.radius=14;
     group.translucent=preferences_.placement!=GlassPlacement::Off;
     put(std::move(group));
     const bool ready = !state.committing && !state.preparing;
-    constexpr int parts=4;
+    const int parts=light?3:4;
     const float step=std::min(36.f,(w-8)/(parts+1));
     auto reset = [this] {
         if (!free_transform) return;
@@ -615,6 +662,10 @@ void App::transform_controls(ui::Rect bounds) {
         const auto next=(w-8-step)/parts;
         icon(bar+1,bar,{4+step,3,next,34},Glyph::Move,tr("transform.frame_only"),frame,state.frame_only,ready);
         icon(mode_id,bar,{4+step+next,3,next,34},light?Glyph::Zoom:Glyph::Transform,mode_title,alternate,mode_active,ready);
+        if(light) {
+            icon(bar+2,bar,{4+step+2*next,3,next,34},Glyph::Close,tr("cue.close"),leave);
+            return;
+        }
         icon(bar+2,bar,{4+step+(parts-2)*next,3,next,34},Glyph::Close,tr("dialogs.cancel"),leave);
         icon(bar+3,bar,{4+step+(parts-1)*next,3,next,34},Glyph::Check,tr("media.apply"),ok,true,ready);
     } else {
@@ -623,6 +674,10 @@ void App::transform_controls(ui::Rect bounds) {
         button(bar+1,bar,slot(0),tr("transform.frame_only"),frame,state.frame_only,ready,tr("transform.position_help"));
         button(mode_id,bar,slot(1),mode_title,alternate,mode_active,ready,
                tr(light?"transform.ring_help":"transform.points_help"));
+        if(light) {
+            icon(bar+2,bar,slot(2),Glyph::Close,tr("cue.close"),leave);
+            return;
+        }
         button(bar+2,bar,slot(parts-2),tr("dialogs.cancel"),leave);
         button(bar+3,bar,slot(parts-1),
                tr(state.preparing?"transform.wait":state.committing?"transform.busy":"media.apply"),ok,true,ready);

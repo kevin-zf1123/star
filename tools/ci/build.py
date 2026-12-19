@@ -13,7 +13,7 @@ TESTS = (
     "paintman_document_history_contracts", "paintman_native_storage_contracts", "paintman_layer_plane_contracts",
     "retas_studio_appearance", "retas_studio_window", "retas_studio_package", "retas_studio_session",
     "retas_studio_processing", "retas_studio_timeline_move", "retas_studio_versions", "retas_studio_ink",
-    "retas_studio_workbench",
+    "retas_studio_workbench", "retas_studio_score_audio",
 )
 
 
@@ -35,8 +35,8 @@ def build(options):
     sdk.prepare()
     app = sdk.build / "app"
     arguments = [
-        "-DRETAS_BUILD_STUDIO=ON", "-DPAINTMAN_BUILD_UI=OFF", "-DPAINTMAN_TEXT_FONT_BACKEND=OFF",
-        "-DPAINTMAN_QT_AUDIO=OFF", "-DPAINTMAN_BUILD_TESTS=" + ("ON" if options.test else "OFF"),
+        "-DRETAS_BUILD_STUDIO=ON", "-DSTAR_PLATFORM_TEXT=ON",
+        "-DPAINTMAN_BUILD_TESTS=" + ("ON" if options.test else "OFF"),
         f"-DFETCHCONTENT_SOURCE_DIR_STAR_ZIP_SOURCES={sdk.zlib}", f"-DSTUDIO_PYTHON={sys.executable}",
         f"-DRETAS_STUDIO_MARKETING_VERSION={marketing}", *sdk.libs,
     ]
@@ -59,7 +59,7 @@ def build(options):
         if sys.platform == "linux" and os.getenv("STAR_TEST_VULKAN") == "1":
             display = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"]
         run(*display, "ctest", "--test-dir", app, "-C", "Release", "--output-on-failure", "--no-tests=error",
-            "--timeout", "420", "-R", "^(" + "|".join(TESTS) + ")$")
+            "--parallel", min(options.jobs, 3), "--timeout", "420", "-R", "^(" + "|".join(TESTS) + ")$")
     mobile_app = None
     if sdk.ios:
         bundle = app / ("Release-iphoneos" if options.team else "") / "STAR.app"
@@ -88,7 +88,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=["desktop", "ios", "ipados", "ios-simulator", "ipados-simulator", "android"])
     parser.add_argument("--directory", type=Path, help="Dedicated build directory for this target")
-    parser.add_argument("--jobs", type=int, default=3)
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 3) if hosted else 3)
     parser.add_argument("--test", action="store_true", help="Run the desktop behavior tests")
     parser.add_argument("--package", action="store_true", help="Check and create a distribution ZIP with sources")
     parser.add_argument("--shaders", type=Path, help="Directory of precompiled SPIR-V files")

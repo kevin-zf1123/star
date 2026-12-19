@@ -13,7 +13,7 @@ struct ScorePageLayout {
 ScorePageLayout score_page_layout(const ScoreData&,int page,ScorePageSettings);
 struct ScorePageMetadata {Bytes title, episode;};
 // Explicit replacement for the original desktop GDI font environment.
-// Requires the main thread and the optional Qt offscreen font backend.
+// Uses the optional platform font backend without starting a window.
 struct ScorePageFont {std::string family{"MS UI Gothic"};int dpi{96},screen_dpi{96};};
 DocumentData render_score_page(const ScoreData&,int page,ScorePageSettings,
     const ScorePageMetadata&,const ScorePageFont&,std::stop_token = {});

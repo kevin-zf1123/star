@@ -80,24 +80,24 @@ Plane Convert 提供 family、名称和保留源对象控件，不提供独立�
 
 ### 普通 Text 图层转换
 
-`ElementConvertOptions::text_fonts` 默认 `ElementConvertTextFonts::None`，保留既有兼容缓存路径及其对原生布局显示缓存的拒绝。选择 `Qt` 后，普通 Text `40000800`、Indication `48040800` owner 的精确 `40000004` child 使用独立路径。公开 Plane Convert 候选门控不变，这些专用 owner 不增加 Plane Convert action；其他 owner family 下的 Text 仍不属于此新 profile。
+`ElementConvertOptions::text_fonts` 默认 `ElementConvertTextFonts::None`，保留既有兼容缓存路径及其对原生布局显示缓存的拒绝。选择 `Platform` 后，普通 Text `40000800`、Indication `48040800` owner 的精确 `40000004` child 使用独立路径。公开 Plane Convert 候选门控不变，这些专用 owner 不增加 Plane Convert action；其他 owner family 下的 Text 仍不属于此新 profile。
 
 Headless 入口为：
 
 ```sh
-paintman_process input.cel output.cel layer-convert --convert-family general --depth 64 --text-font-backend qt
-paintman_process input.cel output.dga layer-convert --convert-family indication --keep-source 1 --layer 0 --text-font-backend qt
+paintman_process input.cel output.cel layer-convert --convert-family general --depth 64 --text-font-backend system
+paintman_process input.cel output.dga layer-convert --convert-family indication --keep-source 1 --layer 0 --text-font-backend system
 ```
 
 必填 `--convert-family` 接受 `general`、`binary-color`、`gradation-color`、`indication`。General 支持32/64位，其他目标固定32位。未提供 `--layer` 时保留文件保存的 owner 选择及原版可见/禁止门控；提供零基 `--layer` 时只选该 owner，不要求存在 current child。完整 CEL/DGA 编码后才原子替换文件；参数、字体不可用及较晚 Text 格式失败均保留输入和既有输出。
 
-字体在实际消费 Text child 时才创建，遵守[字体后端主线程/application生命周期合同](text-font-backend-contract.zh.md)，整个请求共用字体实例及累计mask预算。独立字形和指示线 mask 按 **target offscreen DPI** 测量字号及几何，先将 `sourceOwnerOrigin + childAnchor` 整体乘 `targetDPI / childDPI`，再向零截断。源 owner 几何必须适于建立目标页面，不使用 Raster Export 对未消费 owner 几何的豁免。显示缓存、源 payload 和字符串 suffix 保持不变。
+字体在实际消费 Text child 时才创建，遵守[字体后端资源合同](text-font-backend-contract.zh.md)，整个请求共用字体实例及累计mask预算。独立字形和指示线 mask 按 **target offscreen DPI** 测量字号及几何，先将 `sourceOwnerOrigin + childAnchor` 整体乘 `targetDPI / childDPI`，再向零截断。源 owner 几何必须适于建立目标页面，不使用 Raster Export 对未消费 owner 几何的豁免。显示缓存、源 payload 和字符串 suffix 保持不变。
 
 原版 `63C210 → 642010(destination,100,0)` 直接写目标，不建立整页临时图或 ChangeResolution2。先写字形 ink，再由指示线 ink 替换，包括已不透明的目标。RGB 取 COLORREF 低字节，64位存储各通道乘257，alpha 全不透明。Owner/child浓度、opacity mode、固定色及 Adjust 表不改变此 terminal。整层转换按保存顺序消费 children，包括隐藏、禁止和未选中的 child。空 Text 仍可绘制已启用的指示线；白色 mask 样本保留原像素，因此后续空 Text 不擦除先前 ink。即使全白，也保留 `(0,0)` 及裁切 mask 访问块，不增加尾 cursor 块。
 
 显式路径消费 Text 时，普通目标保留 constructor 宽高/DPI，取当前入选源（否则最后入选源），不按字形或 raster allocated bounds 扩页。按 target plane 外循环、source owner/child 保存顺序执行。单源先提供 raw origin，但每个 Text 写完立即将目标 raw origin 置 `(0,0)`，不移动已有 backing；后续 raster child 使用更新后的 origin。目标 position Length 保留原生默认 `{0,-1,0}`，不复制源 Length。Keep-source 与 Undo 保留源 typed 值和 identity。
 
-文字准备和渲染共同核算存储、工作量和补齐后的遮罩像素。图像生成与历史暂存另行计数。字体失败丢弃转换候选并保留旧Undo/Redo；下文的独立dialog前Alpha reset仍先于Document staging执行，因此live mode4重置在后续字体失败时仍生效。Qt metrics、fallback字形与线像素是现代适配结果，不是原版GDI golden。
+文字准备和渲染共同核算存储、工作量和补齐后的遮罩像素。图像生成与历史暂存另行计数。字体失败丢弃转换候选并保留旧Undo/Redo；下文的独立dialog前Alpha reset仍先于Document staging执行，因此live mode4重置在后续字体失败时仍生效。字体度量、回退字形和线段像素取决于平台字体后端。
 
 ## Merge Same
 

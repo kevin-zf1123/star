@@ -6,6 +6,20 @@
 namespace retas::studio {
 enum class DockSnap { Deliberate, Immediate, Free };
 enum class Grip { Tab, Split, Corner, Frame };
+// All chrome uses one snapshot of the safe area. Insets can change between
+// frames when Android rotates or the system bars return.
+struct WorkspaceArea {
+    ui::Rect safe;
+    ui::Rect content;
+    ui::Rect dock;
+};
+inline WorkspaceArea workspace_area(ui::Rect viewport, ui::Rect insets, float menu_height) {
+    auto safe=insets.clipped(viewport);
+    if(safe.empty())safe=viewport;
+    ui::Rect content{safe.x,safe.y+menu_height,safe.w,safe.h-menu_height};
+    return {safe,content,{content.x+4,content.y+4,content.w-8,content.h-37}};
+}
+
 struct DockDrag {
     Grip kind{};
     ui::Id view{}, node{}, floating{}, target{}, before{};

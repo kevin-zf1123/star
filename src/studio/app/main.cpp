@@ -21,8 +21,15 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#elif defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
 #endif
 namespace retas::studio {
+#if defined(__APPLE__) && !defined(RETAS_MOBILE)
+bool trash_file(const fs::path&) noexcept;
+#endif
 namespace {
 fs::path executable() {
 #ifdef __ANDROID__
@@ -50,6 +57,16 @@ fs::path executable() {
     if (_NSGetExecutablePath(path.data(), &n))
         throw std::runtime_error("Cannot resolve bundle path");
     return fs::canonical(path.c_str());
+#elif defined(__FreeBSD__)
+    // procfs is optional on FreeBSD. Resolve the actual launch image even
+    // when STAR was started via a desktop entry or a symlink on PATH.
+    int mib[]{CTL_KERN,KERN_PROC,KERN_PROC_PATHNAME,-1};
+    char filename[PATH_MAX]{};
+    std::size_t length=sizeof(filename);
+    if(sysctl(mib,4,filename,&length,nullptr,0) || !length || length>sizeof(filename) ||
+       filename[length-1]!='\0' || !filename[0])
+        throw std::runtime_error("Cannot resolve program path");
+    return fs::canonical(filename);
 #else
     return fs::canonical("/proc/self/exe");
 #endif
@@ -214,6 +231,9 @@ int benchmark_ink(Options, bool stream);
 int start(std::span<const std::string> args) {
     bool flat_panels=false,foreground=false,isolated=false;
     Options o;
+#if defined(__APPLE__) && !defined(RETAS_MOBILE)
+    o.recycle=trash_file;
+#endif
 #ifdef __ANDROID__
     const auto files = executable().parent_path();
     fs::create_directories(files / "Documents");

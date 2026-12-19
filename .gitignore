@@ -26,7 +26,6 @@
 !cmake/**/
 !cmake/**/*.cmake
 !cmake/**/*.cmake.in
-!cmake/*.conf.in
 !cmake/*.plist.in
 !cmake/StudioBrushFields.hpp.in
 !cmake/StudioInput.hpp.in
@@ -99,6 +98,7 @@
 !tools/
 !tools/**/
 !tools/ci/*.py
+!tools/ci/*.sh
 !tools/ci/*.json
 !tools/ci/*.md
 !tools/android/AndroidManifest.xml
@@ -108,7 +108,6 @@
 !tools/brushes/import_csp.py
 !tools/compile_catalogs.py
 !tools/remote_windows.py
-!tools/macos/deploy.py
 !tools/macos/import_stylos_input.py
 !tools/macos/package_studio.py
 !tools/windows/STAR-Check.cmd
@@ -158,7 +157,6 @@ tests/results/
 *.pyc
 __pycache__/
 CMakeUserPresets.json
-aqtinstall.log
 
 # Source for the portable Stylos light-table patch.
 !tools/windows/stylos-inbetween/*.c

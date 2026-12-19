@@ -1,6 +1,10 @@
 #include "finish_export.hpp"
+#include "../drawing_planes.hpp"
 #include "../render/lettering.hpp"
 #include "../../vector/edit/vector_line_paint_convert.hpp"
+#include "../../vector/render/vector_stored_line.hpp"
+#include "../../vector/vector_direct_context.hpp"
+#include "../../canvas/raster/native_raster_copy.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/joint_line.hpp"
 #include "retas/layer_plane.hpp"
@@ -8,6 +12,7 @@
 #include "retas/studio/color.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace retas::studio::finish {
@@ -21,11 +26,8 @@ bool included(const Style& style, C type) {
     return style.include[std::size_t(type)];
 }
 void recolor(Layer& owner, unsigned color) {
-    for (std::size_t j=0; j<owner.planes.size(); ++j) {
-        auto& plane=owner.planes[j];
-        if (plane.family == 0x21210001)
-            set_vector_plane_line_color(owner,j,pack_ink(color));
-        else if (plane.family == 0x11210001)
+    for (auto& plane : owner.planes) {
+        if (plane.family == 0x21210001 || plane.family == 0x11210001)
             plane.common.color=pack_ink(color);
     }
 }
@@ -80,6 +82,7 @@ Layer vector_paint(const Layer& source,const BaseInfo& base,int ox,int oy,std::s
         std::uint64_t wire=target.specific.size(),nodes=graph.regions.size(),references=graph.border.regions.size();
         std::uint64_t storage{},work{};
         Editor editor(graph.base,&graph,target,BorderOwnerTag{},wire,nodes,references,storage,work,stop);
+        editor.repair_in_plane_order=true;
         vector_boundary_detail::Integrator integrator(editor);
         vector_line_paint_detail::convert_lines(integrator,input,source,lines,copy);
         store_vector_paint_archive(target,graph);
@@ -106,24 +109,138 @@ Raster material_lines(const DocumentData& data,int left,int top,int width,int he
     }
     return out;
 }
-Thumbnail thumbnail(const Raster& image, std::stop_token stop) {
-    const double factor=std::min({1.,900./image.width,700./image.height});
-    Thumbnail thumb{std::max(1,int(image.width*factor)),std::max(1,int(image.height*factor))};
-    thumb.rgba.resize(std::size_t(thumb.width)*thumb.height*4);
-    for(int y=0;y<thumb.height;++y){
+Raster bitmap_coverage(const Raster& source, const BaseInfo& base, int dx, int dy, std::stop_token stop) {
+    Raster mask(base.width(), base.height(), 32, base.dpi);
+    // At the native 8x pitch one byte is exactly one output pixel wide.
+    // Its eight vertically adjacent bytes encode all 64 subpixel samples.
+    constexpr int side = Raster::tile_side / 8;
+    for (const auto& [key, tile] : source.tiles) {
         poll(stop);
-        for(int x=0;x<thumb.width;++x){
-            auto p=image.pixel(int(std::int64_t(x)*image.width/thumb.width),int(std::int64_t(y)*image.height/thumb.height));
-            auto* v=thumb.rgba.data()+4*(std::size_t(y)*thumb.width+x);
-            v[0]=p.r>>8;v[1]=p.g>>8;v[2]=p.b>>8;v[3]=p.a>>8;
+        if (!tile || tile->size() != source.tile_bytes() || key.x < 0 || key.y < 0 ||
+            key.x > (source.width - 1) / Raster::tile_side || key.y > (source.height - 1) / Raster::tile_side)
+            throw std::invalid_argument("finish.geometry");
+        const auto& bits = *tile;
+        for (int row = 0; row < side; ++row) {
+            const auto sy = key.y * side + row;
+            const auto y = std::int64_t(sy) + dy;
+            if (sy >= source.height / 8 || y < 0 || y >= mask.height)
+                continue;
+            for (int column = 0; column < side; ++column) {
+                const auto sx = key.x * side + column;
+                const auto x = std::int64_t(sx) + dx;
+                if (sx >= source.width / 8 || x < 0 || x >= mask.width)
+                    continue;
+                unsigned count{};
+                for (int j = 0; j < 8; ++j)
+                    count += std::popcount(bits[(row * 8 + j) * side + column]);
+                if (count)
+                    mask.set_pixel(int(x), int(y), Pixel::rgba8(0, 0, 0, (count * 255) >> 6));
+            }
         }
     }
-    return thumb;
+    return mask;
 }
-} // namespace
 
-DocumentData prepare(DocumentData data,const Style& style,bool margins,NativePreferenceEncoding enc,
-                     std::stop_token stop) {
+// A threshold or ink change does not change the coverage. Keep only the
+// non-empty tiles for the selected drawing at its final pixel pitch.
+std::vector<Raster> line_coverage(const Layer& layer, const BaseInfo& base, int left, int top, std::stop_token stop) {
+    using namespace vector_render_detail;
+    const bool vector = layer.family == 0x22100000 || layer.family == 0x24400000;
+    std::vector<StoredLinePlane> planes;
+    if (vector)
+        planes = decode_drawing_output_planes(layer);
+    std::vector<Raster> masks(layer.planes.size());
+    Layer placement;
+    placement.common.resolution = layer.common.resolution;
+    auto shifted = [](int value, int offset) {
+        const auto n = std::int64_t(value) - offset;
+        if (n < INT32_MIN || n > INT32_MAX)
+            throw std::invalid_argument("finish.geometry");
+        return int(n);
+    };
+    placement.common.x = shifted(layer.common.x, left);
+    placement.common.y = shifted(layer.common.y, top);
+    auto context = direct_output_context(placement, {0, 0, base.width(), base.height()}, base.dpi, 32, 4);
+    StoredLineCacheCosts costs;
+    for (std::size_t i = 0; i < layer.planes.size(); ++i) {
+        poll(stop);
+        const auto& child = layer.planes[i];
+        if (!child.common.flags[1])
+            continue;
+        if (child.raster) {
+            masks[i] = bitmap_coverage(*child.raster, base, placement.common.x, placement.common.y, stop);
+            continue;
+        }
+        auto& plane = planes.at(i);
+        if (plane.lines.strokes.empty())
+            continue;
+        for (auto& line : plane.lines.strokes)
+            line.color = pack_ink(0);
+        masks[i] = render_stored_line_direct_4x({&plane, 1}, context, std::array<std::uint8_t, 1>{1}, costs, stop);
+    }
+    return masks;
+}
+
+Layer raster_lines(const Layer& layer, const BaseInfo& base, int left, int top, const Style& style, Sample* sample,
+                   std::stop_token stop) {
+    const bool vector = layer.family == 0x22100000 || layer.family == 0x24400000;
+    const bool correction = layer.family == 0x24400000 || layer.family == 0x14002000;
+    const bool monochrome = vector ? style.vectors == VectorMode::Binary : style.binary_raster;
+    LayerCreateOptions make;
+    make.name = layer.common.name;
+    make.family = correction ? 0x10000100 : monochrome ? 0x11000800 : 0x11001000;
+    auto target = make_layer(base, make);
+    std::vector<Raster> local;
+    auto& masks = sample ? sample->coverage[layer.common.runtime_identity] : local;
+    if (masks.empty())
+        masks = line_coverage(layer, base, left, top, stop);
+    for (std::size_t i = 0; i < layer.planes.size(); ++i) {
+        const auto& plane = layer.planes[i];
+        const bool binary = plane.raster ? style.binary_raster : style.vectors == VectorMode::Binary;
+        const auto threshold = 255 - (plane.raster ? style.raster_level : style.vector_level);
+        const auto color = plane.raster && !plane.common.flags[4] ? pack_ink(0) : plane.common.color;
+        const bool main = (plane.family == 0x21210001 || plane.family == 0x11210001) && !correction;
+        auto& out = *target.planes[main].raster;
+        for (const auto& [key, tile] : masks.at(i).tiles) {
+            poll(stop);
+            auto& block = out.tiles[key];
+            if (!block)
+                block = std::make_shared<Bytes>(out.tile_bytes(), 0);
+            auto& to = *block;
+            const auto& from = *tile;
+            for (std::size_t n = 0; n < from.size(); n += 4) {
+                const auto a = from[n + 3];
+                if (!a || (binary && a < threshold))
+                    continue;
+                auto value =
+                    Pixel::rgba8((color >> 8) & 255, (color >> 24) & 255, (color >> 40) & 255, binary ? 255 : a);
+                if (to[n + 3] && !binary) {
+                    const auto old = Pixel::rgba8(to[n + 2], to[n + 1], to[n], to[n + 3]);
+                    value = raster_copy_detail::writeback_pixel(old, value, 32, false);
+                }
+                to[n] = value.b >> 8;
+                to[n + 1] = value.g >> 8;
+                to[n + 2] = value.r >> 8;
+                to[n + 3] = value.a >> 8;
+            }
+        }
+    }
+    for (auto& p : target.planes) {
+        if (layer.common.opacity < 100) {
+            for (auto& [_, tile] : p.raster->tiles) {
+                poll(stop);
+                auto& pixels = *tile;
+                for (std::size_t n = 3; n < pixels.size(); n += 4)
+                    pixels[n] = std::uint8_t(pixels[n] * layer.common.opacity / 100);
+            }
+        }
+        p.pixels_changed = p.raster_modified = true;
+    }
+    return target;
+}
+
+DocumentData prepare_art(DocumentData data,const Style& style,bool margins,NativePreferenceEncoding enc,
+                         std::stop_token stop, Sample* sample) {
     poll(stop);
     if(data.encoded_reference)data=data.materialize_reference(stop);
     if(data.unrestored_external_content)throw std::invalid_argument("finish.unrestored");
@@ -168,9 +285,11 @@ DocumentData prepare(DocumentData data,const Style& style,bool margins,NativePre
         if (!layer.common.flags[1] && !(family&0x03000000u) && family!=0x10040000u) continue;
         if(layer.opaque)throw std::invalid_argument("finish.unrestored");
         if (drawing && !correction && style.change_main) recolor(layer,style.main_color);
+        if (drawing && !correction && !included(style,C::Draw)) continue;
         const bool textured=vector&&std::ranges::any_of(layer.planes,[](const auto& p){return bool(p.ink);});
         if (vector && !correction && style.vectors==VectorMode::Vector) {
             if(textured)throw std::invalid_argument("finish.textured_vector");
+            resolve_drawing_inks(layer);
             if (style.join)join(data,i,style.gap_mm,stop);
             result.layers.push_back(vector_paint(data.layers.at(i),result.base,left,top,stop));
             auto details=data.layers.at(i);
@@ -204,6 +323,16 @@ DocumentData prepare(DocumentData data,const Style& style,bool margins,NativePre
             result.layers.push_back(std::move(target));
             continue;
         }
+        if (drawing && !layer.planes.empty() && layer.common.opacity >= 0 && layer.common.opacity <= 100 &&
+            layer.common.resolution==data.base.dpi && std::ranges::all_of(layer.planes, [&](const Plane& p) {
+                if (p.opaque) return false;
+                if (p.raster) return line_bitmap_scale(layer,p)==8 && (!p.common.flags[4] || (p.common.color>>56)==255);
+                return vector && (p.family == 0x21210001 || p.family == 0x21220001);
+            })) {
+            result.layers.push_back(raster_lines(layer, result.base, left, top, style, sample, stop));
+            continue;
+        }
+        if (vector) resolve_drawing_inks(layer);
         if (!drawing) {
             if ((family==0x10000400 && !included(style,C::Draft)) ||
                 (family==0x10000100 && !text_layers.contains(i) && !included(style,C::RasterNormal)) ||
@@ -252,6 +381,16 @@ DocumentData prepare(DocumentData data,const Style& style,bool margins,NativePre
     result.dga=false;
     return result;
 }
+} // namespace
+
+DocumentData prepare(DocumentData data, const Style& style, bool margins, NativePreferenceEncoding enc,
+                     std::stop_token stop) {
+    return prepare_art(std::move(data), style, margins, enc, stop, nullptr);
+}
+
+DocumentData prepare_preview(Sample& sample, const Style& style, std::stop_token stop) {
+    return prepare_art(sample.drawing, style, sample.margins, sample.encoding, stop, &sample);
+}
 
 Raster flatten(const DocumentData& output,bool white,std::stop_token stop) {
     poll(stop);
@@ -280,17 +419,5 @@ Raster flatten(const DocumentData& output,bool white,std::stop_token stop) {
             }
         }
     return image;
-}
-Preview preview(DocumentData data,const Style& style, const Options& options,NativePreferenceEncoding enc,
-                std::stop_token stop) {
-    Style comparison=style;
-    comparison.vectors=VectorMode::Raster;
-    comparison.binary_raster=false;
-    comparison.change_main=false;
-    comparison.include=RasterExportOptions{}.include;
-    const auto white=options.white || opaque(options.format);
-    auto before=thumbnail(flatten(prepare(data,comparison,options.margins,enc,stop),white,stop),stop);
-    auto after=thumbnail(flatten(prepare(std::move(data),style,options.margins,enc,stop),white,stop),stop);
-    return {std::move(before),std::move(after)};
 }
 } // namespace retas::studio::finish

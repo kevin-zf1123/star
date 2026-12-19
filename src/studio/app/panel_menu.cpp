@@ -52,6 +52,23 @@ void App::remember_layout() {
     try {
         capture_scrolls();
         panels.saved.session = panels.layout;
+        const auto* preview = temporary_environment ? &*temporary_environment :
+                              environment_edit ? &*environment_edit : nullptr;
+        if (preview && vertical != preview->vertical) {
+            if (preview->layout) panels.saved.session = *preview->layout;
+            else panels.saved.session->move_timeline(preview->vertical);
+        }
+        auto& views = panels.saved.session->panels;
+        if (temporary_timing && views.contains(temporary_timing->view)) {
+            auto& stored = views.at(temporary_timing->view);
+            stored.slider_left = temporary_timing->slider_left;
+            stored.all_ticks = temporary_timing->all_ticks;
+            stored.frame_span = temporary_timing->span;
+            stored.play_visible = temporary_timing->visible;
+        }
+        if (temporary_playback)
+            if (auto id = playback_timeline(); id && views.contains(id))
+                views.at(id).play_visible = temporary_playback->visible;
         panels.saved.save(opts.settings);
     } catch (const std::exception& e) {
         std::cerr << "Unable to save the current workspace: " << e.what() << '\n';
@@ -149,7 +166,8 @@ void App::panel_dialog(Box screen) {
     };
     put(modal);
     label(770, Dlg, {18, 12, 185, 29}, panel_type(type).title(), 16);
-    if (std::ranges::find(u.layout.dock.state().floats,group,&ui::DockFloat::root)!=u.layout.dock.state().floats.end()) {
+    const bool floating=std::ranges::find(u.layout.dock.state().floats,group,&ui::DockFloat::root)!=u.layout.dock.state().floats.end();
+    if (floating) {
         const bool pinned=u.layout.pinned(group);
         icon(787,Dlg,{r.w-82,10,34,32},Glyph::Pin,tr(pinned?"docking.release_focus":"docking.keep_focus"),
              [this,group,close]{pin_window(group);close();},pinned);
@@ -182,12 +200,13 @@ void App::panel_dialog(Box screen) {
         button(776,
                Dlg,
                {16, 124, 145, 30},
-               type == Panel::Timing
+               type == Panel::Timing && !floating
                    ? (settings.vertical ? tr("panel_menu.dock_at_bottom") : tr("panel_menu.dock_on_left"))
                    : (settings.vertical ? tr("panel_menu.horizontal") : tr("panel_menu.vertical")),
-               [this, view, close] {
+               [this, view, close, floating] {
                    auto& p = panels.layout.panels.at(view);
-                   if (p.kind == Panel::Timing)
+                   if (floating) rotate_floating_panel(view);
+                   else if (p.kind == Panel::Timing)
                        position_panel(view, p.vertical ? 4 : 1);
                    else
                        p.vertical = !p.vertical;
@@ -260,13 +279,8 @@ void App::workspace_dialog(Box screen) {
     Widget win{Dlg, 0, Kind::Modal, r, 30};
     win.radius = 18;
     win.translucent = preferences_.placement != GlassPlacement::Off;
-    win.on_event = [leave](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            leave();
-    };
-    put(win);
+    settings_modal(std::move(win), 791, leave, {r.w-48,11,31,31});
     label(790, Dlg, {21, 11, r.w - 70, 34}, tr("panel_menu.workspace_layouts"), 19);
-    icon(791, Dlg, {r.w - 48, 11, 31, 31}, Glyph::Close, tr("panel_menu.return_to_drawing"), leave);
     constexpr Id body = 792;
     put({body, Dlg, Kind::Group, {4, 52, r.w - 8, r.h - 64}});
     const auto w = r.w - 56;

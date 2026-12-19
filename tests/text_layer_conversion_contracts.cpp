@@ -1,11 +1,9 @@
+#include "command_support.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/png.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 using namespace retas;
@@ -15,7 +13,7 @@ void check(bool value,const char* why){++checks;if(!value)throw std::runtime_err
 template<class F> void rejects(F f,const char* why){bool failed{};try{f();}catch(const std::exception&){failed=true;}check(failed,why);}
 void bit(Raster& mask,int x,int y){auto& bytes=mask.tiles[{x/256,y/256}];if(!bytes)bytes=std::make_shared<Bytes>(8192,0);(*bytes)[std::size_t(y%256)*32+x%256/8]|=std::uint8_t(0x80u>>(x%8));}
 std::size_t ink(const Raster& raster){std::size_t count{};for(const auto& [tile,bytes]:raster.tiles){(void)bytes;for(int y=tile.y*256;y<std::min(raster.height,(tile.y+1)*256);++y)for(int x=tile.x*256;x<std::min(raster.width,(tile.x+1)*256);++x)count+=raster.pixel(x,y).a!=0;}return count;}
-ElementConvertOptions request(std::uint32_t family=0x10000100,int depth=32,bool keep=false){return {family,{},keep,depth,ElementConvertTextFonts::Qt};}
+ElementConvertOptions request(std::uint32_t family=0x10000100,int depth=32,bool keep=false){return {family,{},keep,depth,ElementConvertTextFonts::Platform};}
 DocumentData fixture(TextParameters p={},std::uint32_t family=0x40000800){
     auto data=make_document(256,128,32,144);Layer owner;owner.family=family;owner.common.width=256;owner.common.height=128;owner.common.resolution=144;owner.common.flags[2]=1;
     Plane plane;plane.family=0x40000004;plane.common.resolution=144;plane.specific=encode_text_parameters(p);plane.common.flags[2]=1;owner.planes={plane};owner.current_plane=0;
@@ -39,10 +37,10 @@ void terminal(){
     Raster untouched(1,1,64,144);budget={std::uint64_t(PTRDIFF_MAX)-1,0,{}};rejects([&]{text_font_detail::paint_conversion_masks(untouched,masks,budget);},"mode0 precharges storage");check(untouched.tiles.empty(),"allocation refusal precedes mutation");
 }
 void lazy(){
-    int argc=1;char name[]="text-convert-core";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);auto data=fixture();data.layers[0].planes[0].specific={0};data.layers[0].common.flags[2]=0;
+    auto data=fixture();data.layers[0].planes[0].specific={0};data.layers[0].common.flags[2]=0;
     check(!convert_layer(data,request(),true)&&data.layers[0].family==0x40000800,"unselected malformed Text does not create a font runtime");
     data.layers[0].common.flags[2]=1;data.layers[0].common.flags[1]=0;check(!convert_layer(data,request(),true),"hidden owner never creates fonts");
-    data.layers[0].common.flags[1]=1;rejects([&]{convert_layer(data,request());},"admitted conversion enforces the main-thread GUI font contract");
+    data.layers[0].common.flags[1]=1;rejects([&]{convert_layer(data,request());},"admitted conversion rejects a malformed payload");
 }
 void conversion(const TextFontBackend& fonts){
     auto p=parameters();
@@ -102,22 +100,22 @@ void ordering(){
     auto mixed=fixture(parameters());auto donor=mixed.layers[0];donor.common.runtime_identity=next_element_identity();donor.common.resolution=288;donor.common.width=256;donor.common.flags[2]=1;donor.planes[0].common.resolution=288;donor.planes[0].common.runtime_identity=next_element_identity();mixed.layers.push_back(donor);
     check(convert_layer(mixed,request())&&image(mixed).resolution==144&&ink(image(mixed))>0,"multiple owner DPI values share resolved target DPI and one font consumer");
 }
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start conversion CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("conversion CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal conversion CLI exit");return process.exitCode();}
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-void cli(const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary conversion directory");const auto input=directory.filePath(QString::fromUtf8("文字.cel")),output=directory.filePath("converted.cel"),dga=directory.filePath("converted.dga"),png=directory.filePath("converted.png");auto data=fixture(parameters());const auto bytes=encode_cel(data);write_file_atomic(path(input),bytes);
-    check(run(program,{input,output,"layer-convert","--convert-family","general","--depth","64","--text-font-backend","qt"})==0,"actual layer-convert CLI creates64-bit raster");
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+void cli(const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file(std::string("文字.cel")),output=directory.file("converted.cel"),dga=directory.file("converted.dga"),png=directory.file("converted.png");auto data=fixture(parameters());const auto bytes=encode_cel(data);write_file_atomic(path(input),bytes);
+    check(run(program,{input,output,"layer-convert","--convert-family","general","--depth","64","--text-font-backend","system"})==0,"actual layer-convert CLI creates64-bit raster");
     const auto converted=decode_cel(read_file(path(output)));check(converted.layers.size()==1&&image(converted).depth==64&&ink(image(converted))>0,"CLI native save/reopen contains converted Text");
     check(run(program,{output,png,"render","--png16"})==0&&read_file(path(png))==encode_png(converted.composite(64),{PngFilter::None,true}),"saved converted Text renders16-bit PNG without fonts");
-    check(run(program,{input,dga,"layer-convert","--convert-family","indication","--keep-source","1","--layer","0","--text-font-backend","qt"})==0,"CLI explicit owner and keep-source save DGA");
+    check(run(program,{input,dga,"layer-convert","--convert-family","indication","--keep-source","1","--layer","0","--text-font-backend","system"})==0,"CLI explicit owner and keep-source save DGA");
     const auto kept=decode_cel(read_file(path(dga)));check(kept.dga&&kept.layers.size()==2&&kept.layers[0].family==0x40000800&&image(kept).depth==32,"CLI retains editable source and default32 target");
-    const auto prior=read_file(path(output));for(const auto arguments:std::vector<QStringList>{
-        {input,output,"layer-convert","--convert-family","general"},{input,output,"layer-convert","--text-font-backend","qt"},
+    const auto prior=read_file(path(output));for(const auto arguments:std::vector<test_cli::Arguments>{
+        {input,output,"layer-convert","--convert-family","general"},{input,output,"layer-convert","--text-font-backend","system"},
         {input,output,"layer-convert","--convert-family","bad"},{input,output,"layer-convert","--convert-family","general","--keep-source","2"},
         {input,output,"layer-convert","--convert-family","general","--depth","16"},{input,output,"layer-convert","--convert-family","general","--layer","9"},
-        {input,output,"layer-convert","--convert-family","general","--text-font-backend","qt","--text-font-backend","qt"}})
+        {input,output,"layer-convert","--convert-family","general","--text-font-backend","system","--text-font-backend","system"}})
         check(run(program,arguments)!=0&&read_file(path(output))==prior&&read_file(path(input))==bytes,"invalid CLI conversion preserves input and existing output");
     auto late=data;auto bad=late.layers[0].planes[0];bad.specific={0};late.layers[0].planes.push_back(bad);const auto invalid=encode_cel(late);write_file_atomic(path(input),invalid);
-    check(run(program,{input,output,"layer-convert","--convert-family","general","--text-font-backend","qt"})!=0&&read_file(path(output))==prior&&read_file(path(input))==invalid,"late CLI font failure preserves both files");
+    check(run(program,{input,output,"layer-convert","--convert-family","general","--text-font-backend","system"})!=0&&read_file(path(output))==prior&&read_file(path(input))==invalid,"late CLI font failure preserves both files");
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=QString::fromLocal8Bit(argv[1]);terminal();lazy();TextFontBackend fonts;conversion(fonts);ordering();cli(executable);std::cout<<checks<<" Text layer conversion checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=test_cli::executable(argv[1]);terminal();lazy();TextFontBackend fonts;conversion(fonts);ordering();cli(executable);std::cout<<checks<<" Text layer conversion checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

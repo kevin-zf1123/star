@@ -146,6 +146,7 @@ TransformedArt transform_checked_art(DocumentData data,const RegionSelection& ar
     if(outline.empty())throw std::invalid_argument("selection.first");
     if(h==Homography{})return {std::move(data),live,false};
     auto selected_area=keep?live:transform_mask(data,area,h,h.inverse(),outline,stop);
+    selected_area.vector_flags=live.vector_flags;
     bool changed=false;
     auto initial=data.current_layer;
     for(const auto& [i,planes]:targets) {

@@ -1,9 +1,6 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/batch_set_archive.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -58,12 +55,12 @@ void comparator_snapshots(const Path& base){
     const auto no_files=execute_batch_set_files(large,0,{});
     check(no_files.completed&&no_files.files.empty(),"a large unused catalog does not prevent an empty run");
 }
-void cli(const QString& executable,const Path& base){
-    const auto q=[](const Path& path){return QString::fromStdString(path.string());};const auto run=[&](const QStringList& args,bool success=true){QProcess process;process.start(executable,args);check(process.waitForFinished(30000)&&process.exitStatus()==QProcess::NormalExit&&(process.exitCode()==0)==success,process.readAllStandardError().constData());return QJsonDocument::fromJson(process.readAllStandardOutput()).object();};
-    const auto file=source(base/"Take.cel"),out=base/"out",set=base/"set";folder(out/"Shot");management(out/"catalog.mng");run({"-",q(set),"batch-set-prefs","--batch-input",q(file),"--batch-output",q(out),"--batch-prefix","L","--batch-number","7","--batch-divide","-1","--batch-cut-folder","Shot"});const auto status=run({q(set),"-","batch-set-run"});check(status["completed"].toBool()&&status["saved_files"].toInt()==1&&std::filesystem::exists(out/"Shot"/"Shot0007_01.cel"),"production raw CLI discovers catalog and executes Divide without NumberKind");
+void cli(const std::string& executable,const Path& base){
+    const auto q=[](const Path& path){return std::string(path.string());};const auto run=[&](const test_cli::Arguments& args,bool success=true){const auto process=test_cli::invoke(executable,args);check((process.code==0)==success,process.error.c_str());if(!success){check(!process.error.empty(),"rejected command reports a diagnostic");return nlohmann::json{};}return nlohmann::json::parse(process.out);};
+    const auto file=source(base/"Take.cel"),out=base/"out",set=base/"set";folder(out/"Shot");management(out/"catalog.mng");run({"-",q(set),"batch-set-prefs","--batch-input",q(file),"--batch-output",q(out),"--batch-prefix","L","--batch-number","7","--batch-divide","-1","--batch-cut-folder","Shot"});const auto status=run({q(set),"-","batch-set-run"});check(status["completed"].get<bool>()&&status["saved_files"].get<int>()==1&&std::filesystem::exists(out/"Shot"/"Shot0007_01.cel"),"production raw CLI discovers catalog and executes Divide without NumberKind");
     const auto mirror=base/"mirror",mirror_set=base/"mirror-set";folder(mirror);run({"-",q(mirror_set),"batch-set-prefs","--batch-input",q(file),"--batch-output",q(mirror),"--batch-extension","DgA","--batch-divide","1"});run({q(mirror_set),"-","batch-set-run"});check(decode_cel(read_file(mirror/"Take.DgA")).dga,"production Source0 mirror ignores Divide and replaces extension");
     const auto empty=base/"empty-prefix",empty_set=base/"empty-set";folder(empty);run({"-",q(empty_set),"batch-set-prefs","--batch-input",q(file),"--batch-output",q(empty),"--batch-prefix","","--batch-number","7","--batch-number-kind","0"});run({q(empty_set),"-","batch-set-run"});check(std::filesystem::exists(empty/"0007.cel"),"empty shell prefix roundtrips through PFF and executes");
-    const auto chosen=base/"chosen",middle=base/"middle",native_root=base/"native";folder(chosen/"Choice");folder(middle/"Wrong");management(chosen/"catalog.mng");management(middle/"catalog.mng");auto native=recipe({file},chosen);auto ignored=output(native);ignored.path=middle.string();ignored.common.selected=0;auto& list=*native.lists[0].list;list.items.insert(list.items.begin()+1,{999,false,0,0,{}});list.items.insert(list.items.begin()+2,{2,true,1,0,ignored});output(native).cut_folder_name="stored-unmatched";output(native).extension="DgA";native.lists.insert(native.lists.begin(),{6,std::nullopt});save_native_batch_set_preferences(native_root,native);const auto native_status=run({q(native_root),"-","batch-set-run-native","--batch-list","0"});check(native_status["completed"].toBool()&&std::filesystem::exists(chosen/"Choice"/"Choice0007.DgA")&&!std::filesystem::exists(middle/"Wrong"/"Wrong0007.cel"),"native CLI uses environment normalization and exact compacted list/last-Output catalog indices");
+    const auto chosen=base/"chosen",middle=base/"middle",native_root=base/"native";folder(chosen/"Choice");folder(middle/"Wrong");management(chosen/"catalog.mng");management(middle/"catalog.mng");auto native=recipe({file},chosen);auto ignored=output(native);ignored.path=middle.string();ignored.common.selected=0;auto& list=*native.lists[0].list;list.items.insert(list.items.begin()+1,{999,false,0,0,{}});list.items.insert(list.items.begin()+2,{2,true,1,0,ignored});output(native).cut_folder_name="stored-unmatched";output(native).extension="DgA";native.lists.insert(native.lists.begin(),{6,std::nullopt});save_native_batch_set_preferences(native_root,native);const auto native_status=run({q(native_root),"-","batch-set-run-native","--batch-list","0"});check(native_status["completed"].get<bool>()&&std::filesystem::exists(chosen/"Choice"/"Choice0007.DgA")&&!std::filesystem::exists(middle/"Wrong"/"Wrong0007.cel"),"native CLI uses environment normalization and exact compacted list/last-Output catalog indices");
 #ifndef _WIN32
     for(bool ancestor:{false,true}){
         const auto test=base/(ancestor?"linked-ancestor":"linked-root"),real=test/"real",out=real/"out",link=test/"link",prefs=test/"prefs";folder(out/"Shot");management(out/"catalog.mng");const auto mng=read_file(out/"catalog.mng");std::filesystem::create_directory_symlink(ancestor?real:out,link);auto linked=recipe({file},ancestor?link/"out":link);save_native_batch_set_preferences(prefs,linked);
@@ -75,4 +72,4 @@ void cli(const QString& executable,const Path& base){
 #endif
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary directory exists");const Path base=temp.path().toStdString();routing(base/"routing");division(base/"division");discovery_and_failures(base/"discovery");comparator_snapshots(base/"snapshots");if(argc>1)cli(QString::fromLocal8Bit(argv[1]),base/"cli");std::cout<<checks<<" BatchSet catalog execution checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;const Path base=temp.path();routing(base/"routing");division(base/"division");discovery_and_failures(base/"discovery");comparator_snapshots(base/"snapshots");if(argc>1)cli(test_cli::executable(argv[1]),base/"cli");std::cout<<checks<<" BatchSet catalog execution checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

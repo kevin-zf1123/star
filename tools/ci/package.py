@@ -143,15 +143,17 @@ def verify(path, executable, sdk, temporary):
     run(program, "--diagnostics", diagnostics, "--help", cwd=temporary, env=env, timeout=30)
     if "launcher.complete" not in diagnostics.read_text(encoding="utf-8"):
         raise RuntimeError("Application did not complete startup")
-    if sys.platform.startswith("linux") and os.getenv("STAR_TEST_VULKAN") == "1":
-        run("xvfb-run", "-a", program, "--fresh-profile", "--check-startup", "--vulkan",
+    if sys.platform.startswith(("linux", "freebsd")) and os.getenv("STAR_TEST_VULKAN") == "1":
+        display = ["xvfb-run", "-a"] if sys.platform.startswith("linux") else []
+        run(*display, program, "--fresh-profile", "--check-startup", "--vulkan",
             "--diagnostics", temporary / "vulkan.txt", cwd=temporary, env=env, timeout=120)
 
 
 def package(sdk, version, mobile_app=None):
+    system = "freebsd" if sys.platform.startswith("freebsd") else sys.platform
     platform = sdk.target + "-arm64" if sdk.mobile else {
-        "win32": "windows-x64", "darwin": "macos-arm64", "linux": "linux-x64"
-    }[sys.platform]
+        "win32": "windows-x64", "darwin": "macos-arm64", "linux": "linux-x64", "freebsd": "freebsd-x64"
+    }[system]
     artifacts = sdk.build / "artifacts"
     artifacts.mkdir(exist_ok=True)
     target = artifacts / f"STAR-{version}-{platform}.zip"

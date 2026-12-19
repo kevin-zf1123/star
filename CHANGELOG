@@ -1,3 +1,27 @@
+STAR 0.5.51
+
+Drawing and preview
+- Show camera guides, crop frames and registration holes from the View menu.
+- Switch between clipped lines, whole intersecting lines and fully enclosed lines in a live selection.
+- Paste into a new layer or plane with Ctrl+V, or into the selected plane with Ctrl+Shift+V.
+- Respect layer colours in previews and motion checks. Compare drawing and export settings at 50% to 3200% zoom.
+
+Timing and files
+- Assign, trim and cancel exposures on the timeline. Cancel an exposure from the Xsheet as well.
+- Switch the orientation of floating timelines and filmstrips. Hide numbers that cannot fit their full exposure.
+- Browse two folders side by side, see full paths and move or delete files and folders.
+- Unlink drawings while keeping their numbers on the Xsheet.
+
+Workspace and settings
+- Choose a workspace background and an independent Xsheet colour. Hover over STAR on Home or tap it to see the version.
+- Find shortcuts by pressing them, double-click to add a binding and switch modifier combinations directly.
+- Apply settings for one session, then save or revert individual changes.
+- Compare and restore configuration backups, including tool groups, shortcuts, brush tips, paper and secondary brushes.
+
+Build and distribution
+- Add FreeBSD amd64 packages alongside Linux x64, Windows x64 and macOS arm64.
+- Remove the legacy Qt desktop and its build options. Use spiderUI for text and SDL for score audio.
+
 STAR 0.5.48
 
 Drawing

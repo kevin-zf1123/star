@@ -14,7 +14,7 @@
 enum class LightTableSourceMode { All, OnlyLine, OnlyPaint };
 Raster prepare_light_table_source(const DocumentData&,
     LightTableSourceMode = LightTableSourceMode::All);
-enum class LightTableTextFonts { None, Qt };
+enum class LightTableTextFonts { None, Platform };
 Raster prepare_light_table_source(const DocumentData&, LightTableSourceMode,
     LightTableTextFonts, std::stop_token = {});
 LightTableScene scene(rows, previous_scene);
@@ -50,23 +50,23 @@ Cout = trunc(max(0, binary64(255 - m)))
 
 ### 普通Text参考源
 
-显式LightTableTextFonts::Qt overload支持普通Text/Indication的owner density0..100及有限正child DPI，包括mixed child/document DPI。旧双参数符号保留None行为，不隐式生成字体或放宽static cache准入。Qt请求从raw payload私有重建glyph/leader mask，忽略且保留外部显示cache。字体使用document DPI及正image placement，按owner加anchor绝对投影，沿用[Text image合同](text-font-backend-contract.zh.md)的checked binary64/现代Qt adapter，不使用普通view零placement。
+显式LightTableTextFonts::Platform overload支持普通Text/Indication的owner density0..100及有限正child DPI，包括mixed child/document DPI。旧双参数符号保留None行为，不隐式生成字体或放宽static cache准入。平台字体请求从raw payload私有重建glyph/leader mask，忽略且保留外部显示cache。字体使用document DPI及正image placement，按owner加anchor绝对投影，沿用[Text image合同](text-font-backend-contract.zh.md)的checked binary64/平台字体适配器，不使用普通view零placement。
 
 Family/Only过滤和保存的可见性先于Text decode及字体初始化；隐藏owner/child、runtime空字符串不初始化字体。没有material owner时，两种Only请求回All并仍渲染Text。可见非空child即使density0或离页仍验证字体。Child浓度/mode/固定色、owner mode及Adjust RGB不影响Text terminal；owner/child逆序，glyph→leader，owner2/4不停栈。
 
 根copy/归一化与Text leaf独立。Owner50、RGB17/34/51、单saved child得到`(137,145,154,127)`；增加隐藏saved child得到`(18,34,52,127)`。后置SeeThrough row50分别得到set-cache `(226,228,231,63)`和`(197,201,205,63)`，不能把row/set浓度并入owner。原版request无BG pointer，也无background-scan/force-white flags，不应用显式或从document推断的背景；不复用Motion的强制no-copy/BG finish。
 
-Qt 路径累计原始及过滤后的元数据、保留的源数据、临时表面、输出、字体、遮罩和渲染的存储与工作量。绘制前检查补齐后的遮罩像素数和文字坐标。General raster和Adjust保留原source profile；准入vector helper混合组合共享准备计费，超出各owner证书的profile明确拒绝；旧None消费者不变。失败/取消不发布source或scene；输出独立于后续raw Text/cache修改，row继续沿COW快照规则。
+平台字体路径累计原始及过滤后的元数据、保留的源数据、临时表面、输出、字体、遮罩和渲染的存储与工作量。绘制前检查补齐后的遮罩像素数和文字坐标。General raster和Adjust保留原source profile；准入vector helper混合组合共享准备计费，超出各owner证书的profile明确拒绝；旧None消费者不变。失败/取消不发布source或scene；输出独立于后续raw Text/cache修改，row继续沿COW快照规则。
 
 既有reference model默认调用保留None路线及原helper/cache行为。Model自动选择和UI流程独立于本显式core profile；没有既有LightTable CLI，完整非UI路线为公开source overload进入LightTableScene的row和cache合成。
 
-静态依据为PaintMan ASM876239–876337的611D80 view过滤/material专属浓度覆盖/scale1请求、104542–104551/956708–956719正placement、105045–105068/105570–105575 copy/count与归一化、874183–874193/874333–874342后置row/set浓度。Qt字形及x87临界行为不属于原版runtime golden。公开Preview option布局变化要求consumer重编，CEL/DGA/PFF schema不变。
+静态依据为PaintMan ASM876239–876337的611D80 view过滤/material专属浓度覆盖/scale1请求、104542–104551/956708–956719正placement、105045–105068/105570–105575 copy/count与归一化、874183–874193/874333–874342后置row/set浓度。平台字形及x87临界行为不属于原版runtime golden。公开Preview option布局变化要求consumer重编，CEL/DGA/PFF schema不变。
 
 本扩展在macOS arm64通过九项focused：Text LightTable221554、关闭能力source3、既有LightTable67、Text View DPI8778、Text Image DPI49319、Text Density9314、Text MotionCheck9049、CEL Text print5097及Preview6425 checks。新增专项覆盖两family、三种child DPI、浓度0/1/50/100、saved-child计数/straight字面量、可见child交叠、全部color/SeeThrough模式的真实row/cache合成、owner2/4、忽略Adjust/modifier、无BG、过滤/空Text按需初始化、owner相位/负坐标、外部cache/COW快照、取消及共享限制。合法Shape fixture覆盖旧consumer及准入Qt Text混合域。关闭能力实现直接不带私有Qt capability编译，未另跑完整关闭配置。未执行原版、UI/model、Windows、真笔/鼠标或设备验证；命令见英文合同。
 
 ### Ruler参考缓存
 
-显式Qt profile另准入exact Ruler `0x40004000`、owner32/64、有界有限正owner DPI、effective density0..100及modes1..5，沿用[stored Ruler证书](../vector-owner-rendering-contract.md#32-ruler-draw-order)：combined `0x40000001`及四种仅所有权Pure/Vert Line companion、完整隐藏graph、saved profile与LC/MC gate、每块Common材质复位和正序LC/circle继承。有界normal2 cache按owner尺寸/origin0生成，raw owner XY在source终端单次应用；typed位置及child raster-only字段不选择cache。隐藏owner和Only过滤后的Ruler在decode前跳过；child完整准入后才过滤visibility，null runtime cache也在完整准入后跳过。Ruler-only和空Text混合无需字体初始化。
+显式 `Platform`  profile另准入exact Ruler `0x40004000`、owner32/64、有界有限正owner DPI、effective density0..100及modes1..5，沿用[stored Ruler证书](../vector-owner-rendering-contract.md#32-ruler-draw-order)：combined `0x40000001`及四种仅所有权Pure/Vert Line companion、完整隐藏graph、saved profile与LC/MC gate、每块Common材质复位和正序LC/circle继承。有界normal2 cache按owner尺寸/origin0生成，raw owner XY在source终端单次应用；typed位置及child raster-only字段不选择cache。隐藏owner和Only过滤后的Ruler在decode前跳过；child完整准入后才过滤visibility，null runtime cache也在完整准入后跳过。Ruler-only和空Text混合无需字体初始化。
 
 Ruler不计入root renderable-owner数，但同DPI的normal cache→32终端消费全局copy标志。因此一个Text owner加一个saved child，即使另有Ruler仍可copy；copy连A0也写入RGB及缩放alpha。私有cache保留每逻辑块和edge padding的fresh白A0，cache resolve后单次Adjust，再走下文owner-mode transfer，不预先straight；整篇source仍仅在root-copy=false时末尾straight，再独立row/set浓度及色彩映射，无BG finish或main-preview mode栈停止。
 
@@ -80,7 +80,7 @@ macOS arm64八项focused通过：Ruler LightTable12471、Text LightTable221554�
 
 ### Shape参考缓存
 
-显式Qt profile准入exact Shape `0x40002000`，限owner32/64、有界有限正owner DPI、effective density0..100及modes1..5。[Stored Shape证书](../vector-owner-rendering-contract.md#33-shape-draw-order)覆盖combined `0x40000002`、四个仅所有权Pure/Vert Line与两个Face companion、saved profile/gate及solid、gradation、内嵌Texture材料。Normal2逆序child、正序command，每项先Line再首Region Face，分别flush后一次owner resolve。Child完整隐藏graph准入后仅visibility参与，其余Common字段不选择cache。Owner尺寸/origin0 cache仅在外层应用一次raw owner XY；隐藏/Only过滤owner在decode前跳过，Shape-only或空Text混合不初始化字体。
+显式 `Platform`  profile准入exact Shape `0x40002000`，限owner32/64、有界有限正owner DPI、effective density0..100及modes1..5。[Stored Shape证书](../vector-owner-rendering-contract.md#33-shape-draw-order)覆盖combined `0x40000002`、四个仅所有权Pure/Vert Line与两个Face companion、saved profile/gate及solid、gradation、内嵌Texture材料。Normal2逆序child、正序command，每项先Line再首Region Face，分别flush后一次owner resolve。Child完整隐藏graph准入后仅visibility参与，其余Common字段不选择cache。Owner尺寸/origin0 cache仅在外层应用一次raw owner XY；隐藏/Only过滤owner在decode前跳过，Shape-only或空Text混合不初始化字体。
 
 Shape计入root renderable-owner数，空command或null runtime cache亦然。单child Text加空Shape时，两种owner顺序均从source `(137,145,154,127)`变为straight `(18,34,52,127)`；隐藏Shape恢复单Text copy。单Shape加一个合法空combined child可copy，零saved child不可。同DPI typed→32终端消费全局copy，包括A0 RGB覆盖；null cache在完整准入后才跳过。每逻辑块及padding保留fresh白A0；Adjust对resolved cache单次查表，再由整篇source决定straight，无BG finish。Red128 Line加blue128 Face的单child copy保留cache `(170,0,83,191)`，后置SeeThrough row50得到`(224,160,191,95)`。
 
@@ -92,7 +92,7 @@ MacOS arm64九项focused通过：Shape LightTable6297、Ruler LightTable12471、
 
 ### Temp参考源重绘
 
-显式Qt profile通过target-sized normal1重绘准入Temp `0x20000200`，限owner32-or64/通过[direct mixed-DPI context证书](#line和temp参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5。完整[stored Line graph](../vector-owner-rendering-contract.md#34-line-owners)含四个Pure/Vert alias和隐藏兄弟，完整准入后过滤child visibility。Child与LC逆序，saved LC Color64供材质，无Common-mask归一化。Normal1 A0 LC保留先前ink，区别于独立Motion AA2覆盖；child其他Common字段不选择渲染。隐藏/Only过滤owner在decode前跳过，Temp-only或空Text source不初始化字体。
+显式 `Platform`  profile通过target-sized normal1重绘准入Temp `0x20000200`，限owner32-or64/通过[direct mixed-DPI context证书](#line和temp参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5。完整[stored Line graph](../vector-owner-rendering-contract.md#34-line-owners)含四个Pure/Vert alias和隐藏兄弟，完整准入后过滤child visibility。Child与LC逆序，saved LC Color64供材质，无Common-mask归一化。Normal1 A0 LC保留先前ink，区别于独立Motion AA2覆盖；child其他Common字段不选择渲染。隐藏/Only过滤owner在decode前跳过，Temp-only或空Text source不初始化字体。
 
 Source使用document尺寸/DPI，raw owner XY在render context内移动几何，terminal接收XY0。较小的saved owner尺寸不裁掉document内几何；与print的owner-sized cache不同，裁剪发生于重绘而非cache resolve之后。原版62F4A0直接解引用cache carrier，重建在完整graph/resource准入后拒绝缺失runtime carrier，不借用print null-cache no-op。原版carrier/offscreen临时交换以私有raster表达，不修改archive bytes、runtime状态或外部cache extent。
 
@@ -106,7 +106,7 @@ MacOS arm64十一项focused通过：Temp LightTable12435、Shape LightTable6297�
 
 ### 普通Line参考源重绘
 
-显式Qt profile准入Line `0x22100000`与Vert-Line `0x24400000`，限owner32-or64/通过[direct mixed-DPI context证书](#line和temp参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5，与Temp共用有界[normal1 target重绘](#temp参考源重绘)。两者均准入完整stored Line graph、四个Pure/Vert child alias、saved endpoint profile及隐藏兄弟。Pigment来自LC Color64，不使用ordinary display cache的child Common RGB/Raster8归一化。LC blue128、Common opaque green时，显式Qt source为`(0,0,255,128)`，旧None profile仍独立输出green display-cache结果。
+显式 `Platform`  profile准入Line `0x22100000`与Vert-Line `0x24400000`，限owner32-or64/通过[direct mixed-DPI context证书](#line和temp参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5，与Temp共用有界[normal1 target重绘](#temp参考源重绘)。两者均准入完整stored Line graph、四个Pure/Vert child alias、saved endpoint profile及隐藏兄弟。Pigment来自LC Color64，不使用ordinary display cache的child Common RGB/Raster8归一化。LC blue128、Common opaque green时，显式 `Platform`  source为`(0,0,255,128)`，旧None profile仍独立输出green display-cache结果。
 
 Raw owner XY单次进入document-sized geometry context，typed terminal接收XY0；saved owner即使仅1像素，仍保留document内(16,8)的LC。Child/LC逆序、fresh白A0、单次Adjust、root copy、整篇straight及后置row/set浓度遵循Temp重绘合同。可见空owner仍计数；sole owner加单saved child可copy，零child或增加隐藏saved child不可。隐藏/Only过滤owner在decode前跳过；缺runtime carrier在完整隐藏准入后安全拒绝，对应原版无guard的解引用。累计资源、取消、raw bytes、外部runtime状态及row COW沿共享准备合同。
 
@@ -116,7 +116,7 @@ MacOS arm64十二项focused通过：Line LightTable24840、Temp LightTable12435�
 
 ### Paint与Select参考源重绘
 
-显式Qt profile准入Paint `0x21200000`与Select `0x20800000`，限owner32-or64/通过[Paint mixed-DPI context证书](#paint与select参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5，经document-sized normal1重绘。既有source预处理将Paint material family浓度强制100，Select保留自身density0..100。四Pure/Vert Line与两Face alias准入完整[Paint图及材料证书](../vector-paint-contract.md#lighttable-normal1-reference-source)，包括隐藏兄弟及Border。Child完整准入后visibility决定绘制；Common色彩、浓度/mode、raster尺寸/depth/DPI、raw/typed位置不选择该直接重绘；opaque child与raster carrier仍不准入。
+显式 `Platform`  profile准入Paint `0x21200000`与Select `0x20800000`，限owner32-or64/通过[Paint mixed-DPI context证书](#paint与select参考源dpi重绘)的有限正owner DPI/effective-density0..100/modes1..5，经document-sized normal1重绘。既有source预处理将Paint material family浓度强制100，Select保留自身density0..100。四Pure/Vert Line与两Face alias准入完整[Paint图及材料证书](../vector-paint-contract.md#lighttable-normal1-reference-source)，包括隐藏兄弟及Border。Child完整准入后visibility决定绘制；Common色彩、浓度/mode、raster尺寸/depth/DPI、raw/typed位置不选择该直接重绘；opaque child与raster carrier仍不准入。
 
 Child逆序，每child内LC逆序、全部saved Face正序。Normal1全覆盖样本直接在同target scratch的已有alpha下方合成，A0不写，无per-child companion flush或AA2 resolve。同child重叠red128→blue128 Faces得到cache `(170,0,83,191)`，AA2 display cache则让blue128覆盖同child scratch。Paint不受Shape首Region Face限制。分成两个saved child后foreground反转且root copy关闭，source为`(84,0,170,191)`。独立solid-only AA1 Face/selection API仍是覆盖语义。
 
@@ -130,7 +130,7 @@ MacOS arm64十三项focused通过：Paint LightTable9473、Line LightTable24840�
 
 ### 显式直接矢量质量
 
-五参数`prepare_light_table_source(data, mode, LightTableTextFonts::Qt, LightTableVectorQuality::AA2, {})`在owner32-or64/effective-density0..100/modes1..5及各consumer DPI证书内（五个direct family均沿下文各自几何/材料证书准入有界mixed DPI），为直接Line/Vert-Line/Temp/Paint/Select source选择Normal1或AA2。AA2要求显式Qt profile，但非Text图仍不初始化字体。旧二参数和font/stop符号保留原行为，后者委托Normal1。新重载必须传stop，以免旧第四参数`{}` stop-token调用产生歧义。非法enum、None+AA2，或Qt reference/非Motion/非plane之外的Preview quality flag均拒绝。
+五参数`prepare_light_table_source(data, mode, LightTableTextFonts::Platform, LightTableVectorQuality::AA2, {})`在owner32-or64/effective-density0..100/modes1..5及各consumer DPI证书内（五个direct family均沿下文各自几何/材料证书准入有界mixed DPI），为直接Line/Vert-Line/Temp/Paint/Select source选择Normal1或AA2。AA2要求显式 `Platform`  profile，但非Text图仍不初始化字体。旧二参数和font/stop符号保留原行为，后者委托Normal1。新重载必须传stop，以免旧第四参数`{}` stop-token调用产生歧义。非法enum、None+AA2，或`Platform` reference/非Motion/非plane之外的Preview quality flag均拒绝。
 
 原版611D80读取app quality，非零时置440500 flag0x200（PaintMan ASM876263–876277/876334–876337）。Bit200 family经62F4A0传入5E0340：零为normal1、非零AA2，reverse固定1，无fractional4请求（105231–105250/926232–926259/794549–794595）。AA2保留target尺寸和raw owner XY，但LC正序，全样本含A0覆盖同child scratch；逐child flush到companion，末尾一次resolve，Face仍正序。Normal1原顺序和直接under-alpha合成仍可独立选择。
 
@@ -144,7 +144,7 @@ MacOS arm64十三项focused通过：LightTable Quality4701、Paint LightTable947
 
 ### 矢量参考owner浓度与mode
 
-显式Qt profile的Ruler、Shape、Line、Vert-Line、Temp、Paint及Select证书准入effective owner density0..100和数值mode1..5。两种直接矢量quality均在cache resolve和单次Adjust后使用同一外层typed32终端。Paint212沿source预处理将material family浓度强制100；Select208使用保存的浓度。几何及child材质alpha独立于这次外层浓度。
+显式 `Platform`  profile的Ruler、Shape、Line、Vert-Line、Temp、Paint及Select证书准入effective owner density0..100和数值mode1..5。两种直接矢量quality均在cache resolve和单次Adjust后使用同一外层typed32终端。Paint212沿source预处理将material family浓度强制100；Select208使用保存的浓度。几何及child材质alpha独立于这次外层浓度。
 
 | Owner mode | Typed32 transfer | Effective density | Leaf中的root copy |
 |---|---|---|---|
@@ -163,7 +163,7 @@ Mode2将fresh白/A0按present-sample opaque算术转移，也消费Adjust后的�
 
 ### Depth64直接参考owner
 
-显式Qt直接重绘按各consumer DPI证书及上文scalar范围准入Line22100000、Vert-Line24400000、Temp20000200、Paint21200000和Select20800000的saved owner depth32/64；Line/Vert/Temp沿[Line mixed-DPI证书](#line和temp参考源dpi重绘)，Paint/Select沿[材料相关mixed-DPI证书](#paint与select参考源dpi重绘)。Normal1与AA2均重绘到document-sized actual target32。LC/Face solid Color64取各WORD高BYTE，gradient及内嵌Texture沿target32材料采样。Child raster depth和旧carrier backing depth不选择temporary格式。
+显式 `Platform` 直接重绘按各consumer DPI证书及上文scalar范围准入Line22100000、Vert-Line24400000、Temp20000200、Paint21200000和Select20800000的saved owner depth32/64；Line/Vert/Temp沿[Line mixed-DPI证书](#line和temp参考源dpi重绘)，Paint/Select沿[材料相关mixed-DPI证书](#paint与select参考源dpi重绘)。Normal1与AA2均重绘到document-sized actual target32。LC/Face solid Color64取各WORD高BYTE，gradient及内嵌Texture沿target32材料采样。Child raster depth和旧carrier backing depth不选择temporary格式。
 
 原版440500默认depth32，仅flags bit8才扫描raster child以提高depth；611D80只传quality/filter相关flags，不置bit8。62F4A0按actual target depth/尺寸/DPI建scratch，绘图后临时替换carrier offscreen/DPI，完成一次typed transfer再恢复。63C4A0读取actual source/target offscreen depth，而非saved Common depth，所以owner64仍走source32→target32，不读取或缩减旧WORD cache像素。Target几何、raw XY、quality、scalar终端、root copy/straight、Adjust与后置row继续沿owner32规则。
 
@@ -175,7 +175,7 @@ Wire、geometry、材料、scratch及完整隐藏准入共用target32计费。�
 
 ### Depth64既有参考缓存
 
-显式Qt Ruler/Shape profile为saved owner32/64及effective density0..100/modes1..5定义同DPI typed终端；私有normal2 cache使用owner实际深度、尺寸和DPI；owner64保留WORD材料、companion flush及resolve，包括mixed部分合成的低BYTE收窄。直接矢量quality选项不改变该stored-cache采样政策。Raw owner XY在resolve后单次应用，最终LightTable source仍32。
+显式 `Platform`  Ruler/Shape profile为saved owner32/64及effective density0..100/modes1..5定义同DPI typed终端；私有normal2 cache使用owner实际深度、尺寸和DPI；owner64保留WORD材料、companion flush及resolve，包括mixed部分合成的低BYTE收窄。直接矢量quality选项不改变该stored-cache采样政策。Raw owner XY在resolve后单次应用，最终LightTable source仍32。
 
 62EA60的fresh raster carrier继承owner depth，63C1A0→63ED70按owner尺寸建actual32/64 backing；620ED0→62E820完整载入重建，ordinary62E720经63E860→63C4A0转移。Source64/target32选择64DE10，使用`D8=rtMulDiv(255,owner_percent,100)`、`A8=(As16*(257*D8+1))>>24`，乘积使用宽整数。Resolved A32768在density0/1/50/100得到A0/A1/A63/A128，独立BYTE cache A128则为A0/A2/A64/A128。RGB在WORD resolve及单次Adjust后才缩窄；normal copy保留A0 RGB，owner2局部opaque100忽略copy，整篇root计数/straight仍独立。Fresh child mode1使owner5仍normal；Ruler不计root count、Shape计入，两者null cache在完整隐藏准入后跳过。
 
@@ -187,7 +187,7 @@ SDK64完整256×256物理块及padding初始化为RGB48白/A16零，私有cache�
 
 ### 平移Paint与Select的材料查询
 
-Document DPI下，显式Qt Paint/Select参考源在raw owner XY非零时启用原版affine context，覆盖owner32/64、两quality及Face-only/mixed Line/Face；XY0保留无matrix路线。Ruler/Shape仍在owner-local stored cache内采样材料，再独立外层XY；Line/Vert/Temp solid LC沿等价整数几何定位。
+Document DPI下，显式 `Platform`  Paint/Select参考源在raw owner XY非零时启用原版affine context，覆盖owner32/64、两quality及Face-only/mixed Line/Face；XY0保留无matrix路线。Ruler/Shape仍在owner-local stored cache内采样材料，再独立外层XY；Line/Vert/Temp solid LC沿等价整数几何定位。
 
 Context保留`origin=(-X,-Y)`供准入及work估算，实际使用`M={.0625,0,X,0,.0625,Y}`及`Minv={16,0,-16X,0,16,-16Y}`。几何为`floor(M*raw_point*sample_factor)`，对应Transfer(XY*16)后Scale(1/16)。Gradation则查询global target raw sample：`q=floor(global_sample*16/sample_factor)`，不减owner XY，也不平移saved轴。Opaque red→blue raw128..384、ownerX4、target(20,12)的Normal1为`(63,0,191,255)`，AA2以rawX320/328得到`(59,0,195,255)`；XY0 target(16,12)仍分别`(127,0,127,255)`及`(123,0,131,255)`。
 
@@ -223,11 +223,11 @@ Affine几何、block routing、材料query认证和deferred Texture共同核算�
 
 ```cpp
 auto source = retas::prepare_light_table_source(data,
-    retas::LightTableSourceMode::All, retas::LightTableTextFonts::Qt,
+    retas::LightTableSourceMode::All, retas::LightTableTextFonts::Platform,
     retas::LightTableVectorQuality::Normal1, {});
 ```
 
-显式Qt profile在既有context、curve-step、geometry、材料及资源证书内，准入Ruler/Shape actual32/64 cache的有限正owner DPI，target DPI仍须有限正。Cache及normal2使用owner WH/depth/DPI、origin0/base16/无affine，不因document DPI改为document-sized。Owner DPI变化可能改变曲线细分，不能声称cache像素恒定；None/model默认、直接Line/Temp/Paint重绘和print仍属独立consumer。
+显式 `Platform`  profile在既有context、curve-step、geometry、材料及资源证书内，准入Ruler/Shape actual32/64 cache的有限正owner DPI，target DPI仍须有限正。Cache及normal2使用owner WH/depth/DPI、origin0/base16/无affine，不因document DPI改为document-sized。Owner DPI变化可能改变曲线细分，不能声称cache像素恒定；None/model默认、直接Line/Temp/Paint重绘和print仍属独立consumer。
 
 Owner DPI精确等于target document DPI时，沿既有typed终端应用XY、density/mode、Adjust及global copy。精确2/4/8倍的selector−1/−2/−3 wrapper仅接受source1，actual32/64不写；其他准入非同DPI（16/32倍、倒数、非幂及相邻binary64）沿default无写入，不替换为RGBA重采样、opaque空白填充、RGB查表或copy写入。Source component保留已准备Raster，只令transfer rectangle为空，完整source栈不删减。
 
@@ -243,7 +243,7 @@ Reference packet+2C=1且owner+A8的arg8=0，因此global LAYP在这里不进入�
 
 ## Line和Temp参考源DPI重绘
 
-显式Qt LightTable source准入Line221、Vert-Line244及Temp20000200 owner32/64，owner和target DPI须有限正且通过完整native context/graph/profile/resource证书。Normal1与AA2重绘fresh document-sized target32，mixed DPI会产生缩放后的彩色几何；不重用或重采样旧Common-color/Raster8或actual64 cache。Paint/Select mixed-DPI重绘沿下文独立材料证书；None/model默认、ordinary display、generic stored output与Temp print仍有独立准入。
+显式 `Platform`  LightTable source准入Line221、Vert-Line244及Temp20000200 owner32/64，owner和target DPI须有限正且通过完整native context/graph/profile/resource证书。Normal1与AA2重绘fresh document-sized target32，mixed DPI会产生缩放后的彩色几何；不重用或重采样旧Common-color/Raster8或actual64 cache。Paint/Select mixed-DPI重绘沿下文独立材料证书；None/model默认、ordinary display、generic stored output与Temp print仍有独立准入。
 
 Do为owner Common DPI，Dt为实际document target DPI。每个b64沿既有PC53证书独立舍入binary64：
 
@@ -278,7 +278,7 @@ Temporary以XY0及target DPI转移，最终typed terminal因此走same-DPI；own
 
 ## Paint与Select参考源DPI重绘
 
-显式Qt LightTable profile在既有Line/Face/topology/material/numeric/resource证书内准入Paint212与Select208 owner32/64，owner及target DPI须有限正。Normal1和AA2均重绘fresh document-sized actual target32。几何复用[Line/Temp profile](#line和temp参考源dpi重绘)的逐步S、NULL或affine M、inverse bounds和缩放raw ownerXY；owner WH及child raster-only Common不选择temporary。四Pure/Vert LC和两Face alias保持准入，逆child内全部saved Face正序；Normal1/AA2保留各自LC顺序、scratch/flush和resolve。None/model、ordinary display、stored Shape、print、generic Paint/Face及bit consumer仍有独立证书。
+显式 `Platform`  LightTable profile在既有Line/Face/topology/material/numeric/resource证书内准入Paint212与Select208 owner32/64，owner及target DPI须有限正。Normal1和AA2均重绘fresh document-sized actual target32。几何复用[Line/Temp profile](#line和temp参考源dpi重绘)的逐步S、NULL或affine M、inverse bounds和缩放raw ownerXY；owner WH及child raster-only Common不选择temporary。四Pure/Vert LC和两Face alias保持准入，逆child内全部saved Face正序；Normal1/AA2保留各自LC顺序、scratch/flush和resolve。None/model、ordinary display、stored Shape、print、generic Paint/Face及bit consumer仍有独立证书。
 
 Reference材料在解压前query证书和实际writer中均按以下binary64阶段读取global sample，包括zeroXY的NULL几何路径：
 

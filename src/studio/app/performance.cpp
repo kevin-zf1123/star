@@ -11,6 +11,15 @@ std::string size_text(std::uint64_t n) {
     return std::to_string(n / MiB) + " MiB";
 }
 } // namespace
+bool App::performance_changed() const {
+    if (!performance_editing) return false;
+    const auto& c = preferences_.cache_policy;
+    const std::array fields{std::to_string(c.film / MiB), std::to_string(c.exposures / MiB),
+                            std::to_string(c.thumbnails / MiB), std::to_string(c.lookahead)};
+    return performance_fields != fields || performance_policy != c ||
+           performance_film != preferences_.film_cache || performance_exposure != preferences_.exposure_cache ||
+           performance_gpu != preferences_.gpu_exposures;
+}
 bool App::apply_performance() {
     if (!performance_editing)
         return true;

@@ -1,11 +1,7 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/mn6_archive.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 #include <algorithm>
 #ifndef _WIN32
@@ -103,20 +99,20 @@ void defaults(){
     check(decode_mn6_archive(encode_mn6_archive(a))==a,"complete factory archive reopens through strict full codec");
     auto over=names;over[8].resize(65536);rejects<std::length_error>([&]{make_mn6_archive(1,over);},"factory rejects oversize resource text before copying");
 }
-void cli(const QString& executable){
-    QTemporaryDir temp;check(temp.isValid(),"temporary CLI root exists");const auto source=temp.filePath("原始.mn6"),copy=temp.filePath("copy.mn6");const auto path=[](const QString& s){return std::filesystem::path(s.toStdString());};
-    const auto run=[&](QStringList args,bool success=true){QProcess child;child.start(executable,args);check(child.waitForFinished(30000)&&child.exitStatus()==QProcess::NormalExit&&(child.exitCode()==0)==success,child.readAllStandardError().constData());const auto output=child.readAllStandardOutput();if(!success)return QJsonObject{};QJsonParseError error;const auto doc=QJsonDocument::fromJson(output,&error);check(error.error==QJsonParseError::NoError&&doc.isObject(),"CLI emits complete valid JSON");return doc.object();};
+void cli(const std::string& executable){
+    test_cli::TemporaryDirectory temp;const auto source=temp.file("原始.mn6"),copy=temp.file("copy.mn6");const auto path=[](const std::string& s){return test_cli::path(s);};
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto child=test_cli::invoke(executable,args);check((child.code==0)==success,child.error.c_str());const auto output=child.out;if(!success)return nlohmann::json{};const auto doc=nlohmann::json::parse(output);check(doc.is_object(),"CLI emits complete valid JSON");return doc;};
     write_file_atomic(path(source),fixture());run({source,copy,"mn6-copy"});check(read_file(path(copy))==fixture(),"actual CLI copies complete fixture including all unknown bytes");run({source,source,"mn6-copy"});check(read_file(path(source))==fixture(),"same-file CT06 copy publishes atomically");
-    const auto info=run({source,"-","mn6-info"});check(info.value("version").toInt()==511&&info.value("tail_hex").toString()=="e100ff"&&info.value("selected_model").toInt()==-3,"CLI JSON preserves raw version, model selection and file tail");
-    const auto root=info.value("info").toObject(),base=root.value("base").toObject();check(root.value("text_04_hex").toString()=="4100ff"&&base.value("lengths").toArray()[0].toObject().value("value_bits").toString()=="7ff0000000000001","CLI reports arbitrary string and NaN bits losslessly");
-    check(info.value("categories").toArray()[0].toArray()[0].toObject().value("children").toArray()[0].toObject().value("suffix_hex").toString()=="b1"&&info.value("models").toArray()[0].toObject().value("relative_path_flag").toInt()==7&&info.value("pencil_groups").toArray()[1].toObject().value("strokes").toArray()[0].toObject().value("coordinate_width").toInt()==0x1234,"CLI exposes nested categories, models and strokes");
-    QStringList create{"-",copy,"mn6-create","--mn6-kind","2"};for(int i=0;i<9;++i)create<<"--mn6-label-hex"<<(i==8?"c9e3d3b0":"41");run(create);const auto made=decode_mn6_archive(read_file(path(copy)));check(made.info.kind==2&&made.categories[2][2].name==hex("c9e3d3b0")&&made.pencil_groups.size()==1,"actual CLI creates recovered defaults with caller's explicit byte labels");check(std::all_of(made.info.base.lengths.begin(),made.info.base.lengths.end(),[](const auto& value){return value.dpi_bits==0x4062000000000000ull;}),"actual CLI defaults retain144 DPI in all16 lengths");
-    const auto before=read_file(path(copy));auto invalid=create;invalid.back()="0g";run(invalid,false);check(read_file(path(copy))==before,"invalid hex leaves existing output intact");invalid=create;invalid.removeLast();invalid.removeLast();run(invalid,false);run(create+QStringList{"--mn6-label-hex","42"},false);run({source,copy,"mn6-copy","--mn6-kind","1"},false);run({source,copy,"mn6-copy","--mn6-label-hex","41"},false);run({source,"-","mn6-info","--mn6-label-hex","41"},false);run({"-",copy,"mng-write","--mn6-label-hex","41"},false);run(create+QStringList{"--mn6-kind","1"},false);run({source,"-","mn6-copy"},false);run({"-","-","mn6-info"},false);
+    const auto info=run({source,"-","mn6-info"});check(info.at("version").get<int>()==511&&info.at("tail_hex").get<std::string>()=="e100ff"&&info.at("selected_model").get<int>()==-3,"CLI JSON preserves raw version, model selection and file tail");
+    const auto root=info.at("info"),base=root.at("base");check(root.at("text_04_hex").get<std::string>()=="4100ff"&&base.at("lengths")[0].at("value_bits").get<std::string>()=="7ff0000000000001","CLI reports arbitrary string and NaN bits losslessly");
+    check(info.at("categories")[0][0].at("children")[0].at("suffix_hex").get<std::string>()=="b1"&&info.at("models")[0].at("relative_path_flag").get<int>()==7&&info.at("pencil_groups")[1].at("strokes")[0].at("coordinate_width").get<int>()==0x1234,"CLI exposes nested categories, models and strokes");
+    test_cli::Arguments create{"-",copy,"mn6-create","--mn6-kind","2"};for(int i=0;i<9;++i)create<<"--mn6-label-hex"<<(i==8?"c9e3d3b0":"41");run(create);const auto made=decode_mn6_archive(read_file(path(copy)));check(made.info.kind==2&&made.categories[2][2].name==hex("c9e3d3b0")&&made.pencil_groups.size()==1,"actual CLI creates recovered defaults with caller's explicit byte labels");check(std::all_of(made.info.base.lengths.begin(),made.info.base.lengths.end(),[](const auto& value){return value.dpi_bits==0x4062000000000000ull;}),"actual CLI defaults retain144 DPI in all16 lengths");
+    const auto before=read_file(path(copy));auto invalid=create;invalid.back()="0g";run(invalid,false);check(read_file(path(copy))==before,"invalid hex leaves existing output intact");invalid=create;invalid.pop_back();invalid.pop_back();run(invalid,false);run(create+test_cli::Arguments{"--mn6-label-hex","42"},false);run({source,copy,"mn6-copy","--mn6-kind","1"},false);run({source,copy,"mn6-copy","--mn6-label-hex","41"},false);run({source,"-","mn6-info","--mn6-label-hex","41"},false);run({"-",copy,"mng-write","--mn6-label-hex","41"},false);run(create+test_cli::Arguments{"--mn6-kind","1"},false);run({source,"-","mn6-copy"},false);run({"-","-","mn6-info"},false);
     auto truncated=fixture();truncated.resize(20);write_file_atomic(path(source),truncated);run({source,copy,"mn6-copy"},false);check(read_file(path(copy))==before,"failed parse never publishes over existing output");
 #ifndef _WIN32
-    const auto fifo=temp.filePath("pipe.mn6");check(::mkfifo(path(fifo).c_str(),0600)==0,"special file fixture exists");run({fifo,copy,"mn6-copy"},false);create[1]=fifo;run(create,false);check(std::filesystem::is_fifo(std::filesystem::symlink_status(path(fifo))),"CLI rejects special outputs without replacement");
-    const auto link=temp.filePath("link.mn6");std::filesystem::create_symlink(path(copy),path(link));run({link,source,"mn6-copy"},false);
+    const auto fifo=temp.file("pipe.mn6");check(::mkfifo(path(fifo).c_str(),0600)==0,"special file fixture exists");run({fifo,copy,"mn6-copy"},false);create[1]=fifo;run(create,false);check(std::filesystem::is_fifo(std::filesystem::symlink_status(path(fifo))),"CLI rejects special outputs without replacement");
+    const auto link=temp.file("link.mn6");std::filesystem::create_symlink(path(copy),path(link));run({link,source,"mn6-copy"},false);
 #endif
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{raw();malformed();defaults();if(argc>1)cli(QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" MN6 archive checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{raw();malformed();defaults();if(argc>1)cli(test_cli::executable(argv[1]));std::cout<<checks<<" MN6 archive checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

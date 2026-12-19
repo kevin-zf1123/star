@@ -1,9 +1,7 @@
+#include "command_support.hpp"
 #include "retas/native_preference_host.hpp"
 #include "retas/line_smooth_tool_preferences.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <algorithm>
 #include <cstdlib>
 #include <new>
@@ -120,15 +118,15 @@ void allocation_bounds(const std::filesystem::path& root){
     key[0]='K';key[1]=0;allocation::attempted=false;allocation::forbidden=key.size();try{writer->append_string(key,ascii("x"));}catch(...){allocation::forbidden=0;throw;}allocation::forbidden=0;
     check(!allocation::attempted&&Bytes(writer->pending_bytes().begin(),writer->pending_bytes().end())==hex("00014b000178"),"large NUL suffix is ignored without allocating a copy");writer->close();
 }
-void cli(const std::filesystem::path& root,const QString& executable){
-    const auto run=[&](const QStringList& arguments){QProcess process;process.start(executable,arguments);check(process.waitForFinished(30000)&&process.exitCode()==0&&process.exitStatus()==QProcess::NormalExit,"native PFF production CLI completes");};
+void cli(const std::filesystem::path& root,const std::string& executable){
+    const auto run=[&](const test_cli::Arguments& arguments){const auto process=test_cli::invoke(executable,arguments);check(process.code==0,"native PFF production CLI completes");};
     const auto source=root/"input",target=root/"output";write(source,hex("000d536d6f6f74684c6576656c005a0004000000070000ff"));
-    run({QString::fromStdString(source.string()),QString::fromStdString(target.string()),"line-smooth-prefs-native","--smooth-corner","-3"});
+    run({std::string(source.string()),std::string(target.string()),"line-smooth-prefs-native","--smooth-corner","-3"});
     const auto records=decode_preference_archive(read_file(file(target)));const auto settings=load_line_smooth_tool_preferences(records);
     check(records.size()==8&&settings.smooth_level==7&&settings.smooth_corner==-3,"CLI uses native NUL-label lookup then explicit typed overlay and eight ordered writes");
-    run({QString::fromStdString(target.string()),QString::fromStdString(target.string()),"line-smooth-prefs-native","--smooth-level","9"});
+    run({std::string(target.string()),std::string(target.string()),"line-smooth-prefs-native","--smooth-level","9"});
     check(load_line_smooth_tool_preferences(decode_preference_archive(read_file(file(target)))).smooth_level==9,"same-root native CLI closes reader before writing and reopens saved values");
-    write(target,hex("ff"));const auto stamp=std::filesystem::last_write_time(file(target));run({QString::fromStdString(target.string()),"-","pff-close-native"});
+    write(target,hex("ff"));const auto stamp=std::filesystem::last_write_time(file(target));run({std::string(target.string()),"-","pff-close-native"});
     check(read_file(file(target))==hex("ff")&&std::filesystem::last_write_time(file(target))==stamp,"CLI empty pending Close preserves malformed destination");
 }
 void locale_profiles(const std::filesystem::path& root){
@@ -178,15 +176,15 @@ void locale_profiles(const std::filesystem::path& root){
     rejects([&]{encode_native_preference_text(long_text,{932});},"incomplete UTF8 after a long valid prefix");
     auto h=NativePreferenceHost::open(root/"retry",owner,2,{932});h->append_string(Bytes{0x81},Bytes{0x81});h->close();h=NativePreferenceHost::open(root/"retry",owner,1,{932});check(h->string_value({})==Bytes{0x81},"raw archive dangling label and string remain supported");
 }
-void locale_cli(const std::filesystem::path& root,const QString& exe){
-    auto run=[&](QStringList args,bool success=true){QProcess p;p.start(exe,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit&&(p.exitCode()==0)==success,"locale CLI status");};
+void locale_cli(const std::filesystem::path& root,const std::string& exe){
+    auto run=[&](test_cli::Arguments args,bool success=true){const auto p=test_cli::invoke(exe,args);check((p.code==0)==success,"locale CLI status");};
     const auto encoded=hex("835c");Writer old;auto label=ascii("SmoothLevel");label.push_back(0x81);old.string(label);old.u16(4);old.i32(7);old.string(encoded);old.u16(1);old.u8(0xab);write(root,old.data);
-    const auto path=QString::fromStdString(root.string());run({path,path,"line-smooth-prefs-native","--pref-code-page","932","--smooth-corner","-3"});
+    const auto path=std::string(root.string());run({path,path,"line-smooth-prefs-native","--pref-code-page","932","--smooth-corner","-3"});
     auto h=NativePreferenceHost::open(root,owner,1,{932});auto settings=load_line_smooth_tool_preferences(*h);check(settings.smooth_level==7&&settings.smooth_corner==-3&&h->lookup(encoded,1).payload[0]==0xab,"CLI preserves unknown nonASCII label through both LineSmooth Close stages");h->close();
-    const auto dest=root/"bf";run({"-",QString::fromStdString(dest.string()),"consecutive-fill-prefs-native","--pref-subkey",QString::fromUtf8("項目\\ソ"),"--pref-code-page","932"});
+    const auto dest=root/"bf";run({"-",std::string(dest.string()),"consecutive-fill-prefs-native","--pref-subkey",std::string("項目\\ソ"),"--pref-code-page","932"});
     check(std::filesystem::exists(dest/std::filesystem::path(u8"項目")/std::filesystem::path(u8"ソ")/"pref.pff"),"real CLI converts UTF8 subkey and protects its DBCS slash byte");
     const auto untouched=read_file(file(root));run({path,path,"line-smooth-prefs-native"},false);check(read_file(file(root))==untouched,"legacy ASCII CLI rejection preserves the destination");
-    run({QString::fromStdString(dest.string()),"-","pff-close-native","--pref-subkey",QString::fromUtf8("項目\\ソ"),"--pref-code-page","932"});
+    run({std::string(dest.string()),"-","pff-close-native","--pref-subkey",std::string("項目\\ソ"),"--pref-code-page","932"});
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary preference root exists");const auto root=std::filesystem::path(temp.path().toStdString());lifecycle(root/"lifecycle");lookup_cases(root/"lookup");strings(root/"strings");merging(root/"merging");allocation_bounds(root/"allocation");locale_profiles(root/"locale");if(argc>1){cli(root/"cli",QString::fromLocal8Bit(argv[1]));locale_cli(root/"locale-cli",QString::fromLocal8Bit(argv[1]));}std::cout<<checks<<" native preference host checks passed\n";return 0;}catch(const std::exception& error){allocation::forbidden=0;std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;const auto root=std::filesystem::path(temp.path());lifecycle(root/"lifecycle");lookup_cases(root/"lookup");strings(root/"strings");merging(root/"merging");allocation_bounds(root/"allocation");locale_profiles(root/"locale");if(argc>1){cli(root/"cli",test_cli::executable(argv[1]));locale_cli(root/"locale-cli",test_cli::executable(argv[1]));}std::cout<<checks<<" native preference host checks passed\n";return 0;}catch(const std::exception& error){allocation::forbidden=0;std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

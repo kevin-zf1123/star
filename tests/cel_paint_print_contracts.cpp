@@ -3,13 +3,9 @@
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -64,9 +60,6 @@ void stack_and_materials(){
         check(print(d).pixel(16,12)==Pixel::rgba8(0,0,255),"Face-only and mixed print retain actual gradient and embedded Texture samplers");
     }
     d=face();for(auto& p:d.layers[0].planes){p.common.width=p.common.height=p.common.depth=0;p.common.resolution=2304;p.common.position={Length{0,-1,0},Length{0,-1,0}};}check(print(d).pixel(16,16)==Pixel::rgba8(127,127,255),"native zero carrier tuple admits nonempty Face without metadata normalization");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    d=face(true);d.layers[0].common.opacity=50;d.layers[0].common.flags[1]=0;const auto image=paintman::cel_print_image(d,{});const auto pixels=print(d);for(int y=0;y<24;++y)for(int x=0;x<32;++x){const auto c=image.pixel(x,y);const auto p=pixels.pixel(x,y);check(qRed(c)==p.r/257&&qGreen(c)==p.g/257&&qBlue(c)==p.b/257&&qAlpha(c)==255,"actual QImage consumer retains hidden Paint owner and partial density");}
-#endif
 }
 void fresh_blocks(){
     for(auto family:{0x21200000u,0x20800000u})for(auto size:{std::array{1,1},std::array{257,1},std::array{257,257}}){
@@ -102,4 +95,4 @@ void failures(){
 }
 void* operator new(std::size_t n){if(cancel_on_cache&&n==262144){auto* s=cancel_on_cache;cancel_on_cache=nullptr;s->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals();stack_and_materials();fresh_blocks();failures();std::cout<<checks<<" CEL Paint print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals();stack_and_materials();fresh_blocks();failures();std::cout<<checks<<" CEL Paint print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

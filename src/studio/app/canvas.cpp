@@ -76,6 +76,23 @@ std::vector<Reference> App::reference_targets() const {
     if (in_light_page())
         return project.paging_references(paging_source.value_or(preview_source.value_or(0)),preferences_.table.initial);
     auto refs = project.references();
+    if (auto previous = preferences_.held.find(SettingsArea::Light);
+        previous != preferences_.held.end() && preferences_.table.automatic) {
+        const auto& before = previous->second->table;
+        const auto& next = preferences_.table;
+        if (!before.automatic || before.initial != next.initial || before.decrease != next.decrease) {
+            unsigned local = next.initial, shared = next.initial;
+            for (auto& ref : refs) {
+                if (ref.tracked) {
+                    if (!ref.follow_opacity_override) ref.opacity = next.initial;
+                } else {
+                    auto& level = ref.scope == ReferenceScope::Shared ? shared : local;
+                    ref.opacity = level;
+                    level = level > next.decrease ? level - next.decrease : 0u;
+                }
+            }
+        }
+    }
     auto add = [&](std::optional<DrawingId> adjacent, unsigned opacity) {
         if (adjacent && std::ranges::find(refs, *adjacent, &Reference::id) == refs.end())
             refs.push_back({*adjacent, opacity, false});
@@ -127,7 +144,7 @@ std::vector<Reference> App::other_exposures() const {
 void App::change_tracks(bool all, unsigned opacity, bool save) {
     preferences_.all_tracks = all;
     preferences_.background_opacity = std::min(opacity,100u);
-    if (save && !opts.settings.empty() && !settings_error)
+    if (save && !timing_options && !opts.settings.empty() && !settings_error)
         preferences_.save(opts.settings);
     composition.clear();
     if (scene().contains(Canvas))
@@ -286,12 +303,16 @@ void App::mirror(bool horizontal) {
     rebuild = true;
 }
 void App::paint(ui::Painter& painter, ui::Rect viewport) {
+    // Use the same crop as the glass behind the docked panels. An external
+    // window has its own coordinates and fills its own drawing area.
+    const bool shared = wallpaper.image && !panels.layout.liquid && !panels.host.empty() && canvas_surface(0);
+    auto background = painter.clipped(viewport);
+    paint_background(background,shared?panels.host:viewport);
     if (motion) {
         motion_paint(painter, viewport);
         return;
     }
     const auto colors = ui::palette(scene().theme());
-    painter.box(viewport, colors.background);
     const bool blank = project.blank();
     if (!project.active_id() || (blank && other_exposures().empty() && !background_plate() && !media_underlay())) {
         painter.text(viewport,
@@ -325,8 +346,12 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         return;
     }
     const auto sample = !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear;
-    if (angle == 0)
-        painter.box({paper.x, paper.y + 3, paper.w, paper.h}, {0, 0, 0, .18f});
+    if (angle == 0) {
+        // display_rgba produces opaque paper. Only its lower shadow shows.
+        // Leave a device pixel under the sheet for fractional edge coverage.
+        const auto h=std::min(paper.h,3.f+1.f/painter.scale());
+        painter.box({paper.x,paper.y+paper.h+3-h,paper.w,h},{0,0,0,.18f});
+    }
     auto refs = references();
     std::vector<CompositeSource> next{{blank ? project.key(current.id) : it->second.key, blank ? 0 : 100}};
     for (const auto& ref : refs)

@@ -1,3 +1,4 @@
+#include "command_support.hpp"
 #include "retas/motion_check.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
@@ -6,10 +7,7 @@
 #include "retas/adjust_plane.hpp"
 #include "../src/document/modal_document_guard.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QImage>
-#include <QTemporaryDir>
+#include "retas/batch_image_codec.hpp"
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -24,7 +22,7 @@ DocumentData fixture(double child=288,int density=50){
     Plane p;p.family=0x40000004;p.common.resolution=child;TextParameters t;t.text=ascii("Hg");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={2,3};t.line_anchor={20,30};t.line_enabled=1;t.text_color=0xff;t.line_color=0xff0000;p.specific=encode_text_parameters(t);owner.planes={p};data.layers={owner};return data;
 }
 Plane& plane(DocumentData& data){return data.layers[0].planes[0];}
-MotionFrameRequest request(){MotionFrameRequest r;r.fixed_area={0,0,96,64};r.text_fonts=MotionTextFonts::Qt;return r;}
+MotionFrameRequest request(){MotionFrameRequest r;r.fixed_area={0,0,96,64};r.text_fonts=MotionTextFonts::Platform;return r;}
 struct Byte {unsigned r{255},g{255},b{255},a{};};
 Byte behind(Byte d,Byte s){
     if(!s.a||d.a==255)return d;if(s.a==255&&!d.a)return s;
@@ -56,14 +54,14 @@ Raster oracle(DocumentData data,TextFontBackend& fonts,const MotionFrameRequest&
     return out;
 }
 void lazy_fonts(){
-    int argc=1;char name[]="motion-core-only";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);
+
     auto d=fixture();auto r=request();plane(d).specific={0xff};d.layers[0].common.flags[1]=0;
-    check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"hidden owner skips malformed Text without Qt initialization");
-    d.layers[0].common.flags[1]=1;plane(d).common.flags[1]=0;check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"hidden child skips malformed Text without Qt initialization");
+    check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"hidden owner skips malformed Text without platform initialization");
+    d.layers[0].common.flags[1]=1;plane(d).common.flags[1]=0;check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"hidden child skips malformed Text without platform initialization");
     plane(d).common.flags[1]=1;r.only_line=true;check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"OnlyLine excludes Text before decoding or font initialization");
     r.only_line=false;d=fixture();auto t=decode_text_parameters(plane(d).specific);t.text={0,'X'};t.font_size=INT32_MAX;plane(d).specific=encode_text_parameters(t);
     r.text_fonts=MotionTextFonts::None;check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"empty runtime string suppresses leader and invalid font before provider access");
-    d=fixture();r=request();rejects([&]{prepare_motion_check_frame(d,r);},"active Text explicitly rejects a QCore-only application");
+    d=fixture();r=request();check(prepare_motion_check_frame(d,r).width==96,"active Text renders without an application object");
     r.fixed_area={200,200,16,16};check(prepare_motion_check_frame(d,r).pixel(0,0)==Pixel::rgba8(255,255,255),"empty frame intersection follows existing BG policy without fonts");
 }
 void pixels(TextFontBackend& fonts){
@@ -98,12 +96,14 @@ void limits(){
     auto huge=d;auto p=decode_text_parameters(plane(huge).specific);p.font_size=4097;plane(huge).specific=encode_text_parameters(p);rejects([&]{prepare_motion_check_frame(huge,r);},"bounded point size enforced through Motion producer");
     huge.layers[0].common.opacity=0;huge.layers[0].common.x=10000;rejects([&]{prepare_motion_check_frame(huge,r);},"density0 and off-page nonempty Text still validate fonts");
     r.text_fonts=MotionTextFonts(99);rejects([&]{prepare_motion_check_frame(d,r);},"invalid provider rejects explicitly");
-    PreviewOptions o;o.motion_check=true;o.motion_qt_text_fonts=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);
+    PreviewOptions o;o.motion_check=true;o.motion_platform_text_fonts=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);
     const auto seed=std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0};o.resources=seed;PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});
     auto two=d;two.layers[0].planes.push_back(plane(d));rejects([&]{PreviewScene scene(two,nullptr,{},o);},"two Text sources share retained storage admission before allocation");
     o.resources={0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"two Text sources share retained work admission before font generation");
     o.resources={};o.motion_stop=stopped.get_token();rejects([&]{PreviewScene scene(d,nullptr,{},o);},"Scene passes Motion cancellation into mask preparation");
-    bool failed{};std::thread thread([&]{try{prepare_motion_check_frame(d,request());}catch(const std::logic_error&){failed=true;}});thread.join();check(failed,"active Motion fonts retain main-thread ownership");
+    bool equal{};const auto foreground=prepare_motion_check_frame(d,request());
+    std::thread thread([&]{try{equal=prepare_motion_check_frame(d,request()).same_pixels(foreground);}catch(...) {}});
+    thread.join();check(equal,"worker and foreground motion frames agree");
 }
 void session(TextFontBackend& fonts){
     auto a=fixture(),b=fixture(72);fonts.prepare_image(a);auto alias=a.layers[0].planes[0].runtime_text_cache;auto expected_a=prepare_motion_check_frame(a,request()),expected_b=prepare_motion_check_frame(b,request());int loads{};CelSequenceProviders p;
@@ -117,25 +117,35 @@ void session(TextFontBackend& fonts){
     const auto prefs=player.close();check(!prefs.empty()&&seq.index()==1&&plane(seq.document().data).specific==Bytes{0xff},"normal close persists settings without navigating or changing live Text");
     CelSequence broken({"A.cel","B.cel"},0,{fixture(),{}},{});auto fail=request();fail.text_fonts=MotionTextFonts::None;MotionCheckSession rejected(broken,fail);rejects([&]{rejected.tick(0);},"font failure invalidates session before frame publication");rejects([&]{rejected.close();},"failed font session cannot persist preferences");
 }
-std::filesystem::path path(const QString& p){
+std::filesystem::path path(const std::string& p){
 #ifdef _WIN32
-    return std::filesystem::path(p.toStdWString());
+    return test_cli::path(p);
 #else
-    return std::filesystem::path(p.toStdString());
+    return std::filesystem::path(p);
 #endif
 }
-int run(const QString& exe,const QStringList& args){QProcess p;p.start(exe,args);check(p.waitForStarted(10000)&&p.waitForFinished(30000),"actual Motion CLI completes");if(p.exitCode()==0)check(p.readAllStandardError().isEmpty(),"successful Motion CLI has no diagnostics");return p.exitCode();}
-void cli(const QString& exe){
-    QTemporaryDir dir;check(dir.isValid(),"Motion CLI temporary directory");const auto a=dir.path()+"/A.cel",b=dir.path()+"/B.cel",out=dir.path()+"/out.png",prefs=dir.path()+"/motion.pff";
+int run(const std::string& exe,const test_cli::Arguments& args){const auto p=test_cli::invoke(exe,args);if(p.code==0)check(p.error.empty(),"successful Motion CLI has no diagnostics");return p.code;}
+void cli(const std::string& exe){
+    test_cli::TemporaryDirectory dir;const auto a=dir.path()+"/A.cel",b=dir.path()+"/B.cel",out=dir.path()+"/out.png",prefs=dir.path()+"/motion.pff";
     auto first=fixture(),second=fixture(72);write_file_atomic(path(a),encode_cel(first));write_file_atomic(path(b),encode_cel(second));const auto a_wire=read_file(path(a)),b_wire=read_file(path(b));
     write_file_atomic(path(prefs),encode_preference_archive(PrefArchive{{ascii("BGColor"),pref_i32_payload(0x734521)}}));const auto pref_wire=read_file(path(prefs));const Bytes sentinel{1,2,3};write_file_atomic(path(out),sentinel);
-    const QStringList args{a,out,"motion-check","--frame",a,"--frame",b,"--prefs",prefs,"--steps","2"};
+    const test_cli::Arguments args{a,out,"motion-check","--frame",a,"--frame",b,"--prefs",prefs,"--steps","2"};
     check(run(exe,args)!=0&&read_file(path(out))==sentinel&&read_file(path(prefs))==pref_wire,"default provider rejects Text without publishing PNG or preferences");
-    auto enabled=args;enabled<<"--text-font-backend"<<"qt";check(run(exe,enabled)==0,"explicit Qt Motion CLI builds live and loaded Text frames");
-    auto r=request();r.settings.background=0x734521;const QImage png(out);const auto expected=prepare_motion_check_frame(second,r);check(!png.isNull()&&png.width()==96&&png.height()==64,"real Motion CLI writes a decoded PNG");for(int y=0;y<64;++y)for(int x=0;x<96;++x){const auto c=png.pixel(x,y);check(Pixel::rgba8(qRed(c),qGreen(c),qBlue(c),qAlpha(c))==expected.pixel(x,y),"real Motion CLI PNG contains second frame Text pixels and colored BG");}
-    auto duplicate=enabled;duplicate<<"--text-font-backend"<<"qt";check(run(exe,duplicate)!=0,"repeated provider rejects before processing frames");
+    auto enabled=args;enabled<<"--text-font-backend"<<"system";check(run(exe,enabled)==0,"explicit platform Motion CLI builds live and loaded Text frames");
+    auto r=request();r.settings.background=0x734521;
+    const auto expected=prepare_motion_check_frame(second,r);
+    auto bytes=read_file(path(out));
+    const auto codecs=default_batch_image_codecs();
+    if(const auto* decoder=codecs.find("png");decoder&&decoder->decode) {
+        auto image=decoder->decode("png",bytes,{}).data;
+        const auto& png=*image.layers.at(0).planes.at(0).raster;
+        check(png.width==96&&png.height==64,"real Motion CLI writes a decoded PNG");
+        for(int y=0;y<64;++y)for(int x=0;x<96;++x)
+            check(png.pixel(x,y)==expected.pixel(x,y),"Motion CLI PNG preserves Text and colored background");
+    } else check(bytes==encode_png(expected),"Motion CLI writes the second frame, including Text");
+    auto duplicate=enabled;duplicate<<"--text-font-backend"<<"system";check(run(exe,duplicate)!=0,"repeated provider rejects before processing frames");
     enabled=args;enabled<<"--text-font-backend"<<"bogus";const auto previous=read_file(path(out));check(run(exe,enabled)!=0&&read_file(path(out))==previous,"invalid explicit provider fails before output replacement");
     check(read_file(path(a))==a_wire&&read_file(path(b))==b_wire,"Motion CLI never changes source CEL files");
 }
 }
-int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("CLI argument required");lazy_fonts();TextFontBackend fonts;pixels(fonts);limits();session(fonts);cli(QString::fromUtf8(argv[1]));std::cout<<checks<<" Text MotionCheck CPU/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"After "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("CLI argument required");lazy_fonts();TextFontBackend fonts;pixels(fonts);limits();session(fonts);cli(test_cli::executable(argv[1]));std::cout<<checks<<" Text MotionCheck CPU/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"After "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

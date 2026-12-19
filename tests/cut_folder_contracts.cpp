@@ -1,12 +1,8 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/cut_folder.hpp"
 #include "retas/batch_set_archive.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <algorithm>
 #include <iostream>
 #ifndef _WIN32
@@ -120,14 +116,14 @@ void close_and_budget(const Path& root){
         check(folder.owner.index().entries.at(0).number.size()==2*6999,"each native CR sequence expands independently");
     all.close();
 }
-void cli(const EnvironmentFixture& f,const QString& executable){
-    const auto q=[](const Path& path){return QString::fromStdString(path.string());};
-    const auto run=[&](QStringList args,bool success=true){QProcess child;child.start(executable,args);const bool finished=child.waitForFinished(30000);const auto error=child.readAllStandardError();check(finished&&child.exitStatus()==QProcess::NormalExit&&(child.exitCode()==0)==success,error.constData());return QJsonDocument::fromJson(child.readAllStandardOutput()).object();};
-    const auto catalog=run({q(f.full),"-","mng-catalog"});check(catalog["management_found"].toBool()&&catalog["folders"].toArray().size()==2,"actual CLI discovers MNG catalog and writes child metadata");
-    const auto resolved=run({q(f.preferences),"-","batch-set-resolve-native","--batch-documents",q(f.documents)});check(resolved["outputs"].toArray().size()==7&&resolved["outputs"].toArray()[0].toObject()["used_documents"].toBool()&&resolved["outputs"].toArray()[6].toObject()["cut_folder_name"]=="A001.cel","actual CLI resolves complete native collection and exposes runtime catalog state");
+void cli(const EnvironmentFixture& f,const std::string& executable){
+    const auto q=[](const Path& path){return std::string(path.string());};
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto child=test_cli::invoke(executable,args);const auto error=child.error;check((child.code==0)==success,error.c_str());if(!success){check(!child.error.empty(),"rejected command reports a diagnostic");return nlohmann::json{};}return nlohmann::json::parse(child.out);};
+    const auto catalog=run({q(f.full),"-","mng-catalog"});check(catalog["management_found"].get<bool>()&&catalog["folders"].size()==2,"actual CLI discovers MNG catalog and writes child metadata");
+    const auto resolved=run({q(f.preferences),"-","batch-set-resolve-native","--batch-documents",q(f.documents)});check(resolved["outputs"].size()==7&&resolved["outputs"][0]["used_documents"].get<bool>()&&resolved["outputs"][6]["cut_folder_name"]=="A001.cel","actual CLI resolves complete native collection and exposes runtime catalog state");
     const auto target=f.preferences.parent_path()/"saved";run({q(f.preferences),q(target),"batch-set-resolve-native","--batch-documents",q(f.documents),"--batch-open-folder","","--batch-prefix","P","--batch-number","1","--batch-number-kind","0"});
     const auto records=decode_preference_archive(read_file(leaf(target,"BatchList1/BatchItem7")));check(records[44].label==txt("Path")&&records[44].payload==txt(f.full.string())&&records[49].label==txt("CutFolderName")&&records[49].payload==txt("A001.cel"),"resolved CLI saves normalized native fields through actual leaf Close");
     run({q(f.preferences),"-","batch-set-resolve-native"},false);run({q(f.full),q(target),"mng-catalog"},false);run({q(f.full),"-","mng-catalog","--cf6-image-extension",".png"},false);
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temporary;check(temporary.isValid(),"temporary root exists");const Path root=temporary.path().toStdString();metadata();sorting(root/"sorting");nested_and_failures(root/"nested");const auto f=environment_fixture(root/"environment");environment(f);snapshots(root/"snapshots");special_files(root/"special");close_and_budget(root/"close-and-budget");if(argc>1)cli(f,QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" CutFolder checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temporary;const Path root=temporary.path();metadata();sorting(root/"sorting");nested_and_failures(root/"nested");const auto f=environment_fixture(root/"environment");environment(f);snapshots(root/"snapshots");special_files(root/"special");close_and_budget(root/"close-and-budget");if(argc>1)cli(f,test_cli::executable(argv[1]));std::cout<<checks<<" CutFolder checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

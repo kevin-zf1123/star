@@ -3,13 +3,9 @@
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/document/selection/selection_vector_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -53,9 +49,6 @@ void gates_and_stack(){
     for(int mode:{1,2,4}){d=ruler();d.layers[0].common.opacity_mode=mode;d.layers.insert(d.layers.begin(),background());check(print(d).pixel(32,16)==(mode==2?Pixel::rgba8(255,0,0):Pixel::rgba8(128,127,0)),"normal and mode4 continue to lower General while opaque seals Ruler cache");}
     d=ruler();d.layers[0].common.opacity_mode=2;d.layers[0].runtime_vector_cache_present=false;d.layers.insert(d.layers.begin(),background());check(print(d).pixel(32,16)==Pixel::rgba8(0,255,0),"null Ruler cache skips opaque transfer");
     d=ruler();d.layers.push_back(inverse(d.base));check(print(d).pixel(32,16)==Pixel::rgba8(127,255,255),"Adjust maps resolved Ruler color once at the outer terminal");d.layers[0].common.opacity_mode=2;const auto out=print(d);check(out.pixel(32,16)==Pixel::rgba8(0,255,255)&&out.pixel(0,0)==Pixel::rgba8(0,0,0),"opaque Ruler consumes mapped ink and present fresh white A0 independently");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    d=ruler();d.layers[0].common.opacity=50;d.layers[0].common.flags[1]=0;const auto pixels=print(d);const auto image=paintman::cel_print_image(d,{});for(int y=0;y<32;++y)for(int x=0;x<64;++x){const auto p=pixels.pixel(x,y);const auto c=image.pixel(x,y);check(qRed(c)==p.r/257&&qGreen(c)==p.g/257&&qBlue(c)==p.b/257&&qAlpha(c)==255,"actual QImage consumer retains Ruler cache material and density");}
-#endif
 }
 void blanks_and_failures(){
     for(auto size:{std::array{1,1},std::array{257,1},std::array{257,257}}){auto d=make_document(size[0],size[1]);auto& l=d.layers[0];l.family=0x40004000;l.common.opacity_mode=2;l.planes.clear();l.current_plane=-1;VectorRulerArchive a;a.base.high_water.fill(-1);l.specific=encode_vector_ruler_archive(a);d.layers.push_back(inverse(d.base));check(print(d).pixel(size[0]-1,size[1]-1)==Pixel::rgba8(0,0,0),"empty fresh Ruler logical and edge blocks retain present white A0 LUT arithmetic");check(print(decode_cel(encode_cel(d))).pixel(0,0)==Pixel::rgba8(0,0,0),"empty Ruler collection reopens with fresh cache semantics");}
@@ -77,4 +70,4 @@ void blanks_and_failures(){
 }
 void* operator new(std::size_t n){if(cancel_on_cache&&n==262144){auto* s=cancel_on_cache;cancel_on_cache=nullptr;s->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals();gates_and_stack();blanks_and_failures();std::cout<<checks<<" CEL Ruler print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals();gates_and_stack();blanks_and_failures();std::cout<<checks<<" CEL Ruler print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_cache=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

@@ -13,6 +13,15 @@ using Box = ui::Rect;
 namespace {
 constexpr auto document = ui::DockLayout::document;
 constexpr float title_height = 28;
+struct TitleControls {
+    bool rotate, close, collapse, pin;
+    TitleControls(Panel kind, float width, bool floating, bool folded)
+        : rotate(floating && !folded && width >= 70 &&
+                 (kind == Panel::Filmstrip || kind == Panel::Timing)),
+          close(width >= 132), collapse(width >= (rotate ? 99 : 70)),
+          pin(floating && width >= (rotate ? 150 : 144)) {}
+    float width() const { return 25.f + 24.f * collapse + 25.f * (close + pin + rotate); }
+};
 Glyph fold_arrow(DockEdge edge, bool restore = false) {
     switch (edge) {
     case DockEdge::Left:
@@ -284,7 +293,8 @@ void App::dock_handle(Widget w, Grip kind, Id view, Id node, Id floating) {
         w.system_drag_handle=(kind==Grip::Frame&&!view) ||
             (kind==Grip::Tab&&floating==node&&n.tabs.size()==1);
     }
-    w.on_event = [this, kind, view, node, floating](auto&, auto, const auto& e) {
+    w.on_event = [this, kind, view, node, floating](auto&, auto id, const auto& e) {
+        if(kind==Grip::Split)resize_input(id,0,e);
         drag_event(e, kind, view, node, floating);
     };
     put(std::move(w));
@@ -547,15 +557,64 @@ void App::pin_window(Id root) {
     panels.layout.pin(root,!panels.layout.pinned(root));
     panels.changed=rebuild=true;
 }
+void App::rotate_floating_panel(Id view) {
+    auto& layout = panels.layout;
+    auto& dock = layout.dock;
+    auto& state = layout.panels.at(view);
+    auto turn=[&](Box b) {
+        state.vertical=!state.vertical;
+        const auto min=layout.minimum(view);
+        const auto width=std::max(min.x,b.h),height=std::max(min.y,b.w);
+        return Box{b.x+(b.w-width)*.5f,b.y+(b.h-height)*.5f,width,height};
+    };
+    if(view==popup_view && scene().contains(Dlg)) {
+        auto b=turn(scene().bounds(Dlg));
+        popup_rect=bounded(b,scene().viewport().inset(10),layout.minimum(view));
+        rebuild=true;
+        return;
+    }
+    if(layout.liquid && layout.orbs.contains(view) && state.kind==Panel::Filmstrip) {
+        auto& orb=layout.orbs.at(view);
+        state.vertical=!state.vertical;
+        std::swap(orb.panel_size.x,orb.panel_size.y);
+        liquid.windows.forget(view);
+        panels.changed=rebuild=true;
+        return;
+    }
+    const auto root = layout.group(dock.stack(view));
+    const auto& windows = dock.state().floats;
+    auto frame = std::ranges::find(windows,root,&ui::DockFloat::root);
+    if (frame == windows.end()) return;
+    if (state.kind == Panel::Timing) active_timeline = view;
+    // A split or tabbed window may contain unrelated tools. Rotate only
+    // the contents in that case, without moving the other views.
+    if (dock.views(root).size() == 1) {
+        auto b = frame->bounds;
+        if (auto cell = panels.cell(root); cell && !cell->area.empty()) b = cell->area;
+        b=turn(b);
+        const auto min=layout.minimum(view);
+        if (frame->desktop && panels.desktop.can_detach()) {
+            b = drag_bounds(b,min);
+            dock.move_float(root,b,ui::Point{b.x+panels.desktop.origin.x,b.y+panels.desktop.origin.y});
+        } else dock.move_float(root,bounded(b,panels.host,min));
+    } else state.vertical=!state.vertical;
+    panels.changed = rebuild = true;
+}
 void App::float_controls(Id root, Id view, Id node, float width, bool folded) {
-    const bool close = width >= 132;
-    if (panels.floating && width >= 144) {
+    const auto& state = panels.layout.panels.at(view);
+    const TitleControls buttons(state.kind,width,panels.floating,folded);
+    const bool close = buttons.close;
+    if (buttons.rotate)
+        icon(PanelOrientation,root,{width-buttons.width(),2,23,24},Glyph::Orientation,
+             tr(state.vertical?"panel_menu.horizontal":"panel_menu.vertical"),
+             [this,view]{rotate_floating_panel(view);},false,true,17);
+    if (buttons.pin) {
         const auto frame=panels.floating;
         const bool on=panels.layout.pinned(frame);
         icon(PanelPin,root,{width-99,2,23,24},Glyph::Pin,
              tr(on?"docking.release_focus":"docking.keep_focus"),[this,frame]{pin_window(frame);},on,true,15);
     }
-    if (width >= 70)
+    if (buttons.collapse)
         icon(
             PanelCollapse,
             root,
@@ -616,7 +675,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
         const bool hidden = node.fold == DockFold::Hidden;
         dock_handle(std::move(rail), Grip::Frame, hidden ? active : 0, id, id);
         if (!hidden) {
-            const float end = r.w - (r.w >= 144 ? 99.f : r.w >= 132 ? 74.f : r.w >= 70 ? 49.f : 23.f);
+            const float end = r.w - TitleControls(panels.layout.panels.at(active).kind,r.w,true,true).width();
             float x = 2;
             for (auto member : views) {
                 if (x + 25 > end)
@@ -747,9 +806,7 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     if (commands)
         tab(view, {0, 2, 18, b.h - 4}, true);
     else {
-        const bool close = width >= 132;
-        const bool foldable = width >= 70;
-        const float end = cell.floating && width >= 144 ? 99 : close ? 74 : foldable ? 49 : 23;
+        const float end = TitleControls(type,width,cell.floating,false).width();
         const float room = std::max(1.f, width - end - 4);
         const auto count = node.tabs.size();
         const auto visible = std::max<std::size_t>(1, std::min<std::size_t>(count, std::size_t(room / 40)));

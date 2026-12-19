@@ -3,13 +3,9 @@
 #include "retas/frame_move.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -36,9 +32,6 @@ void stack_and_frame(){for(bool shape:{false,true}){auto d=sample(shape);const a
 void materials_and_adapter(){for(int depth:{1,32,64})for(bool compressed:{false,true}){auto d=decode_cel(vector_shape_texture_fixture(64,depth,compressed));const auto wire=encode_cel(d);check(print(d).pixel(16,12)==(depth==1?Pixel::rgba8(0,0,0):Pixel::rgba8(0,255,0)),"WORD Shape prints raw/compressed1/32/64 Texture through its own cache");check(encode_cel(d)==wire,"WORD Texture print preserves encoded source bytes");}
     auto d=decode_cel(vector_shape_gradation_fixture(64));check(print(d).pixel(16,12)==Pixel::rgba8(123,0,131),"resolved WORD gradient narrows once at the outer print terminal");
     for(bool shape:{false,true})for(unsigned kind:{0u,1u,2u,3u,4u}){d=decode_cel(shape?vector_shape_profile_fixture(64,kind):vector_ruler_profile_fixture(64,kind));check(print(d).pixel(shape?16:48,16)==Pixel::rgba8(shape?255:0,0,shape?0:255),"saved WORD endpoint profiles retain the normal2 print policy");}
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(bool shape:{false,true}){d=sample(shape);d.layers[0].common.opacity=50;const auto raster=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==raster.width&&image.height()==raster.height,"actual QImage adapter admits the WORD cache core path");for(int y=0;y<raster.height;++y)for(int x=0;x<raster.width;++x){const auto p=raster.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"actual QImage consumer retains WORD density rounding and raw paper RGB");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed QImage scaling retains the opaque paper route");}
-#endif
 }
 void failures(){for(bool shape:{false,true}){auto d=sample(shape);const auto wire=encode_cel(d);d.layers[0].common.opacity_mode=2;d.layers[0].runtime_vector_cache_present=false;check(print(d).pixel(0,0)==Pixel::rgba8(255,255,255),"absent WORD cache does not synthesize opaque white ink");d.layers[0].planes[0].common.flags[1]=0;d.layers[0].planes[0].specific={0xff};rejects([&]{print(d);},"null WORD print cache still validates hidden malformed graph");
     d=sample(shape);std::stop_source late;cancel_on_word_tile=&late;rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,late.get_token());},"cancellation at an actual WORD cache tile prevents partial print publication");cancel_on_word_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"WORD tile cancellation fired and preserved CEL bytes");
@@ -49,4 +42,4 @@ void failures(){for(bool shape:{false,true}){auto d=sample(shape);const auto wir
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_word_tile&&n==524288){auto* s=cancel_on_word_tile;cancel_on_word_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals();stack_and_frame();materials_and_adapter();failures();std::cout<<checks<<" CEL vector WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals();stack_and_frame();materials_and_adapter();failures();std::cout<<checks<<" CEL vector WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

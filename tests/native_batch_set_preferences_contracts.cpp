@@ -1,11 +1,8 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/batch_set_archive.hpp"
 #include "retas/native_preference_host.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QTemporaryDir>
 #include <algorithm>
 #include <iostream>
 
@@ -106,9 +103,9 @@ void operation_kinds(const Path& root){
     BatchSet set;set.open_folder="";BatchList list;for(int kind=3;kind<=35;++kind)if(batch_operation_kind(kind))list.items.push_back({kind,true,1,0,default_batch_operation(kind)});set.lists.push_back({6,std::move(list)});save_native_batch_set_preferences(root,set);const auto loaded=load_native_batch_set_preferences(root);check(loaded.lists[0].list->items.size()==29,"native host loads every generic factory kind");for(std::size_t i=0;i<29;++i)check(loaded.lists[0].list->items[i].kind==set.lists[0].list->items[i].kind&&std::get<BatchOperationItem>(loaded.lists[0].list->items[i].value)==std::get<BatchOperationItem>(set.lists[0].list->items[i].value),"native generic subtype writer/reader preserves its complete typed packet");
     std::get<BatchOperationItem>(set.lists[0].list->items[0].value).common.own_setting=0;save_native_batch_set_preferences(root,set);write(root/"Filter/Contrast/pref.pff",wire({{"Contrast",hex("00000011")}}));const auto inherited=load_native_batch_set_preferences(root);const auto& contrast=std::get<BatchOperationItem>(inherited.lists[0].list->items[0].value);check(contrast.global_settings_resolved&&read_pref_i32(lookup_preference_record(contrast.parameters,ascii("Contrast"),4).payload)==17,"native OwnSetting0 resolves the actual global Filter host");
 }
-QString qpath(const Path& p){return QString::fromStdString(p.string());}
-void cli(const Path& root,const QString& executable){
-    const auto run=[&](QStringList args,bool success=true){QProcess process;process.start(executable,args);check(process.waitForFinished(30000)&&process.exitStatus()==QProcess::NormalExit&&(process.exitCode()==0)==success,process.readAllStandardError().constData());return process.readAllStandardOutput();};
+std::string qpath(const Path& p){return std::string(p.string());}
+void cli(const Path& root,const std::string& executable){
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto process=test_cli::invoke(executable,args);check((process.code==0)==success,process.error.c_str());return process.out;};
     const auto source=root/"source",copy=root/"copy",cel=root/"one.cel";
     run({"-",qpath(source),"batch-set-prefs-native","--batch-input",qpath(cel),"--name","Native","--fill-row","ffff00000000ffff","0","0","1","--fill-family","1"});
     const auto set=load_native_batch_set_preferences(source);
@@ -118,10 +115,10 @@ void cli(const Path& root,const QString& executable){
     run({qpath(copy),qpath(copy),"batch-set-copy-native"});check(load_native_batch_set_preferences(copy).lists[0].list->focus==2,"same-root native copy closes all readers before publishing");
     run({qpath(copy),"-","batch-set-run-native","--batch-documents",qpath(root)},false);check(!std::filesystem::exists(cel),"native runner reaches actual missing-file admission without synthesizing input");
     const auto original=make_document(3,3,32);write_file_atomic(cel,encode_cel(original));
-    const auto result=QJsonDocument::fromJson(run({qpath(copy),"-","batch-set-run-native","--batch-documents",qpath(root)})).object();const auto reopened=decode_cel(read_file(cel));
-    check(result.value("operation").toString()=="batch-set-run-native"&&result.value("completed").toBool()&&result.value("saved_files").toInt()==1&&result.value("changed_pixels").toInt()==9,"native run CLI executes a real BFIL recipe and publishes one changed file");
+    const auto result=nlohmann::json::parse(run({qpath(copy),"-","batch-set-run-native","--batch-documents",qpath(root)}));const auto reopened=decode_cel(read_file(cel));
+    check(result.at("operation").get<std::string>()=="batch-set-run-native"&&result.at("completed").get<bool>()&&result.at("saved_files").get<int>()==1&&result.at("changed_pixels").get<int>()==9,"native run CLI executes a real BFIL recipe and publishes one changed file");
     check(reopened.layers[0].planes[0].raster->pixel(1,1)==Pixel::rgba8(255,0,0),"native-loaded recipe reaches actual raster mutation and CEL reopen");
-    const auto inactive=root/"inactive-signed-gap";run({"-",qpath(inactive),"batch-set-prefs-native","--batch-input",qpath(cel),"--fill-row","ffff00000000ffff","0","0","0","--fill-family","1"});const auto inactive_leaf=read_file(file(inactive,"BatchList1/BatchItem2"));for(const auto& gap:std::vector<QStringList>{{"--close-gap-px","-1"},{"--close-gap-px","-2147483648"},{"--close-gap-mm","-1"},{"--close-gap-mm","-1e300"}}){write_file_atomic(cel,encode_cel(original));const auto result=QJsonDocument::fromJson(run(QStringList{qpath(inactive),"-","batch-set-run-native","--batch-documents",qpath(root)}+gap)).object();check(result.value("completed").toBool()&&result.value("saved_files").toInt()==1&&result.value("changed_pixels").toInt()==0&&decode_cel(read_file(cel)).layers[0].planes[0].raster->tiles.empty()&&read_file(file(inactive,"BatchList1/BatchItem2"))==inactive_leaf,"native BatchSet runtime admits finite signed inactive settings, force-saves unchanged pixels and preserves its raw BFIL leaf");}
+    const auto inactive=root/"inactive-signed-gap";run({"-",qpath(inactive),"batch-set-prefs-native","--batch-input",qpath(cel),"--fill-row","ffff00000000ffff","0","0","0","--fill-family","1"});const auto inactive_leaf=read_file(file(inactive,"BatchList1/BatchItem2"));for(const auto& gap:std::vector<test_cli::Arguments>{{"--close-gap-px","-1"},{"--close-gap-px","-2147483648"},{"--close-gap-mm","-1"},{"--close-gap-mm","-1e300"}}){write_file_atomic(cel,encode_cel(original));const auto result=nlohmann::json::parse(run(test_cli::Arguments{qpath(inactive),"-","batch-set-run-native","--batch-documents",qpath(root)}+gap));check(result.at("completed").get<bool>()&&result.at("saved_files").get<int>()==1&&result.at("changed_pixels").get<int>()==0&&decode_cel(read_file(cel)).layers[0].planes[0].raster->tiles.empty()&&read_file(file(inactive,"BatchList1/BatchItem2"))==inactive_leaf,"native BatchSet runtime admits finite signed inactive settings, force-saves unchanged pixels and preserves its raw BFIL leaf");}
     write(file(source),wire({{"BatchSetCount",hex("00000001")},{"BatchListKind1",hex("00000006")}}));
     write(file(source,"BatchList1/BatchItem3"),wire({{"SourceKind",hex("00000002")}}));
     const auto defaults_target=root/"defaults-copy";run({qpath(source),qpath(defaults_target),"batch-set-copy-native"},false);
@@ -131,4 +128,4 @@ void cli(const Path& root,const QString& executable){
     check(resolved.open_folder==""&&output.path=="C:\\"&&output.layer_name=="A"&&output.number==7&&output.number_kind==0,"native copy CLI supplies explicit defaults for missing fields");
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary native tree root exists");const auto root=Path(temp.path().toStdString());projection(root/"projection");saving(root/"source",root/"target");defaults_and_limits(root/"defaults");operation_kinds(root/"operations");if(argc>1)cli(root/"cli",QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" native BatchSet checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;const auto root=Path(temp.path());projection(root/"projection");saving(root/"source",root/"target");defaults_and_limits(root/"defaults");operation_kinds(root/"operations");if(argc>1)cli(root/"cli",test_cli::executable(argv[1]));std::cout<<checks<<" native BatchSet checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

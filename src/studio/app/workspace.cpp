@@ -73,6 +73,7 @@ void StudioLayout::seed_orbs() {
     orbs.at(orb(Panel::Commands,{{.063f,.255f},25})).role=OrbRole::ColorPick;
     orbs.at(orb(Panel::Commands,{{.94f,.746f},26})).role=OrbRole::Playback;
     orbs.at(orb(Panel::Commands,{{.063f,.51f},30})).role=OrbRole::Modifiers;
+    orbs.at(orb(Panel::Commands,{{.94f,.29f},26})).role=OrbRole::Draft;
 }
 Id StudioLayout::duplicate(Id source) {
     auto view = panels.at(source);
@@ -165,9 +166,13 @@ bool StudioLayout::docked_side(Id view) const {
     return panels.at(view).vertical;
 }
 void StudioLayout::orient_timelines() {
-    for (auto& [id, view] : panels)
-        if (view.kind == Panel::Timing && dock.stack(id))
-            view.vertical = docked_side(id);
+    // A floating view owns its direction, including when several views
+    // share one window. Only a docked timeline follows the document edge.
+    for (auto& [id, view] : panels) {
+        if (view.kind != Panel::Timing) continue;
+        const auto leaf = dock.stack(id);
+        if (leaf && dock.parent(group(leaf))) view.vertical = docked_side(id);
+    }
 }
 void StudioLayout::move_timeline(bool vertical) {
     auto id = first(Panel::Timing);

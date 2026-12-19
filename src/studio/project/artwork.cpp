@@ -1,9 +1,25 @@
 #include "retas/studio/artwork.hpp"
+#include "retas/vector_color_metadata.hpp"
 #include "../drawing_planes.hpp"
 #include "../../document/layer_groups.hpp"
 #include <algorithm>
 
 namespace retas::studio {
+void resolve_drawing_inks(Layer& layer) {
+    if (layer.opaque || (layer.family != 0x22100000 && layer.family != 0x24400000))
+        return;
+    for (const auto& plane : layer.planes) {
+        if (plane.opaque || !plane.common.flags[1] ||
+            (plane.family != 0x21210001 && plane.family != 0x21220001))
+            continue;
+        auto lines = vector_line_plane_references(plane);
+        // A drawing mask supplies coverage. Neither archived alpha field
+        // supplies opacity. Paint and temporary owners keep per-line ink.
+        if (!lines.empty())
+            set_vector_layer_line_colors(layer, lines, plane.common.color | 0xffff000000000000ull);
+    }
+}
+
 ArtTargets selected_art(const DocumentData& data,const ArtChecks& marked,ArtUse purpose) {
     ArtTargets targets;
     if(data.unrestored_external_content)return targets;

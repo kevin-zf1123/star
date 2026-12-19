@@ -344,7 +344,7 @@ void App::service_parked() {
                 s.cut.save_again = false;
                 if(s.project.packed() || (s.project.pending_relocations() && !s.project.sheet_path().empty())){
                     s.cut.work_save=true;
-                    s.cut.job=s.project.publish_cut(s.project.source_path(),s.bank,true,minimum,s.profile);
+                    s.cut.job=s.project.publish_cut(s.project.source_path(),s.bank,true,minimum,s.stored_profile());
                 }else s.prepare_batch({}, minimum);
             }
             if (ready(s.checking)) {

@@ -1,7 +1,6 @@
 #include "retas/capacity.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "retas/pict.hpp"
-#include "batch_image_codec_qt.hpp"
 #include <set>
 #include <algorithm>
 #include <cstdlib>
@@ -84,8 +83,6 @@ Raster read_image(std::string_view ext,std::span<const std::uint8_t> bytes,std::
     poll(stop);if(ext=="bmp"||ext=="dib")return decode_bmp(bytes);if(ext=="tga")return decode_tga(bytes);if(ext=="tif"||ext=="tiff")return decode_tiff(bytes);if(ext=="sgi")return decode_sgi(bytes);if(ext=="pic")return decode_pic(bytes);if(ext=="pict"||ext=="pct")return decode_pict(bytes);if(ext=="skf")return decode_skf(bytes);if(ext=="lif")return decode_lif(bytes);
 #ifdef RETAS_HAS_NATIVE_IMAGE_CODECS
     if(ext=="png"||ext=="jpg"||ext=="jpeg")return native_read(ext,bytes,stop);
-#elif defined(RETAS_HAS_QT_IMAGE_CODECS)
-    if(ext=="png"||ext=="jpg"||ext=="jpeg")return batch_image_detail::qt_decode(ext=="png"?"png":"jpeg",bytes,stop);
 #endif
     throw std::invalid_argument("No Batch image decoder for extension");
 }
@@ -163,8 +160,6 @@ BatchImageCodecs default_batch_image_codecs(const SvdImportSettings& svd){
     add({"cel","dga"},true,true);add({"bmp","dib"},true,true);add({"tif","tiff"},true,true);add({"tga"},true,true);add({"sgi"},true,true);add({"pic"},true,true);add({"pict","pct"},true,true);add({"lif"},true,false);add({"skf"},true,false);add({"svd"},true,false);add({"raw"},false,true);add({"yuv"},false,true);
 #ifdef RETAS_HAS_NATIVE_IMAGE_CODECS
     add({"png"},true,true);add({"jpeg","jpg"},true,true);
-#elif defined(RETAS_HAS_QT_IMAGE_CODECS)
-    add({"png"},batch_image_detail::qt_readable("png"),true);add({"jpeg","jpg"},batch_image_detail::qt_readable("jpeg"),false);
 #else
     add({"png"},false,true);add({"jpeg","jpg"},false,false);
 #endif

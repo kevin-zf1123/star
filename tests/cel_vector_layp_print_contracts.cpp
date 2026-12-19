@@ -5,14 +5,10 @@
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
 #include "../src/document/selection/selection_vector_render.hpp"
-#include <QCoreApplication>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -53,9 +49,6 @@ void safe_dispatch(){
 void unsafe_selection(){
     for(auto root:roots)for(int depth:{32,64})for(bool visible:{false,true})for(bool cache:{false,true}){
         auto d=sample(root,depth);d.layers[0].common.flags[1]=visible;d.layers[0].planes[0].common.flags[1]=visible;d.layers[0].runtime_vector_cache_present=cache;d.layers[0].common.opacity=0;d.layers[0].common.opacity_mode=2;d.layers[0].planes[0].common.opacity_mode=4;const auto wire=encode_cel(d);forbid_tiles=true;attempted_tile=false;bool rejected{};try{print(d);}catch(const std::invalid_argument&){rejected=true;}forbid_tiles=false;check(rejected&&!attempted_tile,"active mode4 vector rejects failed native Raster RTTI before cache-null or visibility/density shortcuts");check(encode_cel(d)==wire,"unsafe active selection refuses without modifying archive");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-        rejects([&]{paintman::cel_print_image(d,{},{},CelPrintPlaneMode::LayerPalette);},"explicit QImage propagates unsafe mode4 refusal instead of Color fallback");
-#endif
     }
     for(auto root:roots)for(int child:{-17,-1,1,999}){auto d=sample(root);d.layers[0].current_plane=child;rejects([&]{print(d);},"active negative or out-of-range vector child index refuses native unchecked/null selection");check(print(d,CelPrintPlaneMode::Color).pixel(0,0)==Pixel::rgba8(255,255,255),"Color does not inherit LAYP-only current child constraints");}
     for(auto root:roots)for(double resolution:{72.0,288.0,std::nextafter(144.0,0.0)}){auto d=sample(root);dpi(d,resolution);d.layers[0].planes[0].common.opacity_mode=4;d.layers[0].runtime_vector_cache_present=false;rejects([&]{print(d);},"nonmatching owner DPI cannot bypass the earlier active-child Raster RTTI refusal");}
@@ -84,11 +77,9 @@ void resources(){
 }
 void frames_and_adapter(){
     for(auto root:roots){auto d=sample(root);d.current_layer=-1;d.base=make_document(600,500,32,100).base;d.base.lengths[2]={300,0,100};d.base.lengths[3]={250,0,100};d.base.lengths[4]={400,0,100};d.base.lengths[5]={300,0,100};for(int i=0;i<4;++i)d.base.lengths[10+i]={double((i+1)*10),0,100};Layer frame;frame.family=0x40001000;Plane p;p.family=0x40001008;p.specific=encode_frame_parameters({{999,-999},100,0});frame.planes.push_back(p);d.layers.push_back(frame);auto control=d;control.layers.erase(control.layers.begin());check(print(d).same_pixels(print(control))&&print(d).pixel(100,100)==Pixel::rgba8(100,100,100),"safe vector LAYP omission preserves independent Frame postpass");}
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:roots)for(int depth:{32,64}){auto d=sample(root,depth);d.layers[0].common.opacity_mode=2;d.layers.push_back(inverse(d.base));d.layers.insert(d.layers.begin(),lower(d));d.current_layer=0;const auto out=print(d);const auto image=paintman::cel_print_image(d,{},{},CelPrintPlaneMode::LayerPalette);for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"actual QImage uses complete vector LAYP skip while preserving lower General gray");}check(paintman::cel_print_image(d,{},QSize{17,13},CelPrintPlaneMode::LayerPalette)==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"QImage scales opaque LAYP paper after vector omission");check(paintman::cel_print_image(d,{})==paintman::cel_print_image(d,{},{},CelPrintPlaneMode::Color),"default QImage remains independent Color cache consumption");}
-#endif
 }
 }
-void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{safe_dispatch();unsafe_selection();resources();frames_and_adapter();std::cout<<checks<<" CEL Paint/Select/Ruler/Shape LAYP print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{safe_dispatch();unsafe_selection();resources();frames_and_adapter();std::cout<<checks<<" CEL Paint/Select/Ruler/Shape LAYP print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

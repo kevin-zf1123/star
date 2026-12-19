@@ -112,6 +112,7 @@ App::App(Options o)
         }
     }
     if (opts.settings_unavailable) settings_error=true;
+    appearance=preferences_.appearance;
     if (opts.cpu_exposures) preferences_.gpu_exposures=false;
     if (opts.compatibility) {
         preferences_.film_cache=false;
@@ -127,6 +128,8 @@ App::App(Options o)
     diagnostics::note(preferences_.gpu_exposures ? "exposures.gpu.enabled" : "exposures.cpu");
     start_translations();
     vertical = opts.vertical || preferences_.vertical;
+    timing_edit = preferences_.timeline_edits;
+    solo_track = preferences_.timeline_solo;
     if (opts.inspect) {
         preferred_tools[std::size_t(Mode::Stylos)] = Tool::Inspect;
         preferred_tools[std::size_t(Mode::Combined)] = Tool::Inspect;
@@ -180,6 +183,8 @@ App::App(Options o)
 void App::initialize_window(ui::Window& win) {
     window = &win;
     win.on_shutdown([this] {
+        clear_cursor();
+        resize_pointers.reset();
         gesture.reset();
         strokes.shutdown();
         // A background mix may own an SDL Vulkan or Metal device. End every
@@ -192,6 +197,7 @@ void App::initialize_window(ui::Window& win) {
         if(warming.valid())warming.wait();
         for(auto& [_,other]:parked)if(other.warming.valid())other.warming.wait();
         if(retiring.valid())retiring.wait();
+        if(background_job.valid())background_job.wait();
     });
     if(!opts.settings.empty())gallery.start(fs::absolute(opts.settings).parent_path());
     if (!opts.settings.empty() && opts.capture.empty() && !opts.demo)
@@ -199,14 +205,30 @@ void App::initialize_window(ui::Window& win) {
     renderer.on_result(win.waker());
     configure_cache();
     scene().set_theme(opts.light || preferences_.light ? ui::Theme::Light : ui::Theme::Dark);
+    if(!appearance.background.empty() && !opts.settings.empty())
+        load_background(fs::absolute(opts.settings).parent_path()/path_of(appearance.background),true);
     scene().prefer_pen(true);
     touch_policy(preferences_.liquid.touch);
     scene().on_input([this](const ui::Event& event) {
+        if (event.type == ui::Input::WindowBlur) {
+            clear_cursor();
+            home.version.hover(false);
+        }
+        // A relayout while the pointer is still over the title (for example
+        // when recent projects arrive) clears Scene's old hover target.
+        if (home.visible && home.version.hovered &&
+            (event.type == ui::Input::Move || event.type == ui::Input::PenAxis ||
+             event.type == ui::Input::Down || event.type == ui::Input::Up) &&
+            (event.device == ui::Device::Touch || scene().hit(event.position, event.surface) != HomeVersion::brand))
+            home.version.hover(false);
         if (modifier_contact(event)) return true;
         // Native hosts can route key-up straight to a popup or text field
         // if it gained focus while the user held a drawing modifier.
         if (event.type==ui::Input::WindowBlur ||
             (event.type==ui::Input::KeyUp && event.key==ui::Key::Space)) space_held=false;
+        // The window routes modal keystrokes directly to the scene, even
+        // when no editor control has focus after a layout change.
+        if (shortcuts_open && key_capture(event)) return true;
         if(event.type==ui::Input::WindowBlur && liquid.picking)toggle_auto_pick();
         if(hover_picker && event.device!=ui::Device::Keyboard && hover_input(event))
             return true;
@@ -366,7 +388,7 @@ void App::load(Project incoming,bool recent_position) {
     media_drag.reset();
     timeline_selection.clear();
     grid_drag.reset();
-    draft_row.reset();replace_exposures.reset();
+    draft_row.reset();replace_exposures.reset();film_assignment.reset();
     media_selection = 0;
     media_open = false;
     video_frame.reset();
@@ -401,6 +423,9 @@ void App::load(Project incoming,bool recent_position) {
     draft.reset();
     report = {};
     modal_color = false;
+    temporary_color.reset();
+    temporary_playback.reset();
+    timing_edit_start.reset();
     closed_tabs.clear();
     mask_picker.reset();
     masks.cancel.request_stop();
@@ -424,6 +449,10 @@ void App::load(Project incoming,bool recent_position) {
     track = initial_track;
     frame = initial_frame;
     bank = initial_bank;
+    if (auto* play = home.playback(project)) {
+        set_playback_settings(*play);
+        if (auto view = playback_timeline()) panels.layout.panels.at(view).play_visible = play->visible;
+    }
     if (!project.active_id())
         toggle_sheet();
     const auto drawing = project.editable() ? project.active().document->data.dga
@@ -515,6 +544,7 @@ void App::message(std::string text, bool announce) {
     if (window && scene().contains(Info))
         scene().set_text(Info, status);
 }
+std::string studio_version() { return RETAS_STUDIO_VERSION; }
 std::string App::caption() const {
     auto project_name=project.cut_name();
     if (project_name.empty() && !project.root().empty())
@@ -550,7 +580,7 @@ void App::update_caption() {
     // The home screen can open before the asynchronous catalog is ready.
     if (!window || (!project_serial && !home.visible) || translations().language().empty())
         return;
-    auto next = home.visible ? tr("studio.product") + "  " RETAS_STUDIO_VERSION : caption();
+    auto next = home.visible ? tr("studio.product") : caption();
     if (last_caption!=next) {
         window->set_title(next);
         last_caption=std::move(next);
@@ -642,8 +672,12 @@ void App::idle() {
         home.remember_drawing(*this);
     }
     if (home.poll()) rebuild = true;
+    if (home.visible && scene().contains(HomeVersion::brand) &&
+        home.version.advance(Clock::now(), preferences_.liquid.reduce_motion))
+        scene().invalidate(HomeVersion::brand);
+    poll_background();
     poll_shelf_samples();
-    if (!gesture && !scene().captured() && !shortcuts_open)
+    if (!gesture && !scene().captured() && !shortcuts_open && !configuration)
         poll_brushes();
     using namespace std::chrono;
     if (exporting.valid() && exporting.wait_for(seconds(0)) == std::future_status::ready) {
@@ -754,7 +788,7 @@ void App::idle() {
         if (!exposure_error.empty()) throw std::runtime_error("Background exposure failed");
         for (const auto& [_, item] : cache)
             if (!item.error.empty()) throw std::runtime_error("Render preview failed");
-        if (diagnostic_image && !warming.valid() && requested.empty() && !rebuild &&
+        if (diagnostic_image && !warming.valid() && !background_job.valid() && requested.empty() && !rebuild &&
             (!preferences_.exposure_cache || warmed || !project.sheet())) {
             if (diagnostic_frames>=3) {
                 diagnostic_complete=true;
@@ -763,7 +797,8 @@ void App::idle() {
             } else scene().invalidate();
         }
     }
-    if (!opts.capture.empty() && !capture_queued && !opening.valid() && requested.empty() && media_ready() &&
+    if (!opts.capture.empty() && !capture_queued && !opening.valid() && !background_job.valid() &&
+        requested.empty() && media_ready() &&
         prepared.size() == project.drawings().size()) {
         for (auto& [_, item] : cache)
             if (!item.error.empty())
@@ -819,7 +854,7 @@ void App::save_all() {
             return;
         }
         cut.work_save=true;
-        cut.job=project.publish_cut(project.source_path(),bank,true,preferences_.saved_minimum_width,profile);
+        cut.job=project.publish_cut(project.source_path(),bank,true,preferences_.saved_minimum_width,stored_profile());
         message(tr("cut.writing"));
         rebuild=true;
         return;

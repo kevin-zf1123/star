@@ -1,14 +1,11 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/model_thumbnail.hpp"
 #include "retas/document.hpp"
 #include "retas/image_codecs.hpp"
 #include "retas/tga.hpp"
 #include "retas/retas_resources.hpp"
 #include "retas/pict.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <algorithm>
 #include <array>
 #include <cfenv>
@@ -36,7 +33,7 @@ using Bgra=std::array<std::uint16_t,4>;
 int checks{};
 void check(bool value,const char* why){++checks;if(!value)throw std::runtime_error(why);}
 template<class E=std::exception,class F>void rejects(F action,const char* why){bool caught{};try{action();}catch(const E&){caught=true;}check(caught,why);}
-Bytes hex(const char* text){const auto bytes=QByteArray::fromHex(text);return {bytes.begin(),bytes.end()};}
+Bytes hex(const char* text){const auto bytes=test_cli::unhex(text);return {bytes.begin(),bytes.end()};}
 Raster raster(int w,int h,int d,std::initializer_list<Bgra> values){
     Raster image(w,h,d,72);auto tile=std::make_shared<Bytes>(image.tile_bytes(),0);image.tiles[{0,0}]=tile;std::size_t n{};
     for(const auto& p:values){const int x=int(n%w),y=int(n/w);const auto at=(std::size_t(y)*256+x)*(d/8);++n;
@@ -150,19 +147,19 @@ void source_decoders(){
     CelFolderBudget budget{UINT64_MAX-pict.size()-1,0};rejects<std::length_error>([&]{decode_model_thumbnail_source(pict,".pict",{&budget,{}});},"PICT callback shares work admission");check(budget.allocation_bytes>=262144,"PICT work exhaustion occurs after frame callback admission");
     std::stop_source stop;stop.request_stop();rejects([&]{decode_model_thumbnail_source(psd.data,".psd",{nullptr,stop.get_token()});},"fallback cancellation precedes header/decode");
 }
-void cli(const QString& executable,const Path& parent){
-    const auto q=[](const Path& p){return QString::fromStdString(p.string());};
-    const auto run=[&](QStringList args,bool success=true){QProcess process;process.start(executable,args);check(process.waitForFinished(30000)&&process.exitStatus()==QProcess::NormalExit&&(process.exitCode()==0)==success,process.readAllStandardError().constData());const auto bytes=process.readAllStandardOutput();if(!success){check(bytes.isEmpty(),"failed CLI publishes no JSON");return QJsonObject{};}QJsonParseError error;const auto json=QJsonDocument::fromJson(bytes,&error);check(error.error==QJsonParseError::NoError&&json.isObject(),"CLI emits complete JSON");return json.object();};
+void cli(const std::string& executable,const Path& parent){
+    const auto q=[](const Path& p){return std::string(p.string());};
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto process=test_cli::invoke(executable,args);check((process.code==0)==success,process.error.c_str());const auto bytes=process.out;if(!success){check(bytes.empty(),"failed CLI publishes no JSON");return nlohmann::json{};}const auto json=nlohmann::json::parse(bytes);check(json.is_object(),"CLI emits complete JSON");return json;};
     const auto input=parent/"source.tga",output=parent/"thumb.tga",store=parent/"stored.tga";const auto source=raster(16,9,32,{{200,10,100,0}});const auto original=encode_tga(source,{true,32});write_file_atomic(input,original);
-    const auto info=run({q(input),"-","model-thumbnail-info"});check(info["source"]=="generated"&&info["width"]==128&&info["height"]==72&&!info["empty"].toBool(),"CLI generation fits native box");check(read_file(input)==original,"inspection leaves source file unchanged");
+    const auto info=run({q(input),"-","model-thumbnail-info"});check(info["source"]=="generated"&&info["width"]==128&&info["height"]==72&&!info["empty"].get<bool>(),"CLI generation fits native box");check(read_file(input)==original,"inspection leaves source file unchanged");
     run({q(input),q(output),"model-thumbnail"});const auto thumb=decode_model_thumbnail(read_file(output));check(thumb&&thumb->width==128&&thumb->height==72,"CLI publishes readable FF07 payload");
     run({q(input),q(store),"model-thumbnail-store"});check(read_file(input)==original,"store explicit output leaves source unchanged");check(run({q(store),"-","model-thumbnail-info"})["source"]=="ff07","CLI reopens stored resource before full decoder");const auto first_store=read_file(store);run({q(store),q(store),"model-thumbnail-store"});check(read_file(store)==first_store,"valid existing FF07 is retained byte for byte on same-path store");
     const auto unknown=parent/"source.unknown";write_file_atomic(unknown,generic(payload(2,1,8,hex("8105")),false));check(run({q(unknown),"-","model-thumbnail-info"})["depth"]==8,"FF07 works without a full decoder for the source extension");run({q(unknown),q(store),"model-thumbnail-store"});check(read_file(store)==read_file(unknown),"valid noncanonical resources copy without canonical rewrite");
     const auto cel=parent/"source.cel";write_file_atomic(cel,hex("4343454c01000000002500010000001f0000001b010000000001000000010000002040620000000000000000000003ffff"));check(run({q(cel),"-","model-thumbnail-info"})["source"]=="cel-preview","CLI CEL quick read ignores full archive body");run({q(cel),q(output),"model-thumbnail"});
     const auto before=read_file(output);run({q(cel),q(output),"model-thumbnail-store"},false);check(read_file(output)==before,"rejected CEL store preserves prior output");
-    const auto zero=parent/"zero.tga";write_file_atomic(zero,encode_tga(Raster(1000,1),{true,32}));check(run({q(zero),"-","model-thumbnail-info"})["empty"].toBool(),"CLI represents generated zero extent");run({q(zero),q(output),"model-thumbnail"},false);check(read_file(output)==before,"zero export preserves prior artifact");
+    const auto zero=parent/"zero.tga";write_file_atomic(zero,encode_tga(Raster(1000,1),{true,32}));check(run({q(zero),"-","model-thumbnail-info"})["empty"].get<bool>(),"CLI represents generated zero extent");run({q(zero),q(output),"model-thumbnail"},false);check(read_file(output)==before,"zero export preserves prior artifact");
     run({q(input),q(output),"model-thumbnail-info"},false);run({q(input),"-","model-thumbnail"},false);run({q(input),q(output),"model-thumbnail","--layer","0"},false);
     const auto invalid=parent/"invalid.tga";write_file_atomic(invalid,ascii("bad"));run({q(invalid),q(output),"model-thumbnail-store"},false);check(read_file(output)==before,"decode error preserves prior artifact");
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{fitting_and_sampling();generic_reading();cel_reading();delegated_boundaries();source_decoders();QTemporaryDir temp;check(temp.isValid(),"temporary directory exists");if(argc>1)cli(QString::fromLocal8Bit(argv[1]),temp.path().toStdString());std::cout<<checks<<" model thumbnail checks passed\n";return 0;}catch(const std::exception& error){allocation_hook::stop=nullptr;allocation_hook::forbidden_min=0;std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{fitting_and_sampling();generic_reading();cel_reading();delegated_boundaries();source_decoders();test_cli::TemporaryDirectory temp;if(argc>1)cli(test_cli::executable(argv[1]),temp.path());std::cout<<checks<<" model thumbnail checks passed\n";return 0;}catch(const std::exception& error){allocation_hook::stop=nullptr;allocation_hook::forbidden_min=0;std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

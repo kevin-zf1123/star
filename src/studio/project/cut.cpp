@@ -430,7 +430,11 @@ std::vector<ExposureBinding> Project::saved_bindings(const std::map<DrawingId, f
                                                        bool selected_only) const {
     std::vector<ExposureBinding> result;
     for (auto& [b, id] : mappings_) {
-        auto it = paths.find(id);
+        if(!id) {
+            result.push_back({b.bank==ScoreBank::Primary,b.track,b.name,b.label,{},true});
+            continue;
+        }
+        auto it = paths.find(*id);
         if (selected_only && it == paths.end()) continue;
         if (it == paths.end() || it->second.empty() || it->second.is_absolute() || *it->second.begin() == "..")
             throw std::logic_error("Mapped drawing is outside this cut");
@@ -447,12 +451,13 @@ void Project::restore_mappings() {
             files.emplace(portable(d.document->path.lexically_relative(root_)), d.id);
     for (auto& b : metadata_.bindings()) {
         auto item = files.find(b.relative_file);
-        if (item == files.end())
+        if (!b.unlinked && item == files.end())
             continue;
         const auto bank = b.primary ? ScoreBank::Primary : ScoreBank::Derived;
         const auto& rows = layers(sheet_->data(), bank);
         if (b.track < rows.size() && decode_native_preference_text(rows[b.track].name, encoding()) == b.name)
-            mappings_[Binding{bank, b.track, b.name, b.label}] = item->second;
+            mappings_[Binding{bank, b.track, b.name, b.label}] =
+                b.unlinked ? std::nullopt : std::optional{item->second};
     }
 }
 void Project::save_mappings() {

@@ -271,6 +271,7 @@ void App::restore_view(RestoredSession restored) {
     if (v.sheet && project.sheet() && !xview.open)
         toggle_sheet();
     modal_mapping = false;
+    film_assignment.reset();
     candidate.reset();
     profile = std::move(restored.profile);
     display_changed();

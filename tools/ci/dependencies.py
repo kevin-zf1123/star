@@ -1,5 +1,6 @@
 """Fetch verified source releases and build a separate, target-specific SDK."""
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -114,8 +115,17 @@ class SDK:
 
     def prepare(self):
         self.build.mkdir(parents=True, exist_ok=True)
-        for name in ("sdl", "zlib", "libpng", "libjpeg-turbo", "json"):
-            setattr(self, name.replace("-", "_"), fetch(name, self.sources))
+        # Only archives are shared between CI runs. Validate each digest before
+        # extracting, and keep configured SDK paths local to this checkout.
+        names = ["sdl", "zlib", "libpng", "libjpeg-turbo", "json"]
+        if self.windows:
+            names += ["compiler-rt", "Imath", "openexr"]
+        if self.android:
+            names.append("sqlite")
+        with ThreadPoolExecutor(max_workers=min(4, self.jobs)) as pool:
+            downloads = {name: pool.submit(fetch, name, self.sources) for name in names}
+            for name, task in downloads.items():
+                setattr(self, name.lower().replace("-", "_"), task.result())
         if self.simulator:
             simulated = self.build / "deps" / ("simulated-" + self.sdl.name)
             if not simulated.exists():
@@ -133,8 +143,7 @@ class SDK:
         self.install("sdl", self.sdl, *flags)
         self.libs = []
         if self.windows:
-            self.builtins = fetch("compiler-rt", self.sources)
-            self.libs += [f"-DFETCHCONTENT_SOURCE_DIR_STAR_COMPILER_RT={self.builtins}"]
+            self.libs += [f"-DFETCHCONTENT_SOURCE_DIR_STAR_COMPILER_RT={self.compiler_rt}"]
             self.install("zlib", self.zlib, "-DZLIB_BUILD_EXAMPLES=OFF")
             self.libs += [f"-DZLIB_LIBRARY={self.prefix}/lib/zlibstatic.lib",
                           f"-DZLIB_INCLUDE_DIR={self.prefix}/include"]
@@ -156,13 +165,10 @@ class SDK:
             # the native VS compiler, keeping the same CRT and C++ ABI as STAR.
             common = ["-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
                       "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"]
-            self.imath = fetch("Imath", self.sources)
-            self.exr = fetch("openexr", self.sources)
             self.install("imath", self.imath, *common)
-            self.install("openexr", self.exr, *common, "-DOPENEXR_BUILD_TOOLS=OFF", "-DOPENEXR_INSTALL_TOOLS=OFF",
+            self.install("openexr", self.openexr, *common, "-DOPENEXR_BUILD_TOOLS=OFF", "-DOPENEXR_INSTALL_TOOLS=OFF",
                          "-DOPENEXR_BUILD_EXAMPLES=OFF", "-DOPENEXR_BUILD_PYTHON=OFF", "-DOPENEXR_TEST_LIBRARIES=OFF")
         if self.android:
-            self.sqlite = fetch("sqlite", self.sources)
             self.libs += [f"-DSTAR_SQLITE_SOURCE={self.sqlite}"]
         self.libs += [f"-DSDL3_DIR={self.prefix}/lib/cmake/SDL3"]
         ui_flags = [self.libs[-1]]
@@ -178,11 +184,11 @@ class SDK:
                     "libjpeg-turbo": self.libjpeg_turbo / "LICENSE.md", "README.ijg": self.libjpeg_turbo / "README.ijg",
                     "nlohmann-json": self.json / "LICENSE.MIT", "zlib": self.zlib / "LICENSE"}
         if self.windows:
-            licenses.update({"LLVM": self.builtins / "LICENSE.TXT",
-                             "Imath": self.imath / "LICENSE.md", "OpenEXR": self.exr / "LICENSE.md",
-                             "OpenJPH": self.exr / "external/OpenJPH/LICENSE",
-                             "libdeflate": self.exr / "external/deflate/COPYING",
-                             "zstd": self.exr / "external/zstd/LICENSE"})
+            licenses.update({"LLVM": self.compiler_rt / "LICENSE.TXT",
+                             "Imath": self.imath / "LICENSE.md", "OpenEXR": self.openexr / "LICENSE.md",
+                             "OpenJPH": self.openexr / "external/OpenJPH/LICENSE",
+                             "libdeflate": self.openexr / "external/deflate/COPYING",
+                             "zstd": self.openexr / "external/zstd/LICENSE"})
         for name, source in licenses.items():
             shutil.copyfile(source, self.notices / (name if name == "README.ijg" else name + ".txt"))
         (self.notices / "Credits.txt").write_text(

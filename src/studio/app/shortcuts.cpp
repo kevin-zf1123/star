@@ -82,6 +82,13 @@ void App::cycle_reference(int step) {
         this->step(step);
 }
 bool App::request_cancel() {
+    if(file_view.organizing())return true;
+    if(file_view.drag) {
+        scene().cancel_capture();
+        file_view.drag.reset();
+        rebuild=true;
+        return true;
+    }
     if(replace_exposures){replace_exposures.reset();rebuild=true;return true;}
     if(liquid.picking){toggle_auto_pick();return true;}
     if (free_transform) {
@@ -140,8 +147,13 @@ bool App::dispatch_shortcut(std::string_view name) {
     if (home.visible && name!="FILE_QUIT" && name!="FILE_NEW_CEL" && name!="FILE_NEW_CUTFOLDER" &&
         name!="FILE_OPEN_CEL" && name!="FILE_OPEN_CUTFOLDER" && name!="STUDIO_EXAMPLE" &&
         name!="EDIT_PREFERENCE" && name!="STUDIO_SHORTCUTS" && name!="STUDIO_MODIFIERS" &&
-        name!="STUDIO_PRESSURE" && name!="STUDIO_TILT" && name!="STUDIO_BRUSHES" && name!="STUDIO_TOOL_IO")
+        name!="STUDIO_PRESSURE" && name!="STUDIO_TILT" && name!="STUDIO_BRUSHES" && name!="STUDIO_TOOL_IO" &&
+        name!="STUDIO_CONFIG_BACKUPS")
         return false;
+    if (name == "STUDIO_CONFIG_BACKUPS") {
+        open_configuration(config::Origin::Menu);
+        return true;
+    }
     if (file_view.open) {
         if (name == "FILE_SAVE") {
             save_all();
@@ -183,6 +195,17 @@ bool App::dispatch_shortcut(std::string_view name) {
         if (!motion && !xview.open && project.editable() && clipboard)
             cut_page(CutPage::Convert);
         else message(tr("drawing_tools.copy_something_in_studio_first"));
+        return true;
+    }
+    if ((name=="EDIT_PASTE" || name=="EDIT_SELECTPASTE") && (xview.open || motion || free_transform))
+        return true;
+    if (name == "VIEW_LAYER_CAMERAFRAME") {
+        if (!project.active_id() || file_view.open || motion || xview.open || opening.valid())
+            return false;
+        preferences_.paper_guides = !preferences_.paper_guides;
+        if (scene().contains(Canvas)) scene().invalidate(Canvas);
+        rebuild = true;
+        if (!settings_error && !opts.settings.empty()) preferences_.save(opts.settings);
         return true;
     }
     if (name.starts_with("VIEW_LAYER_"))
@@ -263,12 +286,20 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if(name=="STUDIO_FILES"){show_files(!file_view.open);return true;}
+    if(name=="XS_CANCEL_EXPOSURE" && xview.open) {
+        cancel_exposure(xview.cursor.bank,xview.cursor.track,xview.cursor.frame);
+        return true;
+    }
     if (name=="STUDIO_FILM_NUMBER") {
         edit_film_number(number_target());
         return true;
     }
     if (name == "STUDIO_EXPORT_CUT") {
         cut_page(CutPage::Export);
+        return true;
+    }
+    if(name=="STUDIO_QUICK_DRAFT") {
+        quick_draft(frame);
         return true;
     }
     if (name == "STUDIO_ADD_DRAWING") {
@@ -638,7 +669,7 @@ bool App::profile_key(const ui::Event& e) {
     return true;
 }
 bool App::claims_shortcut(ui::Key key, unsigned flags) {
-    if (key_editor && key_editor->listening)
+    if (key_editor && key_editor->listening() && !settings_prompt && !configuration && !scene().popup())
         return true;
     if (dialog || scene().modal() || scene().popup())
         return false;
@@ -659,6 +690,7 @@ bool App::keyboard(const ui::Event& e) {
         return true;
     }
     pointer_event.modifiers = e.modifiers;
+    if(resize_hover)resize_hover->modifiers=e.modifiers;
     cursor_dirty = true;
     if (free_transform && active_modifiers != e.modifiers && scene().contains(Canvas))
         scene().invalidate(Canvas);

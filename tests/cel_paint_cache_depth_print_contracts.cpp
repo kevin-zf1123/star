@@ -3,13 +3,9 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -60,9 +56,6 @@ void materials_and_adapter(){
     for(auto root:{0x21200000u,0x20800000u})for(int depth:{1,32,64})for(bool compressed:{false,true}){auto d=decode_cel(vector_paint_fixture(64,root,0,0,4,vector_shape_texture_leaf(depth,compressed)));const auto wire=encode_cel(d);check(print(d).pixel(16,12)==(depth==1?Pixel::rgba8(0,0,0):Pixel::rgba8(0,255,0)),"WORD cache samples actual raw/compressed1/32/64 embedded Texture");check(encode_cel(d)==wire,"WORD material preparation preserves encoded Texture source");}
     std::vector<Bytes> nodes;for(int id:{0,1}){Writer n;n.u16(id?0:65535);n.u16(0);n.u16(id?65535:0);n.u16(65535);n.u32(id?0x3f800000:0);nodes.push_back(n.data);}Writer grad;grad.u32(1);vector_refs(grad,{0,1});vector_refs(grad,{-17,0,0});for(int v:{128,128,384,128})grad.i32(v);grad.u32(0x7fc12345);
     auto d=decode_cel(vector_paint_fixture(64,0x21200000,0,0,2,grad.data,nodes));check(print(d).pixel(16,12)==Pixel::rgba8(123,0,131),"WORD gradient resolves full material precision before outer highBYTE transfer");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:{0x21200000u,0x20800000u}){d=sample(root);d.layers[0].common.opacity=50;const auto raster=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==32&&image.height()==24,"actual QImage adapter admits WORD Paint/Select through the core print path");for(int y=0;y<24;++y)for(int x=0;x<32;++x){const auto p=raster.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage retains WORD density rounding and opaque raw paper RGB");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed WORD Paint print scales the already opaque image");}
-#endif
 }
 void failures(){
     for(auto root:{0x21200000u,0x20800000u}){auto d=sample(root);const auto wire=encode_cel(d);std::stop_source late;cancel_on_word_tile=&late;rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,late.get_token());},"WORD cache allocation cancellation prevents partial print publication");cancel_on_word_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"late cancellation fires on an actual524288-byte tile and preserves source bytes");
@@ -79,4 +72,4 @@ void failures(){
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_word_tile&&n==524288){auto* s=cancel_on_word_tile;cancel_on_word_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{predecode_budget();literals();ordering_and_stack();materials_and_adapter();failures();std::cout<<checks<<" CEL Paint WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{predecode_budget();literals();ordering_and_stack();materials_and_adapter();failures();std::cout<<checks<<" CEL Paint WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

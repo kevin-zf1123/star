@@ -333,13 +333,54 @@ void App::light_preferences(Box area) {
     ui::Widget modal{Dlg, 0, ui::Kind::Modal, {(area.w - w) / 2, (area.h - h) / 2, w, h}, 45};
     modal.radius = 18;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
+    auto finish = [this, close](SettingsChoice choice) {
+        if (choice == SettingsChoice::Discard) {
             close();
+            return;
+        }
+        auto& editor = *light_editor;
+        auto next = editor.options;
+        auto parse = [&](unsigned i, unsigned& n) {
+            auto& f = editor.fields[i];
+            auto [end, err] = std::from_chars(f.data(), f.data() + f.size(), n);
+            return err == std::errc{} && end == f.data() + f.size() && n <= 100;
+        };
+        if (!parse(0, next.neighbors) ||
+            (next.automatic && (!parse(1, next.initial) || !parse(2, next.decrease)))) {
+            editor.error = tr("light.range");
+            scene().set_text(20530, editor.error);
+            return;
+        }
+        auto old = preferences_.table;
+        auto prefs = preferences_;
+        prefs.table = next;
+        auto retained = project.light_version().display;
+        apply_preferences(SettingsArea::Light, std::move(prefs), choice);
+        project.light_display().show_all=next.through_on_flip;
+        if (choice == SettingsChoice::Save) {
+            retained.show_all = next.through_on_flip;
+            project.set_original_opacity(next.original_opacity());
+            for (auto& [_, parked_project] : parked)
+                parked_project.project.set_original_opacity(next.original_opacity());
+            if (next.automatic &&
+                (!old.automatic || old.initial != next.initial || old.decrease != next.decrease)) {
+                adjust_reference_opacity(local);
+                adjust_reference_opacity(shared);
+            }
+        }
+        project.preview_light_display(retained);
+        close();
+        refresh_light();
     };
-    put(modal);
+    settings_modal(std::move(modal), 20501, [this, finish] {
+        const auto& e = *light_editor;
+        auto initial = preferences_.table;
+        initial.through_on_flip = project.light_display().show_all;
+        const bool changed = e.options != initial || e.fields[0] != std::to_string(initial.neighbors) ||
+            e.fields[1] != std::to_string(initial.initial) || e.fields[2] != std::to_string(initial.decrease);
+        request_settings_exit(SettingsArea::Light, changed, finish);
+    }, {w-48, 10, 32, 32});
     label(20500, Dlg, {18, 12, w - 67, 30}, tr("light.settings"), 18);
-    icon(20501, Dlg, {w - 48, 10, 32, 32}, Glyph::Close, tr("dialogs.cancel"), close);
     put({20502, Dlg, ui::Kind::Group, {13, 50, w - 24, h - 113}});
     auto item = [&](unsigned n, float x, float y, float width, const char* caption) {
         label(20504 + n, 20502, {x, y, width - 73, 32}, tr(caption), 13);
@@ -378,43 +419,14 @@ void App::light_preferences(Box area) {
     flag(6, 312, "pager.through_setting", &LightOptions::through_on_flip);
     scene().set_vertical_scroll(20502, 350, 0);
     label(20530, Dlg, {18, h - 48, w - 226, 32}, editor.error, 12);
-    button(20531, Dlg, {w - 207, h - 49, 90, 33}, tr("dialogs.cancel"), close);
+    button(20531, Dlg, {w - 207, h - 49, 90, 33}, tr("settings.close"), [this]{dismiss_settings();});
     button(
         20532,
         Dlg,
         {w - 109, h - 49, 92, 33},
         tr("xsheet.apply"),
-        [this, close] {
-            auto& editor = *light_editor;
-            auto next = editor.options;
-            auto parse = [&](unsigned i, unsigned& n) {
-                auto& f = editor.fields[i];
-                auto [end, err] = std::from_chars(f.data(), f.data() + f.size(), n);
-                return err == std::errc{} && end == f.data() + f.size() && n <= 100;
-            };
-            if (!parse(0, next.neighbors) ||
-                (next.automatic && (!parse(1, next.initial) || !parse(2, next.decrease)))) {
-                editor.error = tr("light.range");
-                scene().set_text(20530, editor.error);
-                return;
-            }
-            auto old = preferences_.table;
-            auto prefs = preferences_;
-            prefs.table = next;
-            if (!opts.settings.empty() && !settings_error)
-                prefs.save(opts.settings);
-            preferences_.table = next;
-            project.light_display().show_all=next.through_on_flip;
-            project.set_original_opacity(next.original_opacity());
-            for (auto& [_, parked_project] : parked)
-                parked_project.project.set_original_opacity(next.original_opacity());
-            if (next.automatic &&
-                (!old.automatic || old.initial != next.initial || old.decrease != next.decrease)) {
-                adjust_reference_opacity(local);
-                adjust_reference_opacity(shared);
-            }
-            close();
-            refresh_light();
+        [this, finish] {
+            finish(!opts.settings.empty() && !settings_error ? SettingsChoice::Save : SettingsChoice::Session);
         },
         true);
 }

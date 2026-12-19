@@ -2,7 +2,6 @@
 #include "retas/light_table.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/layer_plane.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
@@ -12,7 +11,7 @@ namespace {
 int checks{};std::stop_source* cancel_on_tile{};
 void check(bool value,const char* why){++checks;if(!value)throw std::runtime_error(why);}
 template<class F>void rejects(F f,const char* why){bool bad{};try{f();}catch(const std::exception&){bad=true;}check(bad,why);}
-Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,q,{});}
+Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,q,{});}
 Bytes gradient(){Writer w;w.u32(1);vector_refs(w,{0,1});vector_refs(w,{-17,0,0});for(int v:{128,128,384,128})w.i32(v);w.u32(0x7fc12345);return w.data;}
 std::vector<Bytes> stops(){std::vector<Bytes> out;for(int i:{0,1}){Writer w;for(auto v:i?std::array<unsigned,4>{0,0,65535,65535}:std::array<unsigned,4>{65535,0,0,65535})w.u16(v);w.u32(i?0x3f800000:0);out.push_back(w.data);}return out;}
 DocumentData sample(unsigned family,int depth,bool texture,bool mixed=false,unsigned face=0x22100001,int image_depth=32,bool compressed=false,bool scale16=false){
@@ -22,7 +21,7 @@ DocumentData sample(unsigned family,int depth,bool texture,bool mixed=false,unsi
     d.layers[0].planes[0].family=face;return decode_cel(encode_cel(d));
 }
 Layer inverse(const BaseInfo& base){LayerCreateOptions o;o.family=0x40000200;auto l=make_layer(base,o);AdjustParameters p;p.kind=FilterKind::Level;LevelSettings s;s.channels[0].output_low=255;s.channels[0].output_high=0;p.settings=s;l.planes[0].specific=encode_adjust_parameters(p);return l;}
-void lazy(){int argc=1;char name[]="reference-material-phase-core";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);
+void lazy(){
     for(auto family:{0x21200000u,0x20800000u})for(int depth:{32,64})for(auto quality:{LightTableVectorQuality::Normal1,LightTableVectorQuality::AA2})for(auto alias:{0x22100001u,0x22100002u})for(bool mixed:{false,true}){
         auto d=sample(family,depth,false,mixed,alias);d.layers[0].common.x=4;const auto wire=encode_cel(d);
         check(source(d,quality).pixel(20,12)==(quality==LightTableVectorQuality::Normal1?Pixel::rgba8(63,0,191):Pixel::rgba8(59,0,195)),"translated reference gradient samples global target raw320/328 rather than owner-local256/264");
@@ -43,11 +42,12 @@ void rows_and_scope(){for(auto family:{0x21200000u,0x20800000u})for(auto quality
 }
     for(auto bytes:{vector_shape_gradation_fixture(),vector_shape_texture_fixture()}){auto d=decode_cel(bytes);const auto baseline=source(d);d.layers[0].common.x=4;check(source(d).pixel(20,12)==baseline.pixel(16,12),"Shape stored-cache material remains owner-local before its independent outer XY transfer");}
 }
-void failures(){for(bool texture:{false,true}){auto d=sample(0x21200000,64,texture);d.layers[0].common.x=4;const auto wire=encode_cel(d);std::stop_source late;cancel_on_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,LightTableVectorQuality::AA2,late.get_token());},"translated material preparation observes late private allocation cancellation");cancel_on_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"cancelled affine material preparation preserves source bytes");
-    PreviewOptions o;o.reference_source=true;o.reference_qt_text_fonts=true;o.reference_vector_aa2=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"affine material block/query planning shares preceding storage/work");}
+void failures(){for(bool texture:{false,true}){auto d=sample(0x21200000,64,texture);d.layers[0].common.x=4;const auto wire=encode_cel(d);std::stop_source late;cancel_on_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,LightTableVectorQuality::AA2,late.get_token());},"translated material preparation observes late private allocation cancellation");cancel_on_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"cancelled affine material preparation preserves source bytes");
+    PreviewOptions o;o.reference_source=true;o.reference_platform_text_fonts=true;o.reference_vector_aa2=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"affine material block/query planning shares preceding storage/work");}
     d.layers[0].planes[0].common.flags[1]=0;d.layers[0].planes[0].specific={0xff};rejects([&]{source(d);},"affine publication still follows complete hidden material-graph admission");
 }}
 }
-void* operator new(std::size_t n){if(cancel_on_tile&&(n==262144||n==524288)){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(cancel_on_tile&&(n==262144||n==524288)){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
 int main(){try{lazy();TextFontBackend fonts;textures();rows_and_scope();failures();std::cout<<checks<<" Paint reference material phase CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

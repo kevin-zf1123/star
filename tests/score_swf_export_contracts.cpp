@@ -1,13 +1,9 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/score_swf_export.hpp"
 #include "retas/score_workflow.hpp"
 #include "../src/io/swf_movie.hpp"
 #include "swf_export_fixture.hpp"
-#include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 using namespace retas;
 namespace {
@@ -77,12 +73,12 @@ void filesystem(const std::filesystem::path& parent){
     auto mutate=default_batch_image_codecs();const auto decode=mutate.find("cel")->decode;bool changed{};for(auto& codec:mutate.formats)if(std::ranges::find(codec.extensions,"cel")!=codec.extensions.end())codec.decode=[&](auto ext,auto bytes,auto token){if(!changed){changed=true;d.rename_layer(1,ascii("none"));}return decode(ext,bytes,token);};const auto frozen=export_score_swf(d,*root,parent/"SNAPSHOT",{true,false},mutate);check(frozen.size()==2&&frozen[1].generated,"callbacks cannot redirect snapshotted later columns");
     root->close();second->close();
 }
-QJsonObject run(const QString& exe,const QStringList& args,bool success=true){QProcess p;p.start(exe,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit,"actual CLI exits");if((p.exitCode()==0)!=success)throw std::runtime_error(p.readAllStandardError().toStdString());check(true,"actual CLI status");if(!success)return {};QJsonParseError error;const auto doc=QJsonDocument::fromJson(p.readAllStandardOutput(),&error);check(error.error==QJsonParseError::NoError&&doc.isObject(),"actual CLI JSON");return doc.object();}
-void cli(const QString& exe,const std::filesystem::path& parent){
-    auto root=CutFolderRoot::create(parent,settings("CLI"));const auto metadata=root->archive_path(),dir=root->directory();source(dir/"Key Animation/A","source.cel","1");source(dir/"Inbetween/A","source.cel","1");root->close();auto d=score();put(d,ScoreBank::Primary,0,0,"1");put(d,ScoreBank::Derived,0,0,"1");const auto path=dir/"CLI.sxf";d.save(path);const auto input=QString::fromStdString(path.string()),out=QString::fromStdString((parent/"CLI_OUT").string());const auto old=read_file(path);
-    auto r=run(exe,{input,out,"score-export-swf","--swf-key","1","--swf-inbetween","1"});const auto columns=r["columns"].toArray();check(columns.size()==2&&columns[0].toObject()["generated"].toBool()&&columns[1].toObject()["generated"].toBool(),"actual CLI completes both timeline banks");check(read_file(parent/"CLI_OUT/CLI/-Key/A/A.swf")==expected({tags({shape(),place(1,1)}),{},{},{}})&&read_file(path)==old,"actual CLI publishes exact timeline and preserves SXF");
+nlohmann::json run(const std::string& exe,const test_cli::Arguments& args,bool success=true){const auto p=test_cli::invoke(exe,args);if((p.code==0)!=success)throw std::runtime_error(p.error);check(true,"actual CLI status");if(!success)return {};const auto doc=nlohmann::json::parse(p.out);check(doc.is_object(),"actual CLI JSON");return doc;}
+void cli(const std::string& exe,const std::filesystem::path& parent){
+    auto root=CutFolderRoot::create(parent,settings("CLI"));const auto metadata=root->archive_path(),dir=root->directory();source(dir/"Key Animation/A","source.cel","1");source(dir/"Inbetween/A","source.cel","1");root->close();auto d=score();put(d,ScoreBank::Primary,0,0,"1");put(d,ScoreBank::Derived,0,0,"1");const auto path=dir/"CLI.sxf";d.save(path);const auto input=std::string(path.string()),out=std::string((parent/"CLI_OUT").string());const auto old=read_file(path);
+    auto r=run(exe,{input,out,"score-export-swf","--swf-key","1","--swf-inbetween","1"});const auto columns=r["columns"];check(columns.size()==2&&columns[0]["generated"].get<bool>()&&columns[1]["generated"].get<bool>(),"actual CLI completes both timeline banks");check(read_file(parent/"CLI_OUT/CLI/-Key/A/A.swf")==expected({tags({shape(),place(1,1)}),{},{},{}})&&read_file(path)==old,"actual CLI publishes exact timeline and preserves SXF");
     run(exe,{input,out,"score-export-swf","--swf-key","1"},false);run(exe,{input,out,"score-export-swf","--swf-key","2","--swf-inbetween","1"},false);run(exe,{input,out,"score-export-swf","--swf-key","1","--swf-inbetween","1","--steps","1"},false);run(exe,{input,"-","score-export-swf","--swf-key","1","--swf-inbetween","1"},false);
-    auto bad=d.data();bad.general.fps=256;ScoreDocument fps(bad);fps.save(path);run(exe,{input,out,"score-export-swf","--swf-key","1","--swf-inbetween","1"},false);d.save(path);std::filesystem::create_directory(parent/"PLAIN");d.save(parent/"PLAIN/plain.sxf");run(exe,{QString::fromStdString((parent/"PLAIN/plain.sxf").string()),out,"score-export-swf","--swf-key","1","--swf-inbetween","1"},false);
+    auto bad=d.data();bad.general.fps=256;ScoreDocument fps(bad);fps.save(path);run(exe,{input,out,"score-export-swf","--swf-key","1","--swf-inbetween","1"},false);d.save(path);std::filesystem::create_directory(parent/"PLAIN");d.save(parent/"PLAIN/plain.sxf");run(exe,{std::string((parent/"PLAIN/plain.sxf").string()),out,"score-export-swf","--swf-key","1","--swf-inbetween","1"},false);
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary directory");encoding();filesystem(temp.path().toStdString());if(argc>1)cli(QString::fromLocal8Bit(argv[1]),temp.path().toStdString());std::cout<<checks<<" Score SWF core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Score SWF after "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;encoding();filesystem(temp.path());if(argc>1)cli(test_cli::executable(argv[1]),temp.path());std::cout<<checks<<" Score SWF core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Score SWF after "<<checks<<": "<<e.what()<<'\n';return 1;}}

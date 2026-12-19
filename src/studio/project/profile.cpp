@@ -85,7 +85,9 @@ ProjectMetadata ProjectMetadata::read(const fs::path& file) {
                                     row.at("track").get<std::size_t>(),
                                     row.at("name").get<std::string>(),
                                     row.at("label").get<std::string>(),
-                                    row.at("file").get<std::string>()});
+                                    row.at("file").get<std::string>(),
+                                    row.value("unlinked",false)});
+                require(!bindings.back().unlinked || bindings.back().relative_file.empty());
             }
             meta.bindings_ = std::move(bindings);
         }
@@ -134,12 +136,17 @@ void ProjectMetadata::write(const fs::path& file,
     if (!bindings.empty() || root.contains("exposureBindings")) {
         auto& rows = root["exposureBindings"];
         rows = Json::array();
-        for (const auto& b : bindings)
+        for (const auto& b : bindings) {
             rows.push_back({{"primary", b.primary},
                             {"track", b.track},
                             {"name", b.name},
                             {"label", b.label},
                             {"file", b.relative_file}});
+            if(b.unlinked) {
+                require(b.relative_file.empty());
+                rows.back()["unlinked"]=true;
+            }
+        }
     }
     if (light) light_archive::put(root,*light);
     auto serialized = Json::to_msgpack(root);

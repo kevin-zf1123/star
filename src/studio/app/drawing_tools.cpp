@@ -593,16 +593,19 @@ bool App::edit_command(std::string_view command) {
     const bool mixed=!checked_art().empty();
     // Do not publish a synthetic selection or make Select All a separate
     // history item. Only commit the changed artwork from the private copy.
-    const bool line_clipboard=(command=="EDIT_COPY" || command=="EDIT_CUT") && data.dga &&
+    const bool drawing_plane=data.dga &&
         data.active_plane() && !data.active_plane()->raster &&
         (data.active_plane()->family==0x21210001u || data.active_plane()->family==0x21220001u);
-    if((implicit || mixed || line_clipboard) && (command=="EDIT_CLEAR" || command=="EDIT_COPY" || command=="EDIT_CUT") &&
+    const bool line_clipboard=drawing_plane && (command=="EDIT_COPY" || command=="EDIT_CUT");
+    const bool whole_lines=drawing_plane && !(preferences_.line_selection&1u);
+    if((implicit || mixed || line_clipboard || whole_lines) && (command=="EDIT_CLEAR" || command=="EDIT_COPY" || command=="EDIT_CUT") &&
        (implicit || doc.region_selection.active()) && !doc.has_floating_selection()) {
         const bool copying=command!="EDIT_CLEAR",remove=command!="EDIT_COPY";
         auto targets=selected_art(data,checked_art(),remove?ArtUse::Clear:ArtUse::Clipboard);
         if(targets.empty()){message(tr("transform.locked"));return true;}
         auto area=implicit?full_selection(data.base.width(),data.base.height()):doc.region_selection;
-        const auto flags=(doc.application_vector_selection_flags.value_or(area.vector_flags)|0x101u)&~0x14u;
+        const auto flags=data.dga && !implicit && area.state!=SelectionLayerState::FullPlane
+                         ? preferences_.line_selection : 0x321u;
         area.vector_flags=flags;
         if(implicit && !mixed && !copying && data.dga && data.active_plane() && !data.active_plane()->raster &&
            (data.active_plane()->family==0x21210001 || data.active_plane()->family==0x21220001)) {
@@ -619,6 +622,14 @@ bool App::edit_command(std::string_view command) {
             temp.region_selection=area;
             temp.application_vector_selection_flags=flags;
             mark_art(temp.data,targets);
+            if (!(flags&1u)) {
+                for (const auto& [i,planes] : targets) {
+                    auto& layer=temp.data.layers.at(i);
+                    if (layer.family!=0x22100000 && layer.family!=0x24400000) continue;
+                    layer=marked_drawing(data.base,std::move(layer),planes,area);
+                    temp.vector_indication_active |= layer.common.flags[3]!=0;
+                }
+            }
         };
         std::shared_ptr<const SelectionCopyPacket> packet;
         if(copying) {
@@ -638,13 +649,14 @@ bool App::edit_command(std::string_view command) {
             auto cleared=execute_clear_menu(temp,ClearMenuOptions{flags});
             check(cleared);
             if(cleared.storage_changed) {
+                if (temp.vector_indication_active) temp.clear_vector_indications();
                 restore_art_marks(temp.data,data);
                 doc.transact(tr(copying?"drawing_tools.cut":"key_manager.clear_selected_area"),
                     [&](auto& next){next=std::move(temp.data);},HistorySelection::PreserveCurrent);
             }
         }
         if(copying) {
-            clipboard=std::move(packet);clipboard_source=project.active().document;
+            clipboard=std::move(packet);
             message(tr("drawing_tools.selection_copied_paste_into_another_drawing_to_transfer"));
         }
         refresh();return true;
@@ -681,11 +693,11 @@ bool App::edit_command(std::string_view command) {
                 child.common.flags[2] = 0;
             plane->common.flags[2] = 1;
         }
-        // Explicit area deletion always cuts at the selection's spatial
-        // boundary, independent of a previous whole-line selection mode.
+        // Whole-line commands use the marked, isolated projection above.
+        // A spatial delete keeps the indexed partial-stroke path.
         auto flags = doc.application_vector_selection_flags.value_or(doc.region_selection.vector_flags);
         if (plane->family == 0x21210001u || plane->family == 0x21220001u)
-            flags = (flags | 0x101u) & ~0x14u;
+            flags = 0x321u;
         auto target = std::to_string(data.current_layer + 1) + "." + std::to_string(layer.current_plane + 1);
         bool changed = false;
         if (data.dga && (layer.family == 0x22100000u || layer.family == 0x24400000u) && !plane->raster) {
@@ -726,31 +738,21 @@ bool App::edit_command(std::string_view command) {
             return true;
         }
         clipboard = std::move(packet);
-        clipboard_source = project.active().document;
         message(tr("drawing_tools.selection_copied_paste_into_another_drawing_to_transfer"));
     } else if (command == "EDIT_PASTE" || command == "EDIT_SELECTPASTE") {
         if (!clipboard) {
             message(tr("drawing_tools.copy_something_in_studio_first"));
             return true;
         }
-        auto next = doc;
-        if (command == "EDIT_PASTE")
-            next.paste_clipboard(
-                *clipboard, clipboard_source.lock() == project.active().document, tr("drawing_tools.paste"));
-        else {
-            FloatingSelection exported;
-            exported.kind = FloatingKind::General;
-            exported.layers = clipboard->layers;
-            exported.tight_bounds = clipboard->tight_bounds;
-            exported.capture_frame = clipboard->capture_frame;
-            next.paste_targeted_floating(
-                exported,
-                {std::size_t(data.current_layer), std::size_t(data.layers.at(data.current_layer).current_plane)},
-                tr("drawing_tools.paste_to_current_plane"));
+        if (command == "EDIT_PASTE") {
+            doc.paste_settled(*clipboard,tr("drawing_tools.paste_new"));
+            art_checks.erase(project.active_id());
+        } else {
+            if (!data.active_plane()) return false;
+            FloatingTarget target{std::size_t(data.current_layer),std::size_t(data.layers[data.current_layer].current_plane)};
+            doc.paste_settled(*clipboard,tr("drawing_tools.paste_to_current_plane"),&target);
         }
-        if (next.has_floating_selection())
-            next.finalize_floating_selection();
-        std::swap(doc, next);
+        resolve_tool();
     } else
         return false;
     refresh();

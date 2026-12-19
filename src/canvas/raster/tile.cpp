@@ -6,6 +6,10 @@
 #include <mutex>
 #include <zlib.h>
 
+#ifdef STAR_OBSERVE_RASTER_TILE
+void observe_raster_tile(std::size_t native_bytes);
+#endif
+
 namespace retas {
 namespace {
 constexpr int side=Raster::tile_side;
@@ -163,6 +167,9 @@ void RasterTile::ensure_planar(int width,int height,int depth){
         if(packed_.use_count()>1)packed_=std::make_shared<Packed>(*packed_->edit);
         return;
     }
+#ifdef STAR_OBSERVE_RASTER_TILE
+    observe_raster_tile(std::size_t(side)*side*(depth/8));
+#endif
     auto prior=native_block();
     if(prior && prior->size()!=std::size_t(side)*side*(depth/8))
         throw std::invalid_argument("Invalid color block size");

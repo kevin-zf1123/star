@@ -4,7 +4,6 @@
 #include "retas/adjust_plane.hpp"
 #include "retas/retas_resources.hpp"
 #include "vector_document_geometry_fixture.hpp"
-#include <QCoreApplication>
 #include <iostream>
 #include <thread>
 using namespace retas;
@@ -13,10 +12,11 @@ int checks{};void check(bool value,const char* why){++checks;if(!value)throw std
 template<class F>void rejects(F f,const char* why){bool failed{};try{f();}catch(const std::exception&){failed=true;}check(failed,why);}
 DocumentData fixture(double child=288,int density=50){auto d=make_document(96,64,32,144);Layer l;l.family=0x40000800;l.common.width=96;l.common.height=64;l.common.resolution=72;l.common.opacity=density;l.common.x=36;l.common.y=16;Plane p;p.family=0x40000004;p.common.resolution=child;TextParameters t;t.text=ascii("Hg");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={2,3};t.line_anchor={20,30};t.line_enabled=1;t.text_color=0xff;t.line_color=0xff0000;p.specific=encode_text_parameters(t);l.planes={p};d.layers={l};return d;}
 Plane& plane(DocumentData& d){return d.layers[0].planes[0];}
-Raster source(const DocumentData& d,LightTableSourceMode m=LightTableSourceMode::All){return prepare_light_table_source(d,m,LightTableTextFonts::Qt);}
-void lazy(){int count=1;char name[]="lt-core-only";char* args[]{name,nullptr};QCoreApplication core(count,args);auto d=fixture();d.layers[0].common.flags[1]=0;plane(d).specific={0xff};check(source(d).pixel(0,0)==Pixel{},"hidden owner skips malformed Text without font initialization");d.layers[0].common.flags[1]=1;plane(d).common.flags[1]=0;check(source(d).pixel(0,0)==Pixel{},"hidden child skips malformed Text without fonts");
+Raster source(const DocumentData& d,LightTableSourceMode m=LightTableSourceMode::All){return prepare_light_table_source(d,m,LightTableTextFonts::Platform);}
+void lazy(){auto d=fixture();d.layers[0].common.flags[1]=0;plane(d).specific={0xff};check(source(d).pixel(0,0)==Pixel{},"hidden owner skips malformed Text without font initialization");d.layers[0].common.flags[1]=1;plane(d).common.flags[1]=0;check(source(d).pixel(0,0)==Pixel{},"hidden child skips malformed Text without fonts");
  d=fixture();auto t=decode_text_parameters(plane(d).specific);t.text={0,'X'};t.font_size=INT32_MAX;plane(d).specific=encode_text_parameters(t);check(source(d).pixel(0,0)==Pixel{},"empty runtime string suppresses leader before font validation");
- d=fixture();rejects([&]{source(d);},"active Text rejects QCore-only runtime");rejects([&]{source(d,LightTableSourceMode::OnlyLine);},"OnlyLine without material owners retains All Text and requires fonts");
+ d=fixture();check(source(d).same_pixels(source(d,LightTableSourceMode::OnlyLine)),
+     "OnlyLine without material owners retains all Text in a headless process");
  auto material=make_document(96,64,32,144).layers[0];material.family=0x11000800;material.planes[0].family=0x11110001;d.layers.push_back(material);plane(d).specific={0xff};for(auto mode:{LightTableSourceMode::OnlyLine,LightTableSourceMode::OnlyPaint})check(source(d,mode).pixel(0,0)==Pixel{},"material Only filters exclude malformed Text before font access");
 }
 void geometry(TextFontBackend& fonts){
@@ -41,14 +41,16 @@ void literals_and_rows(TextFontBackend& fonts){
  auto snapshot=std::make_shared<Raster>(single);rawrow.source=snapshot;rawrow.options={};LightTableScene old(std::span(&rawrow,1));const auto before=old.render({0,0,96,64});snapshot->set_pixel(0,0,Pixel::rgba8(0,0,0));check(old.render({0,0,96,64}).pixels()==before.pixels(),"prepared Text row retains its COW source snapshot");
  (void)fonts;
 }
-void limits(){auto d=fixture();std::stop_source stop;stop.request_stop();rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,stop.get_token());},"cancelled source publishes no raster");rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts(99));},"invalid provider rejects");
+void limits(){auto d=fixture();std::stop_source stop;stop.request_stop();rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,stop.get_token());},"cancelled source publishes no raster");rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts(99));},"invalid provider rejects");
  auto t=decode_text_parameters(plane(d).specific);t.font_size=4097;plane(d).specific=encode_text_parameters(t);d.layers[0].common.opacity=0;d.layers[0].common.x=10000;rejects([&]{source(d);},"density0 off-page nonempty Text still validates fonts");
- d=fixture();PreviewOptions o;o.reference_source=true;o.reference_qt_text_fonts=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers[0].planes.push_back(plane(d));o.resources={std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"reference Text shares aggregate retained storage before allocation");o.resources={0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"reference Text shares aggregate work before font generation");
+ d=fixture();PreviewOptions o;o.reference_source=true;o.reference_platform_text_fonts=true;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers[0].planes.push_back(plane(d));o.resources={std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"reference Text shares aggregate retained storage before allocation");o.resources={0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"reference Text shares aggregate work before font generation");
  d=fixture();const auto original=source(d);plane(d).specific.resize(4*1024*1024,0);
  check(source(d).same_pixels(original),"retained metadata after Text fields leaves the reference image unchanged");
  d=fixture();o.resources={};std::stop_source later;o.reference_stop=later.get_token();const PreviewScene prepared(d,nullptr,{},o);later.request_stop();rejects([&]{prepared.render_layers({0,0,96,64});},"reference render checks retained cancellation before result allocation");
- auto shape=decode_cel(retas_test::vector_shape_render_fixture());check(prepare_light_table_source(shape).width==shape.base.width(),"valid Shape fixture remains admitted by the old source profile");shape.layers.push_back(fixture().layers[0]);check(source(shape).width==shape.base.width(),"Qt Text and bounded Shape helpers share source preparation admission");
- d=fixture();bool failed{};std::thread thread([&]{try{source(d);}catch(const std::logic_error&){failed=true;}});thread.join();check(failed,"reference fonts require application main thread");
+ auto shape=decode_cel(retas_test::vector_shape_render_fixture());check(prepare_light_table_source(shape).width==shape.base.width(),"valid Shape fixture remains admitted by the old source profile");shape.layers.push_back(fixture().layers[0]);check(source(shape).width==shape.base.width(),"Platform Text and bounded Shape helpers share source preparation admission");
+ d=fixture();bool equal{};const auto reference=source(d);
+ std::thread thread([&]{try{equal=source(d).same_pixels(reference);}catch(...) {}});
+ thread.join();check(equal,"worker and foreground produce identical light table images");
 }
 }
 int main(){try{lazy();TextFontBackend fonts;geometry(fonts);literals_and_rows(fonts);limits();std::cout<<checks<<" Text LightTable CPU checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"After "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

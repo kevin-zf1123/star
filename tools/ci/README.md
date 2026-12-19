@@ -9,6 +9,7 @@ Extract the complete ZIP before launching STAR. Start with **Project > Open samp
 | macOS arm64 | Open `STAR.app`. Requires macOS 14 or newer and Metal. This build is ad hoc signed. |
 | Windows x64 | Run `STAR.exe` with a working Vulkan driver. `STAR-Check.cmd` checks startup and writes a local diagnostic report. |
 | Linux x64 | Run `./STAR` in an X11 or Wayland session with Vulkan. The package targets Ubuntu 24.04. Use `ldd ./STAR` to identify missing system libraries. |
+| FreeBSD amd64 | Run `./STAR` in a graphical session with a Vulkan driver and fonts. Use `ldd ./STAR` to check shared libraries. The [guest setup](../../tools/ci/freebsd.sh) lists the build packages for FreeBSD 15.1. |
 | Android arm64 | Install the test APK on an Android 10 or newer device with Vulkan. Open a project to edit a local copy. Under **On this device**, select the saved project and choose **Save a copy in Files** to export it. |
 | iOS and iPadOS | Simulator bundles run in the matching Apple silicon simulator. Device builds require a valid signature and provisioning profile for that device. |
 

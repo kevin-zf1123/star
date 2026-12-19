@@ -80,7 +80,7 @@ public:
 };
 struct MovieDialog {
     bool visible{}, settings{}, from_playback{};
-    MoviePreferences draft;
+    MoviePreferences draft, initial;
     std::vector<MotionTrack> tracks;
     std::size_t first{}, last{};
     std::uint64_t serial{};

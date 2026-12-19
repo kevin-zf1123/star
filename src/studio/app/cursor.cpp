@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include <SDL3/SDL_mouse.h>
 #include <fstream>
 #include <algorithm>
 #include <cmath>
@@ -351,9 +352,70 @@ float App::cursor_size(Tool t) {
         px *= tablet_pressure(pointer_event);
     return float(std::max(1., std::round(std::round(px) * (fixed ? 1. : scale))));
 }
+struct App::ResizePointers {
+    using Pointer = std::unique_ptr<SDL_Cursor, decltype(&SDL_DestroyCursor)>;
+    Pointer horizontal{nullptr, SDL_DestroyCursor}, vertical{nullptr, SDL_DestroyCursor};
+};
+void App::resize_input(ui::Id control, ui::Id view, const ui::Event& e) {
+    using enum ui::Input;
+    if (e.type == Leave || e.type == Cancel || e.type == Blur || e.device == ui::Device::Touch) {
+        if (resize_hover && resize_hover->control == control)
+            resize_hover.reset();
+    } else if (e.type == Enter || e.type == Move || e.type == Down || e.type == Up || e.type == PenAxis) {
+        resize_hover = ResizeHover{control, view, e.surface, e.position, e.device, e.modifiers};
+    }
+}
+std::optional<ui::Axis> App::resize_direction() {
+    if (!resize_hover || dialog || hover_picker || liquid.ring)
+        return {};
+    auto& s = scene();
+    const auto& h = *resize_hover;
+    if (!s.contains(h.control) || s.popup() || (s.modal() && (!popup_view || h.view != popup_view)))
+        return {};
+    if (s.captured()) {
+        if (s.captured() != h.control)
+            return {};
+        if (h.view) {
+            if (!grid_drag || !grid_drag->edge || grid_drag->control != h.control ||
+                !panels.layout.panels.contains(h.view))
+                return {};
+            return panels.layout.panels.at(h.view).vertical ? ui::Axis::Vertical : ui::Axis::Horizontal;
+        }
+        if (!panels.drag || panels.drag->kind != Grip::Split)
+            return {};
+    } else if (s.surface_of(h.control) != h.surface || s.hit(h.at, h.surface) != h.control)
+        return {};
+    if (h.view)
+        return timeline_resize_direction(h);
+    for (const auto& [node, handle] : panels.split_handles)
+        if (handle == h.control)
+            return panels.display.state().nodes.at(node).axis;
+    return {};
+}
+void App::set_resize_cursor(std::optional<ui::Axis> direction) {
+    if (!direction) {
+        if (resize_cursor)
+            SDL_SetCursor(SDL_GetDefaultCursor());
+        resize_cursor.reset();
+        return;
+    }
+    if (!resize_pointers)
+        resize_pointers = std::make_shared<ResizePointers>();
+    const bool across = *direction == ui::Axis::Horizontal;
+    auto& pointer = across ? resize_pointers->horizontal : resize_pointers->vertical;
+    if (!pointer)
+        pointer.reset(SDL_CreateSystemCursor(across ? SDL_SYSTEM_CURSOR_EW_RESIZE : SDL_SYSTEM_CURSOR_NS_RESIZE));
+    window->pointer_visible(true);
+    if (pointer && (SDL_GetCursor() == pointer.get() || SDL_SetCursor(pointer.get())))
+        resize_cursor = direction;
+    else if (resize_cursor)
+        set_resize_cursor({});
+}
 void App::clear_cursor() {
     if (!window)
         return;
+    resize_hover.reset();
+    set_resize_cursor({});
     if (native_cursor)
         window->pointer_image({}, {}, 0, 0);
     native_cursor = false;
@@ -373,6 +435,18 @@ void App::sync_cursor() {
         cursor_dirty=true;
         if(scene().contains(Canvas))scene().invalidate(Canvas);
     }
+    if (auto axis = resize_direction()) {
+        // A captured divider or trim handle keeps its direction even after
+        // crossing a second panel or the artwork underneath it.
+        if (cursor || native_cursor) {
+            auto hover = resize_hover;
+            clear_cursor();
+            resize_hover = hover;
+        }
+        set_resize_cursor(axis);
+        return;
+    }
+    set_resize_cursor({});
     if (!cursor)
         return;
     auto& s = scene();

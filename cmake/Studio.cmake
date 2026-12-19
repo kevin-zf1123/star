@@ -105,6 +105,9 @@ add_library(retas_studio STATIC
 )
 include(cmake/ExposureCompute.cmake)
 target_link_libraries(retas_studio PUBLIC retas_core PRIVATE spiderUI::spiderUI star_minizip ZLIB::ZLIB nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
+if(TARGET Iconv::Iconv)
+  target_link_libraries(retas_studio PRIVATE Iconv::Iconv)
+endif()
 if(WIN32)
   target_link_libraries(retas_studio PRIVATE bcrypt)
 elseif(ANDROID)
@@ -164,6 +167,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/file_view.cpp
   src/studio/app/finish_export.cpp
   src/studio/app/finish_artwork.cpp
+  src/studio/app/finish_preview.cpp
   src/studio/app/finish_panel.cpp
   src/studio/app/batch_lines.cpp
   src/studio/app/movie_panel.cpp
@@ -230,6 +234,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/layer_controls.cpp
   src/studio/app/layers.cpp
   src/studio/app/display.cpp
+  src/studio/app/workspace_appearance.cpp
   src/studio/app/color_panel.cpp
   src/studio/app/icons.cpp
   src/io/brush/sut.cpp
@@ -280,10 +285,19 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/references.cpp
   src/studio/app/alignment.cpp
   src/studio/app/settings.cpp
+  src/studio/app/settings_exit.cpp
+  src/studio/app/config_archive.cpp
+  src/studio/app/config_legacy.cpp
+  src/studio/app/config_comparison.cpp
+  src/studio/app/config_groups.cpp
+  src/studio/app/config_options.cpp
+  src/studio/app/config_apply.cpp
+  src/studio/app/config_materials.cpp
+  src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.48" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "44" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.51" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "47" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -291,7 +305,8 @@ if(PAINTMAN_NATIVE_IMAGE_CODECS)
   target_compile_definitions(retas_studio_frontend PRIVATE STAR_MOVIE_JPEG=1)
 endif()
 target_link_libraries(retas_studio_frontend PUBLIC retas_studio spiderUI::spiderUI)
-target_link_libraries(retas_studio_frontend PRIVATE nlohmann_json::nlohmann_json SDL3::SDL3)
+target_link_libraries(retas_studio_frontend PRIVATE nlohmann_json::nlohmann_json SDL3::SDL3 star_minizip)
+
 if(NOT APPLE)
   find_package(OpenEXR 3.1.11 CONFIG QUIET)
   if(TARGET OpenEXR::OpenEXR)
@@ -304,6 +319,8 @@ if(APPLE)
   target_sources(retas_studio_frontend PRIVATE src/studio/app/print_apple.mm)
   set_source_files_properties(src/studio/app/print_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(retas_studio_frontend PRIVATE src/studio/app/trash_apple.mm)
+    set_source_files_properties(src/studio/app/trash_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(retas_studio_frontend PRIVATE "-framework PDFKit")
   endif()
 elseif(WIN32)
@@ -485,4 +502,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     DEPENDS RetasStudio retas_render_worker retas_extension_host VERBATIM)
 else()
   add_custom_target(retas_studio_app DEPENDS RetasStudio retas_render_worker retas_extension_host)
+endif()
+
+# Keep the core, project model and workbench independent. In particular an
+# edit to app.hpp must not invalidate the document and renderer objects.
+if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+  target_precompile_headers(retas_core PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/include/retas/document.hpp>"
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/include/retas/capacity.hpp>")
+  # The independent PICT decoder uses its own wire rectangle and must not
+  # see the document geometry declarations.
+  set_source_files_properties(src/io/image/pict.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+  target_precompile_headers(retas_studio PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/include/retas/studio/project.hpp>")
+  if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # clang-cl can corrupt the heap when a reference stroke is followed by
+    # a multilayer eraser in this translation unit with the project PCH.
+    set_source_files_properties(src/studio/project/gesture.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+  endif()
+  target_precompile_headers(retas_studio_frontend PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/studio/app/app.hpp>")
+  # Media, plug-in and platform adapters have their own types. They do not
+  # include the workbench and should not receive it as an implicit include.
+  get_target_property(star_frontend_files retas_studio_frontend SOURCES)
+  list(FILTER star_frontend_files INCLUDE REGEX "[.]cpp$")
+  list(FILTER star_frontend_files EXCLUDE REGEX "^src/studio/app/")
+  list(APPEND star_frontend_files src/studio/app/movie_export.cpp src/studio/app/print_windows.cpp)
+  set_source_files_properties(${star_frontend_files} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 endif()

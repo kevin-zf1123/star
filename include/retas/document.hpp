@@ -145,7 +145,7 @@ struct TextRasterCache {
     // Plane-local origin of derived backing. Native text geometry may extend
     // left/up of zero; carrier dimensions do not clip the glyph bitmap.
     std::array<int,2> origin{};
-    bool static_geometry{}; // bounded native-geometry Qt producer
+    bool static_geometry{}; // bounded native-geometry font producer
     std::array<int,4> coordinate_bounds{}; // minXY/maxXY for checked owner translation
     // Independent glyph/leader coverage, plane-local unless image_geometry.
     // The merged raster above
@@ -341,6 +341,8 @@ DocumentData decode_cel(std::span<const std::uint8_t> bytes);
 struct NativePreviewOptions {
     bool v5_compatible{},minimum_line_width{};
     StylosInputPlatform platform{StylosInputPlatform::Win32};
+    // Project the owning drawing plane's RGB into the preview only.
+    bool drawing_plane_inks{};
 };
 // Find settings that reproduce every saved DGA preview pixel on the
 // supplied source. The file has no minimum-width flag. Prefer the default
@@ -811,6 +813,9 @@ public:
     using FloatingPreviewValidator=std::function<void(const DocumentData&,std::shared_ptr<const FloatingSelection>)>;
     bool paste_clipboard(const SelectionCopyPacket&,bool same_document,const std::string& label,
         PasteSelection selection=PasteSelection::SourceFrame,const FloatingPreviewValidator& validate={},std::stop_token stop={});
+    // Immediate paste and settlement are one undoable edit. Without a target
+    // add a drawing plane to a compatible owner or insert independent layers.
+    bool paste_settled(const SelectionCopyPacket&,const std::string& label,const FloatingTarget* target=nullptr);
     bool convert_paste(const SelectionCopyPacket&,const ConvertPasteOptions&,const std::string& label,
         PasteSelection selection=PasteSelection::SourceFrame,const FloatingPreviewValidator& validate={},std::stop_token stop={});
     // Supported normal cross-document paste. Preview and grouped history are

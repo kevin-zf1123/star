@@ -5,13 +5,9 @@
 #include "retas/text_tool.hpp"
 #include "../src/canvas/adjust_render.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -30,7 +26,7 @@ DocumentData raster(int depth=32,Pixel color=Pixel::rgba8(17,34,51,128)){
 }
 Layer empty_text(){Layer l;l.family=0x40000800;Plane p;p.family=0x40000004;p.specific=encode_text_parameters(TextParameters{});l.planes={p};return l;}
 void general(){
-    int argc=1;char name[]="adjust-print-core-only";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);
+
     for(int depth:{32,64}){
         auto d=raster(depth);d.layers.push_back(adjust(d.base));const auto wire=encode_cel(d);const auto backing=d.layers[0].planes[0].raster->tiles.begin()->second;check(print(d).pixel(16,16)==Pixel::rgba8(247,238,230),"General maps each source RGB through prebound BYTE tables before print complement");
         d.layers[0].common.opacity_mode=2;d.layers[0].common.opacity=0;check(print(d).pixel(16,16)==Pixel::rgba8(238,221,204),"General owner2 ignores source alpha and density after RGB table mapping");
@@ -79,11 +75,8 @@ void failures(){
 }
 void text_and_adapter(TextFontBackend& fonts){
     auto d=raster();d.layers.clear();Layer l;l.family=0x40000800;l.common.opacity=50;Plane p;p.family=0x40000004;TextParameters t;t.text=ascii("H");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={8,8};t.text_color=0xff;p.specific=encode_text_parameters(t);l.planes={p};d.layers={l};fonts.prepare_image(d);const auto& mask=d.layers[0].planes[0].runtime_text_cache->masks->glyph;
-    bool ink{};for(int y=0;y<mask.raster.height&&!ink;++y)for(int x=0;x<mask.raster.width;++x)if(mask.raster.pixel(x,y).a){ink=true;d.layers[0].common.x=16-mask.origin[0]-x;d.layers[0].common.y=16-mask.origin[1]-y;break;}check(ink,"real Qt font provides a print ink location");
-    auto rgb24=make_document(64,32,24).layers[0];rgb24_sample(*rgb24.planes[0].raster,16,16,Pixel::rgba8(17,34,51),128);d.layers.insert(d.layers.begin(),rgb24);d.layers.push_back(adjust(d.base));const auto out=print(d,CelPrintTextFonts::Qt);check(out.pixel(16,16)==Pixel::rgba8(196,73,77),"Text ignores Adjust and RGB24 coverage leaf also remains unmapped");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    const auto image=paintman::cel_print_image(d,{});for(int y=0;y<32;++y)for(int x=0;x<64;++x){const auto c=image.pixel(x,y);check(Pixel::rgba8(qRed(c),qGreen(c),qBlue(c),qAlpha(c))==out.pixel(x,y),"actual QImage print consumer retains full-stack Adjust/Text/RGB24 semantics");}
-#endif
+    bool ink{};for(int y=0;y<mask.raster.height&&!ink;++y)for(int x=0;x<mask.raster.width;++x)if(mask.raster.pixel(x,y).a){ink=true;d.layers[0].common.x=16-mask.origin[0]-x;d.layers[0].common.y=16-mask.origin[1]-y;break;}check(ink,"real platform font provides a print ink location");
+    auto rgb24=make_document(64,32,24).layers[0];rgb24_sample(*rgb24.planes[0].raster,16,16,Pixel::rgba8(17,34,51),128);d.layers.insert(d.layers.begin(),rgb24);d.layers.push_back(adjust(d.base));const auto out=print(d,CelPrintTextFonts::Platform);check(out.pixel(16,16)==Pixel::rgba8(196,73,77),"Text ignores Adjust and RGB24 coverage leaf also remains unmapped");
     for(bool dga:{false,true}){auto saved=raster();saved.dga=dga;saved.layers.push_back(adjust(saved.base));check(print(decode_cel(encode_cel(saved))).pixel(16,16)==Pixel::rgba8(247,238,230),"CEL/DGA reconstruction binds saved Adjust tables for print");}
 }
 }

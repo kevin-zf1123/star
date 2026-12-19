@@ -3,14 +3,10 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
-#include <QCoreApplication>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -58,9 +54,6 @@ void literals(){
 }
 void stack_and_adapter(){
     for(int mode:{1,2,3,4,5}){auto d=single();d.layers[0].common.opacity_mode=mode;d.layers[0].common.opacity=50;auto lower=make_document(32,24).layers[0];lower.planes[0].raster->set_pixel(16,8,Pixel::rgba8(255,0,0));d.layers.insert(d.layers.begin(),lower);check(print(d).pixel(16,8)==(mode==2?Pixel::rgba8(0,0,255):Pixel::rgba8(192,0,63)),"normal Temp modes continue lower General while opaque2 seals its WORD cache extent");d.layers[1].runtime_vector_cache_present=false;check(print(d).pixel(16,8)==Pixel::rgba8(255,0,0),"null WORD Temp cache skips even opaque2");}
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(bool latent:{false,true}){auto d=latent?low_alpha():single();d.layers[0].common.opacity=50;const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==out.width&&image.height()==out.height,"actual QImage consumer admits WORD Temp print");for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage preserves WORD density and latent A0 opaque output");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed WORD Temp scaling consumes already opaque paper pixels");}
-#endif
 }
 void failures(){
     auto d=single();const auto wire=encode_cel(d);std::stop_source late;cancel_on_word_tile=&late;rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,late.get_token());},"late actual WORD tile cancellation rejects complete Temp print");cancel_on_word_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"Temp64 cancellation fires on524288-byte allocation and retains source bytes");
@@ -75,4 +68,4 @@ void failures(){
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_word_tile&&n==524288){auto* s=cancel_on_word_tile;cancel_on_word_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{regression();latent_samples();literals();stack_and_adapter();failures();std::cout<<checks<<" CEL Temp WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{regression();latent_samples();literals();stack_and_adapter();failures();std::cout<<checks<<" CEL Temp WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

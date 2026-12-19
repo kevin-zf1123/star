@@ -76,6 +76,9 @@ struct Editor {
     VectorLineArchive& a;VectorPaintArchive* paint;Layer& layer;OwnerLists owner;Budget budget;
     std::uint64_t& wire;std::uint64_t& nodes;std::uint64_t& refs;std::uint64_t& storage;
     std::array<std::optional<VectorSlots>,6> slots;bool topology_changed{};
+    // A new Studio delivery can allocate endpoint records in plane order.
+    // Native compatibility operations retain their pointer-order admission.
+    bool repair_in_plane_order{};
     std::uint64_t node_limit{retas::capacity::counter},reference_limit{retas::capacity::counter};
     bool indexed_lookup{};
     // A native endpoint conversion wrote a coordinate outside the display

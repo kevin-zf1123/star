@@ -4,7 +4,7 @@
 
 namespace retas {
 enum class RasterExportSize { Original, Pixels, Resolution };
-enum class RasterExportTextFonts { None, Qt };
+enum class RasterExportTextFonts { None, Platform };
 enum class RasterExportCategory {
     Draw, Paint, RasterNormal, Draft, Modify, Indicate, Shadow, Select,
     Mask, Text, CameraFrame, Shape, Ruler, Grid, Guide, VanishingPoint
@@ -22,9 +22,7 @@ struct RasterExportOptions {
     std::uint64_t main_line_color{0xffff000000000000ull};
     // Created lazily after category/visibility admission. Uses the native
     // Text mask terminal, independently of ordinary display caches.
-    // An admitted Qt request requires the application main thread and the
-    // optional offscreen font runtime. Existing QCore-only hosts are rejected;
-    // borrowed GUI applications must remain alive throughout the call.
+    // The optional platform backend needs installed fonts but no window.
     RasterExportTextFonts text_fonts{RasterExportTextFonts::None};
     // Finish output thresholds the resolved coverage of each vector line
     // plane independently. The ordinary raster-export command leaves it unset.

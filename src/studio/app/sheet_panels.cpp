@@ -84,28 +84,113 @@ void App::import_sheet_file(bool ats) {
     });
 }
 void App::offer_mapping(bool explicit_request) {
-    if (!project.sheet() || project.drawings().empty() || (!explicit_request && !preferences_.suggest_mapping))
+    if (!project.sheet() || project.drawings().empty() ||
+        (!explicit_request && (!preferences_.suggest_mapping || project.unlinked(bank,track,frame))))
         return;
     if (!held_label(project.sheet()->data(), bank, track, frame, project.encoding()))
         return;
+    film_assignment.reset();
     modal_mapping = true;
     rebuild = true;
     candidate = project.manual_mapping(bank, track, frame);
     auto local = project.candidates(bank, track, frame);
     show_all_candidates = local.empty() || (candidate && std::ranges::find(local, *candidate) == local.end());
 }
+bool App::can_assign_film(std::size_t row) const {
+    return project.sheet() && timing_edit && !motion && !playing && !gesture && !opening.valid() && !busy() &&
+           !project.track_locked(bank, row) &&
+           std::ranges::any_of(project.drawings(), [](const auto& d) { return !d.pinned; });
+}
+std::vector<DrawingId> App::assignment_choices() const {
+    const auto [which, row, f] = film_assignment->at;
+    const auto& tracks = layers(project.sheet()->data(), which);
+    const bool draft = row >= tracks.size();
+    std::string name;
+    if (!draft) {
+        name = decode_native_preference_text(tracks[row].name, project.encoding());
+        if (auto production = project.production())
+            name = production->catalog_track(row, name);
+    }
+    std::vector<DrawingId> ids;
+    for (const auto& film : project.drawings())
+        if (!film.pinned && (draft || show_all_candidates ||
+                             ((!film.bank || film.bank == which) && ascii_lower(film.track) == ascii_lower(name))))
+            ids.push_back(film.id);
+    return ids;
+}
+void App::assign_film(std::size_t row, std::size_t f) {
+    if (!can_assign_film(row) || f >= std::size_t(project.sheet()->data().general.frame_count))
+        return;
+    film_assignment = FilmAssignment{{bank, row, f},
+                                     project_serial,
+                                     project.sheet()->content_revision(),
+                                     project.timing_revision(),
+                                     project.mapping_revision()};
+    show_all_candidates = false;
+    const auto local = assignment_choices();
+    const auto draft = row >= layers(project.sheet()->data(), bank).size();
+    candidate = draft ? project.displayed(bank, row, f) : project.resolve(bank, row, f);
+    if (!draft && (candidate || project.unlinked(bank,row,f)))
+        film_assignment->number = held_label(project.sheet()->data(), bank, row, f, project.encoding()).value_or("");
+    if(!draft && !candidate && project.unlinked(bank,row,f)) {
+        auto candidates=project.candidates(bank,row,f,true);
+        if(!candidates.empty())candidate=candidates.front();
+    }
+    if (!candidate && project.active_id() && std::ranges::find(local, project.active_id()) != local.end())
+        candidate = project.active_id();
+    show_all_candidates = draft || local.empty() || (candidate && std::ranges::find(local, *candidate) == local.end());
+    modal_mapping = rebuild = true;
+}
+void App::apply_assignment() {
+    if (!film_assignment || !candidate)
+        return;
+    auto& edit = *film_assignment;
+    const auto [which, row, f] = edit.at;
+    try {
+        if (edit.serial != project_serial || !project.sheet() || which != bank ||
+            edit.sheet != project.sheet()->content_revision() || edit.timing != project.timing_revision() ||
+            edit.mappings != project.mapping_revision() || project.track_locked(bank, row))
+            throw std::invalid_argument("timing.stale");
+        if (!can_assign_film(row))
+            throw std::invalid_argument("app.wait_for_background_saves_to_finish");
+        if (row < layers(project.sheet()->data(), which).size())
+            project.place_exposure(which, row, f, *candidate, edit.number);
+        else
+            project.set_draft(row, f, *candidate);
+    } catch (const std::exception& error) {
+        edit.error = tr(error.what());
+        rebuild = true;
+        return;
+    }
+    modal_mapping = false;
+    candidate.reset();
+    film_assignment.reset();
+    progress = {};
+    clear_exposures();
+    preloaded_at.reset();
+    timeline_selection = {{row, f}};
+    timeline_anchor = TimelineCell{row, f};
+    seek_timeline(row, f);
+    timeline_focus = rebuild = true;
+}
 void App::mapping_panel(Box v) {
     const auto close = [this] {
         modal_mapping = false;
+        film_assignment.reset();
         candidate.reset();
         rebuild = true;
     };
     auto r = modal_window(*this, v, 548, 336, close);
-    auto ids = project.candidates(bank, track, frame, show_all_candidates);
-    const auto col =
-        decode_native_preference_text(layers(project.sheet()->data(), bank).at(track).name, project.encoding());
-    const auto number = held_label(project.sheet()->data(), bank, track, frame, project.encoding()).value_or("");
-    const auto mapped = project.manual_mapping(bank, track, frame);
+    const auto [which, target, at] = film_assignment ? film_assignment->at : Placement{bank, track, frame};
+    const auto& tracks = layers(project.sheet()->data(), which);
+    const bool is_draft = target >= tracks.size();
+    auto ids = film_assignment ? assignment_choices() : project.candidates(which, target, at, show_all_candidates);
+    const auto col = is_draft ? project.draft_tracks()[target - tracks.size()].name
+                              : decode_native_preference_text(tracks.at(target).name, project.encoding());
+    const auto number = is_draft
+                            ? std::string{}
+                            : held_label(project.sheet()->data(), which, target, at, project.encoding()).value_or("");
+    const auto mapped = film_assignment ? std::nullopt : project.manual_mapping(which, target, at);
     auto it = candidate ? std::ranges::find(ids, *candidate) : ids.begin();
     const auto row = it == ids.end() ? 0 : std::size_t(it - ids.begin());
     std::vector<std::string> names;
@@ -117,24 +202,43 @@ void App::mapping_panel(Box v) {
         names.push_back(type + " " + item.track + "  [" + item.number + "]  " + item.name +
                         (item.reference_only ? tr("sheet_panels.read_only") : ""));
     }
-    if (!ids.empty())
+    if (!ids.empty()) {
+        if (film_assignment && (film_assignment->number.empty() ||
+            ((!candidate || *candidate != ids[row]) && (is_draft || !project.unlinked(which,target,at)))))
+            film_assignment->number = project.drawing(ids[row]).number;
         candidate = ids[row];
-    label(560,
-          Dlg,
-          {22, 12, r.w - 44, 34},
-          mapped ? tr("sheet_panels.session_mapping") : tr("sheet_panels.missing_drawing_choose_a_match"),
+        request(*candidate, true, true);
+    } else
+        candidate.reset();
+    label(560, Dlg, {22, 12, r.w - 44, 34},
+          film_assignment ? tr("timing.assign")
+          : mapped        ? tr("sheet_panels.session_mapping")
+                          : tr("sheet_panels.missing_drawing_choose_a_match"),
           18);
-    label(561,
-          Dlg,
-          {22, 52, r.w - 44, 24},
-          std::string(bank == ScoreBank::Primary ? tr("sheet_panels.key") : tr("sheet_panels.ib")) + "  " + col +
-              "  [" + number + tr("sheet_panels.frame") + std::to_string(frame + 1) +
-              tr("sheet_panels.frame_suffix") + std::to_string(ids.size()) + tr("sheet_panels.candidates"));
+    const auto target_text =
+        film_assignment
+            ? col + tr("motion.frame") + std::to_string(at + 1) + tr("motion.frame_suffix") + "  ·  " +
+                  std::to_string(ids.size()) + tr("sheet_panels.candidates")
+            : std::string(which == ScoreBank::Primary ? tr("sheet_panels.key") : tr("sheet_panels.ib")) + "  " + col +
+                  "  [" + number + tr("sheet_panels.frame") + std::to_string(at + 1) + tr("sheet_panels.frame_suffix") +
+                  std::to_string(ids.size()) + tr("sheet_panels.candidates");
+    label(561, Dlg, {22, 52, r.w - 44, 24}, target_text);
     dropdown(562, Dlg, {22, 87, r.w - 44, 32}, names, row, [this, ids](auto i) {
         candidate = ids.at(i);
+        request(*candidate, true, true);
+        if (film_assignment) {
+            const auto& at=film_assignment->at;
+            if(at.track>=layers(project.sheet()->data(),at.bank).size() || !project.unlinked(at.bank,at.track,at.frame))
+                film_assignment->number = project.drawing(*candidate).number;
+            film_assignment->error.clear();
+            if (scene().contains(566))
+                scene().set_text(566, film_assignment->number);
+            scene().set_text(567, tr("timing.assign_hint"));
+        }
         scene().invalidate(563);
     });
-    ui::Widget preview{563, Dlg, ui::Kind::Canvas, {22, 132, 166, 105}};
+    const auto side = std::min(202.f, r.w * .42f);
+    ui::Widget preview{563, Dlg, ui::Kind::Canvas, {22, 132, side - 36, 105}};
     preview.paint = [this](auto& painter, Box rect) {
         auto c = ui::palette(scene().theme());
         painter.box(rect, c.background, 7);
@@ -144,39 +248,51 @@ void App::mapping_panel(Box v) {
                 const auto image = found->second.thumb;
                 auto scale = std::min(rect.w / image->width, rect.h / image->height);
                 painter.image({rect.x + (rect.w - image->width * scale) / 2,
-                               rect.y + (rect.h - image->height * scale) / 2,
-                               image->width * scale,
+                               rect.y + (rect.h - image->height * scale) / 2, image->width * scale,
                                image->height * scale},
                               image);
                 return;
             }
         }
-        painter.text(rect,
-                     candidate ? tr("sheet_panels.preparing_preview") : tr("sheet_panels.no_candidates"),
-                     c.secondary,
-                     12,
-                     ui::Align::Center);
+        painter.text(rect, candidate ? tr("sheet_panels.preparing_preview") : tr("sheet_panels.no_candidates"),
+                     c.secondary, 12, ui::Align::Center);
     };
     put(preview);
-    button(
-        564,
-        Dlg,
-        {202, 133, r.w - 224, 31},
-        show_all_candidates ? tr("sheet_panels.search_the_entire_cut") : tr("sheet_panels.same_bank_and_track"),
-        [this] {
-            show_all_candidates = !show_all_candidates;
-            candidate.reset();
-            rebuild = true;
-        },
-        show_all_candidates);
+    if (!is_draft)
+        button(
+            564, Dlg, {side, 133, r.w - side - 22, 31},
+            show_all_candidates ? tr("sheet_panels.search_the_entire_cut") : tr("sheet_panels.same_bank_and_track"),
+            [this] {
+                show_all_candidates = !show_all_candidates;
+                if (film_assignment)
+                    film_assignment->error.clear();
+                candidate.reset();
+                rebuild = true;
+            },
+            show_all_candidates);
+    if (film_assignment) {
+        if (!is_draft) {
+            label(565, Dlg, {side, 168, r.w - side - 22, 23}, tr("timing.number"), 12);
+            ui::Widget number{
+                566, Dlg, ui::Kind::TextField, {side, 193, r.w - side - 22, 34}, 0, film_assignment->number};
+            number.on_event = [this](auto& s, auto id, const auto& e) {
+                if (e.type == ui::Input::Change && film_assignment)
+                    film_assignment->number = s.get(id).text;
+            };
+            put(std::move(number));
+        }
+        label(567, Dlg, {22, 242, r.w - 44, 26},
+              film_assignment->error.empty() ? tr("timing.assign_hint") : film_assignment->error, 12);
+        button(569, Dlg, {r.w - 229, 280, 91, 35}, tr("dialogs.cancel"), close);
+        button(
+            570, Dlg, {r.w - 129, 280, 107, 35}, tr("timing.assign"), [this] { apply_assignment(); }, true,
+            !ids.empty());
+        return;
+    }
     label(565, Dlg, {202, 170, r.w - 224, 24}, tr("sheet_panels.apply_to_this_number_in_this_bank_and"), 12);
-    label(
-        566, Dlg, {202, 197, r.w - 224, 24}, tr("sheet_panels.session_only_the_sheet_and_original_files_stay"), 12);
-    label(567,
-          Dlg,
-          {22, 244, r.w - 44, 23},
-          tr("sheet_panels.disable_prompts_in_settings_workspace_playback_never_prompts"),
-          12);
+    label(566, Dlg, {202, 197, r.w - 224, 24}, tr("sheet_panels.session_only_the_sheet_and_original_files_stay"), 12);
+    label(567, Dlg, {22, 244, r.w - 44, 23},
+          tr("sheet_panels.disable_prompts_in_settings_workspace_playback_never_prompts"), 12);
     if (mapped)
         button(568, Dlg, {22, 280, 111, 35}, tr("sheet_panels.clear_link"), [this, close] {
             project.clear_mapping(bank, track, frame);

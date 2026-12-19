@@ -103,6 +103,7 @@ std::string exposure_marker(const ScoreCell& cell, NativePreferenceEncoding enc)
 }
 void App::put(Widget widget) {
     if(building_properties && collect_property(widget))return;
+    if(wallpaper.image && appearance.opacity)widget.glass_on_background=false;
     const auto view = panels.building;
     const auto local = widget.id;
     if (view) {
@@ -789,6 +790,8 @@ void App::layout() {
         cancel();
     if (s.contains(24810))
         display_scroll=s.scroll_y(24810);
+    if(s.contains(14654))liquid.gesture_scroll=s.scroll_y(14654);
+    if(s.contains(28840))registration_scroll=s.scroll_y(28840);
     if (cut.films.open && s.contains(24837))
         cut.films.scroll=s.scroll_y(24837);
     if (track_popover && s.contains(TrackFlyoutScroll))
@@ -800,8 +803,7 @@ void App::layout() {
     film_drop.reset();
     light_drop_targets.clear();
     film_hints.clear();
-    if (file_view.open && !file_view.dirty && s.contains(FileList))
-        file_view.scroll=s.scroll_y(FileList);
+    capture_file_scrolls();
     detach_reference_views();
     shelf_targets.clear();
     shelf_hover={};
@@ -840,36 +842,44 @@ void App::layout() {
         window->show_decorations(!liquid.borderless);
     }
 #endif
-    auto safe = window->safe_area();
-    liquid.walls = safe.empty() ? v : safe;
-    liquid.safe = liquid.walls.inset(12);
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     const float menu_height=0;
 #elif defined(RETAS_MOBILE)
     const float menu_height=home.visible || (!panels.layout.liquid&&!hide_panels)?29.f:0.f;
 #else
     const float menu_height=home.visible || (panels.layout.liquid?liquid.menu:!hide_panels)?29.f:0.f;
+#endif
+    const auto area=workspace_area(v,window->safe_area(),menu_height);
+    liquid.walls=area.safe;
+    liquid.safe=area.safe.inset(12);
     if(!home.visible && panels.layout.liquid && menu_height) {
         liquid.safe.y+=menu_height;
         liquid.safe.h-=menu_height;
     }
-#endif
     if(home.visible) {
-        auto box=liquid.walls;
-        box.y+=menu_height;
-        box.h-=menu_height;
-        home_page(box);
+        home_page(area.content);
     } else if (panels.layout.liquid)
         liquid_workspace(v);
     else {
-        const Box host{4, 4+menu_height, v.w - 8, v.h - 37-menu_height};
-        dock_workspace(host);
-        icon(HomeButton, 0, {7, v.h - 30, 33, 27}, Glyph::Home, tr("home.return"),
+        if(wallpaper.image && appearance.opacity) {
+            Widget backdrop{dynamic_id++,0,Kind::Group,area.dock,-5};
+            backdrop.hit_test=[](auto,auto){return false;};
+            backdrop.paint=[this](auto& p,Box b){paint_background(p,b,.6f);};
+            put(std::move(backdrop));
+        }
+        dock_workspace(area.dock);
+        const auto left=area.safe.x, right=left+area.safe.w, bottom=area.safe.y+area.safe.h;
+        const bool narrow=area.safe.w<470;
+        icon(HomeButton, 0, {left+7, bottom - 30, 33, 27}, Glyph::Home, tr("home.return"),
              [this] { show_home(); }, false, !opening.valid(), 18);
-        button(ProjectMenu, 0, {45, v.h - 30, 72, 27}, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
-        button(3560, 0, {123, v.h - 30, 94, 27}, tr("dock.add_panel"), [this] { open_workspace(); });
-        const bool full = v.w >= 920, show_cache = v.w >= 710;
-        const float zoom_x = v.w - (full ? 204 : 136);
+        button(ProjectMenu, 0, {left+45, bottom - 30, 72, 27}, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
+        if(narrow)
+            icon(3560,0,{left+123,bottom-30,32,27},Glyph::Add,tr("dock.add_panel"),
+                 [this]{open_workspace();},false,true,17);
+        else
+            button(3560,0,{left+123,bottom-30,94,27},tr("dock.add_panel"),[this]{open_workspace();});
+        const bool full = area.safe.w >= 920, show_cache = area.safe.w >= 710;
+        const float zoom_x = right - (full ? 204 : 136);
         const float cache_x = zoom_x - (show_cache ? 180 : 37);
         float info_end = cache_x - 6;
         if (full) {
@@ -878,7 +888,7 @@ void App::layout() {
             icon(
                 230,
                 0,
-                {start - 37, v.h - 30, 31, 28},
+                {start - 37, bottom - 30, 31, 28},
                 Glyph::Palette,
                 tr("icc.settings"),
                 [this] { open_color_panel(); },
@@ -888,7 +898,7 @@ void App::layout() {
             icon(
                 224,
                 0,
-                {start, v.h - 30, 28, 28},
+                {start, bottom - 30, 28, 28},
                 Glyph::LeftFlip,
                 tr("layout.mirror_view_horizontally"),
                 [this] { mirror(true); },
@@ -898,7 +908,7 @@ void App::layout() {
             icon(
                 225,
                 0,
-                {start + 29, v.h - 30, 28, 28},
+                {start + 29, bottom - 30, 28, 28},
                 Glyph::UpFlip,
                 tr("layout.mirror_view_vertically"),
                 [this] { mirror(false); },
@@ -908,58 +918,58 @@ void App::layout() {
             icon(
                 226,
                 0,
-                {start + 58, v.h - 30, 28, 28},
+                {start + 58, bottom - 30, 28, 28},
                 Glyph::Rotate,
                 tr("layout.reset_view_rotation"),
                 [this] { rotate(0); },
                 false,
                 true,
                 16);
-            label(227, 0, {start + 87, v.h - 29, 47, 26}, std::to_string(int(std::round(angle))) + "°", 12);
-            label(221, 0, {v.w - 144, v.h - 29, 60, 26}, std::string(window->driver()), 12, Align::Center);
+            label(227, 0, {start + 87, bottom - 29, 47, 26}, std::to_string(int(std::round(angle))) + "°", 12);
+            label(221, 0, {right - 144, bottom - 29, 60, 26}, std::string(window->driver()), 12, Align::Center);
         }
-        const auto memory_width=std::min(123.f,std::max(65.f,info_end-240));
+        const auto memory_width=std::min(123.f,std::max(65.f,info_end-left-240));
         const auto memory_x=info_end-memory_width;
-        button(MemoryUsage,0,{memory_x,v.h-29,memory_width,25},memory_text(),
+        if(!narrow)button(MemoryUsage,0,{memory_x,bottom-29,memory_width,25},memory_text(),
                [this]{show_panel(Panel::Tasks);},false,true,tr("memory.tip"));
-        float start_info=226;
-        if(project_serial && !project.source_path().empty() && memory_x>390) {
+        float start_info=left+226;
+        if(project_serial && !project.source_path().empty() && memory_x-left>390) {
             const auto target=write_destination();
             const auto name=project.packed()?utf8(target.filename()):tr(project.working_cut()?"save.folder":"save.separate");
-            const auto width=std::min(145.f,(memory_x-226)*.42f);
-            button(18451,0,{226,v.h-29,width,25},name,[this]{show_panel(Panel::Tasks);},
+            const auto width=std::min(145.f,(memory_x-left-226)*.42f);
+            button(18451,0,{left+226,bottom-29,width,25},name,[this]{show_panel(Panel::Tasks);},
                    false,true,tr("save.target")+"  ·  "+utf8(target));
             start_info+=width+6;
         }
-        label(Info,0,{start_info,v.h-29,std::max(1.f,memory_x-start_info-6),26},status,12);
+        if(memory_x>start_info+6)label(Info,0,{start_info,bottom-29,std::max(1.f,memory_x-start_info-6),26},status,12);
         auto show_usage = [this] {
             modal_previews = rebuild = true;
         };
         if (show_cache)
             button(Progress,
                    0,
-                   {cache_x, v.h - 29, 174, 25},
+                   {cache_x, bottom - 29, 174, 25},
                    preview_progress(),
                    show_usage,
                    modal_previews,
                    true,
                    tr("layout.see_full_images_thumbnails_and_pixel_memory_usage"));
-        else
+        else if(cache_x>=left+(narrow?159:220))
             icon(232,
                  0,
-                 {cache_x, v.h - 30, 31, 28},
+                 {cache_x, bottom - 30, 31, 28},
                  Glyph::Info,
                  tr("previews.preview_cache"),
                  show_usage,
                  modal_previews,
                  true,
                  17);
-        label(ZoomLabel, 0, {zoom_x, v.h - 29, 50, 26}, "", 12, Align::Right);
+        if(zoom_x>=left+159)label(ZoomLabel, 0, {zoom_x, bottom - 29, 50, 26}, "", 12, Align::Right);
         if (hide_panels)
             icon(
                 229,
                 0,
-                {v.w - 75, v.h - 30, 34, 28},
+                {right - 75, bottom - 30, 34, 28},
                 Glyph::Focus,
                 keys.hint("layout.show_panels_tab"),
                 [this] {
@@ -973,7 +983,7 @@ void App::layout() {
             icon(
                 228,
                 0,
-                {v.w - 75, v.h - 30, 34, 28},
+                {right - 75, bottom - 30, 34, 28},
                 Glyph::Keyboard,
                 tr("key_manager.shortcuts"),
                 [this] { open_shortcuts(); },
@@ -983,7 +993,7 @@ void App::layout() {
         icon(
             Manager,
             0,
-            {v.w - 38, v.h - 30, 32, 28},
+            {right - 38, bottom - 30, 32, 28},
             Glyph::Layout,
             tr("layout.manage_layout_restore_panels"),
             [this] { open_workspace(); },
@@ -1078,5 +1088,9 @@ void App::layout() {
         reference_panel(v);
     if (track_popover)
         track_preview_panel();
+    if (configuration)
+        configuration->panel(*this, v);
+    if (settings_prompt)
+        settings_overlay(v);
 }
 } // namespace retas::studio

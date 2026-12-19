@@ -1,6 +1,8 @@
 #include "retas/brush/cache.hpp"
 #include "../../tools/brush/taper.hpp"
 #include "app.hpp"
+#include "../../io/brush/library_data.hpp"
+#include <nlohmann/json.hpp>
 #include "eraser_options.hpp"
 #include <spiderui/text.hpp>
 #include <algorithm>
@@ -270,6 +272,34 @@ void App::close_brushes() {
     brush_editor.reset();
     rebuild = true;
 }
+void App::exit_brushes() {
+    if (!brush_editor || brush_book.baking.valid()) return;
+    const auto& edit = *brush_editor;
+    const auto* slot = keys.slot(edit.id);
+    if (!slot || !slot->options.ink_style) { close_brushes(); return; }
+    const auto& original = *slot->options.ink_style;
+    const bool changed = edit.dirty && (edit.name != display_title(slot->title) || edit.style.dual != original.dual ||
+        edit.style.tips != original.tips || edit.style.paper != original.paper ||
+        brush::library_data::parameters(edit.style) != brush::library_data::parameters(original));
+    request_settings_exit(SettingsArea::Brush, changed, [this](SettingsChoice choice) {
+        if (choice == SettingsChoice::Save) { register_brush(false); return; }
+        if (choice == SettingsChoice::Session) {
+            const auto& edit = *brush_editor;
+            const auto* original = keys.slot(edit.id);
+            if (!original || edit.name.empty()) throw std::invalid_argument("brush.name_needed");
+            edit.style.validate();
+            auto preset = original->as_preset();
+            temporary_brushes.try_emplace(edit.id, preset);
+            if (display_title(preset.title) != edit.name) preset.title = edit.name;
+            preset.style = std::make_shared<const brush::Style>(edit.style);
+            keys.add_brush(preset, options);
+            keys.select(edit.id, options);
+            temporary_settings.insert(SettingsArea::Brush);
+            message(tr("settings.session_hint"));
+        }
+        close_brushes();
+    }, !brush_book.protected_file);
+}
 void App::edit_brush(std::string_view id) {
     auto* slot = keys.slot(id);
     if (!slot || !slot->owns_tip() || !slot->options.ink_style)
@@ -324,13 +354,9 @@ void App::brush_panel(Box viewport) {
     const auto x = rail + 22, content = w - x - 18;
     const bool narrow = w < 650, short_view = h < 490;
     Widget modal{Dlg, 0, Kind::Modal, {(viewport.w - w) * .5f, (viewport.h - h) * .5f, w, h}, 44};
-    modal.on_event = [this](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close_brushes();
-    };
-    put(std::move(modal));
+    settings_modal(std::move(modal), SettingsClose, [this] { exit_brushes(); }, {w-46,11,32,32});
     label(3810, Dlg, {16, 11, rail - 6, 32}, tr("brush.library"), 17);
-    Widget title_field{title, Dlg, Kind::TextField, {x, 11, content, 33}, 0, edit.name};
+    Widget title_field{title, Dlg, Kind::TextField, {x, 11, content-36, 33}, 0, edit.name};
     title_field.accessible_name = tr("brush.name");
     title_field.on_event = [this](auto& s, Id id, const auto& event) {
         if (event.type == ui::Input::Change) {
@@ -1220,7 +1246,7 @@ void App::brush_panel(Box viewport) {
         },
         false,
         !brush_book.protected_file && !brush_book.baking.valid());
-    button(3822, Dlg, {x + 2 * (slot + 4), h - 48, slot, 32}, tr("dialogs.cancel"), [this] { close_brushes(); });
+    button(3822, Dlg, {x + 2 * (slot + 4), h - 48, slot, 32}, tr("settings.close"), [this] { exit_brushes(); });
     button(
         3823,
         Dlg,

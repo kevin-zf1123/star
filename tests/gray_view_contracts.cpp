@@ -1,10 +1,7 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/gray_view.hpp"
 #include "retas/layer_plane.hpp"
-#include <QCoreApplication>
-#include <QProcess>
-#include <QTemporaryDir>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <iostream>
 using namespace retas;
 namespace {
@@ -32,8 +29,8 @@ void rendering_and_history(){
     doc.execute_gray_view(0x101);auto loaded=decode_cel(encode_cel(doc.data));check(loaded.layers[0].planes[1].common.flags[1]==256,"explicit CEL save retains native256 flag");doc.data.dga=true;loaded=decode_cel(encode_cel(doc.data));check(loaded.dga&&loaded.layers[0].planes[1].common.flags[1]==256,"explicit DGA save retainsnative flag");
     auto edited=doc.data;edited.layers[0].planes[0].raster->set_pixel(0,0,Pixel::rgba8(1,2,3));BatchContentTarget target;target.layer=0;target.raster_planes={0};doc.publish_batch_content(std::move(edited),std::span(&target,1),true,"independent raster history");doc.undo();check(doc.can_redo(),"prepare redo branch");const auto was_modified=doc.modified();doc.execute_gray_view(0x201);check(doc.can_redo()&&doc.modified()==was_modified,"GrayView neither clears redo nor adds dirty state");doc.redo();check(doc.data.layers[0].planes[1].common.flags[1]==0&&doc.can_undo(),"unrelated content replay retains later presentation");
 }
-void cli(const QString& exe){QTemporaryDir temp;check(temp.isValid(),"temporary directory");const std::filesystem::path dir=temp.path().toStdString(),input=dir/"in.cel",output=dir/"out.cel";write_file_atomic(input,encode_cel(source()));const auto before=read_file(input);
-    for(const QString operation:{QString("gray-view"),QString("CEL_GRAYVIEW")}){QProcess process;process.start(exe,{QString::fromStdString(input.string()),QString::fromStdString(output.string()),operation});check(process.waitForFinished(30000)&&process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"actual GrayView CLI completes");QJsonParseError error;const auto result=QJsonDocument::fromJson(process.readAllStandardOutput(),&error).object();check(error.error==QJsonParseError::NoError&&result["token"].toInt()==0x201&&result["changed"].toBool()&&!result["modified"].toBool()&&!result["history_recorded"].toBool(),"actualCLI reports non-dirty no-history native transition");check(decode_cel(read_file(output)).layers[0].planes[1].common.flags[1]==0&&read_file(input)==before,"actualCLI persists presentation and preserves source");}
+void cli(const std::string& exe){test_cli::TemporaryDirectory temp;const std::filesystem::path dir=temp.path(),input=dir/"in.cel",output=dir/"out.cel";write_file_atomic(input,encode_cel(source()));const auto before=read_file(input);
+    for(const std::string operation:{std::string("gray-view"),std::string("CEL_GRAYVIEW")}){const auto process=test_cli::invoke(exe,{std::string(input.string()),std::string(output.string()),operation});check(process.code==0,"actual GrayView CLI completes");const auto result=nlohmann::json::parse(process.out);check(result["token"].get<int>()==0x201&&result["changed"].get<bool>()&&!result["modified"].get<bool>()&&!result["history_recorded"].get<bool>(),"actualCLI reports non-dirty no-history native transition");check(decode_cel(read_file(output)).layers[0].planes[1].common.flags[1]==0&&read_file(input)==before,"actualCLI persists presentation and preserves source");}
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{state();rendering_and_history();if(argc>1)cli(QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" GrayView core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"GrayView after "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{state();rendering_and_history();if(argc>1)cli(test_cli::executable(argv[1]));std::cout<<checks<<" GrayView core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"GrayView after "<<checks<<": "<<e.what()<<'\n';return 1;}}

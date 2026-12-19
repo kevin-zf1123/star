@@ -29,7 +29,7 @@ int batch_workflow(const std::filesystem::path& input,const std::filesystem::pat
         else if(flag=="--dirty"){const auto value=next();if(value=="save")decision=CloseSaveResponse::Save;else if(value=="discard")decision=CloseSaveResponse::Discard;else if(value=="cancel")decision=CloseSaveResponse::Cancel;else throw std::invalid_argument("Dirty decision must be save, discard or cancel");}
         else if(flag=="--settings"){const auto ordinal=integer(next());if(ordinal<0)throw std::invalid_argument("Negative Batch item ordinal");const auto path=next();accepted[std::size_t(ordinal)]=decode_preference_archive(read_file(host_path(path)));}
         else if(flag=="--global"){const auto kind=integer(next());const auto path=next();runtime.operation_globals[kind]=decode_preference_archive(read_file(host_path(path)));}
-        else if(flag=="--text-font-backend"){if(op!="motion-check"||text_fonts!=MotionTextFonts::None||next()!="qt")throw std::invalid_argument("motion-check Text font backend must be qt");text_fonts=MotionTextFonts::Qt;}
+        else if(flag=="--text-font-backend"){if(op!="motion-check"||text_fonts!=MotionTextFonts::None||next()!="system")throw std::invalid_argument("motion-check Text font backend must be system");text_fonts=MotionTextFonts::Platform;}
         else throw std::invalid_argument("Unsupported "+op+" option: "+flag);
     }
     if(current<0||list<0||steps<0||tick_ms<0||tick_ms>3600000)throw std::invalid_argument("Invalid sequence index/steps/clock");

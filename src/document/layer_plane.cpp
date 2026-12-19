@@ -227,8 +227,8 @@ struct TextConversion {
     resolution_detail::Budget budget;
     std::uint64_t padded_pixels{};
     explicit TextConversion(ElementConvertTextFonts value){
-        if(value!=ElementConvertTextFonts::None&&value!=ElementConvertTextFonts::Qt)throw std::invalid_argument("Invalid conversion Text font provider");
-        enabled=value==ElementConvertTextFonts::Qt;
+        if(value!=ElementConvertTextFonts::None&&value!=ElementConvertTextFonts::Platform)throw std::invalid_argument("Invalid conversion Text font provider");
+        enabled=value==ElementConvertTextFonts::Platform;
     }
     void apply(Layer& target,Plane& plane,const Layer& from,const Plane& source){
         if(from.opaque||(from.family!=0x40000800&&from.family!=0x48040800)||!plane.raster)

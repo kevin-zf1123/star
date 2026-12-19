@@ -125,17 +125,13 @@ void App::reference_panel(ui::Rect v) {
     const auto w = std::min(570.f, v.w - 24), h = std::min(482.f, v.h - 24);
     ui::Widget modal{Dlg, 0, ui::Kind::Modal, {(v.w - w) / 2, (v.h - h) / 2, w, h}, 22};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, auto, const ui::Event& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(modal);
+    settings_modal(std::move(modal), SettingsClose, close, {w-44,15,32,32});
     const auto refs = project.references();
     label(580, Dlg, {22, 14, 160, 34}, tr("key_manager.light_table"), 19);
     button(
         581,
         Dlg,
-        {w - 248, 15, 120, 33},
+        {w - 278, 15, 120, 33},
         tr("references.pin_file"),
         [this] { select_reference(); },
         false,
@@ -143,7 +139,7 @@ void App::reference_panel(ui::Rect v) {
     button(
         582,
         Dlg,
-        {w - 119, 15, 98, 33},
+        {w - 149, 15, 98, 33},
         checking.valid() ? tr("references.checking") : tr("references.check_now"),
         [this] { check_references(); },
         false,

@@ -1,13 +1,10 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/score_page_export.hpp"
 #include "retas/score_workflow.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/png.hpp"
 #include "../src/workflow/score_page_internal.hpp"
-#include <QTemporaryDir>
-#include <QProcess>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonArray>
 #include <iostream>
 #include <algorithm>
 using namespace retas;
@@ -92,13 +89,13 @@ void pixels_and_files(const std::filesystem::path& root){
     check(export_score_pages({},root/"EMPTY",{0,0},settings,"cel").empty()&&!std::filesystem::exists(root/"EMPTY"),"empty registered list creates no output");
     s=score(4);results=export_score_pages(std::span(&in,1),root/"FALLBACK",{0,0},settings,"unmatched");check(results[0].saved&&results[0].path.extension()==".cel","unmatched ordinary descriptor falls backCEL");
 }
-QJsonObject run(const QString& exe,const QStringList& args,bool success=true){QProcess p;p.start(exe,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit,"actualCLI terminates");if((p.exitCode()==0)!=success)throw std::runtime_error(p.readAllStandardError().toStdString());check(true,"actualCLI exit status");if(!success)return {};QJsonParseError error;const auto doc=QJsonDocument::fromJson(p.readAllStandardOutput(),&error);check(error.error==QJsonParseError::NoError&&doc.isObject(),"actualCLI validJSON");return doc.object();}
-void cli(const QString& exe,const std::filesystem::path& root){
+nlohmann::json run(const std::string& exe,const test_cli::Arguments& args,bool success=true){const auto p=test_cli::invoke(exe,args);if((p.code==0)!=success)throw std::runtime_error(p.error);check(true,"actualCLI exit status");if(!success)return {};const auto doc=nlohmann::json::parse(p.out);check(doc.is_object(),"actualCLI validJSON");return doc;}
+void cli(const std::string& exe,const std::filesystem::path& root){
     CutFolderNewSettings settings;settings.name="CUT";settings.layout.layer_count=1;settings.metadata.text_04=ascii("Source title");settings.metadata.text_10=ascii("12");for(int i=0;i<9;++i)settings.category_names[i]=ascii("Category"+std::to_string(i));auto cut=CutFolderRoot::create(root,settings);const auto directory=cut->directory();cut->close();
-    ScoreDocument source(score(73));source.save(directory/"native.sxf");const auto before=read_file(directory/"native.sxf");const auto input=QString::fromStdString((directory/"native.sxf").string()),output=QString::fromStdString((root/"CLI").string());
-    const auto r=run(exe,{input,output,"score-export-pages","--three-seconds","1","--all-frames","0","--image-format","cel","--font-family","DejaVu Sans"});const auto pages=r["pages"].toArray();check(pages.size()==2&&pages[0].toObject()["saved"].toBool()&&pages[1].toObject()["saved"].toBool(),"actualCLI completes associated multipage export");
+    ScoreDocument source(score(73));source.save(directory/"native.sxf");const auto before=read_file(directory/"native.sxf");const auto input=std::string((directory/"native.sxf").string()),output=std::string((root/"CLI").string());
+    const auto r=run(exe,{input,output,"score-export-pages","--three-seconds","1","--all-frames","0","--image-format","cel","--font-family","DejaVu Sans"});const auto pages=r["pages"];check(pages.size()==2&&pages[0]["saved"].get<bool>()&&pages[1]["saved"].get<bool>(),"actualCLI completes associated multipage export");
     const auto loaded=decode_cel(read_file(root/"CLI/native_1.cel"));const auto expected=render_score_page(source.data(),0,{1,0},{ascii("Source title"),ascii("12")},{"DejaVu Sans",96,96});check(loaded.layers[0].planes[0].raster->same_pixels(*expected.layers[0].planes[0].raster),"actualCLI uses sourceCut metadata in complete page pixels");check(read_file(directory/"native.sxf")==before,"actualCLI preserves sourceSXF");
     run(exe,{input,output,"score-export-pages","--three-seconds","1"},false);run(exe,{input,"-","score-export-pages","--three-seconds","1","--all-frames","0"},false);run(exe,{input,output,"score-export-pages","--three-seconds","1","--all-frames","0","--image-format","swf"},false);
 }
 }
-int main(int argc,char** argv){try{layout_and_drawing();if(text_font_backend_available()){TextFontBackend fonts;QTemporaryDir dir;check(dir.isValid(),"temporarydirectory");pixels_and_files(dir.path().toStdString());if(argc>1)cli(QString::fromLocal8Bit(argv[1]),dir.path().toStdString());}else{reject([&]{render_score_page(score(),0,{0,0},{},{});},"disabled font capability rejects actualrender");}std::cout<<checks<<" Score page core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Score page after "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{layout_and_drawing();if(text_font_backend_available()){TextFontBackend fonts;test_cli::TemporaryDirectory dir;pixels_and_files(dir.path());if(argc>1)cli(test_cli::executable(argv[1]),dir.path());}else{reject([&]{render_score_page(score(),0,{0,0},{},{});},"disabled font capability rejects actualrender");}std::cout<<checks<<" Score page core/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Score page after "<<checks<<": "<<e.what()<<'\n';return 1;}}

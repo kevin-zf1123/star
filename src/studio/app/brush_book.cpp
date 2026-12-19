@@ -293,6 +293,8 @@ void App::write_brush_override(brush::Preset item) {
         throw std::runtime_error("brush.invalid");
     item.style->validate();
     keys.add_brush(item, options);
+    if (temporary_brushes.contains(item.id) || (temporary_input && temporary_input->brushes.contains(item.id)))
+        return;
     put_preset(brush_book.edited, std::move(item));
     brush_book.dirty = !brush_book.path.empty();
 }
@@ -383,6 +385,11 @@ void App::register_brush(bool clone) {
     preset.title=title;
     if(clone && original->target()==Tool::Ink)preset.initial_input=original->options.process.input;
     preset.style=std::make_shared<const brush::Style>(edit.style);
+    preset.style->validate();
+    if (!clone) {
+        temporary_brushes.erase(id);
+        if (temporary_brushes.empty()) temporary_settings.erase(SettingsArea::Brush);
+    }
     write_brush_override(std::move(preset));
     if(source)if(auto* item=keys.edit_slot(id)) {
         item->toolbox=source->toolbox;
@@ -434,6 +441,8 @@ void App::remove_brush() {
         }
     auto* owner=keys.slot(id);
     const auto family=owner?owner->tool:Tool::Ink;
+    temporary_brushes.erase(id);
+    if (temporary_brushes.empty()) temporary_settings.erase(SettingsArea::Brush);
     std::erase_if(brush_book.edited, [&](auto& entry) { return entry.id == id; });
     remove_slot(keys, id);
     auto first = brush_book.factory.front().id;

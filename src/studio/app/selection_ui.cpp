@@ -1,4 +1,6 @@
 #include "app.hpp"
+#include "../../tools/vector/vector_sweep.hpp"
+#include "retas/vector_color_metadata.hpp"
 #include "retas/guide_tool.hpp"
 #include "retas/floating_transform.hpp"
 #include <algorithm>
@@ -37,7 +39,9 @@ RegionSelection App::transform_area()const {
     const auto& doc=*project.active().document;
     if(whole_transform || (preferences_.implicit_canvas && !doc.region_selection.active()))
         return full_selection(doc.data.base.width(),doc.data.base.height());
-    return doc.region_selection;
+    auto area=doc.region_selection;
+    if (doc.data.dga) area.vector_flags=preferences_.line_selection;
+    return area;
 }
 namespace {
 void apply_to_art(App& app,Document& doc,const RegionSelection& area,const Homography& matrix) {
@@ -160,6 +164,7 @@ void App::edit_guide(ui::Point p) {
 }
 void App::paint_selection_tools(ui::Painter& p) {
     paint_guides(p);
+    paint_line_highlight(p);
     const auto& doc = *project.active().document;
     const auto width = doc.data.base.width(), height = doc.data.base.height();
     const auto scale = paper.w / width;
@@ -203,6 +208,113 @@ void App::paint_selection_tools(ui::Painter& p) {
         p.box({q[i].x - 3, q[i].y - 3, 6, 6}, ui::Color::rgb(0xffffff), 1, color, 1);
     }
 }
+struct App::LineHighlight {
+    DrawingKey key;
+    std::uint64_t revision{};
+    unsigned mode{};
+    ArtTargets targets;
+    std::vector<std::array<ui::Point, 2>> segments;
+};
+
+void App::paint_line_highlight(ui::Painter& paint) {
+    const auto& doc = *project.active().document;
+    if (!show_selection || !doc.data.dga || !doc.region_selection.active() || playing || free_transform) {
+        line_highlight.reset();
+        return;
+    }
+    const auto key = project.key(project.active_id());
+    const auto revision = doc.region_selection_generation();
+    const auto mode = preferences_.line_selection;
+    auto targets = selected_art(doc.data, checked_art(), ArtUse::Transform);
+    if (!line_highlight || line_highlight->key != key || line_highlight->revision != revision ||
+        line_highlight->mode != mode || line_highlight->targets != targets) {
+        auto result = std::make_shared<LineHighlight>();
+        result->key = key;
+        result->revision = revision;
+        result->targets = std::move(targets);
+        result->mode = mode;
+        auto area = doc.region_selection;
+        area.vector_flags = mode;
+        for (const auto& [i, planes] : result->targets) {
+            const auto& layer = doc.data.layers[i];
+            if (!drawing_edit::Index::supported(layer))
+                continue;
+            try {
+                auto index = int(i) == doc.data.current_layer ? strokes.spatial(project) : nullptr;
+                if (!index)
+                    index = std::make_shared<drawing_edit::Index>(layer);
+                const auto whole = (mode & 1u) == 0;
+                const auto marked =
+                    whole ? indicated_lines(marked_drawing(doc.data.base, layer, planes, area)) : std::set<int>{};
+                for (auto j : planes) {
+                    if (layer.planes[j].raster)
+                        continue;
+                    for (int id : vector_line_plane_references(layer.planes[j])) {
+                        if (whole && !marked.contains(id))
+                            continue;
+                        for (const auto& span : index->at(id).stroke.spans) {
+                            auto draw = [&](double start, double end) {
+                                auto at = [&](double t) {
+                                    auto coordinate = [&](double a, double c, double b) {
+                                        return (span.linear ? std::lerp(a, b, t)
+                                                            : std::lerp(std::lerp(a, c, t), std::lerp(c, b, t), t)) /
+                                               16;
+                                    };
+                                    return ui::Point{
+                                        float(layer.common.x + coordinate(span.start.x, span.control.x, span.end.x)),
+                                        float(layer.common.y + coordinate(span.start.y, span.control.y, span.end.y))};
+                                };
+                                auto a = at(start);
+                                const auto mid = at((start + end) * .5), b = at(end);
+                                const float bend = std::hypot(a.x + b.x - 2 * mid.x, a.y + b.y - 2 * mid.y);
+                                const int steps = std::clamp(int(std::ceil(std::sqrt(2 * bend))), 1, 128);
+                                for (int k = 1; k <= steps; ++k) {
+                                    auto next = at(std::lerp(start, end, double(k) / steps));
+                                    result->segments.push_back({a, next});
+                                    a = next;
+                                }
+                            };
+                            if (whole)
+                                draw(0, 1);
+                            else
+                                for (auto part : drawing_edit::selected_parts(span, layer, area))
+                                    draw(part.first, part.last);
+                        }
+                    }
+                }
+            } catch (const std::invalid_argument&) {
+                // An unsupported vector owner can still show the selection boundary.
+            }
+        }
+        line_highlight = std::move(result);
+    }
+    const auto scale = paper.w / doc.data.base.width();
+    auto point = [&](ui::Point p) { return paper_transform.map({paper.x + p.x * scale, paper.y + p.y * scale}); };
+    for (const auto& segment : line_highlight->segments)
+        paint.line(point(segment[0]), point(segment[1]), ui::Color::rgb(0x00afce, .86f), 2.4f);
+}
+
+void App::line_selection_options(float w, float& y) {
+    constexpr std::array<unsigned, 3> flags{0x321, 0x322, 0x324};
+    const auto current = std::ranges::find(flags, preferences_.line_selection) - flags.begin();
+    label(21628, PropertyBody, {12, y, w, 23}, tr("selection.vectorLines"), 12);
+    dropdown(
+        21629, PropertyBody, {12, y + 23, w, 31},
+        {tr("selection.clipLine"), tr("selection.touchLine"), tr("selection.insideLine")}, current,
+        [this, flags](auto n) {
+            if (preferences_.line_selection == flags.at(n))
+                return;
+            preferences_.line_selection = flags[n];
+            if (scene().contains(Canvas))
+                scene().invalidate(Canvas);
+            rebuild = true;
+            if (!settings_error && !opts.settings.empty())
+                preferences_.save(opts.settings);
+        },
+        true);
+    y += 59;
+}
+
 void App::selection_options(Tool tool, float w, float& y) {
     auto choice = [&](ui::Id id, std::initializer_list<const char*> choices, unsigned current, auto change) {
         std::vector<std::string> labels;

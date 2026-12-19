@@ -1,14 +1,11 @@
+#include "command_support.hpp"
 #include "retas/raster_export.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/adjust_plane.hpp"
 #include "retas/png.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
-#include <QFont>
-#include <QFontMetrics>
-#include <QProcess>
-#include <QTemporaryDir>
+#include <spiderui/text.hpp>
 #include <iostream>
 #include <limits>
 
@@ -24,7 +21,7 @@ DocumentData fixture(TextParameters p={},int size=512){
     auto data=make_document(size,size,32,144);Layer owner;owner.family=0x40000800;
     Plane plane;plane.family=0x40000004;plane.specific=encode_text_parameters(p);owner.planes={plane};data.layers={owner};return data;
 }
-RasterExportOptions options(){RasterExportOptions value;value.whole=true;value.text_fonts=RasterExportTextFonts::Qt;return value;}
+RasterExportOptions options(){RasterExportOptions value;value.whole=true;value.text_fonts=RasterExportTextFonts::Platform;return value;}
 const Raster& output(const DocumentData& data){return *data.layers[0].planes[0].raster;}
 void kernel(){
     auto source=masks(2,2);bit(source.glyph.raster,0,0);bit(source.glyph.raster,1,0);source.leader=text_font_detail::Mask{Raster(2,2,1,144),{0,0}};
@@ -45,12 +42,12 @@ void kernel(){
     Raster target(2,2,32,144);budget={std::uint64_t(PTRDIFF_MAX)-1,0,{}};rejects([&]{text_font_detail::paint_export_masks(target,source,50,budget);},"shared storage admission rejects before block allocation");check(target.tiles.empty(),"storage refusal leaves target backing unallocated");
 }
 void lazy_admission(){
-    int argc=1;char name[]="text-export-core";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);
+
     auto data=fixture();data.layers[0].planes[0].specific={0};auto request=options();
-    data.layers[0].common.flags[1]=0;check(prepare_raster_export(data,request).layers.empty(),"hidden malformed Text never creates fonts under a QCore-only host");
+    data.layers[0].common.flags[1]=0;check(prepare_raster_export(data,request).layers.empty(),"hidden malformed Text never creates fonts");
     data.layers[0].common.flags[1]=1;request.include[std::size_t(RasterExportCategory::Text)]=false;check(prepare_raster_export(data,request).layers.empty(),"excluded malformed Text is filtered before font construction");
     request=options();data.layers[0].planes[0].common.flags[1]=0;check(prepare_raster_export(data,request).layers.size()==1,"hidden malformed child keeps an empty export owner without font construction");
-    data.layers[0].planes[0].common.flags[1]=1;rejects([&]{prepare_raster_export(data,request);},"admitted Text correctly requires a GUI font runtime");
+    data.layers[0].planes[0].common.flags[1]=1;rejects([&]{prepare_raster_export(data,request);},"admitted malformed Text fails before rendering");
 }
 void materialization(const TextFontBackend& fonts){
     TextParameters p;p.text=ascii("A");p.font_name=ascii("Arial");p.text_color=0xff;p.text_anchor={1,8};auto data=fixture(p);
@@ -88,24 +85,24 @@ void sizing(){
     check(reduced.base.width()==256&&ink(output(reduced))>0&&!output(reduced).pixel(30,30).a,"smaller sink samples the old-DPI temporary page within the clipped old rectangle");
     auto categories=fixture(p);categories.layers[0].family=0x48040800;request=options();request.include[std::size_t(RasterExportCategory::Indicate)]=false;
     check(prepare_raster_export(categories,request).layers.empty(),"Indication requires both Text and Indicate categories");
-    p.text.clear();p.font_size=1;p.line_enabled=1;p.line_color=0xff0000;QFont small("Arial");small.setPixelSize(2);small.setStyleStrategy(QFont::NoAntialias);
-    p.text_anchor={1,1-QFontMetrics(small).height()};p.line_anchor={1,0};auto tiny=fixture(p,2);TextFontBackend fonts;resolution_detail::Budget budget;std::uint64_t pixels{};
+    p.text.clear();p.font_size=1;p.line_enabled=1;p.line_color=0xff0000;
+    p.text_anchor={1,1-int(spiderui::rasterize_text(" ",2,"Arial")->height)};p.line_anchor={1,0};auto tiny=fixture(p,2);TextFontBackend fonts;resolution_detail::Budget budget;std::uint64_t pixels{};
     const auto literal=text_font_detail::export_masks(fonts,tiny.layers[0],tiny.layers[0].planes[0],144,budget,pixels);Raster original(2,2,32,144);text_font_detail::paint_export_masks(original,literal,100,budget);
     check(original.pixel(1,0)==Pixel::rgba8(0,0,255)&&!original.pixel(0,0).a,"tiny native temporary has a literal off-origin blue underline");
     const auto tiny_output=prepare_raster_export(tiny,options());check(!ink(output(tiny_output)),"equal2x2 geometry takes native approximate2x shortcut before identity and does not retain the off-origin source pixel");
 }
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start Text export CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("Text export CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal Text export CLI termination");return process.exitCode();}
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-void cli(const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary directory");const auto input=directory.filePath(QString::fromUtf8("文字.cel")),cel=directory.filePath("export.cel"),dga=directory.filePath("export.dga"),png=directory.filePath("export.png");
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+void cli(const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file(std::string("文字.cel")),cel=directory.file("export.cel"),dga=directory.file("export.dga"),png=directory.file("export.png");
     TextParameters p;p.text=ascii("CLI");p.font_name=ascii("Arial");p.text_color=0xff;p.text_anchor={10,10};auto data=fixture(p);data.layers[0].common.opacity=50;const auto original=encode_cel(data);write_file_atomic(path(input),original);
-    check(run(program,{input,cel,"raster-export","--text-font-backend","qt","--export-whole","1"})==0,"actual CLI creates a canonical Text export CEL");
+    check(run(program,{input,cel,"raster-export","--text-font-backend","system","--export-whole","1"})==0,"actual CLI creates a canonical Text export CEL");
     const auto expected=prepare_raster_export(data,options());const auto loaded=decode_cel(read_file(path(cel)));check(loaded.layers[0].family==0x10000100&&loaded.layers[0].planes[0].raster&&output(loaded).same_pixels(output(expected)),"real CEL contains the native Text pixels and fresh raster ownership");
     check(run(program,{cel,png,"render"})==0&&read_file(path(png))==encode_png(output(expected)),"export CEL renders without a font backend");
-    check(run(program,{input,dga,"raster-export","--text-font-backend","qt","--export-whole","1","--export-dpi","288","--export-size","resolution"})==0&&decode_cel(read_file(path(dga))).dga,"actual CLI exports resized Text DGA");
-    const auto bytes=read_file(path(cel));for(const auto args:std::vector<QStringList>{{input,cel,"raster-export"},{input,cel,"raster-export","--text-font-backend","unknown"},{input,cel,"raster-export","--text-font-backend","qt","--text-font-backend","qt"}})check(run(program,args)!=0&&read_file(path(cel))==bytes,"failed font export preserves the existing output file");
+    check(run(program,{input,dga,"raster-export","--text-font-backend","system","--export-whole","1","--export-dpi","288","--export-size","resolution"})==0&&decode_cel(read_file(path(dga))).dga,"actual CLI exports resized Text DGA");
+    const auto bytes=read_file(path(cel));for(const auto args:std::vector<test_cli::Arguments>{{input,cel,"raster-export"},{input,cel,"raster-export","--text-font-backend","unknown"},{input,cel,"raster-export","--text-font-backend","system","--text-font-backend","system"}})check(run(program,args)!=0&&read_file(path(cel))==bytes,"failed font export preserves the existing output file");
     check(read_file(path(input))==original,"actual Text export requests preserve input CEL bytes");
     auto invalid=data;auto bad=invalid.layers[0].planes[0];p.text={0xff};bad.specific=encode_text_parameters(p);invalid.layers[0].planes.push_back(bad);const auto invalid_bytes=encode_cel(invalid);write_file_atomic(path(input),invalid_bytes);
-    check(run(program,{input,cel,"raster-export","--text-font-backend","qt"})!=0&&read_file(path(cel))==bytes&&read_file(path(input))==invalid_bytes,"late consumed encoding failure preserves both existing output and malformed input bytes");
+    check(run(program,{input,cel,"raster-export","--text-font-backend","system"})!=0&&read_file(path(cel))==bytes&&read_file(path(input))==invalid_bytes,"late consumed encoding failure preserves both existing output and malformed input bytes");
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=QString::fromLocal8Bit(argv[1]);kernel();lazy_admission();TextFontBackend fonts;materialization(fonts);sizing();cli(executable);std::cout<<checks<<" Text raster export checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=test_cli::executable(argv[1]);kernel();lazy_admission();TextFontBackend fonts;materialization(fonts);sizing();cli(executable);std::cout<<checks<<" Text raster export checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

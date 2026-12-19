@@ -1,11 +1,7 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/cel_folder.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -83,19 +79,19 @@ void folders(const Path& root){
     write(cancelled/Path(std::u8string(u8"非ASCII.bmp")),{});rejects<std::invalid_argument>([&]{CelFolder::open(cancelled);},"visible regular non-ASCII filenames reject before extension classification");
     check(!std::filesystem::exists(cancelled/"cfinfo.cf6"),"unsupported host filename leaves absent metadata intact");
 }
-void cli(const Path& root,const QString& executable){
-    std::filesystem::create_directories(root);const auto source=root/"one.cf6",copy=root/"copy.cf6";const auto q=[](const Path& p){return QString::fromStdString(p.string());};
-    const auto run=[&](QStringList args,bool success=true){QProcess child;child.start(executable,args);check(child.waitForFinished(30000)&&child.exitStatus()==QProcess::NormalExit&&(child.exitCode()==0)==success,child.readAllStandardError().constData());return QJsonDocument::fromJson(child.readAllStandardOutput()).object();};
+void cli(const Path& root,const std::string& executable){
+    std::filesystem::create_directories(root);const auto source=root/"one.cf6",copy=root/"copy.cf6";const auto q=[](const Path& p){return std::string(p.string());};
+    const auto run=[&](test_cli::Arguments args,bool success=true){const auto child=test_cli::invoke(executable,args);check((child.code==0)==success,child.error.c_str());if(!success){check(!child.error.empty(),"rejected command reports a diagnostic");return nlohmann::json{};}return nlohmann::json::parse(child.out);};
     run({"-",q(source),"cf6-write","--cf6-field70","-7","--cf6-field74","9","--cf6-entry","A001.cel","1","3","--cf6-entry","B002.cel","2","-4"});
     const auto literal=hex("43463036010000000036fffffff90000000200000009000000110008413030312e63656c00013100000003000000110008423030322e63656c000132fffffffc");
     check(read_file(source)==literal,"actual CLI writes complete independent CF06 literal with ordered entries and raw signed fields");
-    const auto info=run({q(source),"-","cf6-info"});check(info.value("records").toInt()==2&&info.value("entries").toArray()[0].toObject().value("filename_hex").toString()=="413030312e63656c","CLI info exposes original raw strings and fields");
+    const auto info=run({q(source),"-","cf6-info"});check(info.at("records").get<int>()==2&&info.at("entries")[0].at("filename_hex").get<std::string>()=="413030312e63656c","CLI info exposes original raw strings and fields");
     auto raw_value=decode_cel_folder_metadata(literal);raw_value.version=0x1ff;raw_value.body_suffix={0xab};raw_value.file_suffix={0xcd};raw_value.records[0].suffix={0xef};const auto opaque=frame(raw_value);write(source,opaque);run({q(source),q(copy),"cf6-copy"});check(read_file(copy)==opaque,"CLI copy retains all raw version/string/suffix bytes");
     run({q(copy),q(copy),"cf6-write","--cf6-field70","8"});const auto normalized=decode_cel_folder_metadata(read_file(copy));check(normalized.version==0x100&&normalized.field_70==8&&normalized.body_suffix.empty()&&normalized.file_suffix.empty()&&normalized.records[0].suffix.empty(),"CLI native same-file rewrite updates known state and removes ignored wire tails");
-    const auto guard=read_file(copy);run({q(source),q(copy),"cf6-write","--cf6-entry","bad","tail\r","0"},false);check(read_file(copy)==guard,"bad native string fails before output publication");run({q(source),q(copy),"cf6-write","--cf6-field70","1","--cf6-field70","2"},false);run({q(source),q(copy),"cf6-copy","--cf6-field70","3"},false);run({q(source),q(copy),"cf6-write","--cf6-entry",QString::fromUtf8("中文"),"1","0"},false);
-    const auto directory=root/"folder";write(directory/"A001.cel",encode_cel(make_document(3,3,32)));write(directory/"x42a.PNG",{});const auto refreshed=run({q(directory),"-","cf6-refresh","--cf6-image-extension","png"});check(refreshed.value("created").toBool()&&refreshed.value("records").toInt()==2&&std::filesystem::exists(directory/"cfinfo.cf6"),"real CLI directory refresh probes actual CEL and uses supplied image registry extensions");
-    write(directory/"B002.cel",probe());const auto update=run({q(directory),"-","cf6-refresh","--cf6-image-extension","PNG"});check(update.value("pending_write_before_close").toBool()&&decode_cel_folder_metadata(read_file(directory/"cfinfo.cf6")).records.size()==3,"CLI explicitly closes changed existing metadata and publishes appended record");
+    const auto guard=read_file(copy);run({q(source),q(copy),"cf6-write","--cf6-entry","bad","tail\r","0"},false);check(read_file(copy)==guard,"bad native string fails before output publication");run({q(source),q(copy),"cf6-write","--cf6-field70","1","--cf6-field70","2"},false);run({q(source),q(copy),"cf6-copy","--cf6-field70","3"},false);run({q(source),q(copy),"cf6-write","--cf6-entry",std::string("中文"),"1","0"},false);
+    const auto directory=root/"folder";write(directory/"A001.cel",encode_cel(make_document(3,3,32)));write(directory/"x42a.PNG",{});const auto refreshed=run({q(directory),"-","cf6-refresh","--cf6-image-extension","png"});check(refreshed.at("created").get<bool>()&&refreshed.at("records").get<int>()==2&&std::filesystem::exists(directory/"cfinfo.cf6"),"real CLI directory refresh probes actual CEL and uses supplied image registry extensions");
+    write(directory/"B002.cel",probe());const auto update=run({q(directory),"-","cf6-refresh","--cf6-image-extension","PNG"});check(update.at("pending_write_before_close").get<bool>()&&decode_cel_folder_metadata(read_file(directory/"cfinfo.cf6")).records.size()==3,"CLI explicitly closes changed existing metadata and publishes appended record");
     run({q(directory),q(copy),"cf6-refresh"},false);
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary CelFolder root exists");const auto root=Path(temp.path().toStdString());codec();native();folders(root/"folders");if(argc>1)cli(root/"cli",QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" CelFolder checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;const auto root=Path(temp.path());codec();native();folders(root/"folders");if(argc>1)cli(root/"cli",test_cli::executable(argv[1]));std::cout<<checks<<" CelFolder checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

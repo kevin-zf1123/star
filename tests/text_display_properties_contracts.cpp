@@ -1,11 +1,10 @@
+#include "command_support.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/adjust_plane.hpp"
 #include "retas/preview.hpp"
 #include "retas/png.hpp"
 #include "retas/retas_resources.hpp"
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 using namespace retas;
@@ -52,14 +51,14 @@ void adjustment(TextFontBackend& fonts){
         check(preview.pixel(x,y)==PreviewPixel{17,34,51,255},"Preview Text does not receive the owner's attached Adjust RGB table");}
     check(ink>0,"actual colored glyph samples validate ignored Adjust");
 }
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start display-properties CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("display-properties CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal display-properties CLI exit");return process.exitCode();}
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-void cli(TextFontBackend& fonts,const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary display-properties directory");const auto input=directory.filePath("text.cel"),output=directory.filePath("text.png");auto baseline=fixture();fonts.prepare(baseline);const auto expected=encode_png(render_retas_image_base(baseline)),expected16=encode_png(render_retas_image_base(baseline,64),{PngFilter::None,true});
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+void cli(TextFontBackend& fonts,const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file("text.cel"),output=directory.file("text.png");auto baseline=fixture();fonts.prepare(baseline);const auto expected=encode_png(render_retas_image_base(baseline)),expected16=encode_png(render_retas_image_base(baseline,64),{PngFilter::None,true});
     auto changed=fixture();auto& owner=changed.layers.back();owner.common.opacity_mode=2;owner.planes[0].common.opacity=0;owner.planes[0].common.opacity_mode=5;owner.planes[0].common.flags[4]=1;owner.planes[0].common.color=0xffff0000ffff0000ull;const auto bytes=encode_cel(changed);write_file_atomic(path(input),bytes);
-    check(run(program,{input,output,"render","--text-font-backend","qt"})==0&&read_file(path(output))==expected,"actual32-bit CLI ignores native Text common modifiers");
-    check(run(program,{input,output,"render","--png16","--text-font-backend","qt"})==0&&read_file(path(output))==expected16,"actual16-bit PNG CLI preserves the same ignored-property semantics");
+    check(run(program,{input,output,"render","--text-font-backend","system"})==0&&read_file(path(output))==expected,"actual32-bit CLI ignores native Text common modifiers");
+    check(run(program,{input,output,"render","--png16","--text-font-backend","system"})==0&&read_file(path(output))==expected16,"actual16-bit PNG CLI preserves the same ignored-property semantics");
     check(read_file(path(input))==bytes,"CLI preserves source common fields and raw Text payload");
-    changed.layers.back().common.opacity=101;write_file_atomic(path(input),encode_cel(changed));check(run(program,{input,output,"render","--text-font-backend","qt"})!=0&&read_file(path(output))==expected16,"invalid owner density preserves existing CLI output");
+    changed.layers.back().common.opacity=101;write_file_atomic(path(input),encode_cel(changed));check(run(program,{input,output,"render","--text-font-backend","system"})!=0&&read_file(path(output))==expected16,"invalid owner density preserves existing CLI output");
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto program=QString::fromLocal8Bit(argv[1]);TextFontBackend fonts;properties(fonts);adjustment(fonts);cli(fonts,program);std::cout<<checks<<" Text display property checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto program=test_cli::executable(argv[1]);TextFontBackend fonts;properties(fonts);adjustment(fonts);cli(fonts,program);std::cout<<checks<<" Text display property checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

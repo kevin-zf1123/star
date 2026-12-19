@@ -82,24 +82,24 @@ Raster conversion dispatches by both source and destination subtype. A line sour
 
 ### Ordinary Text layer conversion
 
-`ElementConvertOptions::text_fonts` defaults to `ElementConvertTextFonts::None`, retaining the existing compatibility-cache path and its refusal of native-layout display caches. Selecting `Qt` enables exact Text `40000004` children of ordinary Text `40000800` or Indication `48040800` owners. The public Plane Convert candidate gates remain unchanged: these special owners do not acquire a Plane Convert action. Text under other owner families remains outside this new profile.
+`ElementConvertOptions::text_fonts` defaults to `ElementConvertTextFonts::None`, retaining the existing compatibility-cache path and its refusal of native-layout display caches. Selecting `Platform` enables exact Text `40000004` children of ordinary Text `40000800` or Indication `48040800` owners. The public Plane Convert candidate gates remain unchanged: these special owners do not acquire a Plane Convert action. Text under other owner families remains outside this new profile.
 
 The headless route is:
 
 ```sh
-paintman_process input.cel output.cel layer-convert --convert-family general --depth 64 --text-font-backend qt
-paintman_process input.cel output.dga layer-convert --convert-family indication --keep-source 1 --layer 0 --text-font-backend qt
+paintman_process input.cel output.cel layer-convert --convert-family general --depth 64 --text-font-backend system
+paintman_process input.cel output.dga layer-convert --convert-family indication --keep-source 1 --layer 0 --text-font-backend system
 ```
 
 `--convert-family` is required and accepts `general`, `binary-color`, `gradation-color` or `indication`. General accepts depth32/64; the other targets use32. Without `--layer`, conversion retains saved owner selection and the native visible/inhibited gates. A supplied zero-based `--layer` selects exactly that owner without requiring a current child. Complete CEL/DGA encoding precedes atomic file replacement. Invalid parameters, unavailable fonts and late malformed Text preserve the input and existing output.
 
-Font construction is lazy until a consumed Text child. It follows the [font backend's main-thread/application lifetime contract](text-font-backend-contract.md#runtime-and-resource-ownership), with a shared font instance and cumulative mask budget for the request. Independent glyph and leader masks use **target offscreen DPI**, including point-size measurement, and project the full `sourceOwnerOrigin + childAnchor` by `targetDPI / childDPI` before truncation. Source owner geometry must remain valid for constructing the destination page; the Raster Export bypass of unused owner geometry does not apply here. Display caches, source payloads and native string suffixes remain unchanged.
+Font construction is lazy until a consumed Text child. It follows the [font backend's resource contract](text-font-backend-contract.md#runtime-and-resource-ownership), with a shared font instance and cumulative mask budget for the request. Independent glyph and leader masks use **target offscreen DPI**, including point-size measurement, and project the full `sourceOwnerOrigin + childAnchor` by `targetDPI / childDPI` before truncation. Source owner geometry must remain valid for constructing the destination page; the Raster Export bypass of unused owner geometry does not apply here. Display caches, source payloads and native string suffixes remain unchanged.
 
 Native `63C210 → 642010(destination,100,0)` writes directly into the destination, with no fresh page temporary or ChangeResolution2. Glyph ink writes first; leader ink then replaces it, including an opaque existing pixel. RGB is COLORREF's low bytes, expanded by257 in64-bit storage; alpha is fully opaque. Owner and child density, opacity modes, fixed-color settings and Adjust tables do not change this terminal. Whole-layer conversion consumes children in saved order, including hidden, inhibited and unselected children. Empty Text may still paint an enabled leader. White mask samples leave prior pixels unchanged, so a later blank Text preserves earlier ink. Block `(0,0)` and clipped visited mask blocks remain allocated even when white, with no extra end-cursor block.
 
 When this explicit path consumes Text, ordinary target geometry stays at its constructor width/height/DPI, resolved from the current selected source (or the last selected source). It does not expand to glyph or allocated raster bounds. Target planes execute in collection order; each receives its source owners and children in saved order. A single source initially supplies raw origin, but each Text child sets target raw origin to `(0,0)` immediately after writing, without relocating backing. A later raster child therefore uses the updated origin. Target position Lengths retain native default `{0,-1,0}`; source Lengths are not copied. Keep-source and Undo retain the original typed values and identities.
 
-Text preparation and rendering count storage, work and padded mask pixels together. Materialization and history staging have separate counters. Font failure discards the conversion candidate and retains old Undo/Redo. The independent pre-dialog Alpha reset described below still occurs before Document staging: a live mode4 reset remains effective even when later font preparation fails. Qt metrics, fallback glyphs and line pixels are modern adapter results, not original GDI goldens.
+Text preparation and rendering count storage, work and padded mask pixels together. Materialization and history staging have separate counters. Font failure discards the conversion candidate and retains old Undo/Redo. The independent pre-dialog Alpha reset described below still occurs before Document staging: a live mode4 reset remains effective even when later font preparation fails. Metrics, fallback glyphs and line pixels depend on the platform font adapter.
 
 ## Merge Same
 

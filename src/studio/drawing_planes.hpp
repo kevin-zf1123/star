@@ -2,6 +2,10 @@
 #include "retas/document.hpp"
 
 namespace retas::studio {
+// Only call on a private output snapshot. The editor uses line coverage
+// with the owning drawing plane's ink, even after moving a stroke.
+void resolve_drawing_inks(Layer&);
+
 // Plane roles are archive identifiers, independent of display names, order,
 // visibility and the set of pixel formats accepted by a particular tool.
 inline bool is_line_bitmap(unsigned family) {

@@ -41,7 +41,7 @@ void App::subview_sheet(Id view, Box b) {
     w.accepts_trackpad = true;
     w.tip = tr("reference.sheet_tip");
     w.paint = [this, view](auto& p, Box r) {
-        auto c = ui::palette(scene().theme());
+        auto c = sheet_colors();
         p.box(r, c.background, 5);
         if (!project.sheet())
             return;

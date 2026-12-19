@@ -4,15 +4,11 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/document/selection/selection_vector_render.hpp"
-#include <QCoreApplication>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -52,11 +48,8 @@ void failures_and_costs(){
     for(auto root:{0x21200000u,0x20800000u}){auto d=decode_cel(vector_paint_fixture(32,root));d.layers[0].common.resolution=0;rejects([&]{print(d);},"zero Paint/Select owner DPI remains invalid");}
 }
 void adapter(){
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(bool shape:{false,true})for(int depth:{32,64})for(int scale:{2,4,8}){auto d=sample(shape,depth,scale);d.layers[0].common.opacity_mode=2;d.layers.insert(d.layers.begin(),lower(d,shape));const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==out.width&&image.height()==out.height,"actual QImage adapter admits high-DPI Ruler/Shape color caches");for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage retains exact scaled RGBA skip and lower colors");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed high-DPI Ruler/Shape scaling consumes completed opaque paper");}
-#endif
 }
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals();stack_and_frame();materials();failures_and_costs();adapter();std::cout<<checks<<" CEL Ruler/Shape DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals();stack_and_frame();materials();failures_and_costs();adapter();std::cout<<checks<<" CEL Ruler/Shape DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

@@ -14,15 +14,14 @@ struct MotionCheckSettings {
 MotionCheckSettings load_stylos_motion_preferences(std::span<const PrefRecord>);
 MotionCheckSettings load_motion_check_preferences(std::span<const PrefRecord>,MotionCheckSettings={});
 PrefArchive store_motion_check_preferences(const MotionCheckSettings&,std::span<const PrefRecord> old={});
-enum class MotionTextFonts { None, Qt };
+enum class MotionTextFonts { None, Platform };
 struct MotionFrameRequest {
     MotionCheckSettings settings;
     Rect fixed_area{}; // current page or current selection bounds + origin
     bool only_line{};
     std::shared_ptr<const Raster> light_table;
     // Explicit modern font adapter for ordinary Text/Indication. A visible
-    // nonempty Text source requires Qt; hidden/OnlyLine/empty sources do not.
-    // Qt preparation runs on the application main thread, without a window.
+    // nonempty Text source requires a font backend; hidden/OnlyLine/empty sources do not.
     MotionTextFonts text_fonts{MotionTextFonts::None};
 };
 Raster prepare_motion_check_frame(const DocumentData&,const MotionFrameRequest&,std::stop_token={});

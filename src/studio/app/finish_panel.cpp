@@ -54,12 +54,6 @@ bool validate(finish::Dialog& dialog){
     }
     return true;
 }
-ui::Picture to_image(Thumbnail&& src) {
-    auto result=std::make_shared<ui::Image>(src.width,src.height);
-    std::ranges::copy(src.rgba,result->rgba.begin());
-    result->color_space=1;
-    return result;
-}
 std::string status_text(const finish::Job& job) {
     if(job.writing.valid()){
         if(job.progress->publishing)return tr("finish.publishing");
@@ -82,12 +76,27 @@ void load_group(finish::Dialog& d,Group group){
     d.color=color_text(style.main_color);
     d.gap=decimal(style.gap_mm);
 }
+finish::Options finish_defaults(const finish::Dialog& d, const finish::Options& stored, bool has_sheet) {
+    auto result = d.draft;
+    if (!has_sheet) {
+        result.exposed = stored.exposed;
+        result.enabled = stored.enabled;
+        result.core_sheet = stored.core_sheet;
+        result.sheet_images = stored.sheet_images;
+    }
+    return result;
+}
 } // namespace
 
 void finish::Dialog::changed(){
     ++preview_generation;
+    preview_pending=visible&&details&&sample;
     preview_stop.request_stop();
-    preview_pending=visible&&details;
+    if (!preview_pending) {
+        source.reset();
+        pinch.reset();
+        for (auto& part:detail) part.clear();
+    }
 }
 void App::open_finish(){
     if(dialog||opening.valid()||gesture||dragging||helper_drag)return;
@@ -137,6 +146,7 @@ void App::open_finish(){
     if(!project.sheet()){
         d.draft.exposed=d.draft.enabled=d.draft.core_sheet=d.draft.sheet_images=false;
     }
+    d.initial = d.draft;
     load_group(d,Group::Animation);
     d.changed();
     finish_pictures={};
@@ -159,13 +169,7 @@ void App::start_finish(){
                          project.media().tracks()};
         }
         auto prefs=preferences_;
-        prefs.finish_export=d.draft;
-        if(!project.sheet()){
-            prefs.finish_export.exposed=preferences_.finish_export.exposed;
-            prefs.finish_export.enabled=preferences_.finish_export.enabled;
-            prefs.finish_export.core_sheet=preferences_.finish_export.core_sheet;
-            prefs.finish_export.sheet_images=preferences_.finish_export.sheet_images;
-        }
+        prefs.finish_export=finish_defaults(d,preferences_.finish_export,project.sheet()!=nullptr);
         if(!settings_error&&!opts.settings.empty())prefs.save(opts.settings);
         preferences_.finish_export=prefs.finish_export;
         auto progress=std::make_shared<finish::Progress>();
@@ -202,30 +206,43 @@ void App::poll_finish(){
     if (d.preview.valid()&&d.preview.wait_for(0ms)==std::future_status::ready){
         try{
             auto [generation,pair]=d.preview.get();
-            if(d.visible&&d.details&&generation==d.preview_generation) {
-                finish_pictures={to_image(std::move(pair.before)),to_image(std::move(pair.after))};
-                rebuild=true;
+            const bool dragging_width=scene().captured()==23833 || scene().captured()==23838;
+            if(d.visible&&d.details&&generation==d.preview_generation && (!d.preview_pending || dragging_width)) {
+                finish_pictures={std::move(pair.before),std::move(pair.after)};
+                d.error=pair.error.empty()?std::string{}:tr(pair.error);
+                set_finish_view(finish_zoom,finish_pan);
+                if(scene().contains(23869))
+                    scene().set_text(23869,d.error.empty()?tr("finish.preview_hint"):d.error);
             }
         }catch(const std::exception& e){
             if(!d.preview_stop.stop_requested()&&d.visible&&d.details){
                 d.error=tr(e.what());
+                finish_pictures={};
                 rebuild=true;
             }
         }
     }
-    if(d.visible&&d.preview_pending&&!d.preview.valid()&&!scene().captured()&&!d.sample) d.preview_pending=false;
-    if(d.visible&&d.preview_pending&&!d.preview.valid()&&!scene().captured()){
+    if(d.visible&&d.preview_pending&&!d.preview.valid()){
         d.preview_pending=false;
-        if(!validate(d)){rebuild=true;return;}
-        auto doc=project.drawing(d.sample).document;
+        if(!validate(d)){
+            finish_pictures[1].reset();
+            if(scene().contains(23859))scene().invalidate(23859);
+            if(scene().contains(23869))scene().set_text(23869,d.error);
+            return;
+        }
+        if (!d.source) {
+            auto doc=project.drawing(d.sample).document;
+            d.source=std::make_shared<finish::Sample>(doc->data,project.encoding(),d.draft.margins);
+        }
         d.preview_stop=std::stop_source{};
         d.preview=std::async(std::launch::async,
-            [data=doc->data,o=d.draft,g=d.group,enc=project.encoding(),stop=d.preview_stop.get_token(),
+            [source=d.source,o=d.draft,g=d.group,stop=d.preview_stop.get_token(),
              seq=d.preview_generation,wake=window->waker()]()mutable{
                 struct Done {std::function<void()> wake;~Done(){if(wake)wake();}} done{wake};
-                return std::pair{seq,finish::preview(std::move(data),o.style[std::size_t(g)],o,enc,stop)};
+                return std::pair{seq,finish::preview(*source,o.style[std::size_t(g)],stop)};
             });
     }
+    poll_finish_detail();
 }
 void App::finish_status(Id parent, Rect r) {
     auto& job=finish_job;
@@ -276,11 +293,31 @@ void App::finish_panel(Rect v){
     Widget pane{Dlg,0,Kind::Modal,rect,52};
     pane.radius=18;
     pane.translucent=preferences_.placement!=GlassPlacement::Off;
-    pane.on_event=[leave](auto&,Id,const ui::Event& e){if(e.type==ui::Input::Dismiss)leave();};
-    put(std::move(pane));
+    settings_modal(std::move(pane), 23801, [this, leave] {
+        auto& edit = finishing;
+        const bool changed = edit.details
+            ? !validate(edit) || edit.draft.style[std::size_t(edit.group)] != edit.previous
+            : edit.draft != edit.initial;
+        request_settings_exit(SettingsArea::Finish, changed, [this, leave](SettingsChoice choice) {
+            auto& d = finishing;
+            if (choice != SettingsChoice::Discard) {
+                auto prefs = preferences_;
+                const auto index = std::size_t(d.group);
+                if (d.details) {
+                    if (!validate(d)) { rebuild = true; return; }
+                    prefs.finish_export.style[index] = d.draft.style[index];
+                } else {
+                    prefs.finish_export = finish_defaults(d, prefs.finish_export, project.sheet()!=nullptr);
+                }
+                apply_preferences(SettingsArea::Finish, std::move(prefs), choice);
+                if (d.details) d.previous = d.initial.style[index] = d.draft.style[index];
+            }
+            d.scroll = 0;
+            leave();
+        });
+    }, {w-48, 8, 34, 34});
     label(23800,Dlg,{19,9,w-70,34},details?tr(group_title[std::size_t(d.group)])+" · "+tr("finish.profile"):
         tr("key_manager.export_finished_image"),19);
-    icon(23801,Dlg,{w-48,8,34,34},Glyph::Close,tr("dialogs.cancel"),leave);
     constexpr Id body=23802;
     const float viewport=h-118;
     put({body,Dlg,Kind::Group,{16,49,w-26,viewport}});
@@ -421,8 +458,12 @@ void App::finish_panel(Rect v){
         auto level=[&](Id id,float top,unsigned& amount){
             label(id,body,{2,top,90,30},tr("finish.width")+"  "+std::to_string(amount),12);
             slider(id+1,body,{96,top,controls-96,30},0,255,amount,[this,id,&amount](double v){
-                amount=std::lround(v);scene().set_text(id,tr("finish.width")+"  "+std::to_string(amount));
-                finishing.changed();
+                const auto value=unsigned(std::lround(v));
+                if (value==amount) return;
+                amount=value;scene().set_text(id,tr("finish.width")+"  "+std::to_string(amount));
+                // Coalesce fast drag packets. Let a running pass finish so
+                // a slow drawing can still update while the slider is held.
+                finishing.preview_pending=true;
             });
         };
         if(style.vectors==VectorMode::Binary)level(23832,63,style.vector_level);
@@ -462,65 +503,92 @@ void App::finish_panel(Rect v){
         auto top=stack?494.f:0.f;
         auto total=width-left;
         auto segment=(total-10)/2;
-        float height=stack?std::max(190.f,segment*.94f):std::max(183.f,viewport-86);
+        const bool two_rows=total<430;
+        float height=stack?std::max(190.f,segment*.94f):std::max(183.f,viewport-(two_rows?123:86));
         for(int i=0;i<2;++i) {
             auto x=left+i*(segment+10);
             label(23856+i,body,{x,top,segment,26},tr(i?"finish.after":"finish.before"),14,ui::Align::Center);
             Widget picture{Id(23858+i),body,Kind::Canvas,{x,top+31,segment,height}};
+            picture.accepts_trackpad=true;
+            picture.accessible_name=tr(i?"finish.after":"finish.before");
             picture.paint=[this,i](auto& p,Rect box){
-                auto image=finish_pictures[i];
+                const auto& page=finish_pictures[i];
                 auto colors=ui::palette(scene().theme());
                 p.box(box,colors.background,9);
-                if(!image){
-                    p.text(box,tr("finish.preparing"),colors.secondary,13,ui::Align::Center);
+                if(!page){
+                    p.text(box,finishing.error.empty()?tr("finish.preparing"):finishing.error,
+                           colors.secondary,13,ui::Align::Center);
                     return;
                 }
+                const auto& image=page->levels.front();
                 auto target=fit(box,float(image->width),float(image->height));
                 target.x+=finish_pan.x-(finish_zoom-1)*target.w*.5f;
                 target.y+=finish_pan.y-(finish_zoom-1)*target.h*.5f;
                 target.w*=finish_zoom;target.h*=finish_zoom;
+                const auto scale=target.w*p.scale()/image->width;
                 auto clip=p.clipped(box);
                 clip.box(target,ui::Color::rgb(0xffffff));
-                clip.image(target,image);
-            };
-            picture.on_event=[this,pos=ui::Point{},origin=ui::Point{}](auto& s,auto id,const auto& event)mutable{
-                if(event.type==ui::Input::Down){pos=event.position;origin=finish_pan;}
-                if(event.type==ui::Input::Move&&s.captured()==id){
-                    auto box=s.bounds(id);
-                    float x=box.w*(finish_zoom-1)*.5f,y=box.h*(finish_zoom-1)*.5f;
-                    finish_pan={std::clamp(origin.x+event.position.x-pos.x,-x,x),std::clamp(origin.y+event.position.y-pos.y,-y,y)};
-                    s.invalidate(23858);s.invalidate(23859);
+                clip.image(target,page->at_scale(scale),1,scale>=1?ui::Sampling::Nearest:ui::Sampling::Linear);
+                const auto& detail=finishing.detail[i];
+                if (detail.image && detail.region.vectors==page->vectors) {
+                    const auto& area=detail.region.area;
+                    const float step=target.w/image->width;
+                    clip.image({target.x+area.x*step,target.y+area.y*step,area.width*step,area.height*step},
+                               detail.image,1,ui::Sampling::Linear);
                 }
+            };
+            picture.on_event=[this,anchor=std::make_shared<ui::Point>()](auto& s,auto id,const auto& event){
+                using enum ui::Input;
+                if(event.type==Down){
+                    s.claim_drag();
+                    if(event.clicks>=2)set_finish_view(1,{});
+                    *anchor={event.position.x-finish_pan.x,event.position.y-finish_pan.y};
+                } else if(event.type==Move&&s.captured()==id)
+                    set_finish_view(finish_zoom,{event.position.x-anchor->x,event.position.y-anchor->y});
+                else if(event.type==Wheel||event.type==Magnify)
+                    zoom_finish(s.bounds(id),event.type==Magnify?event.wheel.y:std::exp(event.wheel.y*.1),
+                                event.position,event.position,finish_zoom,finish_pan);
+                else if(event.type==Pan)
+                    set_finish_view(finish_zoom,{finish_pan.x+event.wheel.x,finish_pan.y+event.wheel.y});
+                else if(event.type==SmartMagnify)set_finish_view(1,{});
             };
             put(std::move(picture));
         }
         const auto row=top+height+39;
-        const auto bw=std::min(77.f,total*.21f);
+        const float zoom_width=two_rows?total:std::clamp(total*.50f,268.f,420.f);
+        const float zx=left+total-zoom_width,zy=row+(two_rows?38:0);
         std::vector<DrawingId> ids;
         std::vector<std::string> files;
         for(auto& item:project.drawings())if(finish::category(item)==d.group){ids.push_back(item.id);files.push_back(item.name);}
         const auto selected=std::ranges::find(ids,d.sample)-ids.begin();
-        dropdown(23860,body,{left,row,total-2*bw-58,32},files,selected,[this,ids,redraw](auto i){
-            finishing.sample=ids.at(i);finish_pictures={};finish_pan={};redraw();
+        dropdown(23860,body,{left,row,two_rows?total:total-zoom_width-8,32},files,selected,[this,ids,redraw](auto i){
+            finishing.sample=ids.at(i);finishing.source.reset();finishing.pinch.reset();
+            finish_pictures={};finish_pan={};redraw();
         });
-        button(23861,body,{left+total-2*bw-51,row,34,32},"−",[this]{
-            finish_zoom=std::max(1.f,finish_zoom*.5f);finish_pan={};rebuild=true;
+        button(23861,body,{zx,zy,32,32},"−",[this]{
+            set_finish_view(finish_zoom*.5,{finish_pan.x*.5f,finish_pan.y*.5f});
         });
-        button(23862,body,{left+total-2*bw-12,row,2*bw-28,32},std::to_string(int(finish_zoom*100))+"%",[this]{
-            finish_zoom=1;finish_pan={};rebuild=true;
+        slider(23862,body,{zx+36,zy,zoom_width-174,32},-1,5,std::log2(finish_zoom),[this](double exponent){
+            auto zoom=std::exp2(exponent);
+            auto factor=float(zoom/finish_zoom);
+            set_finish_view(zoom,{finish_pan.x*factor,finish_pan.y*factor});
         });
-        button(23863,body,{left+total-34,row,34,32},"+",[this]{
-            finish_zoom=std::min(32.f,finish_zoom*2);rebuild=true;
+        button(23863,body,{left+total-134,zy,32,32},"+",[this]{
+            if(finish_zoom<32) {
+                const float factor=float(std::min(2.,32./finish_zoom));
+                set_finish_view(finish_zoom*factor,{finish_pan.x*factor,finish_pan.y*factor});
+            }
         });
-        extent=std::max(488.f,row+40);
+        label(23864,body,{left+total-100,zy,64,32},std::to_string(std::lround(finish_zoom*100))+"%",13,ui::Align::Center);
+        icon(23865,body,{left+total-32,zy,32,32},Glyph::Fit,tr("key_manager.fit_to_window"),[this]{
+            set_finish_view(1,{});
+        });
+        extent=std::max(488.f,zy+40);
     }
     scene().set_vertical_scroll(body,std::max(viewport,extent),d.scroll);
     auto note=!d.error.empty()?d.error:tr(details?"finish.preview_hint":"finish.hint");
     label(23869,Dlg,{17,h-67,w-34,23},note,12);
-    button(23870,Dlg,{w-226,h-40,94,32},tr("dialogs.cancel"),[this,leave]{
-        finishing.scroll=0;
-        leave();
-    });
+    button(23870,Dlg,{w-226,h-40,94,32},tr("settings.close"),[this]{dismiss_settings();});
     button(23871,Dlg,{w-124,h-40,106,32},tr(details?"key_manager.ok":"finish.start"),[this,leave]{
         if(finishing.details){
             if(validate(finishing)){

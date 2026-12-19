@@ -27,11 +27,11 @@ struct LayerCreateOptions {
 Layer make_layer(const BaseInfo&,const LayerCreateOptions&);
 Plane make_plane(const Layer&,std::uint32_t family,Bytes name={},std::uint64_t color=0xffff000000000000ull,
                  const AdjustParameters& adjust={});
-enum class ElementConvertTextFonts { None, Qt };
+enum class ElementConvertTextFonts { None, Platform };
 struct ElementConvertOptions {
     std::uint32_t family{};Bytes name;bool keep_source{};int depth{32};
     // Optional, lazy native Text mask consumer for ordinary Text/Indication.
-    // Admitted Qt work requires the font backend main-thread/application contract.
+    // Font processing is enabled only when a platform backend was built.
     ElementConvertTextFonts text_fonts{ElementConvertTextFonts::None};
 };
 // Candidate workers publish only complete results; Document owns history.

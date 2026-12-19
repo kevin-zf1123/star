@@ -203,7 +203,7 @@ Source image_text_source(const Layer& owner,const Plane& plane,double dpi,Previe
         }else
 #endif
         {
-        if(!(options.motion_check?options.motion_qt_text_fonts:options.reference_qt_text_fonts))throw UnsupportedPreview("Text image source requires explicit Qt fonts");
+        if(!(options.motion_check?options.motion_platform_text_fonts:options.reference_platform_text_fonts))throw UnsupportedPreview("Text image source requires explicit platform fonts");
         if((owner.family!=0x40000800u&&owner.family!=0x48040800u)||owner.opaque
            ||!std::isfinite(owner.common.resolution)||owner.common.resolution<=0||owner.common.opacity<0||owner.common.opacity>100)
             throw UnsupportedPreview("Unsupported Text image source owner");
@@ -219,7 +219,7 @@ Source image_text_source(const Layer& owner,const Plane& plane,double dpi,Previe
 }
 Source source(const Layer& layer,const Plane& plane,double dpi,PreviewOptions options,bool mask=false,AdapterCosts* costs=nullptr,bool native_dispatch=false,TextImageContext* text_image=nullptr){
     AdapterCosts fallback;if(!costs)costs=&fallback;
-    if(plane.family==0x40000004u&&(options.motion_check||(options.reference_source&&options.reference_qt_text_fonts))){
+    if(plane.family==0x40000004u&&(options.motion_check||(options.reference_source&&options.reference_platform_text_fonts))){
         if(mask||!text_image)throw UnsupportedPreview("Text image source requires its independent consumer");
         return image_text_source(layer,plane,dpi,options,*costs,*text_image);
     }
@@ -534,7 +534,7 @@ void exclude_textured(vector_render_detail::StoredLinePlane& p,const brush::InkL
     p.line_bounds.resize(count);
     p.line_profiles.resize(written);
 }
-Source normal_line_source(const Layer& layer,double dpi,vector_render_detail::StoredLineCacheCosts& scene_costs,std::uint64_t storage_limit=retas::capacity::bytes,bool plain=false,Rect request={},bool display_dpi=false,bool minimum_width=false,std::stop_token stop={},vector_render_detail::DrawingCoverage* retain=nullptr,bool antialias=true){
+Source normal_line_source(const Layer& layer,double dpi,vector_render_detail::StoredLineCacheCosts& scene_costs,std::uint64_t storage_limit=retas::capacity::bytes,bool plain=false,Rect request={},bool display_dpi=false,bool minimum_width=false,std::stop_token stop={},vector_render_detail::DrawingCoverage* retain=nullptr,bool antialias=true,bool drawing_inks=false){
     if((layer.common.depth!=32&&((!plain&&!display_dpi)||layer.common.depth!=64))||(!plain&&!display_dpi&&layer.common.opacity!=100)||layer.common.opacity<0||layer.common.opacity>100||layer.common.opacity_mode!=1
         ||(display_dpi&&!plain?(!std::isfinite(layer.common.resolution)||layer.common.resolution<=0):layer.common.resolution!=dpi)||layer.planes.empty())throw UnsupportedPreview("正式矢量主线缓存元数据尚未支持。");
     for(const auto& plane:layer.planes)if(plane.family!=0x21210001&&plane.family!=0x21220001)
@@ -546,6 +546,7 @@ Source normal_line_source(const Layer& layer,double dpi,vector_render_detail::St
         throw std::length_error("正式矢量主线预览源的累计验证工作量超出支持范围。");
     scene_costs.work+=wire;
     auto planes=vector_render_detail::decode_stored_line_planes(layer);
+    if(plain && drawing_inks)vector_render_detail::use_drawing_inks(planes);
     VectorRenderContext context{plain?request.width:layer.common.width,plain?request.height:layer.common.height,display_dpi&&!plain?layer.common.depth:32,plain?dpi:layer.common.resolution,16,plain?VectorPoint{-double(layer.common.x),-double(layer.common.y)}:VectorPoint{},std::nullopt,antialias||plain?2u:1u};
     context.minimum_line_width=minimum_width;
     // Hidden siblings participate in complete source and resource admission.
@@ -1002,8 +1003,8 @@ PreviewScene::PreviewScene(const DocumentData& data,const FloatingSelection* flo
 std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const DocumentData& data,
         const FloatingSelection* floating,std::shared_ptr<const FloatingPreview> prepared,PreviewOptions options,
         const Impl* cached,const DocumentData* original,Rect region) {
-    if(options.reference_vector_aa2&&(!options.reference_source||!options.reference_qt_text_fonts||options.motion_check||options.plane_mode))
-        throw UnsupportedPreview("Vector quality is restricted to the explicit Qt reference source");
+    if(options.reference_vector_aa2&&(!options.reference_source||!options.reference_platform_text_fonts||options.motion_check||options.plane_mode))
+        throw UnsupportedPreview("Vector quality is restricted to the explicit platform reference source");
     if(data.unrestored_external_content)throw UnsupportedPreview("预览的外部图像内容尚未恢复。");
     auto scene=std::make_shared<Impl>();scene->dpi=data.base.dpi;scene->page={0,0,data.base.width(),data.base.height()};
     if(options.motion_check)scene->stop=options.motion_stop;else if(options.reference_source)scene->stop=options.reference_stop;
@@ -1018,7 +1019,7 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
         scene->reference_direct=count==1&&single->planes.size()==1;
         if(options.reference_direct_copy)scene->reference_direct=*options.reference_direct_copy;
     }
-    const bool shared_sources=options.motion_check||(options.reference_source&&options.reference_qt_text_fonts);
+    const bool shared_sources=options.motion_check||(options.reference_source&&options.reference_platform_text_fonts);
     vector_render_detail::StoredLineCacheCosts line_costs;if(shared_sources){line_costs={options.resources[0],options.resources[1]};if(line_costs.storage>retas::capacity::bytes)throw std::length_error("Image source resource seed exceeds limits");}
     const auto remaps=options.plane_mode?adjust_render_detail::OwnerTables{}:adjust_render_detail::prepare(data,line_costs.storage,line_costs.work,scene->stop);
     if(floating&&floating->active()){
@@ -1109,7 +1110,8 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
         }
         const bool has_detail=(layer.family==0x22100000u||layer.family==0x24400000u)&&
             std::ranges::any_of(layer.planes,[](const auto& p){return p.family==0x11240001u;});
-        const bool ordinary_detail=has_detail&&!options.plane_mode&&!options.motion_check&&!options.reference_source&&!prepared;
+        const bool ordinary_detail=has_detail && !options.plane_mode && !prepared &&
+            ((!options.motion_check && !options.reference_source) || (options.motion_check && options.drawing_plane_inks));
         const bool materials=std::ranges::any_of(layer.planes,[](const Plane& p){return p.ink&&p.ink->vector;});
         // Adding the first textured stroke must not change rounding,
         // opacity or antialiasing of untouched native line planes.
@@ -1204,16 +1206,16 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
             }
         }else if(options.motion_check&&(layer.family==0x21200000||layer.family==0x20800000||layer.family==0x20000200)){
             auto helper=helper_source(selection_detail::motion_owner_helper(layer,data.base.width(),data.base.height(),data.base.dpi,line_costs));helper.density=vector_render_detail::output_terminal::density(layer.common.opacity,32);scene->sources.push_back(mapped(std::move(helper)));
-        }else if(!options.plane_mode&&options.reference_source&&options.reference_qt_text_fonts&&!options.motion_check&&(layer.family==0x22100000u||layer.family==0x24400000u||layer.family==0x20000200u)){
+        }else if(!options.plane_mode&&options.reference_source&&options.reference_platform_text_fonts&&!options.motion_check&&(layer.family==0x22100000u||layer.family==0x24400000u||layer.family==0x20000200u)){
             auto helper=line_reference_source(layer,scene->page,data.base.dpi,line_costs,scene->stop,options.reference_vector_aa2);
             helper.direct_copy=scene->reference_direct;scene->sources.push_back(mapped(std::move(helper)));
-        }else if(!options.plane_mode&&options.reference_source&&options.reference_qt_text_fonts&&!options.motion_check&&(layer.family==0x21200000u||layer.family==0x20800000u)){
+        }else if(!options.plane_mode&&options.reference_source&&options.reference_platform_text_fonts&&!options.motion_check&&(layer.family==0x21200000u||layer.family==0x20800000u)){
             auto helper=paint_reference_source(layer,scene->page,data.base.dpi,line_costs,scene->stop,options.reference_vector_aa2);
             helper.direct_copy=scene->reference_direct;scene->sources.push_back(mapped(std::move(helper)));
         }else if(!options.plane_mode&&(layer.family==0x22100000||layer.family==0x24400000)){
-            if(std::ranges::all_of(layer.planes,[](const Plane& p){return p.family==0x21210001||p.family==0x21220001;}))scene->sources.push_back(mapped(normal_line_source(layer,data.base.dpi,line_costs,retas::capacity::bytes,options.motion_check,scene->page,!options.reference_source&&!options.motion_check&&!prepared,options.minimum_line_width,scene->stop,samples.get(),options.drawing_vector_antialias)));
+            if(std::ranges::all_of(layer.planes,[](const Plane& p){return p.family==0x21210001||p.family==0x21220001;}))scene->sources.push_back(mapped(normal_line_source(layer,data.base.dpi,line_costs,retas::capacity::bytes,options.motion_check,scene->page,!options.reference_source&&!options.motion_check&&!prepared,options.minimum_line_width,scene->stop,samples.get(),options.drawing_vector_antialias,options.drawing_plane_inks)));
             else{if(shared_sources)throw UnsupportedPreview("Image source ordinary Line/Pure pairing lacks aggregate helper admission");auto helper=helper_source(selection_detail::owner_helper(layer,data.base.dpi));helper.x=layer.common.x;helper.y=layer.common.y;scene->sources.push_back(mapped(std::move(helper)));}
-        }else if(!options.plane_mode&&options.reference_source&&options.reference_qt_text_fonts&&!options.motion_check&&(layer.family==0x40004000u||layer.family==0x40002000u)){
+        }else if(!options.plane_mode&&options.reference_source&&options.reference_platform_text_fonts&&!options.motion_check&&(layer.family==0x40004000u||layer.family==0x40002000u)){
             auto helper=layer.family==0x40004000u
                 ?vector_reference_source(layer,data.base.dpi,line_costs,scene->stop,decode_vector_ruler_geometries,vector_render_detail::ruler_output_costs,render_vector_ruler_geometries)
                 :vector_reference_source(layer,data.base.dpi,line_costs,scene->stop,decode_vector_shape_geometries,vector_render_detail::shape_output_costs,render_vector_shape_geometries);
@@ -1221,7 +1223,7 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
         }else if(!options.plane_mode&&!options.reference_source&&!options.motion_check&&!prepared&&layer.common.resolution!=data.base.dpi&&(selection_detail::vector_move_owner(layer)||selection_detail::extension_move_owner(layer)||layer.family==0x20000200)){
             scene->sources.push_back(mapped(ordinary_vector_source(layer,data.base.dpi,line_costs,scene->stop)));
         }else if(!options.plane_mode&&(selection_detail::vector_move_owner(layer)||selection_detail::extension_move_owner(layer))){
-            if(options.reference_source&&options.reference_qt_text_fonts&&!options.motion_check)throw UnsupportedPreview("Text reference vector helper lacks aggregate admission");
+            if(options.reference_source&&options.reference_platform_text_fonts&&!options.motion_check)throw UnsupportedPreview("Text reference vector helper lacks aggregate admission");
             auto helper=helper_source(selection_detail::owner_helper(layer,data.base.dpi,options.motion_check?&line_costs:nullptr));helper.x=layer.common.x;helper.y=layer.common.y;scene->sources.push_back(mapped(std::move(helper)));
         }else if(options.plane_mode&&(layer.family==0x40000800u||layer.family==0x48040800u)){
             // LAYP still dispatches Text's ordinary 62B450 -> 641CE0 path:

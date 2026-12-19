@@ -4,6 +4,7 @@
 #include "../../vector/edit/vector_graph_edit.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/vector_color_metadata.hpp"
+#include "retas/vector_indication.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -237,9 +238,70 @@ void relocate(Layer& layer,const drawing_edit::Lines& moving,const Homography& t
     (void)drawing_edit::Index(layer);
 }
 } // namespace
+Layer marked_drawing(const BaseInfo& base, Layer layer, std::span<const std::size_t> planes,
+                     const RegionSelection& selection, std::stop_token stop) {
+    DocumentData snapshot;
+    snapshot.base = base;
+    snapshot.dga = true;
+    snapshot.current_layer = 0;
+    layer.common.flags[2] = 1;
+    for (std::size_t i = 0; i < layer.planes.size(); ++i)
+        layer.planes[i].common.flags[2] = std::ranges::find(planes, i) != planes.end();
+    snapshot.layers.push_back(std::move(layer));
+    auto result = prepare_vector_indication_refresh(snapshot, true, selection, selection.vector_flags,
+                                                    selection_carrier_dpi(selection, base.dpi), stop);
+    return std::move(result.data.layers.front());
+}
+
+std::set<int> indicated_lines(const Layer& layer) {
+    std::set<int> lines;
+    if (layer.common.flags[3])
+        for (auto& model : decode_vector_line_archive(layer).models)
+            if (model.value.line >= 0 && (model.value.flags & 0x10000u))
+                lines.insert(model.value.line);
+    return lines;
+}
+
+Rect split_line_preview(const BaseInfo& base, Layer& selected, Layer& remaining, std::span<const std::size_t> planes,
+                        const RegionSelection& area, std::stop_token stop) {
+    const auto lines = indicated_lines(marked_drawing(base, selected, planes, area, stop));
+    for (auto plane : planes) {
+        auto& front = selected.planes.at(plane);
+        if (front.raster)
+            continue;
+        auto& back = remaining.planes.at(plane);
+        OwnerLists foreground(front, nullptr), background(back, nullptr);
+        std::erase_if(foreground.lines, [&](int id) { return !lines.contains(id); });
+        std::erase_if(background.lines, [&](int id) { return lines.contains(id); });
+        foreground.publish(front, nullptr);
+        background.publish(back, nullptr);
+    }
+    if (lines.empty())
+        return {};
+    VectorBounds bounds{};
+    for (auto& row : decode_vector_line_archive(selected).lines)
+        if (lines.contains(row.index))
+            vector_graph_detail::unite(bounds, row.value.archived_bounds);
+    const auto& pos = selected.common;
+    auto edge = [](int value, int offset, int limit, bool high) {
+        const double coordinate = double(value) / 16 + offset;
+        return int(std::clamp(high ? std::ceil(coordinate) + 1 : std::floor(coordinate) - 1, 0., double(limit)));
+    };
+    auto x = edge(bounds.left, pos.x, base.width(), false), y = edge(bounds.top, pos.y, base.height(), false);
+    return {x, y, edge(bounds.right, pos.x, base.width(), true) - x,
+            edge(bounds.bottom, pos.y, base.height(), true) - y};
+}
+
 bool transform_lines(DocumentData& data,std::span<const std::size_t> planes,const RegionSelection& selection,
                      const Homography& h,std::stop_token stop) {
     auto& layer=data.layers.at(data.current_layer);
+    if (!(selection.vector_flags & 1u)) {
+        auto selected=indicated_lines(marked_drawing(data.base,layer,planes,selection,stop));
+        if (selected.empty()) return false;
+        relocate(layer,selected,h,stop);
+        brush::synchronize_vectors(data);
+        return true;
+    }
     const drawing_edit::Index index(layer);
     drawing_edit::SpanSelection ranges;
     for(auto plane:planes) {

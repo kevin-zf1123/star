@@ -233,6 +233,27 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
             if(item.contains("lastDrawing"))entry.drawing=read_drawing(item);
             if (auto rows=item.find("trackPreview"); rows!=item.end() && rows->is_array())
                 entry.preview = read_track_mix(*rows);
+            if (auto row = item.find("playback"); row != item.end() && row->is_object()) {
+                try {
+                    PlaybackSettings play;
+                    play.first = row->at("first").get<std::size_t>();
+                    play.last = row->at("last").get<std::size_t>();
+                    play.loop = row->at("loop").get<bool>();
+                    play.visible = row->at("visible").get<bool>();
+                    const auto mode = row->at("mode").get<unsigned>();
+                    play.mode = MotionSelection::Mode(mode);
+                    auto& tracks = row->at("tracks");
+                    if (mode <= unsigned(MotionSelection::Mode::Custom) && play.first <= play.last &&
+                        tracks.is_array() && tracks.size() <= 2 * score_max_layers) {
+                        for (auto& track : tracks)
+                            play.custom.emplace(track.at(0).get<bool>() ? ScoreBank::Primary : ScoreBank::Derived,
+                                                track.at(1).get<std::size_t>());
+                        entry.playback = std::move(play);
+                    }
+                } catch (const Json::exception&) {
+                    // An invalid optional range does not invalidate the recent project.
+                }
+            }
             entry.frames = item.value("frames", 0u);
             if (item.contains("bookmark")) {
                 const auto& saved = item.at("bookmark").get_binary();
@@ -273,6 +294,12 @@ void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
         Json item = {{"file", portable_path(recent.path)}, {"name", recent.name}, {"detail", recent.detail}};
         if (recent.preview && !recent.preview->empty())
             item["trackPreview"] = write_track_mix(*recent.preview);
+        if (const auto& play = recent.playback) {
+            auto tracks = Json::array();
+            for (auto [bank, index] : play->custom) tracks.push_back({bank == ScoreBank::Primary, index});
+            item["playback"] = {{"first", play->first}, {"last", play->last}, {"visible", play->visible},
+                                {"loop", play->loop}, {"mode", unsigned(play->mode)}, {"tracks", std::move(tracks)}};
+        }
         if(recent.drawing) {
             auto& d=*recent.drawing;
             item["lastDrawing"]={{"member",d.member},{"name",d.name},{"track",d.track},{"bank",d.bank},
@@ -319,6 +346,7 @@ bool Home::poll() {
                     recent.push_back(std::move(item));
                 else {
                     if(!existing->preview)existing->preview=std::move(item.preview);
+                    if(!existing->playback)existing->playback=std::move(item.playback);
                     if(!existing->drawing)existing->drawing=std::move(item.drawing);
                 }
             }
@@ -362,6 +390,7 @@ void Home::remember(RecentProject entry) {
         if (!entry.preview)
             entry.preview = std::move(found->preview);
         if(!entry.drawing)entry.drawing=std::move(found->drawing);
+        if(!entry.playback)entry.playback=std::move(found->playback);
         recent.erase(found);
     }
     recent.insert(recent.begin(), std::move(entry));
@@ -379,6 +408,24 @@ void Home::save_preview(const fs::path& path, const TrackMix& mix) {
     if (found!=recent.end()) {
         found->preview=mix;
         dirty=true;
+    }
+}
+const PlaybackSettings* Home::playback(const Project& project) const {
+    auto found = recent_entry(recent, recent_path(project));
+    if (found == recent.end() || !found->playback || !project.sheet()) return nullptr;
+    auto& value = *found->playback;
+    const auto& score = project.sheet()->data();
+    if (value.last >= std::size_t(score.general.frame_count)) return nullptr;
+    for (auto [bank, index] : value.custom)
+        if (index >= layers(score, bank).size()) return nullptr;
+    return &value;
+}
+void Home::save_playback(const Project& project, const PlaybackSettings& play) {
+    if (location.empty() || recent_path(project).empty()) return;
+    auto found = recent_entry(recent, recent_path(project));
+    if (found != recent.end()) {
+        found->playback = play;
+        dirty = true;
     }
 }
 void Home::remove(const fs::path& path) {
@@ -487,6 +534,29 @@ void App::open_recent(const fs::path& path) {
         rebuild = true;
     }
 }
+void HomeVersion::hover(bool over) {
+    if (hovered == over)
+        return;
+    hovered = over;
+    if (!over)
+        dismissed = false;
+    last = std::chrono::steady_clock::now();
+}
+void HomeVersion::toggle() {
+    pinned = !pinned;
+    // A second click must hide the label even while the mouse is still over it.
+    dismissed = hovered && !pinned;
+    last = std::chrono::steady_clock::now();
+}
+bool HomeVersion::advance(Time now, bool reduced_motion) {
+    const float goal = visible() ? 1.f : 0.f;
+    if (progress == goal)
+        return false;
+    const float step = reduced_motion ? 1.f : std::chrono::duration<float>(now - last).count() / .18f;
+    last = now;
+    progress = std::clamp(progress + (goal ? step : -step), 0.f, 1.f);
+    return true;
+}
 void App::show_home() {
     if (gesture || helper_drag || opening.valid() || dialog)
         return;
@@ -499,6 +569,7 @@ void App::show_home() {
     if (project_serial)
         remember_recent();
     liquid.modifiers={};
+    home.version = {};
     home.visible = true;
     status.clear();
     rebuild = true;
@@ -528,26 +599,44 @@ void App::home_page(Box b) {
     using namespace ui;
     auto colors = palette(scene().theme());
     bool dark = scene().theme() == Theme::Dark;
-    auto glass = preferences_.placement != GlassPlacement::Off;
     const bool narrow = b.w < 690;
     const bool portrait = b.w < 560 && b.h >= 490;
     const bool low = b.h < 420;
     const float side = portrait ? b.w : narrow ? 184.f : 232.f;
     const float shelf = portrait ? 277.f : 0.f;
     Widget page{21000, 0, Kind::Canvas, b, -2};
-    page.paint = [colors, dark, side, shelf](Painter& p, Box r) {
-        p.box(r, colors.background);
+    page.paint = [this, colors, dark, side, shelf](Painter& p, Box r) {
+        paint_background(p,r,.35f);
         p.box({r.x, r.y, side, shelf ? shelf : r.h}, dark ? Color::rgb(0x222730) : Color::rgb(0xe9eef5));
         p.box(shelf ? Box{r.x, r.y + shelf, side, 1} : Box{r.x + side, r.y, 1, r.h}, colors.edge);
     };
     put(std::move(page));
-    Widget brand{21001, 0, Kind::Canvas, {b.x + 21, b.y + (portrait || low ? 10.f : 29.f), side - 32, 58}};
-    brand.paint = [colors](Painter& p, Box r) {
-        const Box mark{r.x, r.y + 5, 46, 46};
+    Widget brand{HomeVersion::brand,
+                 0,
+                 Kind::Button,
+                 {b.x + 15, b.y + (portrait || low ? 10.f : 29.f), std::min(153.f, side - 24), 58}};
+    brand.plain = true;
+    brand.radius = 14;
+    brand.accessible_name = tr("home.version") + " " + studio_version();
+    brand.on_event = [this](auto&, Id, const Event& e) {
+        if (e.type == Input::Enter || e.type == Input::Leave)
+            home.version.hover(e.type == Input::Enter);
+        if (e.type == Input::Action)
+            home.version.toggle();
+    };
+    brand.paint = [this, colors, version = "v" + studio_version()](Painter& p, Box r) {
+        const Box mark{r.x + 6, r.y + 5, 46, 46};
         p.box(mark, Color::rgb(0x253466), 12, Color::rgb(0x7d92d2), 1);
         glyph(p, mark, Glyph::Pen, Color::rgb(0xd8eaff), 30);
         p.box({mark.x + 33, mark.y + 8, 6, 6}, Color::rgb(0x79e7dd), 3);
-        p.text({r.x + 57, r.y, r.w - 57, r.h}, tr("studio.product"), colors.ink, 26);
+        const float t = home.version.progress;
+        const float alpha = t * t * (3 - 2 * t);
+        p.text({r.x + 63, r.y - 9 * alpha, r.w - 63, r.h}, tr("studio.product"), colors.ink, 26);
+        if (alpha > 0) {
+            auto ink = colors.secondary;
+            ink.a *= alpha;
+            p.text({r.x + 64, r.y + 34, r.w - 64, 19}, version, ink, 13);
+        }
     };
     put(std::move(brand));
     bool idle = !opening.valid() && !dialog;
@@ -636,7 +725,7 @@ void App::home_page(Box b) {
 #ifdef RETAS_MOBILE
         row.tip = display_folder(path) + " / " + utf8(path.filename());
 #endif
-        row.paint = [item, title, colors, glass, narrow](Painter& p, Box r) {
+        row.paint = [item, title, colors, narrow](Painter& p, Box r) {
             auto box = Box{r.x + 12, r.y + 10, narrow ? 64.f : 100.f, 68.f};
             p.box(box, colors.background, 7);
             if (item.image)

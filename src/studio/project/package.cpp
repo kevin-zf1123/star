@@ -401,6 +401,17 @@ void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> rem
     WriterZip writer(dest);
     std::map<fs::path,bool> entries;
     std::set<std::string> names;
+    std::set<fs::path> removals;
+    for(const auto& name:removed) {
+        require(!name.empty() && !name.has_root_path() && name.lexically_normal()==name &&
+                !name.filename().empty() && name!="." && *name.begin()!="..","star.name");
+        removals.insert(name);
+    }
+    auto retiring=[&](fs::path member) {
+        if(removals.empty())return false;
+        for(;!member.empty();member=member.parent_path())if(removals.contains(member))return true;
+        return false;
+    };
     for(const auto& item:fs::recursive_directory_iterator(overlay)) {
         const auto relative=item.path().lexically_relative(overlay);
         require(!item.is_symlink()&&(item.is_directory()||item.is_regular_file()),"star.name");
@@ -416,7 +427,7 @@ void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> rem
             }
             const auto member = prefix_.empty() ? name : name.lexically_relative(prefix_);
             require(!member.empty() && *member.begin() != ".." && member != ".", "star.changed");
-            if (entries.contains(member) || std::ranges::find(removed, member) != removed.end())
+            if (entries.contains(member) || retiring(member))
                 return;
             require(names.insert(ascii_lower(internal(member))).second, "star.name");
             writer.copy(input,item,name,directory);
@@ -430,11 +441,18 @@ void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> rem
     // the previous versions there until atomic publication has succeeded.
     Stage journal(scratch_);
     std::vector<fs::path> installed;
+    std::vector<fs::path> created;
+    installed.reserve(entries.size()+removals.size());
+    created.reserve(entries.size());
     try {
         if(overlay!=root_) {
             for(auto& [name,directory]:entries) {
                 auto file=root_/name;
-                if(directory){fs::create_directories(file);continue;}
+                if(directory){
+                    if(fs::create_directories(file))created.push_back(file);
+                    else require(fs::is_directory(fs::symlink_status(file)),"star.name");
+                    continue;
+                }
                 fs::create_directories(file.parent_path());
                 auto saved=journal.folder/name;
                 if(fs::exists(file)){
@@ -446,12 +464,12 @@ void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> rem
                 fs::copy_file(overlay/name,file);
             }
         }
-        for(const auto& name:removed) {
-            require(!name.empty() && !name.has_root_path() && name.lexically_normal()==name && *name.begin()!="..","star.name");
-            if(entries.contains(name))continue;
+        for(const auto& name:removals) {
+            if(entries.contains(name) || retiring(name.parent_path()))continue;
             auto file=root_/name;
             if(!fs::exists(file))continue;
-            require(fs::is_regular_file(fs::symlink_status(file)),"star.name");
+            const auto type=fs::symlink_status(file);
+            require(fs::is_regular_file(type) || fs::is_directory(type),"star.name");
             fs::create_directories((journal.folder/name).parent_path());
             fs::rename(file,journal.folder/name);
             installed.push_back(name);
@@ -464,6 +482,10 @@ void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> rem
             std::error_code ec;
             fs::remove(root_/name,ec);
             if(fs::exists(journal.folder/name,ec))fs::rename(journal.folder/name,root_/name,ec);
+        }
+        for(auto it=created.rbegin();it!=created.rend();++it) {
+            std::error_code ec;
+            fs::remove(*it,ec);
         }
         throw;
     }
@@ -483,13 +505,15 @@ void StarPackage::write_drawing(WrittenDrawing& result,const Bytes* prior_ink){
     if(result.ink)write_file_atomic(brush::ink_path(dest),*result.ink);
     publish(temp.folder);
 }
-void StarPackage::write_profile(const fs::path& file,ProjectMetadata& metadata,const ColorProfile& settings){
+void StarPackage::write_profile(const fs::path& file,ProjectMetadata& metadata,const ColorProfile& settings,
+                                std::optional<std::vector<ExposureBinding>> bindings){
     require(contains(file)&&metadata.error().empty(),"star.changed");
     Stage stage(scratch_);
     auto dest=stage.folder/file.lexically_relative(root_);
     fs::create_directories(dest.parent_path());
     auto next=metadata;
-    next.write(dest,settings);
+    if(bindings)next.write(dest,settings,std::move(*bindings));
+    else next.write(dest,settings);
     publish(stage.folder);
     metadata=ProjectMetadata::read(file);
 }

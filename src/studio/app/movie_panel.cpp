@@ -78,6 +78,7 @@ void App::open_movie(bool settings, bool from_playback) {
             state.first = range.first;
             state.last = range.second;
         }
+        state.initial = state.draft;
         movie_dialog = std::move(state);
         if (from_playback)
             motion_options = false;
@@ -243,13 +244,18 @@ void App::movie_panel(Rect screen) {
     ui::Widget panel{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 32};
     panel.radius = 18;
     panel.translucent = preferences_.placement != GlassPlacement::Off;
-    panel.on_event = [close](auto&, auto, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
+    settings_modal(std::move(panel), 23601, [this, close] {
+        request_settings_exit(SettingsArea::Movie, movie_dialog.draft != movie_dialog.initial,
+                              [this, close](SettingsChoice choice) {
+            if (choice != SettingsChoice::Discard) {
+                auto prefs = preferences_;
+                prefs.video_export = movie_dialog.draft;
+                apply_preferences(SettingsArea::Movie, std::move(prefs), choice);
+            }
             close();
-    };
-    put(std::move(panel));
+        });
+    }, {w-48, 10, 30, 30});
     label(23600, Dlg, {20, 10, w - 80, 34}, tr(d.settings ? "movie.settings" : "movie.title"), 19);
-    icon(23601, Dlg, {w - 48, 10, 30, 30}, Glyph::Close, tr("dialogs.off"), close);
     const float inner = w - 40;
     const float field = inner - 118;
     constexpr Id body = 23602;
@@ -395,9 +401,13 @@ void App::movie_panel(Rect screen) {
         try {
             auto prefs = preferences_;
             prefs.video_export = movie_dialog.draft;
-            if (!opts.settings.empty() && !settings_error)
-                prefs.save(opts.settings);
-            preferences_.video_export = std::move(prefs.video_export);
+            if (movie_dialog.settings) {
+                apply_preferences(SettingsArea::Movie, std::move(prefs),
+                                  !opts.settings.empty() && !settings_error ? SettingsChoice::Save : SettingsChoice::Session);
+            } else {
+                if (!opts.settings.empty() && !settings_error) prefs.save(opts.settings);
+                preferences_.video_export = std::move(prefs.video_export);
+            }
             return true;
         } catch (const std::exception& e) {
             movie_dialog.error = tr(e.what());
@@ -411,7 +421,7 @@ void App::movie_panel(Rect screen) {
             show_panel(Panel::Tasks);
             rebuild = true;
         });
-    button(23621, Dlg, {w - 247, h - 49, 95, 32}, tr("dialogs.cancel"), close);
+    button(23621, Dlg, {w - 247, h - 49, 95, 32}, tr("settings.close"), [this]{dismiss_settings();});
     button(
         23622,
         Dlg,

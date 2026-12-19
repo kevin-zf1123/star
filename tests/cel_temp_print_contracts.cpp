@@ -4,14 +4,10 @@
 #include "retas/text_tool.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -32,7 +28,7 @@ DocumentData two_lc(bool zero=false,bool separate=false){
 }
 Layer background(Pixel color){auto d=make_document(64,32);d.layers[0].planes[0].raster->set_pixel(16,16,color);return d.layers[0];}
 void literals(){
-    int argc=1;char name[]="temp-print-core-only";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);
+
     for(bool separate:{false,true})for(int mode:{1,2,4,5})for(int density:{0,50,100}){
         auto d=two_lc(false,separate);auto& l=d.layers[0];l.common.opacity_mode=mode;l.common.opacity=density;l.common.flags[1]=0;const auto wire=encode_cel(d);const auto out=print(d);
         check(out.pixel(16,16)==(mode==2?Pixel::rgba8(83,0,170):density==100?Pixel::rgba8(127,64,192):density==50?Pixel::rgba8(191,160,224):Pixel::rgba8(255,255,255)),"Temp normal1 LC cache has no Common-mask normalization, then owner alpha applies once");
@@ -73,12 +69,9 @@ void stack_and_bounds(){
 }
 void mixed(TextFontBackend& fonts){
     auto d=two_lc();Layer text;text.family=0x40000800;text.common.opacity=50;Plane p;p.family=0x40000004;TextParameters t;t.text=ascii("H");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={8,8};t.text_color=0xff00;p.specific=encode_text_parameters(t);text.planes={p};
-    auto probe=d;probe.layers={text};fonts.prepare_image(probe);const auto& mask=probe.layers[0].planes[0].runtime_text_cache->masks->glyph;bool found{};for(int y=0;y<mask.raster.height&&!found;++y)for(int x=0;x<mask.raster.width;++x)if(mask.raster.pixel(x,y).a){text.common.x=16-mask.origin[0]-x;text.common.y=16-mask.origin[1]-y;found=true;break;}check(found,"actual Qt glyph supplies an overlapping ink location");
-    d.layers.insert(d.layers.begin(),background(Pixel::rgba8(0,0,255)));d.layers.push_back(text);check(print(d,CelPrintTextFonts::Qt).pixel(16,16)==Pixel::rgba8(32,128,97),"Text then Temp normal1 then General preserve three distinct passes");
-    std::swap(d.layers[1],d.layers[2]);const auto out=print(d,CelPrintTextFonts::Qt);check(out.pixel(16,16)==Pixel::rgba8(64,32,161),"Temp foreground reverses the three-owner literal");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    const auto image=paintman::cel_print_image(d,{});for(int y=0;y<32;++y)for(int x=0;x<64;++x){const auto c=image.pixel(x,y);check(Pixel::rgba8(qRed(c),qGreen(c),qBlue(c),qAlpha(c))==out.pixel(x,y),"actual QImage consumer uses Temp LC cache in mixed output");}
-#endif
+    auto probe=d;probe.layers={text};fonts.prepare_image(probe);const auto& mask=probe.layers[0].planes[0].runtime_text_cache->masks->glyph;bool found{};for(int y=0;y<mask.raster.height&&!found;++y)for(int x=0;x<mask.raster.width;++x)if(mask.raster.pixel(x,y).a){text.common.x=16-mask.origin[0]-x;text.common.y=16-mask.origin[1]-y;found=true;break;}check(found,"actual platform glyph supplies an overlapping ink location");
+    d.layers.insert(d.layers.begin(),background(Pixel::rgba8(0,0,255)));d.layers.push_back(text);check(print(d,CelPrintTextFonts::Platform).pixel(16,16)==Pixel::rgba8(32,128,97),"Text then Temp normal1 then General preserve three distinct passes");
+    std::swap(d.layers[1],d.layers[2]);const auto out=print(d,CelPrintTextFonts::Platform);check(out.pixel(16,16)==Pixel::rgba8(64,32,161),"Temp foreground reverses the three-owner literal");
 }
 }
 void* operator new(std::size_t n){if(cancel_on_cache&&n==262144){auto* stop=cancel_on_cache;cancel_on_cache=nullptr;stop->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}

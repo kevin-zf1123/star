@@ -4,7 +4,6 @@
 #include "retas/text_tool.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
-#include <QCoreApplication>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -20,13 +19,13 @@ constexpr std::array<unsigned,4> aliases{0x21110001,0x21120001,0x21210001,0x2122
 constexpr std::uint64_t blue=0x80ffffff00ff00ffull;
 void check(bool value,const char* why){++checks;if(!value)throw std::runtime_error(why);}
 template<class F>void rejects(F f,const char* why){bool bad{};try{f();}catch(const std::exception&){bad=true;}check(bad,why);}
-Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1,std::stop_token stop={}){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,q,stop);}
+Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1,std::stop_token stop={}){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,q,stop);}
 DocumentData sample(unsigned family=0x22100000,int depth=32,double dpi=288,unsigned alias=0x21210001){auto d=decode_cel(vector_line_fixture(depth,family,alias));auto& l=d.layers[0];l.common.resolution=dpi;auto a=decode_vector_line_archive(l);a.lines[0].value.color=blue;l.specific=encode_vector_line_archive(a);return d;}
 DocumentData empty(unsigned family,int width=64,int height=32){auto d=make_document(width,height);auto& l=d.layers[0];l.family=family;l.common.resolution=288;VectorLineArchive a;a.high_water.fill(-1);l.specific=encode_vector_line_archive(a);Writer top,refs,p;vector_refs(top,{});vector_refs(top,{});vector_refs(refs,{});p.section(top.data);p.section(refs.data);l.planes.clear();Plane child;child.family=0x21210001;child.common=l.common;child.specific=p.data;l.planes.push_back(child);return d;}
 Layer inverse(const BaseInfo& base){LayerCreateOptions o;o.family=0x40000200;auto l=make_layer(base,o);AdjustParameters p;p.kind=FilterKind::Level;LevelSettings s;s.channels[0].output_low=255;s.channels[0].output_high=0;p.settings=s;l.planes[0].specific=encode_adjust_parameters(p);return l;}
 Layer text(){Layer l;l.family=0x40000800;l.common.resolution=72;l.common.opacity=50;Plane p;p.family=0x40000004;p.common.resolution=144;TextParameters t;t.text=ascii("Hg");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={3,3};t.text_color=0x00332211;p.specific=encode_text_parameters(t);l.planes.push_back(p);return l;}
 void ratios(){
-    int argc=1;char name[]="line-reference-dpi-core";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);
+
     // Raw horizontal body: x128..384, y112..144. These interior samples
     // follow the native raw/baseScale mapping, independently of cap coverage.
     constexpr std::array<double,6> dpi{72,216,288,432,576,1152};
@@ -96,7 +95,7 @@ void boundaries(){using namespace vector_render_detail;
         d=sample(family);d.layers[0].runtime_vector_cache_present=false;rejects([&]{source(d,q);},"mixed-DPI direct redraw safely refuses absent native carrier after complete preparation");d.layers[0].planes[0].common.flags[1]=0;d.layers[0].planes[0].specific={0xff};rejects([&]{source(d,q);},"null carrier and hidden children cannot bypass malformed graph admission");
         d=sample(family);auto a=decode_vector_line_archive(d.layers[0]);a.lines[0].value.half_width_bits=0x7fc12345;d.layers[0].specific=encode_vector_line_archive(a);d.layers[0].planes[0].common.flags[1]=0;rejects([&]{source(d,q);},"hidden mixed-DPI profiles retain complete numeric admission");
         d=sample(family);d.base.lengths[0].value=INT32_MAX;forbid_tiles=true;attempted_tile=false;rejects([&]{source(d,q);},"unrepresentable mixed-DPI target fails before allocation");forbid_tiles=false;check(!attempted_tile,"oversized page never allocates physical cache tiles");
-        d=sample(family);PreviewOptions o;o.reference_source=o.reference_qt_text_fonts=true;o.reference_vector_aa2=q==LightTableVectorQuality::AA2;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"mixed-DPI sources accumulate storage and work before output");}
+        d=sample(family);PreviewOptions o;o.reference_source=o.reference_platform_text_fonts=true;o.reference_vector_aa2=q==LightTableVectorQuality::AA2;std::array<std::uint64_t,2> charge{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge);auto two=d;two.layers.push_back(d.layers[0]);for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"mixed-DPI sources accumulate storage and work before output");}
         for(double dpi:{0.0,-1.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN(),1e-300,1e300}){d=sample(family,32,dpi);rejects([&]{source(d,q);},"nonfinite/zero/negative or unbounded derived DPI context is refused");}
         d=sample(family);d.layers[0].common.x=INT32_MAX/16+1;rejects([&]{source(d,q);},"native signed32 rawXY times16 overflow is outside the certificate");
     }
@@ -106,6 +105,7 @@ void boundaries(){using namespace vector_render_detail;
     auto ordinary=sample();rejects([&]{prepare_light_table_source(ordinary);},"default None source does not inherit the explicit mixed-DPI redraw profile");for(auto family:{0x21200000u,0x20800000u}){auto paint=decode_cel(vector_paint_fixture(32,family));paint.layers[0].common.resolution=0;rejects([&]{source(paint);},"Paint/Select retains invalid-DPI rejection independently of the reference producer");}
 }
 }
-void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==262144){if(tiles_before_stop)--tiles_before_stop;else{auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==262144){if(tiles_before_stop)--tiles_before_stop;else{auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
 int main(){try{ratios();TextFontBackend fonts;placement_and_profiles();phase();terminals_and_rows();boundaries();std::cout<<checks<<" Line reference DPI CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

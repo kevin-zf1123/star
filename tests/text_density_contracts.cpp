@@ -1,11 +1,10 @@
+#include "command_support.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/preview.hpp"
 #include "retas/png.hpp"
 #include "retas/retas_resources.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 using namespace retas;
@@ -61,7 +60,9 @@ void terminals(){
     auto alpha=literal();plane(alpha).common.opacity_mode=4;PreviewOptions options;options.plane_mode=true;check(PreviewScene(alpha,nullptr,{},options).render_layers({0,0,32,24}).pixel(1,1)==PreviewPixel{192,65,128,191},"LAYP retains colored partial Text glyph and leader");options={};options.motion_check=true;rejects([&]{PreviewScene scene(alpha,nullptr,{},options);},"partial Text MotionCheck stays explicit");options={};options.reference_source=true;rejects([&]{PreviewScene scene(alpha,nullptr,{},options);},"partial Text LightTable reference source stays independent");
     auto bad_backing=literal();auto broken=*plane(bad_backing).runtime_text_cache;broken.raster.tiles[{0,0}].reset();plane(bad_backing).runtime_text_cache=std::make_shared<const TextRasterCache>(broken);rejects([&]{PreviewScene scene(bad_backing);},"malformed public derived backing rejects before dereferencing its tile");
     auto boundary=make_document(8192,8192,64,144);boundary.layers[0].family=0x40000800;boundary.layers[0].planes.clear();boundary.layers[0].common.flags[1]=0;boundary.layers[0].specific={1};
-    rejects([&]{render_retas_image_base(boundary,64);},"hidden zero-child Text owner metadata participates in cumulative storage admission");
+    const auto empty=render_retas_image_base(boundary,64);
+    check(empty.width==8192&&empty.height==8192&&empty.depth==64&&!empty.pixel(8191,8191).a,
+          "a hidden empty Text owner contributes no ink to a large 64-bit page");
 }
 void production(TextFontBackend& fonts){
     for(auto family:{0x40000800u,0x48040800u}){auto data=fixture();data.layers[0].family=family;fonts.prepare(data);const auto cache=plane(data).runtime_text_cache;check(cache->masks&&cache->masks->leader&&!data.has_unrendered_content(),"actual font producer publishes two independent masks for partial density");
@@ -80,13 +81,13 @@ void production(TextFontBackend& fonts){
     auto empty=fixture();auto p=decode_text_parameters(plane(empty).specific);p.text.clear();plane(empty).specific=encode_text_parameters(p);fonts.prepare(empty);
     check(plane(empty).runtime_text_cache->masks&&!plane(empty).runtime_text_cache->masks->leader&&empty.composite().tiles.empty(),"empty display Text remains a valid zero-draw bundle and suppresses its enabled leader");
 }
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start partial Text CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("partial Text CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal partial Text CLI exit");return process.exitCode();}
-void cli(TextFontBackend& fonts,const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary density CLI directory");const auto input=directory.filePath("partial.cel"),output=directory.filePath("partial.png");
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+void cli(TextFontBackend& fonts,const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file("partial.cel"),output=directory.file("partial.png");
     for(int density:{1,50}){auto data=fixture(density);const auto wire=encode_cel(data);write_file_atomic(path(input),wire);fonts.prepare(data);
-        check(run(program,{input,output,"render","--text-font-backend","qt"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data)),"actual CEL to PNG32 CLI consumes partial two-pass Text");
-        check(run(program,{input,output,"render","--text-font-backend","qt","--png16"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data,64),{PngFilter::None,true}),"actual CEL to PNG16 CLI retains independently rounded WORD alpha");
+        check(run(program,{input,output,"render","--text-font-backend","system"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data)),"actual CEL to PNG32 CLI consumes partial two-pass Text");
+        check(run(program,{input,output,"render","--text-font-backend","system","--png16"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data,64),{PngFilter::None,true}),"actual CEL to PNG16 CLI retains independently rounded WORD alpha");
         check(read_file(path(input))==wire,"CLI retains input payload and owner metadata");}
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");TextFontBackend fonts;terminals();production(fonts);cli(fonts,QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" Text density checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");TextFontBackend fonts;terminals();production(fonts);cli(fonts,test_cli::executable(argv[1]));std::cout<<checks<<" Text density checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

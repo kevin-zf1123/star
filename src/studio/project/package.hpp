@@ -37,7 +37,8 @@ public:
     const fs::path& root()const{return root_;}
     void detach() noexcept {detached_=true;}
     bool detached()const noexcept{return detached_;}
-    void write_profile(const fs::path&,ProjectMetadata&,const ColorProfile&);
+    void write_profile(const fs::path&,ProjectMetadata&,const ColorProfile&,
+                       std::optional<std::vector<ExposureBinding>> bindings={});
     bool contains(const fs::path&)const;
     // Overlay a prepared directory onto the current ZIP under an exclusive
     // publication lock. Existing compressed members are copied verbatim.

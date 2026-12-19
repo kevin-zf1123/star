@@ -62,6 +62,7 @@
 #include "retas/move_plane.hpp"
 #include "retas/tsf.hpp"
 #include <algorithm>
+#include "number.hpp"
 #include <charconv>
 #include <cctype>
 #include <cmath>
@@ -173,12 +174,12 @@ void usage(std::ostream& out){
        <<"  fit-camera-frame (CEL_FITCAMERAFRAME) [--geometry-confirm 0|1]\n"
        <<"  paper-setting (CEL_PAPERSETTING) [--paper-ratio x y --paper-anchor 1..9 --paper-scale 10..100 --paper-frame-position 1..5 --paper-backup 0|1 --geometry-confirm 0|1]\n"
        <<"  Trim consumes an explicit helper rectangle and carrier origin, intersects it with the page, and clears history after a geometry change. It does not derive an artwork bounding box. Both geometry routes support raster depths1/2/8/16/24/32/64 and supported frame/text nodes.\n"
-       <<"  render           [--depth 32|64 --png16 --png-filter none|sub|up|average|paeth --text-font-backend qt]\n"
+       <<"  render           [--depth 32|64 --png16 --png-filter none|sub|up|average|paeth --text-font-backend system]\n"
        <<"  swf-export       export the first visible native Line/Paint root to a single-frame FWS4 movie, without options\n"
        <<"  eps-export       export the first visible native Line/Paint root to EPS, without options\n"
-       <<"  layer-convert    --convert-family general|binary-color|gradation-color|indication [--depth 32|64 --keep-source 0|1 --layer index --text-font-backend qt]\n"
+       <<"  layer-convert    --convert-family general|binary-color|gradation-color|indication [--depth 32|64 --keep-source 0|1 --layer index --text-font-backend system]\n"
        <<"  Layer conversion uses saved selected/visible owners; --layer selects exactly one owner. Native Text masks ignore child visibility and use opaque replacement.\n"
-       <<"  raster-export    [--export-size original|pixels|resolution --export-width pixels --export-height pixels --export-dpi dpi --export-whole 0|1 --export-include category 0|1 --export-trace-type int32 --export-trace-value int32 --export-main-line-color64 hex --export-change-main-line-color 0|1 --text-font-backend qt]\n"
+       <<"  raster-export    [--export-size original|pixels|resolution --export-width pixels --export-height pixels --export-dpi dpi --export-whole 0|1 --export-include category 0|1 --export-trace-type int32 --export-trace-value int32 --export-main-line-color64 hex --export-change-main-line-color 0|1 --text-font-backend system]\n"
        <<"  Raster export prepares an independent32-bit CEL/DGA document, baking active Adjust into each admitted raster/vector materialization. Categories: draw, paint, raster, draft, modify, indicate, shadow, select, mask, text, frame, shape, ruler, grid, guide, vanishing. Repeated category flags apply in order; source geometry and files remain unchanged.\n"
 #if RETAS_HAS_BATCH_SET
        <<"BatchSet directory operations:\n"
@@ -263,12 +264,7 @@ void usage(std::ostream& out){
        <<"Shape coordinates are owner-local 1/16-pixel integers; colors use AAAABBBBGGGGRRRR hexadecimal payloads and target material projection.\n"
        <<"Score lanes: 0 key animation, 1 inbetween, 2 voice, 3 sound, 4 camera, 5 direction, 6 info.\n";
 }
-template<class T>T number(std::string_view text){
-    T value{};const auto result=std::from_chars(text.data(),text.data()+text.size(),value);
-    if(result.ec!=std::errc{}||result.ptr!=text.data()+text.size())throw std::invalid_argument("Invalid numeric argument");
-    if constexpr(std::is_floating_point_v<T>)if(!std::isfinite(value))throw std::invalid_argument("Numeric argument must be finite");
-    return value;
-}
+using retas::cli_detail::number;
 template<class Char>std::string text(const Char* value){
     const auto utf8=std::filesystem::path(value).u8string();return {utf8.begin(),utf8.end()};
 }
@@ -480,7 +476,7 @@ template<class Char>Options options(int argc,Char** argv){
             else throw std::invalid_argument("Unknown layer conversion family");continue;
         }
         if(flag=="--keep-source"){const auto value=number<int>(next());if(value!=0&&value!=1)throw std::invalid_argument("Keep source must be0 or1");out.layer_conversion.keep_source=value!=0;continue;}
-        if(flag=="--text-font-backend"){if(next()!="qt")throw std::invalid_argument("Text font backend must be qt");out.text_font_backend=true;continue;}
+        if(flag=="--text-font-backend"){if(next()!="system")throw std::invalid_argument("Text font backend must be system");out.text_font_backend=true;continue;}
         if(flag=="--model-root"){out.model_root=next();continue;}
         if(flag=="--root-cache-acquire"||flag=="--root-cache-release"||flag=="--root-cache-expand"){
             Options::RootCacheAction action;
@@ -1864,7 +1860,7 @@ template<class Char>int process(int argc,Char** argv){
         }
         if(operation=="raster-export"){
             if(std::filesystem::exists(output)&&std::filesystem::equivalent(input,output))throw std::invalid_argument("Raster export requires a distinct output file");
-            auto export_options=o.raster_export;if(o.text_font_backend)export_options.text_fonts=retas::RasterExportTextFonts::Qt;
+            auto export_options=o.raster_export;if(o.text_font_backend)export_options.text_fonts=retas::RasterExportTextFonts::Platform;
             auto prepared=retas::prepare_raster_export(data,export_options);prepared.dga=output_extension==".dga";
             retas::write_file_atomic(output,retas::encode_cel(prepared));
             std::cout<<"{\"operation\":\"raster-export\",\"width\":"<<prepared.base.width()<<",\"height\":"<<prepared.base.height()<<",\"depth\":32,\"layers\":"<<prepared.layers.size()<<"}\n";return 0;
@@ -1882,7 +1878,7 @@ template<class Char>int process(int argc,Char** argv){
             if(o.layer){if(*o.layer>=data.layers.size())throw std::invalid_argument("Layer index is out of range");
                 data.current_layer=int(*o.layer);for(std::size_t i=0;i<data.layers.size();++i)data.layers[i].common.flags[2]=i==*o.layer;}
             auto settings=o.layer_conversion;settings.depth=o.depth;
-            if(o.text_font_backend)settings.text_fonts=retas::ElementConvertTextFonts::Qt;
+            if(o.text_font_backend)settings.text_fonts=retas::ElementConvertTextFonts::Platform;
             retas::Document document(std::move(data));
             const bool changed=document.edit_layer_plane(retas::LayerPlaneOperation::ConvertLayer,settings,"Convert Layer");
             retas::write_file_atomic(output,retas::encode_cel(document.data));

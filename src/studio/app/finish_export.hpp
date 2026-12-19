@@ -3,8 +3,10 @@
 #include "retas/studio/render.hpp"
 #include "../paths.hpp"
 #include "retas/raster_export.hpp"
+#include <spiderui/ui.hpp>
 #include <atomic>
 #include <future>
+#include <map>
 #include <set>
 
 namespace retas::studio::finish {
@@ -63,15 +65,47 @@ struct Plan {
     static Plan capture(const Project&, const Options&);
     Result write(const fs::path&, Progress&) &&;
 };
-struct Preview {
-    Thumbnail before, after;
+// Full-size output and area-filtered reductions. Both panes use the same
+// paper coordinates regardless of which level is sampled on this display.
+struct PreviewPage {
+    std::vector<spiderui::Picture> levels;
+    std::shared_ptr<const DocumentData> vectors;
+    spiderui::Picture at_scale(double pixels_per_sample) const;
 };
-Preview preview(DocumentData, const Style&, const Options&, NativePreferenceEncoding, std::stop_token);
+using Page = std::shared_ptr<const PreviewPage>;
+struct Preview {
+    Page before, after;
+    std::string error;
+};
+struct Sample {
+    DocumentData drawing;
+    NativePreferenceEncoding encoding;
+    bool margins{};
+    // Private to the single preview worker for the selected drawing.
+    Page original;
+    std::map<std::uint64_t, std::vector<Raster>> coverage;
+};
+Preview preview(Sample&, const Style&, std::stop_token);
+DocumentData prepare_preview(Sample&, const Style&, std::stop_token);
+struct ZoomRegion {
+    std::shared_ptr<const DocumentData> vectors;
+    Rect area;
+    int scale{};
+    bool operator==(const ZoomRegion&) const = default;
+};
+spiderui::Picture draw_region(const ZoomRegion&, std::stop_token);
+struct Detail {
+    ZoomRegion region;
+    spiderui::Picture image;
+    std::future<spiderui::Picture> rendering;
+    std::stop_source stop;
+    void clear();
+};
 struct Dialog {
     bool visible{}, details{}, preview_pending{};
-    std::array<std::size_t,4> counts{};
+    std::array<std::size_t, 4> counts{};
     Group group{Group::Animation};
-    Options draft;
+    Options draft, initial;
     Style previous;
     float scroll{};
     std::string name, error, color, gap;
@@ -80,6 +114,14 @@ struct Dialog {
     std::uint64_t serial{}, preview_generation{};
     std::stop_source preview_stop;
     std::future<std::pair<std::uint64_t, Preview>> preview;
+    std::shared_ptr<Sample> source;
+    std::array<Detail, 2> detail;
+    struct Pinch {
+        spiderui::Id pane{};
+        double zoom{};
+        spiderui::Point pan{};
+    };
+    std::optional<Pinch> pinch;
     DrawingId sample{};
     void changed();
 };

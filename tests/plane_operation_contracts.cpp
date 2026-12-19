@@ -10,16 +10,6 @@
 #include <stop_token>
 #include <thread>
 
-#ifdef PAINTMAN_PLANE_SPLIT_UI_CONTRACTS
-#include "dialogs/plane_split_dialog.hpp"
-
-#include <QApplication>
-#include <QContextMenuEvent>
-#include <QPushButton>
-#include <QSettings>
-#include <QTableWidget>
-#include <QTemporaryDir>
-#endif
 
 namespace {
 
@@ -390,76 +380,13 @@ void no_match_cancel_failure_and_undo() {
           "one undo restores pre-split pixels and plane graph");
 }
 
-#ifdef PAINTMAN_PLANE_SPLIT_UI_CONTRACTS
-void plane_split_ui_contracts() {
-    using namespace retas;
-    QTemporaryDir settings_root;
-    check(settings_root.isValid(), "temporary UI settings root");
-    QCoreApplication::setOrganizationName("RETASRebuildPlaneSplitTest");
-    QCoreApplication::setApplicationName("PaintManPlaneSplitTest");
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                       settings_root.path());
-    QSettings().clear();
-
-    paintman::PlaneSplitDialog dialog;
-    auto settings = default_plane_split_settings();
-    settings.colors[0] = {Pixel{0x1122, 0x3344, 0x5566, 0x7788}, 1};
-    settings.specify_color_enabled = 1;
-    dialog.set_settings(settings);
-    auto* table = dialog.findChild<QTableWidget*>("plane-split-colors");
-    auto* remove = dialog.findChild<QPushButton*>("plane-split-delete-color");
-    auto* capture = dialog.findChild<QPushButton*>("plane-split-capture-color");
-    auto* specify = dialog.findChild<QPushButton*>("plane-split-mask-color");
-    check(table && remove && capture && specify, "split dialog exposes stable controls");
-
-    table->selectRow(0);
-    remove->click();
-    check(table->rowCount() == 7 && dialog.settings().colors.size() == 7,
-          "split dialog refuses deletion below seven rows");
-
-    dialog.current_color = [] { return Pixel::rgba8(255, 255, 255); };
-    capture->click();
-    check(dialog.settings().colors[0].done == 0,
-          "captured pure white cannot auto-enable a split row");
-    dialog.current_color = [] { return Pixel::rgba8(12, 34, 56, 0); };
-    capture->click();
-    check(dialog.settings().colors[0].done == 0,
-          "captured transparent color cannot auto-enable a split row");
-    dialog.current_color = [] { return Pixel::rgba8(12, 34, 56, 19); };
-    capture->click();
-    check(dialog.settings().colors[0].done == 1,
-          "captured visible nonwhite color enables a split row");
-
-    QContextMenuEvent context(QContextMenuEvent::Mouse, QPoint(1, 1),
-                              specify->mapToGlobal(QPoint(1, 1)));
-    QApplication::sendEvent(specify, &context);
-    check(dialog.settings().specify_color.a == 65535 &&
-              dialog.settings().specify_color_enabled == 1,
-          "SpecifyColor capture forces opaque alpha and enables masking color");
-
-    settings = dialog.settings();
-    settings.colors[0].color = {0x1122, 0x3344, 0x5566, 0x7788};
-    dialog.set_settings(settings);
-    QSettings persisted;
-    persisted.beginGroup("BatchSplit");
-    check(persisted.value("Color-0").toULongLong() == 0x7788556633441122ull,
-          "split dialog persists native RTCOLORREF64 word order");
-    check(persisted.value("ListSize").toInt() == 7,
-          "split dialog persists the seven-row minimum");
-}
-#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-#ifdef PAINTMAN_PLANE_SPLIT_UI_CONTRACTS
-        QApplication application(argc, argv);
-#else
         (void)argc;
         (void)argv;
-#endif
         defaults_and_flat_split();
         pff_color_and_activation_contracts();
         inverse_and_existing_pair_transfer();
@@ -468,9 +395,6 @@ int main(int argc, char** argv) {
         color_scale_multi_plane_transfer();
         mid_operation_cancel_is_atomic();
         no_match_cancel_failure_and_undo();
-#ifdef PAINTMAN_PLANE_SPLIT_UI_CONTRACTS
-        plane_split_ui_contracts();
-#endif
         std::cout << checks << " plane operation checks passed.\n";
         return 0;
     } catch (const std::exception& error) {

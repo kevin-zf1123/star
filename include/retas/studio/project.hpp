@@ -79,11 +79,15 @@ struct TimelineSpan {
     std::size_t count{};
     DrawingId drawing{};
 };
+enum class TimelineEdge { First, Last };
 struct TimelineMove {
     ScoreBank bank{};
     bool copy{},overwrite{};
     std::vector<TimelineSpan> spans;
     std::uint64_t sheet{}, mappings{}, timeline{};
+    // For a trim, source identifies the original key. Target and count
+    // describe the complete resulting interval, including both endpoints.
+    std::optional<TimelineEdge> edge;
 };
 struct FilmTrack {
     std::optional<ScoreBank> bank;
@@ -302,7 +306,9 @@ class Project {
         std::string name, label;
         auto operator<=>(const Binding&) const = default;
     };
-    std::map<Binding, DrawingId> mappings_;
+    // An absent entry uses CF06/filename lookup. An empty value explicitly
+    // leaves this number unresolved until the user chooses a film.
+    std::map<Binding, std::optional<DrawingId>> mappings_;
     std::optional<Binding> binding(ScoreBank, std::size_t track, std::size_t frame) const;
     using FilmPosition=std::pair<std::size_t,std::size_t>;
     mutable std::map<FilmPosition,FilmDisplay> displays_;
@@ -317,6 +323,9 @@ class Project {
     void mark_location(Drawing&);
     void apply_timing(const TimingChange&,bool forward);
     void commit_timing(std::shared_ptr<TimingChange>,std::optional<std::vector<ScoreLayer>> native);
+    bool resize_film(const TimelineMove&,bool replace);
+    bool timing_uses(const std::set<DrawingId>&) const;
+    bool assign_number(const Binding&,std::size_t frame,DrawingId);
     std::vector<FilmVersion> versions_;
     std::uint64_t version_revision_{};
     void repair_primary(DrawingId, FilmStage);
@@ -327,6 +336,10 @@ class Project {
     std::optional<unsigned> original_opacity_;
     std::uint64_t light_revision_{};
     LightDisplay display_;
+    struct LightPreview {
+        LightDisplay before, preview;
+    };
+    std::optional<LightPreview> light_preview_;
     LightVersion stored_light_;
     bool restored_light_{};
     std::map<DrawingId,std::filesystem::path> light_paths() const;
@@ -418,10 +431,16 @@ public:
     void lock_sheet(bool);
     void lock_track(ScoreBank,std::size_t row,bool);
     std::size_t add_draft(std::string name);
+    // Append a lane if row == timeline_tracks(). An existing exposure is
+    // never overwritten. Creating the film and its one-frame key is one edit.
+    DrawingId new_draft(std::size_t row,std::size_t frame,std::string lane_name);
     void show_draft(std::size_t row,bool);
     void remove_draft(std::size_t row);
     bool set_draft(std::size_t row,std::size_t frame,DrawingId);
     bool mark_blank(ScoreBank,std::size_t row,std::size_t frame);
+    bool cancel_exposure(ScoreBank,std::size_t row,std::size_t frame);
+    std::optional<TimelineSpan> timeline_span(ScoreBank,TimelinePoint) const;
+    TimelineMove plan_resize(ScoreBank,TimelinePoint,TimelineEdge,std::size_t frame) const;
     TimelineMove plan_move(ScoreBank,const std::set<TimelinePoint>&,TimelinePoint origin,TimelinePoint target,bool copy) const;
     bool move_films(const TimelineMove&,bool replace=false);
     bool replay_timing(bool redo);
@@ -439,6 +458,7 @@ public:
     candidates(ScoreBank, std::size_t track, std::size_t frame, bool all_tracks = false) const;
     void map_exposure(ScoreBank, std::size_t track, std::size_t frame, DrawingId);
     std::optional<DrawingId> manual_mapping(ScoreBank, std::size_t track, std::size_t frame) const;
+    bool unlinked(ScoreBank, std::size_t track, std::size_t frame) const;
     void clear_mapping(ScoreBank, std::size_t track, std::size_t frame);
     bool seek(ScoreBank, std::size_t track, std::size_t frame);
     void reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared);
@@ -482,8 +502,11 @@ public:
     bool following() const { return follow_; }
     LightDisplay& light_display() { return display_; }
     const LightDisplay& light_display() const { return display_; }
-    LightVersion light_version() const { return {light_revision_,display_}; }
-    bool light_modified() const { return light_revision_!=stored_light_.revision || display_!=stored_light_.display; }
+    // Session-only preferences affect drawing and paging. File saves and
+    // recovery checkpoints retain the supplied values for those fields.
+    void preview_light_display(const LightDisplay& retained);
+    LightVersion light_version() const;
+    bool light_modified() const { return light_version()!=stored_light_; }
     void set_light_defaults(bool show_all,const std::set<int>& steps);
     std::vector<Reference> references_for(DrawingId owner) const;
     std::vector<Reference> paging_references(DrawingId owner, unsigned owner_opacity) const;

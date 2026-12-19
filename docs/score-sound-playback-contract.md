@@ -19,7 +19,7 @@ player.stop();
 
 For41042, normalize boundaries to `a=min(first,last)` and `b=max(first,last)`. Equal endpoints replace `b` with Score frame count, retaining `a`. The worker computes integer `q=600/FPS`, then Play mode1 with `[a*q,b*q)`. There is no extra final frame. FPS29 and boundaries2/5 request ticks40..100; equal2/2 on a ten-frame Score requests40..200. Invalid ranges and FPS0 reject. FPS above600 retains the native zero-length result.
 
-The underlying `ScoreSoundPlayRequest::mode` is0 for the complete data chunk or1 for a half-open range in600Hz ticks. It is not playback speed. Mode0 ignores ticks. The output owns a shared immutable clip while it consumes bytes; completion clears playing state and releases its buffer. A new start destroys the old Qt sink before publishing a replacement, so completion from an older sink cannot clear the new owner.
+`ScoreSoundPlayRequest::mode` selects the whole data chunk (0) or a half-open range in 600 Hz ticks (1). Mode 0 ignores ticks. The player retains the immutable clip during playback. Starting a replacement closes the previous audio stream first. The next status check after the stream drains releases it and clears the playing state.
 
 ## PCM and time arithmetic
 
@@ -47,7 +47,9 @@ The adapter decodes complete characters before splitting colon-separated compone
 
 ## Device adapter and CLI
 
-When Qt Multimedia is available, `make_score_sound_device_output()` creates a lazy provider. Its factory does no device enumeration; start requires QCoreApplication and its owning event thread. Start selects the default audio output and sends unsigned8 or native-endian signed16 through [QAudioSink](https://doc.qt.io/qt-6/qaudiosink.html). Unsupported or fractional device rates use the portable floor-index/zero-order-hold resampler at48000Hz, then44100Hz if needed. Unsupported channel/sample combinations or backend errors report failure. `play_score_sound_device` owns the CLI application/event loop and waits for completion or cancellation. Without Qt Multimedia, device start reports unavailable; PCM and WAV APIs remain available.
+With `RETAS_BUILD_STUDIO=ON`, `make_score_sound_device_output()` creates an SDL3 output provider. The factory does not open a device. Start, stop and status checks run on the thread that created the provider. Starting playback opens the default output with unsigned 8-bit or signed little-endian 16-bit PCM, in mono or stereo. The provider resamples fractional input rates to 48,000 Hz by holding each source sample until the next one. SDL converts integer input rates to the device format.
+
+The CLI calls `play_score_sound_device` to wait for the stream to drain or cancellation to arrive. A failed start, a stop or cancellation releases the stream. With the device provider disabled, playback reports that the device is unavailable. PCM decoding and WAV export remain available.
 
 ```sh
 paintman_process CUT/CUT.sxf selected.wav score-sound-play \
@@ -64,4 +66,4 @@ The original41044 information dialog displays filename, update date, duration an
 
 Original inputs are PaintMan6.6.0.0 x86 and paired rcwCmn6.5.8.0 x86. Public query/execute are50AD50/524B50; standalone range calculation is507BE0. In the existing PaintMan ASM export, these appear at436869–437277,478083–478098 and431623–431706. The rcwCmn export contains Play1053FA90 at126588–126848, Stop1053F0F0 at125426–125444, completion1053EFE0 at125272–125302, and waveform1053F750 at126257–126308. DBCS-aware path conversion1051B390/1051B440 appears at58880–59020. Info517600 and dialog132 are separate from generic Browse ShellExecute.
 
-`paintman_score_sound_playback_contracts` checks literal PCM, native offsets, fractional byte rates, path encodings, global commands and MotionCheck integration. `paintman_score_sound_process_cli_contracts` exercises actual bind/info/play/stop and WAV output. Validation is CPU/CLI plus device-adapter compilation; original runtime, Qt audio-device execution, physical audio, UI/UX, Windows, pen and mouse control are not covered. QuickTime's rate rounding, hardware resampling and physical completion timing remain outside static equivalence.
+`paintman_score_sound_playback_contracts` checks PCM, native offsets, fractional byte rates, path encodings, global commands and MotionCheck integration. `paintman_score_sound_process_cli_contracts` exercises bind, info, play, stop and WAV output. `retas_studio_score_audio` exercises the SDL dummy driver, including replacement, thread ownership, cancellation and release. These tests do not measure physical output latency, hardware resampling or QuickTime rate rounding.

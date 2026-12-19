@@ -1,6 +1,8 @@
 #include "app.hpp"
 #include "support.hpp"
 #include "retas/brush/cache.hpp"
+#include "retas/clipboard.hpp"
+#include "retas/frame_move.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/vector_clear_menu.hpp"
 #include "retas/vector_color_metadata.hpp"
@@ -281,6 +283,49 @@ struct Run {
                 "home title did not resolve after translation load");
         require(a.home.visible&&s().contains(21002)&&s().contains(21003)&&s().contains(21005)&&s().get(21005).enabled,
             "home missing new, open or continue");
+        auto& badge = a.home.version;
+        const auto brand = center(s().bounds(21001));
+        const auto outside = center(s().bounds(21005));
+        auto advance = [&](int ms) { return badge.advance(badge.last + std::chrono::milliseconds(ms), false); };
+        require(!studio_version().empty() && s().get(21001).accessible_name.ends_with(studio_version()) &&
+                    !badge.visible() && badge.progress == 0,
+                "home version should start hidden");
+        image("home-hidden");
+        pointer(Input::Move, Device::Mouse, brand);
+        require(advance(90) && badge.progress > 0 && badge.progress < 1, "version did not fade in on hover");
+        image("home-hover");
+        layout();
+        require(badge.visible(), "a refresh of the recent projects list cancelled the hover");
+        const auto halfway = badge.progress;
+        pointer(Input::Move, Device::Mouse, outside);
+        require(advance(35) && badge.progress < halfway && badge.progress > 0, "version snapped on hover reversal");
+        require(advance(200) && badge.progress == 0 && !advance(30), "version did not finish fading out");
+        pointer(Input::Move, Device::Mouse, brand);
+        click(21001, Device::Mouse);
+        pointer(Input::Move, Device::Mouse, outside);
+        require(advance(200) && badge.progress == 1 && !advance(12), "clicked version did not stay visible");
+        image("home-version");
+        const auto prior_view = s().viewport();
+        const auto prior_theme = s().theme();
+        s().set_theme(ui::Theme::Light);
+        s().resize(520, 380);
+        layout();
+        require(badge.visible() && s().hit(center(s().bounds(21001))) == 21001, "compact version button lost its pin");
+        image("home-narrow");
+        s().resize(prior_view.w, prior_view.h);
+        s().set_theme(prior_theme);
+        layout();
+        click(21001, Device::Mouse);
+        require(advance(200) && badge.progress == 0, "second click must dismiss even under the pointer");
+        pointer(Input::Move, Device::Mouse, outside);
+        pointer(Input::Move, Device::Mouse, brand);
+        require(badge.visible(), "hover did not re-arm after dismiss");
+        pointer(Input::Move, Device::Mouse, outside);
+        click(21001);
+        require(badge.advance(Clock::now(), true) && badge.progress == 1, "touch or reduced motion version reveal");
+        click(21001);
+        require(advance(200) && badge.progress == 0, "touch version dismiss");
+        click(21001);
         click(21005);layout();
         require(!a.home.visible&&a.project.key(a.project.active_id())==key,"continue changed active document");
         a.set_compact(true);
@@ -288,6 +333,7 @@ struct Run {
         layout();
         click(HomeButton);
         require(a.home.visible && !a.liquid.menu && s().get(21005).selected, "compact home button");
+        require(!badge.visible() && badge.progress == 0, "a previous version pin leaked into a new home visit");
         click(21005);
         require(a.panels.layout.liquid && a.project.key(a.project.active_id())==key &&
                 a.frame==frame && a.pan.x==scroll.x && a.pan.y==scroll.y,"home changed the active workspace");
@@ -1635,6 +1681,7 @@ struct Run {
         layout();
         click(3750);
         click(3752);
+        click(SettingsDiscard);
         require(a.preferences_.response(1386).map(.4f) == expected && a.project.current(original),
                 "cancel leaked pressure curve");
         a.open_pressure(true);
@@ -1668,6 +1715,7 @@ struct Run {
             };
             auto wait=[&](bool end) {
                 auto start=Clock::now();
+                require(a.calibration && !a.calibration->tests.empty(), "proof pad received no live samples");
                 for (;;) {
                     a.poll_pressure();
                     auto& test=a.calibration->tests.back();
@@ -1702,6 +1750,8 @@ struct Run {
             require(seen[0] && seen[1],"calibration image was allocated but lacked stamped alpha");
             image(tilt?"tablet-tilt":"tablet-pen");
             click(3752);
+            if (a.settings_prompt) click(SettingsDiscard);
+            require(!a.calibration, "leaving calibration kept an unapplied curve open");
         }
         a.tablets=attached;
         a.last_tablet=previous_device;
@@ -1913,6 +1963,13 @@ struct Run {
     }
     void dock_navigation() {
         stage = "dock geometry";
+        const auto phone=workspace_area({0,0,412,915},{12,37,388,846},29);
+        require(phone.content.y==66 && phone.dock.y==70 && phone.dock.x==16 &&
+                phone.dock.x+phone.dock.w==396 && phone.dock.y+phone.dock.h==850,
+                "status bar, side gestures and navigation insets must surround the full workspace");
+        const auto rotated=workspace_area({0,0,915,412},{41,0,847,390},0);
+        require(rotated.dock.x==45 && rotated.dock.y==4 && rotated.dock.w==839 &&
+                rotated.dock.y+rotated.dock.h==357,"rotated workspace retained the portrait menu offset");
         auto& l = a.panels.layout;
         auto& d = l.dock;
         auto leaf = [&](Panel p) { return d.stack(l.first(p)); };
@@ -3218,7 +3275,7 @@ struct Run {
         click(id(light,20410));
         require(a.selected_reference()->id==second,"previous cel");
         click(id(light,20409));image("light-preferences");
-        click(20520);click(20531);
+        click(20520);click(20531);click(SettingsDiscard);
         require(!a.preferences_.table.clear && !a.light_editor,"cancel changed light settings");
         click(id(light,20409));click(20523);click(20532);
         require(a.preferences_.table.quality && Preferences::read(a.opts.settings).table.quality,"persist light settings");
@@ -3324,6 +3381,42 @@ struct Run {
                     a.project.active_id() == first,
                 "returning to film bank reset its slider");
         image("film-tracks");
+        auto check_arrow=[&](Id local,Glyph expected) {
+            auto id=a.panels.control(film,local).value();
+            auto b=s().bounds(id);
+            ui::Frame actual,reference;
+            ui::Painter p(actual,b),q(reference,b);
+            s().get(id).paint(p,b);
+            glyph(q,b,expected,ui::Color::rgb(0xffffff),18);
+            require(!actual.draws.empty() && !reference.draws.empty() &&
+                    actual.draws.front().image->rgba==reference.draws.front().image->rgba,"wrong film navigation glyph");
+        };
+        check_arrow(201,Glyph::Back);check_arrow(202,Glyph::Forward);
+        // A trailing offset is clamped when more films fit after rotation.
+        state.film_offsets["D/A"]=x*.5;
+        click(a.panels.control(film,PanelOrientation).value());
+        require(state.vertical && a.project.active_id()==first && state.film_offsets.at("D/A")==x*.5,
+                "rotating a floating filmstrip changed the drawing or its lane");
+        check_arrow(201,Glyph::Up);check_arrow(202,Glyph::Down);
+        auto up=s().bounds(*a.panels.control(film,201)), down=s().bounds(*a.panels.control(film,202));
+        require(up.y<down.y && up.x==down.x,"vertical filmstrip controls not aligned");
+        click(*a.panels.control(film,202));
+        require(a.project.active_id()!=first,"down did not advance a film");
+        click(*a.panels.control(film,201));
+        require(a.project.active_id()==first,"up did not return to the original film");
+        image("vertical-filmstrip",2);
+        click(*a.panels.control(film,PanelOrientation));
+        require(!state.vertical && l.dock.stack(film)==l.dock.state().floats.back().root,
+                "rotating filmstrip redocked it");
+        for(auto type:{Panel::Filmstrip,Panel::Timing}) {
+            a.show_popup_panel(type);layout();
+            const auto popup=a.popup_view;
+            require(popup && s().contains(Dlg),"popup did not open");
+            click(*a.panels.control(popup,PanelOrientation));
+            require(l.panels.at(popup).vertical && s().bounds(Dlg).h>s().bounds(Dlg).w &&
+                    a.project.active_id()==first,"popup orientation lost current drawing or window");
+            click(966);
+        }
     }
     void line_batch() {
         stage="batch thickness, fixed line colors and per-drawing history";
@@ -4053,10 +4146,12 @@ struct Run {
         auto settle=[&] {
             for(int step=0;step<10;++step) {
                 if(state.scan.valid())state.scan.wait();
+                if(state.second.scan.valid())state.second.scan.wait();
                 if(state.writing.valid())state.writing.wait();
                 a.poll_file_views();
                 if(a.rebuild)layout();
-                if(state.conflict()||(!state.writing.valid()&&!state.scan.valid()&&state.pending.empty()&&!state.dirty))return;
+                if(state.conflict()||(!state.writing.valid()&&!state.scan.valid()&&state.pending.empty()&&!state.dirty &&
+                   (!state.split || (!state.second.scan.valid() && !state.second.dirty))))return;
             }
             throw std::runtime_error("File browser did not settle: "+state.status);
         };
@@ -4133,6 +4228,65 @@ struct Run {
         click(FileSkip);settle();
         require(a.project.drawings().size()==6 && a.project.active_id()==id && encode_score(a.project.sheet()->data())==sheet,
                 "skipped duplicate touched drawing or exposures");
+        stage="split file view, drag moves and recoverable deletion";
+        click(FileRoot);settle();
+        require(s().get(FilePath).accessible_name==utf8(fs::canonical(path)),"file manager leaked extraction directory");
+        click(FileNew);text("Target");click(FileConfirm);settle();
+        click(FileSplit);settle();
+        auto right_pos=[&](const fs::path& item) {
+            const auto& rows=*state.second.rows;
+            auto found=std::ranges::find(rows,item,&ProjectFiles::Entry::name);
+            require(found!=rows.end(),"right-hand file missing");
+            auto b=s().bounds(FileRowsRight);
+            return P{b.x+50,b.y+18+37*float(found-rows.begin())};
+        };
+        require(state.split && s().bounds(FileList).x<s().bounds(FileListRight).x &&
+                s().get(FilePath).accessible_name==s().get(FilePathRight).accessible_name,
+                "new pane did not open alongside the current folder");
+        tap(right_pos("Target"));
+        require(state.directory.empty() && state.second.directory=="Target" && state.right &&
+                s().get(FilePathRight).accessible_name.ends_with("Target"),"right-hand navigation changed both panes");
+        auto move=[&](P from,P to,Device device=Device::Mouse) {
+            pointer(Input::Down,device,from,8);
+            pointer(Input::Move,device,to,8);
+            require(state.drag && state.drag->moving && state.drag->target,"missing live file drop target");
+            image("files-drag");
+            pointer(Input::Up,device,to,8);
+            if(a.rebuild)layout();
+            settle();
+        };
+        auto empty_right=center(s().bounds(FileListRight));
+        move(pos("Color"),empty_right);
+        require(!fs::exists(a.project.root()/"Color") && fs::is_regular_file(a.project.root()/"Target/Color/25.png") &&
+                state.second.selected=="Color","directory did not move into the opposite pane");
+        auto icon=pos("25.png");icon.x=s().bounds(FileRows).x+18;
+        auto other=right_pos("Color");
+        // A duplicate must leave both files alone, even when dragged by touch.
+        move(icon,other,Device::Touch);
+        require(fs::exists(a.project.root()/"25.png") && fs::exists(a.project.root()/"Target/Color/25.png") &&
+                state.status.find(tr("files.duplicate"))!=std::string::npos,"duplicate silently replaced a file");
+        move(pos("25.png"),empty_right);
+        require(!fs::exists(a.project.root()/"25.png") && fs::exists(a.project.root()/"Target/25.png"),
+                "cross-pane file move did not update source and destination");
+        tap(right_pos("25.png"));
+        key(Key::Delete);layout();
+        require(state.editor==FileView::Editor::Delete && s().focused()==FileSkip,
+                "delete did not open a safe confirmation");
+        key(Key::Return);layout();settle();
+        require(!state.modal() && fs::exists(a.project.root()/"Target/25.png"),"default action deleted the file");
+        click(FileDelete);click(FileConfirm);settle();
+        require(!fs::exists(a.project.root()/"Target/25.png"),"explicit file deletion did not commit");
+        tap(right_pos("Color"));
+        image("files-split",1.5f);
+        auto selected_icon=pos("Target");selected_icon.x=s().bounds(FileRows).x+16;
+        tap(selected_icon);
+        require(state.selected=="Target" && !state.right,"icon did not select the folder");
+        click(FileDelete);click(FileConfirm);settle();
+        require(!fs::exists(a.project.root()/"Target") && state.second.directory.empty() &&
+                a.project.active_id()==id && a.project.current(selection) &&
+                encode_score(a.project.sheet()->data())==sheet,"removed folder left a stale pane or lost live ink");
+        click(FileSplit);settle();
+        require(!state.split && !s().contains(FileRowsRight),"closing split left an interactive pane");
         click(SheetToggle);
         require(a.xview.open&&!state.open&&s().contains(SheetGrid),"file to grid");
         click(FileMode);
@@ -4142,6 +4296,88 @@ struct Run {
         auto project=Project::open(path);
         require(project.drawings().size()==6&&project.drawings()[4].number=="a0.5" &&
             encode_score(project.sheet()->data())==sheet,"file actions failed to persist in ZIP");
+    }
+    void frame_guides() {
+        stage="camera guides and peg holes follow the editing view";
+        a.set_compact(false);a.choose_layout(StudioLayout::standard());
+        auto project=Project::create(1500,1000,144,1,true);
+        auto& data=project.active().document->data;
+        auto& paper=data.base;
+        paper.frame_mode=1;
+        paper.lengths[4].value=1260;
+        paper.lengths[5].value=750;
+        for(int i=6;i<=9;++i)paper.lengths[i].value=65;
+        for(int i=10;i<=13;++i)paper.lengths[i].value=50;
+        LayerCreateOptions options;
+        options.family=0x40001000;
+        auto owner=make_layer(paper,options);
+        auto camera=make_plane(owner,0x40002008);
+        camera.specific=encode_frame_parameters({{743,528},72,12});
+        owner.planes.push_back(std::move(camera));
+        data.layers.push_back(std::move(owner));
+        a.load(std::move(project));a.reset_view();layout();wait_for_drawings();s().paint();
+        const auto key=a.project.key(a.project.active_id());
+        auto guides=[&] {
+            ui::Frame f;
+            ui::Painter paint(f,{-10000,-10000,20000,20000});
+            a.paint_guides(paint);
+            return f;
+        };
+        auto check=[&] {
+            auto f=guides();
+            auto hit=[&](float x,float y) {
+                auto pos=a.paper_transform.map({a.paper.x+x*a.paper.w/1500,a.paper.y+y*a.paper.h/1000});
+                return std::ranges::any_of(f.draws,[&](auto& draw) {
+                    return std::hypot(draw.transform.offset.x-pos.x,draw.transform.offset.y-pos.y)<.9f;
+                });
+            };
+            const auto c=frame_geometry(data,{1,1}).corners.front();
+            require(hit(65,65)&&hit(120,125)&&hit(750,472)&&hit(c.x,c.y),"missing crop, origin, center tick or camera");
+            require(hit(750,68) && hit(138,76) && hit(1362,76),"peg layout does not follow paper DPI and frame origin");
+            require(hit(184,175),"missing rounded safe area");
+        };
+        check();image("paper-guides");
+        a.menu_action("VIEW_LAYER_CAMERAFRAME");layout();
+        require(guides().draws.empty()&&!Preferences::read(a.opts.settings).paper_guides &&
+                a.project.current(key) && data.layers[1].common.flags[1],"view command edited drawing or failed to hide guides");
+        a.menu_action("VIEW_LAYER_CAMERAFRAME");a.mirror(true);a.rotate(25);layout();s().paint();
+        check();image("paper-guides-rotated");
+        require(a.project.current(key)&&Preferences::read(a.opts.settings).paper_guides,
+                "view toggle dirtied artwork or did not persist");
+        a.mirror(true);a.reset_view();layout();
+    }
+    void drawing_proof() {
+        stage="sample drawing, playback and zoomed export profiles";
+        a.set_compact(false);a.choose_layout(StudioLayout::standard());
+        a.reset_view();layout();wait_for_drawings();s().paint();
+        image("drawing-canvas",2);
+        a.preview_cel();wait_motion();a.playing=false;
+        image("drawing-motion",2);
+        a.leave_motion();layout();wait_for_drawings();
+        a.open_finish();layout();
+        click(23819);
+        auto& dialog=a.finishing;
+        auto render=[&] {
+            a.poll_finish();
+            if(dialog.preview.valid())dialog.preview.wait();
+            a.poll_finish();
+            for(int i=0; i<3; ++i) {
+                for(auto& part:dialog.detail)if(part.rendering.valid())part.rendering.wait();
+                a.poll_finish();
+            }
+            if(a.rebuild)layout();
+            if(!a.finish_pictures[1])throw std::runtime_error("no finished output "+dialog.error);
+        };
+        render();
+        image("proof-fit",2);
+        click(23863);click(23863);click(23863);
+        for(auto mode:{1,2,0}){
+            auto handler=s().get(23831).on_event;
+            s().set_value(23831,mode);handler(s(),23831,{Input::Change});layout();
+            render();
+            image("proof-"+std::to_string(mode),2);
+        }
+        click(23870);click(SettingsDiscard);click(23870);
     }
     void finish_controls() {
         stage="finished cut profiles and background snapshot";
@@ -4172,12 +4408,84 @@ struct Run {
             if(a.rebuild)layout();
         }
         if(!a.finish_pictures[0]||!a.finish_pictures[1])throw std::runtime_error("finish preview: "+d.error);
+        require(s().get(23862).kind==ui::Kind::Slider && a.finish_zoom==2,"finish zoom slider or plus");
+        const auto zoom=s().bounds(23862);
+        auto drag_zoom=[&](float fraction,double expected) {
+            P pt{zoom.x+8+(zoom.w-16)*fraction,zoom.y+zoom.h/2};
+            pointer(Input::Down,Device::Mouse,pt);
+            require(std::abs(a.finish_zoom-expected)<.0001,"exponential zoom did not update during drag");
+            pointer(Input::Up,Device::Mouse,pt);
+        };
+        drag_zoom(0,.5);
+        require(a.finish_pan==P{} && s().get(23864).text=="50%","small zoom pan or label");
+        drag_zoom(1,32);
+        require(s().get(23864).text=="3200%","zoom maximum");
+        a.poll_finish();
+        auto& detail=d.detail[0];
+        require(detail.rendering.valid() && !d.detail[1].rendering.valid(),
+                "only the original vector drawing should redraw above native resolution in binary mode");
+        for(int i=0;i<3 && detail.rendering.valid();++i) {detail.rendering.wait();a.poll_finish();}
+        require(detail.image && detail.image->width==unsigned(detail.region.area.width*detail.region.scale) &&
+                detail.region.area.width<a.project.active().document->data.base.width(),
+                "zoom did not re-render the visible vector region");
+        drag_zoom(.5,4);
+        auto left=center(s().bounds(23858)),right=center(s().bounds(23859));
+        ui::Event wheel{Input::Wheel,Device::Mouse};
+        wheel.position={right.x+34,right.y};
+        wheel.wheel.y=2;
+        const auto scroll=s().scroll_y(23802);
+        s().dispatch(wheel);
+        require(a.finish_zoom>4 && s().scroll_y(23802)==scroll &&
+                std::abs((34-a.finish_pan.x)/a.finish_zoom-34./4)<.001,"wheel lost cursor anchor or scrolled the dialog");
+        ui::Event magnify{Input::Magnify,Device::Trackpad};
+        magnify.position=left;magnify.wheel.y=.5f;
+        const auto prior=a.finish_zoom;
+        s().dispatch(magnify);
+        require(a.finish_zoom==prior*.5 && s().get(23858).accepts_trackpad && s().get(23859).accepts_trackpad,
+                "trackpad magnification missed a preview pane");
+        click(23865);
+        auto touch=[&](Input phase,int pointer_id,float dx){
+            pointer(phase,Device::Touch,{right.x+dx,right.y},pointer_id);
+        };
+        touch(Input::Down,911,-25);touch(Input::Down,912,25);
+        touch(Input::Move,911,-75);touch(Input::Move,912,75);
+        touch(Input::Up,911,-75);touch(Input::Up,912,75);
+        require(std::abs(a.finish_zoom-3)<.001 && !d.pinch,"touch pinch did not update zoom");
+        pointer(Input::Down,Device::Touch,left,913);
+        pointer(Input::Move,Device::Touch,{left.x+16,left.y+15},913);
+        pointer(Input::Up,Device::Touch,{left.x+16,left.y+15},913);
+        require(a.finish_pan==P{16,15},"synchronised touch pan");
+        click(23865);
+        require(a.finish_zoom==1 && a.finish_pan==P{},"fit did not reset both views");
+        const auto original=a.finish_pictures[0], old_result=a.finish_pictures[1];
+        auto width=s().bounds(23833);
+        auto pt=P{width.x+width.w-8,width.y+width.h*.5f};
+        pointer(Input::Down,Device::Mouse,pt);
+        a.poll_finish();
+        require(s().captured()==23833 && d.preview.valid(),"preview deferred until slider release");
+        d.preview.wait();a.poll_finish();
+        require(a.finish_pictures[0]==original && a.finish_pictures[1] && a.finish_pictures[1]!=old_result &&
+                d.draft.style[2].vector_level==255 && s().captured()==23833,"live width preview reset the source or capture");
+        auto wide=a.finish_pictures[1];
+        pointer(Input::Move,Device::Mouse,{width.x+8,pt.y});
+        a.poll_finish();
+        pointer(Input::Move,Device::Mouse,{width.x+width.w*.45f,pt.y});
+        pointer(Input::Move,Device::Mouse,pt);
+        pointer(Input::Up,Device::Mouse,pt);
+        for(int i=0;i<3 && (d.preview.valid() || d.preview_pending);++i) {
+            if(d.preview.valid())d.preview.wait();
+            a.poll_finish();
+        }
+        require(!d.preview_pending && !d.preview.valid() && a.finish_pictures[1]->levels[0]->rgba==wide->levels[0]->rgba,
+                "an older width result replaced the final drag position");
+        click(23863);
         image("finish-compare");
         click(23871);
         require(!d.details&&d.draft.style[2].change_main&&!d.draft.style[1].change_main,"settings leaked between groups");
         click(23819);
         click(23850);
         click(23870);
+        click(SettingsDiscard);
         require(d.draft.style[2].change_main,"cancelled changes remained in profile");
         click(23871);
         if(!a.finish_job.writing.valid())throw std::runtime_error("no background finish task: "+d.error);
@@ -4633,6 +4941,155 @@ struct Run {
         a.preferences_.implicit_canvas=saved;
         layout();
     }
+    void line_selection_modes() {
+        stage="live line selection and paste destinations";
+        auto saved=a.keys;
+        auto previous=a.options;
+        a.options={};
+        a.keys=InputProfile::read({},a.options);
+        a.set_compact(false);
+        a.mode_change(Mode::Stylos);
+        StudioLayout panels;
+        const auto props=panels.make(Panel::Properties);
+        panels.dock.dock(props,ui::DockLayout::document,ui::DockEdge::Right,.28f);
+        a.choose_layout(std::move(panels));
+        auto project=Project::create(300,180,144,1,true);
+        project.select_plane(0,project.active().document->data.layers[0].planes.size()-1);
+        auto line=[&](double left,double right,double y) {
+            StylosPenSettings pen;
+            pen.width_px=3;pen.sampling=false;
+            std::vector<VectorBrushStrokeSample> path;
+            for(double x=left;x<right;x+=6)path.push_back({{x,y},1});
+            path.push_back({{right,y},1});
+            require(project.stroke(project.key(project.active_id()),pen,pack_ink(0),path),"line selection fixture");
+        };
+        line(25,250,55);
+        line(106,145,82);
+        line(30,200,137);
+        a.load(std::move(project));
+        a.select_tool(Tool::Rectangle);
+        a.show_selection=true;
+        layout();wait_for_drawings();
+        auto& doc=*a.project.active().document;
+        const auto main=std::size_t(doc.data.layers[0].current_plane);
+        const auto source=brush::drawing_strokes(doc.data.layers[0],main);
+        auto spot=[&](float x,float y){return a.paper_transform.map({a.paper.x+a.paper.w*x/300.f,a.paper.y+a.paper.h*y/180.f});};
+        auto choose=[&](unsigned index) {
+            auto id=a.panels.control(props,21629);
+            require(id && s().get(*id).items.size()==3,"three line selection choices missing");
+            s().set_value(*id,index);
+            auto dispatch=s().get(*id).on_event;
+            dispatch(s(),*id,{Input::Change});
+            layout();
+        };
+        auto highlight=[&](int x,int y) {
+            ui::Frame frame;
+            ui::Painter painter(frame,s().viewport());
+            a.paint_line_highlight(painter);
+            return std::ranges::any_of(frame.draws,[&](const auto& draw){return draw.clip.contains(spot(x,y));});
+        };
+        for (auto tool:{Tool::Rectangle,Tool::Lasso}) {
+            a.select_tool(tool);layout();wait_for_drawings();
+            pointer(Input::Down,Device::Pen,spot(80,32));
+            pointer(Input::Move,Device::Pen,spot(165,32));
+            pointer(Input::Move,Device::Pen,spot(165,108));
+            if(tool==Tool::Lasso)pointer(Input::Move,Device::Pen,spot(80,108));
+            pointer(Input::Up,Device::Pen,tool==Tool::Lasso?spot(80,32):spot(165,108));
+            layout();
+            const auto mask=doc.region_selection;
+            const auto serial=doc.state_generation();
+            require(mask.active(),"empty selection");
+            choose(0);
+            require(!highlight(50,55)&&highlight(125,55)&&highlight(122,82)&&!highlight(125,137),
+                    "clip highlight ignored the original selection");
+            require(a.edit_command("EDIT_COPY") && a.clipboard && a.clipboard->layers,"clipped line clipboard");
+            const auto clipped=brush::drawing_strokes(a.clipboard->layers->front(),0);
+            require(clipped.size()==2,"clipboard omitted clipped lines");
+            for(const auto& line:clipped)for(const auto& span:line.spans)
+                require(std::min(span.x0,span.x1)>=78*16 && std::max(span.x0,span.x1)<=167*16,
+                        "clipboard retained a line beyond the selection");
+            choose(1);
+            require(highlight(50,55)&&highlight(125,55)&&highlight(122,82)&&!highlight(125,137),
+                    "whole intersecting line highlight did not extend past the mask");
+            if (tool==Tool::Lasso) image("selection-touch");
+            choose(2);
+            require(!highlight(50,55)&&!highlight(125,55)&&highlight(122,82)&&!highlight(125,137),
+                    "enclosed selection highlighted a crossing line");
+            if (tool==Tool::Lasso) image("selection-contained");
+            require(doc.region_selection==mask && doc.state_generation()==serial &&
+                    brush::drawing_strokes(doc.data.layers[0],main)==source,
+                    "changing line selection edited the drawing or replaced the selection");
+            require(a.edit_command("EDIT_COPY") && a.clipboard && a.clipboard->layers &&
+                    vector_line_plane_references(a.clipboard->layers->front().planes.front()).size()==1,
+                    "copy ignored fully enclosed selection");
+            require(a.edit_command("EDIT_CLEAR") && count()==2,"clear ignored fully enclosed selection");
+            doc.undo();a.refresh();layout();wait_for_drawings();
+            choose(1);
+            require(a.edit_command("EDIT_CUT") && count()==1 && a.clipboard &&
+                    vector_line_plane_references(a.clipboard->layers->front().planes.front()).size()==2,
+                    "whole-line cut trimmed a crossing stroke");
+            doc.undo();a.refresh();layout();wait_for_drawings();
+            require(count()==3 && doc.region_selection==mask,"line selection undo lost the original mask");
+        }
+        const auto before=doc.data.layers[0].planes.size();
+        key(Key('V'),ui::Control);
+        require(doc.data.layers[0].planes.size()==before+1 && count()==2 &&
+                brush::drawing_strokes(doc.data.layers[0],main)==source && !doc.has_floating_selection(),
+                "Ctrl+V did not isolate the pasted lines on a new plane");
+        doc.undo();
+        require(doc.data.layers[0].planes.size()==before && !doc.has_floating_selection(),"new-plane paste took multiple undos");
+        doc.redo();
+        require(doc.data.layers[0].planes.size()==before+1 && count()==2 && !doc.has_floating_selection(),"new-plane paste redo");
+        doc.undo();
+        const auto& planes=doc.data.layers[0].planes;
+        auto trace=std::size_t(std::ranges::find(planes,0x21220001u,&Plane::family)-planes.begin());
+        a.project.select_plane(0,trace);
+        a.refresh();layout();wait_for_drawings();
+        doc.data.active_plane()->common.flags[0]=1;
+        const auto key_before=a.project.key(a.project.active_id());
+        refused([&]{a.edit_command("EDIT_SELECTPASTE");},"pasted onto a locked plane");
+        require(count()==0 && a.project.current(key_before) && !doc.has_floating_selection(),
+                "failed paste published content or history");
+        doc.data.active_plane()->common.flags[0]=0;
+        key(Key('V'),ui::Control|ui::Shift);
+        require(doc.data.layers.size()==1 && doc.data.layers[0].planes.size()==before && count()==2 &&
+                doc.data.layers[0].current_plane==int(trace) && !doc.has_floating_selection(),
+                "Ctrl+Shift+V changed the layer count or missed the target plane");
+        for(auto& stroke:brush::drawing_strokes(doc.data.layers[0],trace))
+            require(stroke.color==doc.data.active_plane()->common.color,"targeted paste retained the source color");
+        doc.undo();
+        require(count()==0 && !doc.has_floating_selection(),"targeted paste undo left floating ink");
+        a.project.select_plane(0,main);
+        a.refresh();layout();wait_for_drawings();
+        a.begin_transform(false);
+        await_transform();
+        require(a.free_transform && a.free_transform->preview.source,"whole-line transform preview unavailable");
+        const auto& preview=a.free_transform->preview;
+        for(const auto& span:source[0].spans)
+            for(int x:{span.x0,span.x1})
+                require(x>=16*preview.bounds.x && x<16*(preview.bounds.x+preview.bounds.width),
+                        "transform preview omitted a crossing line endpoint");
+        if(!(preview.bounds.x<=50 && preview.bounds.x+preview.bounds.width>=225 &&
+             preview.source->rgba.at(4*((55-preview.bounds.y)*preview.bounds.width+50-preview.bounds.x)+3)>0))
+            throw std::runtime_error("whole-line transform missing at (50,55), bounds "+
+                std::to_string(preview.bounds.x)+","+std::to_string(preview.bounds.y)+" "+
+                std::to_string(preview.bounds.width)+"x"+std::to_string(preview.bounds.height)+
+                " flags "+std::to_string(a.free_transform->area.vector_flags));
+        a.cancel_transform();
+        const auto transform=a.keys.transform_mode;
+        a.keys.transform_mode=0;
+        a.transform_selection({120,64},{131,64});
+        auto moved=brush::drawing_strokes(doc.data.layers[0],main);
+        require(moved.size()==3 && moved[0].spans.front().x0==source[0].spans.front().x0+11*16 &&
+                moved[1].spans.front().x0==source[1].spans.front().x0+11*16 && moved[2]==source[2],
+                "move did not follow the whole-line highlight");
+        doc.undo();
+        a.keys.transform_mode=transform;
+        choose(0);
+        a.keys=std::move(saved);a.options=std::move(previous);
+        a.choose_layout(StudioLayout::standard());
+        layout();
+    }
     void implicit_canvas() {
         stage="no selection, whole-canvas commands and mixed targets";
         require(!Preferences::read({}).implicit_canvas,"whole canvas must be opt-in");
@@ -4663,7 +5120,8 @@ struct Run {
         doc.undo();require(pixel(doc,8) && !doc.region_selection.active(),"undo cut retained synthetic selection");
         doc.redo();require(!pixel(doc,8),"cut redo");
         require(a.edit_command("EDIT_PASTE"),"paste full raster");
-        require(pixel(doc,8) && pixel(doc,115),"paste lost full raster");
+        require(doc.data.layers.size()==2 && pixel(doc,8) && pixel(doc,115) &&
+                !doc.data.layers.front().planes[0].raster->pixel(8,16).a,"paste did not create an independent raster");
         if(doc.region_selection.active())doc.set_region_selection(cleared_selection());
         doc.set_region_selection(rectangle_selection({3,10,22,19},{},{132,93}));
         require(a.edit_command("EDIT_CLEAR") && !pixel(doc,8) && pixel(doc,115),"fallback overrode a real area");
@@ -4693,6 +5151,189 @@ struct Run {
         a.reset_art_checks();
         a.preferences_.implicit_canvas=last;
         layout();
+    }
+    void unlink_files_and_cancel_exposures() {
+        stage = "file manager unlinks, sheet cancellation and relink";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.keys = InputProfile::read({}, a.options);
+        auto source = cut();
+        const auto dest = tmp / "unlink-interface.star";
+        source.finish_cut(source.publish_cut(dest, animation, true).get());
+        a.load(std::move(source));
+        a.timing_edit = true;
+        layout();
+        wait_for_drawings();
+        const auto drawing = a.project.active_id();
+        const auto sheet = encode_score(a.project.sheet()->data());
+        auto& files = a.file_view;
+        auto settle = [&] {
+            for (int step = 0; step < 20; ++step) {
+                for (bool side : {false, true})
+                    if (files.pane(side).scan.valid())
+                        files.pane(side).scan.wait();
+                if (files.writing.valid())
+                    files.writing.wait();
+                a.poll_file_views();
+                if (a.rebuild)
+                    layout();
+                if (!files.writing.valid() && files.pending.empty() && !files.scan.valid() && !files.dirty &&
+                    (!files.split || (!files.second.scan.valid() && !files.second.dirty)))
+                    return;
+            }
+            throw std::runtime_error("file link operation did not settle: " + files.status);
+        };
+        auto row_at = [&](bool right, const fs::path& name) {
+            const auto& entries = *files.pane(right).rows;
+            auto found = std::ranges::find(entries, name, &ProjectFiles::Entry::name);
+            require(found != entries.end(), "file link row missing");
+            auto b = s().bounds(right ? FileRowsRight : FileRows);
+            return P{b.x + 16, b.y + 18 + 37 * float(found - entries.begin())};
+        };
+        auto menu = [&](P point, Id owner) {
+            auto event = ui::Event{Input::Down, Device::Mouse, 17};
+            event.position = point;
+            event.button = 3;
+            s().dispatch(event);
+            require(s().popup() == owner, "expected a context menu");
+        };
+        click(FileMode);
+        settle();
+        click(FileSplit);
+        settle();
+        a.browse_pane(true, "Inbetween/A");
+        layout();
+        settle();
+        auto item = row_at(true, "A1.dga");
+        menu(item, FileRowsRight);
+        key(Key::Down);
+        key(Key::Down);
+        key(Key::Return);
+        layout();
+        require(files.editor == FileView::Editor::Unlink && s().focused() == FileSkip &&
+                    files.confirmation->links->films == 1 && files.confirmation->links->exposures == 1,
+                "right-hand item did not preview unlink");
+        image("unlink-file");
+        key(Key::Return);
+        layout();
+        settle();
+        require(a.project.resolve(animation, 0, 2) == drawing && !files.modal(),
+                "default unlink action did not cancel");
+        click(FileUnlink);
+        click(FileConfirm);
+        settle();
+        require(a.project.unlinked(animation, 0, 0) && !a.project.resolve(animation, 0, 2) && a.project.blank() &&
+                    encode_score(a.project.sheet()->data()) == sheet && a.project.drawings().size() == 4,
+                "unlink changed the live sheet or failed to refresh the current drawing");
+        auto persisted = Project::open(dest);
+        require(!persisted.resolve(animation, 0, 0) && persisted.resolve(animation, 0, 3) &&
+                    encode_score(persisted.sheet()->data()) == sheet,
+                "file unlink failed to persist");
+        auto folder = row_at(false, "Inbetween");
+        pointer(Input::Down, Device::Mouse, folder);
+        pointer(Input::Up, Device::Mouse, folder);
+        layout();
+        click(FileUnlink);
+        require(files.confirmation->links->films == 3 && files.confirmation->links->exposures == 3,
+                "left pane did not include all linked descendants");
+        click(FileSkip);
+        click(FileSplit);
+        click(FileDone);
+        a.seek(1);
+        layout();
+        require(!a.modal_mapping && a.project.blank(), "intentional unlink triggered a missing-file popup");
+        a.toggle_sheet();
+        layout();
+        auto point = [&](int f) {
+            const auto grid = s().bounds(SheetGrid);
+            const auto tracks = a.xview.visible_tracks;
+            float room = grid.w - 56 - 8;
+            if (a.xview.show_cues && room >= 460)
+                room -= std::clamp(room * .32f, 187.f, 325.f);
+            return P{grid.x + 56 + room * .5f + room * .25f / tracks,
+                     grid.y + 54 +
+                         (f + .5f - a.xview.first_frame) * std::min(29.f, (grid.h - 54) / a.xview.visible_frames)};
+        };
+        menu(point(1), SheetGrid);
+        key(Key::Down);
+        key(Key::Return);
+        layout();
+        require(a.film_assignment && a.candidate == drawing && a.film_assignment->number == "1",
+                "sheet relink lost number or candidate");
+        click(570);
+        require(a.project.resolve(animation, 0, 0) == drawing && a.project.resolve(animation, 0, 2) == drawing &&
+                    !(a.project.sheet()->data().derived_layers[0].cells[1].marker & 1),
+                "sheet relink split the hold");
+        menu(point(4), SheetGrid);
+        image("sheet-remove-menu");
+        key(Key::Return);
+        layout();
+        if (!a.xview.open || a.frame != 4 || a.track != 0 || a.bank != animation)
+            throw std::runtime_error("sheet cancel targeted " + std::to_string(a.track) + "," +
+                                     std::to_string(a.frame) + " offset " + std::to_string(a.xview.first_frame) +
+                                     " bank " + std::to_string(int(a.bank)) + " view " + std::to_string(a.xview.open));
+        require(a.project.resolve(animation, 0, 2) == drawing && !a.project.resolve(animation, 0, 3) &&
+                    !a.project.resolve(animation, 0, 5) && a.project.resolve(animation, 0, 6) &&
+                    a.project.drawings().size() == 4,
+                "sheet cancellation changed neighboring exposures");
+        a.sheet_history(false);
+        layout();
+        require(a.project.resolve(animation, 0, 5) && a.xview.cursor.frame == 4, "sheet cancellation did not undo");
+        if (s().contains(SheetCancelExposure))
+            click(SheetCancelExposure);
+        else {
+            auto& extra = s().get(15037);
+            const auto command = std::ranges::find(extra.items, tr("timing.cancel"));
+            require(command != extra.items.end(), "missing Remove exposure on a narrow Xsheet");
+            s().set_value(15037, command - extra.items.begin());
+            extra.on_event(s(), 15037, ui::Event{Input::Change});
+            layout();
+        }
+        require(!a.project.resolve(animation, 0, 4) && a.project.resolve(animation, 0, 6),
+                "sheet action did not honor the exposure at the cursor");
+        a.sheet_history(false);
+        layout();
+        a.toggle_sheet();
+        layout();
+    }
+    void splitter_cursors() {
+        stage = "native resize cursors on horizontal and vertical dividers";
+        a.set_compact(false);
+        StudioLayout layout_state;
+        auto& dock = layout_state.dock;
+        dock.dock(layout_state.make(Panel::Layers), ui::DockLayout::document, ui::DockEdge::Right, .23f);
+        dock.dock(layout_state.make(Panel::Timing), ui::DockLayout::document, ui::DockEdge::Below, .28f);
+        a.choose_layout(std::move(layout_state));
+        a.load(cut());
+        layout();
+        wait_for_drawings();
+        for (auto axis : {ui::Axis::Horizontal, ui::Axis::Vertical}) {
+            auto found = std::ranges::find_if(a.panels.split_handles, [&](const auto& entry) {
+                return a.panels.display.state().nodes.at(entry.first).axis == axis;
+            });
+            require(found != a.panels.split_handles.end(), "missing divider");
+            auto id = found->second;
+            auto point = center(s().bounds(id));
+            require(s().hit(point) == id, "divider is not reachable");
+            pointer(Input::Move, Device::Mouse, point);
+            a.sync_cursor();
+            require(a.resize_cursor == axis && !a.cursor, "hover used the wrong divider cursor");
+            pointer(Input::Down, Device::Mouse, point);
+            auto to = point;
+            if (axis == ui::Axis::Horizontal)
+                to.x -= 55;
+            else
+                to.y -= 45;
+            pointer(Input::Move, Device::Mouse, to);
+            a.sync_cursor();
+            require(a.resize_cursor == axis && a.panels.drag && a.panels.drag->moved,
+                    "divider lost its resize cursor outside the hit area");
+            pointer(Input::Up, Device::Mouse, to);
+            layout();
+            pointer(Input::Move, Device::Mouse, center(s().bounds(Canvas)));
+            a.sync_cursor();
+            require(!a.resize_cursor && a.cursor, "resize cursor leaked onto the canvas");
+        }
     }
     void drag_time() {
         stage="timeline rows, draft, collisions and locking";
@@ -4735,8 +5376,79 @@ struct Run {
             image("moving-timing");
             e.type=Input::Up;s().dispatch(e);layout();
         };
-        a.timeline_selection={{0,0},{0,4}};
         auto first=*p.resolve(animation,0,0),third=*p.resolve(animation,0,4);
+        auto handle=[&](int f,bool left){
+            auto at=point(0,f);
+            at.x+=(left?-1:1)*((grid().w-60)/32-2);
+            return at;
+        };
+        for(auto at:{handle(4,true),handle(5,false)}) {
+            pointer(Input::Move,Device::Mouse,at);a.sync_cursor();
+            require(a.resize_cursor==ui::Axis::Horizontal,"missing horizontal exposure-end arrow");
+        }
+        pointer(Input::Move,Device::Mouse,point(0,5));a.sync_cursor();
+        require(!a.resize_cursor,"interior move shows a trim arrow");
+        p.lock_track(animation,0,true);
+        pointer(Input::Move,Device::Mouse,handle(4,true));a.sync_cursor();
+        require(!a.resize_cursor,"locked track advertises a resize handle");
+        p.lock_track(animation,0,false);
+        a.timing_edit=false;
+        pointer(Input::Move,Device::Mouse,handle(4,true));a.sync_cursor();
+        require(!a.resize_cursor,"disabled timing edit left a resize cursor");
+        a.timing_edit=true;
+        auto copy_hover=ui::Event{Input::Move,Device::Mouse,1};
+        copy_hover.position=handle(4,true);copy_hover.modifiers=ui::Alt;
+        s().dispatch(copy_hover);a.sync_cursor();
+        require(!a.resize_cursor,"copy modifier still advertised a trim");
+        pointer(Input::Down,Device::Mouse,handle(4,true));
+        pointer(Input::Move,Device::Mouse,point(1,8));a.sync_cursor();
+        require(a.resize_cursor==ui::Axis::Horizontal,"captured trim lost the horizontal cursor");
+        s().cancel_capture();a.sync_cursor();
+        require(!a.resize_cursor && !a.grid_drag && p.resolve(animation,0,4)==third,
+                "canceling a drag left a resize cursor or timing edit");
+        auto cancel_menu=ui::Event{Input::Down,Device::Mouse,4};
+        cancel_menu.position=point(0,5);cancel_menu.button=3;
+        s().dispatch(cancel_menu);
+        require(s().popup()==a.panels.control(view,TimeStart),"timeline context menu missing");
+        image("timeline-remove-menu");
+        for(int i=0;i<5;++i)key(Key::Down);
+        key(Key::Return);layout();
+        require(!p.resolve(animation,0,4) && !p.resolve(animation,0,5) && p.resolve(animation,0,3) &&
+                p.resolve(animation,0,6) && a.frame==5 && a.timeline_focus,"timeline context removed the wrong exposure");
+        a.sheet_history(false);layout();
+        require(p.resolve(animation,0,4)==third,"timeline cancellation did not undo");
+        drag(handle(4,true),handle(5,true));
+        require(!p.resolve(animation,0,4) && p.resolve(animation,0,5)==third && a.frame==5,
+                "head trim moved the exit frame");
+        a.sheet_history(false);layout();
+        drag(handle(5,false),handle(4,false));
+        require(p.resolve(animation,0,4)==third && !p.resolve(animation,0,5) && a.frame==4,
+                "tail trim moved the entry frame");
+        a.sheet_history(false);layout();
+        drag(handle(5,false),handle(6,false));
+        require(a.replace_exposures && a.replace_exposures->edge==TimelineEdge::Last,"overlap did not request confirmation");
+        click(27924);
+        require(p.resolve(animation,0,6)!=third,"canceled trim changed a neighbor");
+        auto context=ui::Event{Input::Down,Device::Mouse,5};
+        context.position=point(0,12);context.button=3;
+        s().dispatch(context);key(Key::Down);key(Key::Down);key(Key::Down);key(Key::Return);layout();
+        require(a.film_assignment && a.film_assignment->at.frame==12 && s().get(562).items.size()==5,
+                "context assignment did not use the blank cell under the pointer");
+        s().set_value(562,2);s().get(562).on_event(s(),562,ui::Event{Input::Change});
+        image("assign-film");
+        click(570);
+        require(!a.film_assignment && p.resolve(animation,0,12)==third && p.resolve(animation,0,13)==third &&
+                !p.resolve(animation,0,11) && a.frame==12 && a.timeline_row()==0,"assigned the wrong film");
+        a.sheet_history(false);layout();
+        require(!p.resolve(animation,0,12),"assignment did not undo");
+        context.position={grid().x+29,point(1,0).y};
+        s().dispatch(context);key(Key::Return);layout();
+        require(a.film_assignment && a.film_assignment->at.track==1 && a.film_assignment->at.frame==12,
+                "row assignment ignored the clicked track or current frame");
+        click(569);
+        require(a.frame==12 && a.track==0 && !p.resolve(animation,1,12),"canceling assignment moved the playhead");
+        a.seek(0);layout();
+        a.timeline_selection={{0,0},{0,4}};
         drag(point(0,0),point(1,7));
         require(p.resolve(animation,1,7)==first && p.resolve(animation,1,11)==third &&
                 p.drawing(first).number=="3" && p.drawing(third).number=="5" && !p.resolve(animation,1,9) &&
@@ -4791,6 +5503,197 @@ struct Run {
                 p.resolve(animation,0,4) && a.frame==frame,"edge drag failed to move the target independently");
         pointer(Input::Up,Device::Touch,{bounds.x-4,bounds.y-4},58);
         require(!a.grid_drag && p.resolve(animation,0,4),"releasing outside the timeline committed an edit");
+    }
+    void workspace_appearance() {
+        stage="background, independent sheet colors, and session-only display changes";
+        const auto original=a.appearance;
+        const auto prefs=a.preferences_;
+        const auto profile=a.opts.settings;
+        const auto theme=s().theme();
+        const auto tab=a.settings_page;
+        const auto scroll=a.display_scroll;
+        a.opts.settings=tmp/"appearance/settings.json";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());layout();wait_for_drawings();
+        const auto drawing=a.project.key(a.project.active_id());
+        const auto sheet=encode_score(a.project.sheet()->data());
+        auto display=[&] {
+            a.display_scroll=0;
+            a.modal_settings=true;
+            a.settings_page=7;
+            layout();
+        };
+        auto value=[&](Id id,double n) {
+            s().set_value(id,n);
+            auto action=s().get(id).on_event;
+            action(s(),id,ui::Event{Input::Change});
+            if(a.rebuild)layout();
+        };
+        auto color=[&](std::string text) {
+            s().set_text(SheetHex,std::move(text));
+            s().get(SheetHex).on_event(s(),SheetHex,ui::Event{Input::Change});
+        };
+        auto load=[&](const fs::path& file,bool restoring=false) {
+            a.load_background(file,restoring);
+            a.background_job.wait();
+            a.poll_background();
+            layout();
+        };
+        using Tone=WorkspaceAppearance::Sheet;
+        for(auto t:{ui::Theme::Light,ui::Theme::Dark}) {
+            s().set_theme(t);
+            require(a.sheet_colors().background==ui::palette(t).background,"default sheet stopped following app appearance");
+        }
+        display();
+        value(SheetTone,1);
+        require(a.sheet_theme()==ui::Theme::Light && s().theme()==ui::Theme::Dark,"sheet theme changed the global controls");
+        value(SheetTone,3);
+        color("#x7");
+        click(341);
+        require(a.modal_settings && !s().get(SheetColorError).text.empty(),"invalid paper color saved");
+        color("#D9F5EA");
+        require(a.sheet_colors().background==ui::Color::rgb(0xd9f5ea) &&
+                s().get(SheetGreen).value==245,"hex did not update the swatch and sliders");
+        value(SheetBlue,234);
+        value(SheetRed,223);
+        require(s().get(SheetHex).text=="#DFF5EA" && a.appearance.paper==0xdff5ea,"RGB edit did not update the hex label");
+        const auto source=tmp/"wallpaper.png";
+        Raster photo(160,90);
+        for(int y=0;y<90;++y)for(int x=0;x<160;++x)
+            photo.set_pixel(x,y,Pixel::rgba8(21+x,65+y,150+((x+y)%60)));
+        write_file_atomic(source,encode_png(photo));
+        load(source);
+        require(a.wallpaper.image && !a.wallpaper.png.empty() && a.background_error.empty(),"picture selection failed");
+        const auto picture=a.wallpaper.image;
+        value(BackdropOpacity,69);
+        ui::Frame frame;ui::Rect viewport{40,10,150,200};
+        ui::Painter painter(frame,viewport);
+        a.paint_background(painter,viewport);
+        const auto& draw=frame.draws.back();
+        require(draw.image==picture && draw.rect.w>viewport.w && draw.rect.h==viewport.h &&
+                std::abs(center(draw.rect).x-center(viewport).x)<.01f && draw.clip==viewport &&
+                std::abs(draw.fill.a-.69f)<.001f,"background did not cover and center within the viewport");
+        image("workspace-appearance",1.5f);
+        click(347);
+        a.preferences_.save(a.opts.settings);
+        require(Preferences::read(a.opts.settings).appearance==original,"session-only choices leaked into an unrelated save");
+        display();
+        click(341);
+        const auto saved=Preferences::read(a.opts.settings).appearance;
+        require(saved.sheet==Tone::Custom && saved.paper==0xdff5ea && saved.opacity==69 &&
+                WorkspaceAppearance::managed_image(saved.background),"display choices were not persisted");
+        auto asset=a.opts.settings.parent_path()/path_of(saved.background);
+        fs::remove(source);
+        load(asset,true);
+        require(a.wallpaper.image && a.wallpaper.image->rgba==picture->rgba && a.wallpaper.png.empty(),
+                "stored background was linked to a temporary source or changed pixels");
+        image("workspace-wallpaper");
+        a.toggle_sheet();layout();
+        const auto& widget=s().get(SheetGrid);
+        ui::Frame sheet_frame;auto bounds=s().bounds(SheetGrid);ui::Painter paint(sheet_frame,bounds);
+        widget.paint(paint,bounds);
+        require(!sheet_frame.draws.empty() && sheet_frame.draws.front().fill==ui::Color::rgb(saved.paper) &&
+                std::ranges::none_of(sheet_frame.draws,[&](auto& d){return d.image==a.wallpaper.image;}),
+                "sheet view ignored the paper color or painted the wallpaper over the sheet");
+        image("workspace-sheet");
+        a.toggle_sheet();layout();
+        display();load(source);
+        require(!a.background_error.empty() && a.wallpaper.image && a.appearance==saved,
+                "an unavailable image replaced the last usable background");
+        click(ClearBackdrop);
+        value(SheetTone,0);
+        click(341);
+        require(!a.wallpaper.image && !fs::exists(asset) && Preferences::read(a.opts.settings).appearance.background.empty() &&
+                a.sheet_theme()==s().theme() && a.project.current(drawing) && encode_score(a.project.sheet()->data())==sheet,
+                "reset left an asset behind or touched artwork or exposure data");
+        a.appearance=original;
+        a.preferences_=prefs;
+        a.settings_page=tab;
+        a.display_scroll=scroll;
+        a.opts.settings=profile;
+        s().set_theme(theme);
+        layout();
+    }
+    void dense_timeline(){
+        stage="floating timing orientation and dense multi-frame exposure labels";
+        a.set_compact(false);
+        StudioLayout desk;
+        auto view=desk.make(Panel::Timing);
+        auto root=desk.dock.float_view(view,{210,145,466,240});
+        a.choose_layout(std::move(desk));
+        CutSpec spec;
+        spec.frames=180;spec.drawings=28;spec.hold=3;spec.width=84;spec.height=72;spec.tracks=1;
+        a.load(Project::create_cut(spec));
+        a.project.mark_blank(animation,0,84);
+        a.select_tool(Tool::Pen);
+        auto& state=a.panels.layout.panels.at(view);
+        state.frame_span=83;state.manual_page=true;state.page=0;
+        a.timing_edit=true;
+        layout();
+        auto grid=[&]{return s().bounds(*a.panels.control(view,TimeStart));};
+        auto check=[&](bool portrait){
+            stage=portrait?"dense portrait timing":"dense horizontal timing";
+            auto b=grid();
+            require(state.vertical==portrait && state.frame_span==83 && a.frame==0 &&
+                    a.panels.layout.dock.stack(view)==root,"orientation changed the timing window or frame");
+            auto step=(portrait?b.h-23:b.w-60)/83;
+            ui::Frame frame;ui::Painter painter(frame,b);
+            s().get(*a.panels.control(view,TimeStart)).paint(painter,b);
+            bool found=false;
+            for(const auto& d:frame.draws)if(!d.text.empty() && d.rect.x>=b.x+(portrait?35:60) &&
+                                              d.rect.y>=b.y+(portrait?23:20)) {
+                require(d.clip.h>=d.font_size*1.36f && d.clip.w>=d.font_size*.65f*d.text.size(),
+                        "painted a cropped exposure number");
+                if(d.text=="2") {
+                    const auto along=portrait?d.rect.y-b.y-23:d.rect.x-b.x-60;
+                    const auto extent=portrait?d.rect.h:d.rect.w;
+                    require(along>=3*step-.1f && along+extent<=6*step+.1f && extent>step,
+                            "number did not fit into its own hold");
+                    found=true;
+                }
+            }
+            require(found,"three-frame exposure was not used for its label");
+            image(portrait?"dense-timeline-vertical":"dense-timeline-horizontal",2);
+        };
+        check(false);
+        auto dense=grid();
+        const auto pitch=(dense.w-60)/83;
+        P start{dense.x+60+pitch*3+1.5f,dense.y+36};
+        P end{start.x+pitch,start.y};
+        pointer(Input::Down,Device::Mouse,start);
+        pointer(Input::Move,Device::Mouse,end);
+        pointer(Input::Up,Device::Mouse,end);
+        require(!a.project.resolve(animation,0,3) && a.project.resolve(animation,0,4) &&
+                a.project.resolve(animation,0,5) && a.frame==4,"dense three-frame key has no draggable head");
+        a.sheet_history(false);a.seek(0);layout();
+        click(*a.panels.control(view,PanelOrientation));
+        require(grid().h>grid().w,"standalone floating timeline did not rotate around its center");
+        a.panels.layout.dock.move_float(root,{225,80,225,550});
+        layout();check(true);
+        state.frame_span=12;layout();
+        auto b=grid();
+        auto head=P{b.x+35+25,b.y+23+(b.h-23)*3/12+2};
+        auto next=head;next.y+=(b.h-23)/12;
+        pointer(Input::Move,Device::Mouse,head);a.sync_cursor();
+        require(a.resize_cursor==ui::Axis::Vertical,"missing vertical exposure-end arrow");
+        pointer(Input::Down,Device::Mouse,head);
+        pointer(Input::Move,Device::Mouse,next);
+        a.sync_cursor();
+        require(a.resize_cursor==ui::Axis::Vertical,"vertical trim changed cursor during capture");
+        pointer(Input::Up,Device::Mouse,next);
+        require(!a.project.resolve(animation,0,3) && a.project.resolve(animation,0,4) && a.frame==4,
+                "vertical head trim did not follow the time axis");
+        a.sheet_history(false);a.seek(0);state.frame_span=83;layout();
+        click(*a.panels.control(view,PanelOrientation));check(false);
+        a.panels.layout.dock.move_float(root,{210,145,466,240});
+        state.frame_span=180;layout();
+        b=grid();
+        ui::Frame frame;ui::Painter painter(frame,b);
+        s().get(*a.panels.control(view,TimeStart)).paint(painter,b);
+        require(std::ranges::none_of(frame.draws,[&](const auto& d){
+            return !d.text.empty() && d.rect.x>=b.x+60 && d.rect.y>=b.y+20;
+        }),"too-small exposures should omit their numbers");
     }
     void timeline_navigation(){
         stage = "timeline slider, view range, context actions and two-finger zoom";
@@ -4850,6 +5753,7 @@ struct Run {
         require(a.playback.at(3)&&!a.playback.at(3)->loop&&a.playback.at(3)->first==3&&a.playback.at(3)->last==7,
                 "quick playback save");
         click(862,Device::Mouse);
+        click(SettingsDiscard,Device::Mouse);
         require(a.dispatch_shortcut("VIEW_QUICKMOTION_4"),"quick motion routing");
         wait_motion();
         require(a.clip.first==3&&a.clip.frames.size()==5&&!a.motion_looping(),"quick playback read ordinary range");
@@ -4992,6 +5896,7 @@ struct Run {
         click(21733);
         endpoints("14", "21");
         click(862);
+        click(SettingsDiscard);
         require(a.range_begin == 7 && a.range_end == 12 && state.play_visible,
                 "dismissal published the draft endpoints");
         a.open_motion_options();
@@ -5139,7 +6044,7 @@ struct Run {
         click(21734);
         click(23631);
         require(!s().get(23623).selected,"video export ignored the draft back-paint switch");
-        click(23621); click(862);
+        click(23621); click(862); click(SettingsDiscard);
         require(a.preferences_.motion_shadow && a.preferences_.motion_playhead,"cancel changed defaults");
         a.open_motion_options(); layout();
         click(21734); click(21735); click(863); wait_motion();
@@ -5300,6 +6205,7 @@ struct Run {
         click(868);
         require(a.motion_draft.mode == MotionSelection::Mode::Solo, "solo preset");
         click(862);
+        click(SettingsDiscard);
         require(a.motion_selection.mode == MotionSelection::Mode::Sheet, "cancel committed a draft track set");
         a.open_motion_options();
         layout();
@@ -5377,6 +6283,10 @@ struct Run {
         layout();
         auto before = a.project.key(a.project.active_id());
         a.preferences_.four_point = true;
+        require(InbetweenRatios::canonical(" 2 / 6 ")=="1/3" &&
+                InbetweenRatios::canonical("0/10")=="0/1" &&
+                !InbetweenRatios::canonical("2/1") && !InbetweenRatios::canonical("1/0") &&
+                !InbetweenRatios::canonical("1/10001"),"invalid registration ratio handling");
         auto light=ball(Panel::LightTable);
         require(a.liquid.satellites.at(light).size()==2,"compact light controls missing");
         click(a.liquid.satellites.at(light)[0]);
@@ -5438,6 +6348,30 @@ struct Run {
         require(!a.alignment && a.project.reference_info(first)->pose.x == 8 &&
                     a.project.reference_info(last)->pose.y == -4,
                 "wrong current-pose midpoint");
+        a.preferences_.direct_half=true;
+        a.project.configure_reference(front);a.project.configure_reference(back);
+        a.start_alignment();
+        require(!a.alignment && a.project.reference_info(first)->pose.x==8 &&
+                a.project.reference_info(last)->pose.y==-4 && a.project.current(before),
+                "one-tap alignment did not use current poses at half");
+        a.preferences_.four_point=true;
+        a.start_alignment();
+        layout();
+        require(a.alignment && a.alignment->four && !a.alignment->count &&
+                s().contains(15810) && !s().contains(15820),"midpoint shortcut must still request landmarks");
+        key(Key::Escape);
+        a.preferences_.four_point=false;
+        a.preferences_.inbetween.values.insert(a.preferences_.inbetween.values.begin(),"2/7");
+        a.preferences_.save(tmp/"registration.json");
+        auto stored=Preferences::read(tmp/"registration.json");
+        require(stored.direct_half && stored.inbetween.values==a.preferences_.inbetween.values,"ratio preferences lost");
+        a.preferences_.direct_half=false;
+        a.start_alignment();
+        layout();
+        require(s().get(15815).text=="2/7" && s().get(15827).items.size()==stored.inbetween.values.size()+1,
+                "custom ratios absent from the registration dialog");
+        key(Key::Escape);
+        a.preferences_.inbetween={};
         std::vector<DrawingId> extra;
         for (auto& d : a.project.drawings())
             if (d.id != before.id && d.id != first && d.id != last)
@@ -5699,6 +6633,779 @@ struct Run {
         a.command(RETAS_UNDO);
         a.command(RETAS_UNDO);
         require(data.layers.front().planes.size() == n, "stroke and plane history not independent");
+    }
+    void settings_controls() {
+        stage = "find shortcuts across groups and capture an additional binding";
+        a.poll_input_settings(true);
+        const auto previous_file = a.opts.settings;
+        const auto previous_prefs = a.preferences_;
+        const auto previous_profile = a.keys;
+        const auto previous_options = a.options;
+        const auto previous_page = a.settings_page;
+        a.opts.settings = tmp / "settings-controls" / "settings.json";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        a.keys = InputProfile::read({}, a.options);
+        for (const auto& preset : brush::builtins()) a.keys.add_brush(preset, a.options);
+        a.keys.command_alt = true;
+        a.keys.command_control = false;
+        auto ink = std::ranges::find(a.keys.tools, "ink-pen", &Binding::subtool);
+        require(ink != a.keys.tools.end(), "missing material pen for shortcut search");
+        ink->key = native_key(Key::F12);
+        ink->modifiers = a.keys.modifiers(ui::Alt);
+        a.keys.save(a.binding_path(), a.options);
+        a.preferences_.save(a.opts.settings);
+        auto change = [&](Id id, unsigned n) {
+            s().set_value(id, n);
+            auto callback = s().get(id).on_event;
+            callback(s(), id, ui::Event{Input::Change});
+            layout();
+        };
+        auto outside = [&] {
+            const auto owner = s().modal();
+            const auto r = s().bounds(owner);
+            const P pt{r.x - 3, r.y + 4};
+            require(s().hit(pt) == owner, "modal let an outside click through");
+            pointer(Input::Down, Device::Mouse, pt);
+            pointer(Input::Up, Device::Mouse, pt);
+            if (a.rebuild) layout();
+        };
+        auto send = [&](Key k, unsigned mods = 0, Input type = Input::KeyDown, bool repeat = false) {
+            ui::Event event{type, Device::Keyboard};
+            event.key = k;
+            event.modifiers = mods;
+            event.repeat = repeat;
+            s().dispatch(event);
+            if (a.rebuild) layout();
+        };
+        auto row = [&] {
+            for (Id id = DynamicStart; id < a.dynamic_id; ++id) {
+                if (!s().contains(id) || s().get(id).parent != 910 || !s().get(id).selected) continue;
+                const auto point = center(s().bounds(id));
+                require(s().bounds(910).contains(point) && s().hit(point) == id, "shortcut result is offscreen");
+                return id;
+            }
+            throw std::runtime_error("no selected shortcut row");
+        };
+        auto find = [&](Key k, unsigned mods = 0) {
+            click(905, Device::Mouse);
+            require(a.claims_shortcut(k, mods) && s().get(905).selected, "shortcut search did not capture keys");
+            send(k, mods);
+            require(!a.key_editor->listening(), "shortcut search did not finish");
+        };
+        auto review = [&] {
+            a.menu_action("STUDIO_SESSION_SETTINGS");
+            layout();
+            require(s().modal() == config::Panel && a.configuration && a.configuration->comparison,
+                    "temporary settings menu did not open");
+        };
+        auto decision = [&](SettingsArea area, bool save) {
+            auto& changes = *a.configuration;
+            auto it = std::ranges::find_if(changes.rows, [&](const auto& row) {
+                return row.area == area && row.different;
+            });
+            require(it != changes.rows.end(), "temporary settings group missing");
+            auto i = std::size_t(it - changes.rows.begin());
+            click(config::RowStart + 3 * i + (save ? 2 : 1), Device::Mouse);
+            require(changes.ready(), "one-sided comparison choice was not staged");
+            click(config::Apply, Device::Mouse);
+        };
+        a.open_shortcuts();
+        layout();
+        const auto original_commands = a.key_editor->profile.menu;
+        const auto original_tools = a.key_editor->profile.tools;
+        a.key_editor->expanded.clear();
+        a.key_editor->collapsed_groups.insert(tr("key_manager.edit"));
+        find(Key::F12, ui::Alt);
+        require(s().get(911).value == 3 && a.key_editor->expanded.contains(tool_code(Tool::Pen)) &&
+                s().get(row()).tip.starts_with(display_title(a.keys.slot("ink-pen")->title)),
+                "material subtool was hidden under the combined pen group");
+        find(Key('['));
+        require(s().get(911).value == 2 && s().get(row()).tip.starts_with(tr("key_manager.decrease_brush_size")),
+                "shortcut search missed the tool options");
+        find(Key::Right);
+        const auto first = s().get(row()).tip;
+        require(s().contains(958) && a.key_editor->match_count >= 2, "scoped shortcut matches missing");
+        image("shortcut-find");
+        click(958, Device::Mouse);
+        require(s().get(row()).tip != first, "next match stayed on the first scoped command");
+        find(Key::Escape);
+        require(a.shortcuts_open && a.key_editor->match_count > 1, "searching Escape closed the editor");
+        find(Key::Tab, ui::Shift);
+        require(s().get(row()).tip.starts_with(tr("liquid.toggleView")), "Tab moved focus during search");
+        const auto position = a.key_editor->chosen;
+        find(Key::F10, ui::Control | ui::Alt | ui::Shift);
+        require(s().get(908).text.ends_with(tr("input.unassigned")) && position == a.key_editor->chosen,
+                "unassigned lookup changed the selected command");
+        click(905);
+        send(Key::Control, ui::Control);
+        send(Key('V'), ui::Control, Input::KeyDown, true);
+        require(a.key_editor->listening(), "a modifier or repeated key ended the search");
+        send(Key('V'), ui::Control);
+        require(s().get(row()).tip.starts_with(tr("drawing_tools.paste_new")) &&
+                a.key_editor->profile.menu == original_commands && a.key_editor->profile.tools == original_tools &&
+                !a.key_editor->dirty, "search changed a binding or failed to expand Edit");
+        const auto new_mods = ui::Control | ui::Shift;
+        auto add = [&] {
+            for (unsigned count : {1u, 2u}) {
+                auto pt = center(s().bounds(row()));
+                for (auto type : {Input::Down, Input::Up}) {
+                    ui::Event ev{type, Device::Mouse, 6};
+                    ev.button = 1;
+                    ev.position = pt;
+                    ev.clicks = count;
+                    s().dispatch(ev);
+                }
+                if (a.rebuild) layout();
+            }
+            require(s().get(914).selected && !s().get(909).selected, "double click did not start Add");
+            send(Key::F11, new_mods);
+            require(a.key_editor->profile.command(Key('V'), ui::Control) == "EDIT_PASTE" &&
+                    a.key_editor->profile.command(Key::F11, new_mods) == "EDIT_PASTE",
+                    "adding a shortcut replaced the original binding");
+        };
+        add();
+        find(Key::F11, new_mods);
+        require(s().get(row()).tip.ends_with("F11"), "search ignored the current draft");
+        click(SettingsClose, Device::Mouse);
+        require(s().modal() == SettingsPrompt && s().get(SettingsOnce).enabled, "missing shortcut exit decision");
+        image("settings-exit");
+        send(Key::Escape);
+        require(a.shortcuts_open && !a.settings_prompt && a.key_editor->dirty, "back lost shortcut changes");
+        outside();
+        click(SettingsOnce);
+        require(!a.shortcuts_open && a.keys.command(Key::F11, new_mods) == "EDIT_PASTE", "temporary binding not live");
+        auto saved = [&] {
+            StrokeOptions opt;
+            return InputProfile::read(a.binding_path(), opt);
+        };
+        a.queue_input_settings();
+        a.poll_input_settings(true);
+        require(saved().command(Key::F11, new_mods).empty(), "background save published a session shortcut");
+
+        stage = "modifier chords, scope persistence and independent temporary settings";
+        a.open_shortcuts(true);
+        layout();
+        change(920, 0);
+        send(Key::Command);
+        require(s().get(927).selected && a.key_editor->mask == 4, "Command-as-Alt mapping ignored");
+        send(Key::Shift, ui::Command | ui::Shift);
+        send(Key::Shift, ui::Command, Input::KeyUp);
+        send(Key::Command, 0, Input::KeyUp);
+        require(a.key_editor->mask == 6 && s().get(926).selected, "key release lost a held chord");
+        send(Key::Space);
+        send(Key::Control, ui::Control);
+        require(a.key_editor->mask == 9 && !a.space_held, "Space and Ctrl failed in the modifier panel");
+        send(Key::Space, 0, Input::KeyUp);
+        send(Key('2'), ui::Shift);
+        require(a.key_editor->mask == 18 && s().get(930).selected, "modifier plus digit not recognized");
+        image("modifier-chord-settings");
+        outside();
+        require(!a.settings_prompt && !a.shortcuts_open && !Preferences::read(a.opts.settings).modifier_scope,
+                "browsing modifiers created unsaved changes or lost Common");
+        a.open_shortcuts();
+        layout();
+        click(956);
+        require(s().get(920).value == 0 && !s().contains(922), "modifier scope reset on reopening");
+        click(956);
+        require(s().contains(911), "could not return to shortcuts");
+        click(SettingsClose);
+        require(!a.shortcuts_open && !a.settings_prompt, "clean shortcut panel asked to save");
+
+        a.settings_page = 2;
+        a.modal_settings = true;
+        layout();
+        const auto bridge = a.preferences_.bridge_drag_gaps;
+        click(3658);
+        click(SettingsClose);
+        click(SettingsOnce);
+        a.preferences_.save(a.opts.settings);
+        require(!a.modal_settings && a.preferences_.bridge_drag_gaps != bridge &&
+                    Preferences::read(a.opts.settings).bridge_drag_gaps == bridge,
+                "temporary preferences leaked into a subsequent save");
+        review();
+        image("session-settings");
+        decision(SettingsArea::Environment, true);
+        require(Preferences::read(a.opts.settings).bridge_drag_gaps != bridge &&
+                saved().command(Key::F11, new_mods).empty(), "saving one group wrote another");
+        decision(SettingsArea::Input, false);
+        require(!a.configuration && a.keys.command(Key::F11, new_mods).empty() &&
+                a.preferences_.bridge_drag_gaps != bridge, "reverting one group reverted a saved preference");
+        a.open_shortcuts();
+        layout();
+        find(Key('V'), ui::Control);
+        add();
+        send(Key::Escape);
+        click(SettingsOnce);
+        review();
+        decision(SettingsArea::Input, true);
+        require(saved().command(Key::F11, new_mods) == "EDIT_PASTE", "saved session shortcut did not survive reload");
+
+        stage = "discard live appearance changes and ignore net zero settings edits";
+        a.settings_page = 0;
+        a.modal_settings = true;
+        layout();
+        const auto theme = s().theme();
+        const auto direction = a.vertical;
+        change(332, theme == ui::Theme::Dark);
+        change(334, !direction);
+        outside();
+        click(SettingsDiscard);
+        require(s().theme() == theme && a.vertical == direction && !a.modal_settings,
+                "discard failed to roll back the working theme and layout");
+        a.modal_settings = true;
+        layout();
+        click(3650);
+        click(3658);
+        click(3658);
+        send(Key::Escape);
+        require(!a.modal_settings && !a.settings_prompt, "reverted changes triggered a prompt");
+        a.modal_settings = true;
+        layout();
+        click(3658);
+        click(347);
+        review();
+        decision(SettingsArea::Environment, false);
+        require(a.preferences_.bridge_drag_gaps != bridge &&
+                Preferences::read(a.opts.settings).bridge_drag_gaps != bridge, "failed to restore saved setting");
+        stage = "named configuration versions, two-way staging and per-chord conflict resolutions";
+        auto open_backups = [&]() {
+            a.menu_action("STUDIO_CONFIG_BACKUPS");
+            layout();
+            require(s().modal() == config::Panel && a.configuration && s().contains(config::Capture),
+                    "backup manager menu is not reachable");
+            return a.configuration;
+        };
+        auto field = [&](Id id, std::string text) {
+            s().set_text(id, std::move(text));
+            auto callback = s().get(id).on_event;
+            callback(s(), id, {Input::Change});
+        };
+        auto double_version = [&] {
+            require(a.configuration && !a.configuration->versions.empty(), "backup list is empty");
+            const auto id = config::RowStart + a.configuration->selected.value_or(0);
+            for (unsigned count : {1u,2u}) {
+                const auto pt = center(s().bounds(id));
+                require(s().hit(pt) == id, "version row unavailable");
+                for (auto type : {Input::Down, Input::Up}) {
+                    ui::Event ev{type, Device::Mouse, 3};
+                    ev.position = pt;
+                    ev.button = 1;
+                    ev.clicks = count;
+                    s().dispatch(ev);
+                }
+                layout();
+            }
+            if (!s().contains(config::Apply)) throw std::runtime_error("preview failed: " + a.configuration->notice);
+        };
+        auto incoming = open_backups();
+        field(config::Title, "A - selected settings");
+        click(config::Capture, Device::Mouse);
+        require(incoming->versions.size() == 1 && incoming->selected == 0, "no named configuration backup");
+        const auto archive = incoming->versions.front().path;
+        const auto external = tmp / "export" / "exported.starbackup";
+        incoming->export_file(external);
+        require(read_file(archive) == read_file(external), "backup export changed the payload");
+        field(config::Title, "comparison");
+        click(config::Rename);
+        require(!fs::exists(archive) && incoming->versions.front().title == "comparison", "backup rename failed");
+        incoming->import_file(a, external);
+        layout();
+        require(incoming->versions.size() == 2, "backup import did not create a version");
+        click(config::Remove);
+        click(config::CancelDelete);
+        require(incoming->versions.size() == 2 && fs::exists(external), "deleting without confirmation");
+        click(config::Remove);
+        click(config::ConfirmDelete);
+        require(incoming->versions.size() == 1 && fs::exists(external), "deletion removed the external file");
+        auto bad = read_file(external);
+        bad[bad.size()/2] ^= 1;
+        auto damaged = tmp / "bad.starbackup";
+        write_file_atomic(damaged, bad);
+        bool invalid = false;
+        try { incoming->import_file(a, damaged); } catch (const std::exception&) { invalid = true; }
+        require(invalid && incoming->versions.size()==1, "corrupt backup was accepted");
+        image("backup-manager");
+        double_version();
+        require(std::ranges::none_of(incoming->rows, [](const auto& r) { return r.different; }),
+                "an unmodified backup differs from the captured settings");
+        click(config::Back);
+        click(config::Close);
+
+        auto binding = [&](const char* name) -> Binding& {
+            auto it=std::ranges::find(a.keys.menu,name,&Binding::name);
+            require(it!=a.keys.menu.end(), "missing test command");
+            return *it;
+        };
+        binding("EDIT_COPY").key = native_key(Key::F10);
+        binding("EDIT_COPY").modifiers = 0;
+        binding("FILE_SAVE").key = native_key(Key('C'));
+        binding("FILE_SAVE").modifiers = a.keys.modifiers(ui::Control);
+        a.keys.assign({0, 0, 2, Disable});
+        a.preferences_.bridge_drag_gaps = bridge;
+        const auto saved_reopen = a.preferences_.reopen;
+        a.preferences_.reopen = !saved_reopen;
+        a.preferences_.save(a.opts.settings);
+        a.write_input_settings(a.keys, a.options);
+        incoming = open_backups();
+        double_version();
+        auto choice_row = [&](std::string_view label) {
+            auto& items = a.configuration->rows;
+            auto it = std::ranges::find_if(items, [&](const auto& row) { return row.title == label && row.different; });
+            require(it != items.end(), "option missing in comparison");
+            return config::RowStart + 3 * std::size_t(it-items.begin());
+        };
+        const auto copy = choice_row(tr("key_manager.copy"));
+        const auto env = choice_row(tr("pen.bridge"));
+        const auto reopen = choice_row(tr("session.reopen"));
+        image("backup-preview");
+        click(config::Left);
+        require(incoming->picked >= 5 && incoming->ready() &&
+                a.keys.command(Key('C'),ui::Control) == "FILE_SAVE", "bulk-left applied early");
+        click(config::Right);
+        require(incoming->ready() && std::ranges::none_of(incoming->rows,[](auto& r) {
+            return r.selected == config::Side::Left;
+        }), "bulk right left old choices behind");
+        click(config::Clear);
+        require(!incoming->picked && !s().get(config::Apply).enabled, "clear staged rows");
+        click(env + 1);
+        click(reopen + 2);
+        click(copy + 1);
+        require(incoming->conflicts.size() == 1 && !s().get(config::Apply).enabled &&
+                s().get(config::ConflictChoice).items.size() >= 4, "shortcut conflict was not reported");
+        image("backup-conflict");
+        auto solutions = s().get(config::ConflictChoice).items;
+        auto it = std::ranges::find_if(solutions,[](auto& s){return s.ends_with(tr("key_manager.copy"));});
+        require(it != solutions.end(), "missing reassign option");
+        change(config::ConflictChoice, unsigned(it - solutions.begin()));
+        require(incoming->ready() && a.keys.command(Key('C'),ui::Control) == "FILE_SAVE" &&
+                saved().command(Key('C'),ui::Control) == "FILE_SAVE" && a.preferences_.bridge_drag_gaps == bridge,
+                "staging a solution wrote the active profile");
+        image("backup-compare");
+        click(config::Apply);
+        require(!a.configuration && a.keys.command(Key('C'),ui::Control) == "EDIT_COPY" &&
+                saved().command(Key('C'), ui::Control) == "EDIT_COPY" && !binding("FILE_SAVE").key &&
+                a.preferences_.bridge_drag_gaps != bridge && a.preferences_.reopen != saved_reopen &&
+                a.keys.resolve(0,0,2)->action == Disable, "apply ignored a staged side, conflict or unselected row");
+
+        stage = "mixed save and revert within one preference group";
+        a.modal_settings = true;
+        a.settings_page = 2;
+        layout();
+        image("environment-header");
+        const auto oldPan = a.preferences_.trackpad_pan, oldZoom = a.preferences_.trackpad_zoom;
+        click(3658);
+        click(3720);
+        click(3721);
+        click(SettingsClose);
+        click(SettingsOnce);
+        review();
+        click(choice_row(tr("pen.pan")) + 2);
+        click(choice_row(tr("pen.zoom")) + 1);
+        image("session-mixed");
+        click(config::Apply);
+        const auto disk = Preferences::read(a.opts.settings);
+        require(a.configuration && disk.trackpad_pan != oldPan && disk.trackpad_zoom == oldZoom &&
+                disk.bridge_drag_gaps != bridge && a.preferences_.bridge_drag_gaps == bridge &&
+                a.preferences_.trackpad_zoom == oldZoom, "partial session decision affected an unselected field");
+        click(config::Left);
+        click(config::Apply);
+        require(!a.configuration && a.temporary_settings.empty() && a.preferences_.bridge_drag_gaps != bridge &&
+                a.preferences_.trackpad_pan != oldPan, "final revert lost a previously saved choice");
+        auto all = [&](Id side) {
+            review();
+            click(side);
+            if (!a.configuration->ready()) {
+                std::string error = "No applicable changes for";
+                for (auto area : a.temporary_settings) error += " " + config::area_title(area);
+                throw std::runtime_error(error + " " + a.configuration->notice);
+            }
+            click(config::Apply);
+            if (a.configuration) throw std::runtime_error("session settings still open: " + a.configuration->notice);
+        };
+        stage = "capture and restore pending bindings without publishing a draft";
+        a.open_shortcuts();
+        layout();
+        find(Key('C'), ui::Control);
+        click(909);
+        send(Key::F9, ui::Control | ui::Shift);
+        click(config::Open);
+        field(config::Title, "draft");
+        click(config::Capture);
+        require(a.configuration->selected && a.configuration->kind == config::Kind::Shortcuts,
+                "the draft was not captured in its own category");
+        click(config::Close);
+        click(SettingsClose);
+        click(SettingsDiscard);
+        a.open_shortcuts();
+        layout();
+        click(config::Open);
+        auto draft = std::ranges::find(a.configuration->versions, "draft", &config::Version::title);
+        auto draft_index = std::size_t(draft - a.configuration->versions.begin());
+        click(config::RowStart + draft_index);
+        click(config::Preview);
+        click(config::Left);
+        click(config::Apply);
+        require(!a.configuration && a.key_editor && a.key_editor->profile.command(Key::F9, new_mods) == "EDIT_COPY" &&
+                saved().command(Key('C'), ui::Control) == "EDIT_COPY" &&
+                a.keys.command(Key('C'), ui::Control) == "EDIT_COPY","restoring the draft bypassed confirmation");
+        click(SettingsClose);
+        click(SettingsSave);
+        require(saved().command(Key::F9, new_mods) == "EDIT_COPY","save-and-exit skipped the draft binding");
+
+        stage = "restore a single native pen property from a tool backup";
+        a.choose_tool(Tool::Pen, "pen/thin");
+        layout();
+        const auto width = a.options.pen.width_px;
+        const auto pressure = a.options.pen.pressure;
+        incoming = open_backups();
+        change(config::Filter, unsigned(config::Kind::Tools));
+        field(config::Title, "Pen options");
+        click(config::Capture);
+        click(config::Close);
+        a.options.pen.width_px = width + 3;
+        a.options.pen.pressure = !pressure;
+        a.keys.store_tools(a.options);
+        a.write_input_settings(a.keys, a.options);
+        incoming = open_backups();
+        change(config::Filter, unsigned(config::Kind::Tools));
+        auto tools = std::ranges::find(incoming->versions, "Pen options", &config::Version::title);
+        auto index = std::size_t(tools - incoming->versions.begin());
+        click(config::RowStart + index);
+        click(config::Preview);
+        click(choice_row(tr("brush.size") + " (px)") + 1);
+        click(config::Apply);
+        require(!a.configuration && a.options.pen.width_px == width && a.options.pen.pressure != pressure &&
+                saved().slot("pen/thin")->options.pen.width_px == width &&
+                saved().slot("pen/thin")->options.pen.pressure != pressure,
+                "restoring a pen width also replaced the pressure control");
+
+        stage = "tool groups: editor draft, session rollback, saved material and palette order";
+        auto original_book = std::move(a.brush_book);
+        a.brush_book = {};
+        a.brush_book.start({}, a.opts.settings);
+        const auto palette_before = a.preferences_.liquid;
+        const auto input_before = a.keys;
+        const auto before_tools = a.options;
+        const auto line_before = a.preferences_.line_selection;
+        const auto gap_before = a.preferences_.bucket.close_gap_distance_px;
+        const auto next_line = line_before == 0x324u ? 0x322u : 0x324u;
+        const auto before_ink = a.keys.slot("ink-pen")->as_preset();
+        auto tip = std::make_shared<brush::Mask>();
+        tip->width = 4;
+        tip->height = 3;
+        tip->pixels = {0, 32, 180, 0, 45, 183, 255, 78, 0, 55, 45, 0};
+        auto ink_style = std::make_shared<brush::Style>(*before_ink.style);
+        ink_style->paper = tip;
+        ink_style->size += 4;
+        a.keys.add_brush({"ink-pen", before_ink.title, ink_style}, a.options);
+        const std::string custom = "portable/round";
+        auto imported = std::make_shared<brush::Style>();
+        imported->tips = {tip};
+        imported->size = 13.75;
+        a.keys.add_brush({custom, "Travel pen", imported}, a.options);
+        a.keys.edit_slot(custom)->toolbox = Tool::Brush;
+        a.keys.edit_slot(custom)->quick["pressure"] = false;
+        a.keys.select(custom, a.options);
+        a.keys.select("pen/pressure", a.options);
+        a.options.pen.width_px = width + 7;
+        a.keys.store_tools(a.options);
+        a.keys.assign({tool_tag(Tool::Ink), 0, 3, Disable, custom});
+        a.preferences_.liquid.group_order = {"brush", "fill", "pen"};
+        a.preferences_.liquid.child_order["brush"] = {"preset/" + custom, "tool/BRSH"};
+        a.preferences_.liquid.subtools = true;
+        a.preferences_.liquid.presets = {custom, "pen/pressure", "ink-pen"};
+        a.preferences_.line_selection = next_line;
+        a.preferences_.bucket.close_gap_distance_px = gap_before + 1;
+        const auto wanted_palette = a.preferences_.liquid;
+        incoming = open_backups();
+        change(config::Filter, unsigned(config::Kind::Tools));
+        field(config::Title, "Portable palette");
+        click(config::Capture);
+        require(incoming->selected && incoming->versions[*incoming->selected].details == tr("backup.tool_groups"),
+                "tool group version missing in the catalog");
+        image("tool-group-catalog");
+        click(config::Close);
+        a.preferences_.liquid = palette_before;
+        a.preferences_.line_selection = line_before;
+        a.preferences_.bucket.close_gap_distance_px = gap_before;
+        a.keys = input_before;
+        a.options = before_tools;
+        a.preferences_.save(a.opts.settings);
+        a.publish_input(a.keys, a.options);
+        auto show_group = [&](bool editor, std::string_view name = "Portable palette") {
+            if (editor) {
+                a.open_tool_manager();
+                layout();
+                click(config::Open);
+                require(a.configuration->kind == config::Kind::Tools, "tool editor opened the wrong backup kind");
+            } else {
+                open_backups();
+                change(config::Filter, unsigned(config::Kind::Tools));
+            }
+            auto& versions = a.configuration->versions;
+            auto entry = std::ranges::find(versions, name, &config::Version::title);
+            require(entry != versions.end(), "tool group backup missing");
+            click(config::RowStart + std::size_t(entry - versions.begin()));
+            click(config::Preview);
+            if (!s().contains(config::Apply))
+                throw std::runtime_error("cannot compare group: " + a.configuration->notice);
+        };
+        auto draft_group = [&] {
+            show_group(true);
+            if (!captures.empty()) {
+                click(choice_row("Travel pen"));
+                image("tool-group-tips");
+                click(config::DetailClose);
+            }
+            click(config::Left);
+            image("tool-group-compare");
+            click(config::Apply);
+            if (a.configuration)
+                throw std::runtime_error("cannot stage tool group: " + a.configuration->notice);
+            require(a.key_editor && a.key_editor->profile.slot(custom) && !a.keys.slot(custom) &&
+                        a.key_editor->profile.slot("ink-pen")->options.ink_style->paper &&
+                        a.preferences_.liquid.groups() == palette_before.groups() && !saved().slot(custom),
+                    "tool group editor published before confirmation");
+            click(SettingsClose);
+            require(a.settings_prompt.has_value(), "restored tool draft skipped the close prompt");
+        };
+        draft_group();
+        click(SettingsDiscard);
+        require(!a.keys.slot(custom) && a.preferences_.line_selection == line_before && !fs::exists(a.brush_book.path),
+                "discarded tool group created a library");
+        draft_group();
+        click(SettingsOnce);
+        require(a.keys.slot(custom) && a.keys.current(Tool::Ink) == custom &&
+                    a.keys.current(Tool::Pen) == "pen/pressure" && a.options.pen.width_px == width + 7 &&
+                    a.preferences_.liquid.groups() == wanted_palette.groups() &&
+                    a.preferences_.line_selection == next_line &&
+                    a.preferences_.bucket.close_gap_distance_px == gap_before + 1,
+                "temporary palette lost selection, property, material or order");
+        a.preferences_.save(a.opts.settings);
+        a.queue_input_settings();
+        a.poll_input_settings(true);
+        auto persistent_prefs = Preferences::read(a.opts.settings);
+        require(!saved().slot(custom) && saved().current(Tool::Pen) == "pen/thin" &&
+                    saved().slot("pen/thin")->options.pen.width_px == width &&
+                    persistent_prefs.liquid.groups() == palette_before.groups() &&
+                    persistent_prefs.line_selection == line_before &&
+                    persistent_prefs.bucket.close_gap_distance_px == gap_before && !fs::exists(a.brush_book.path),
+                "a session-only palette reached automatic saves");
+        all(config::Left);
+        require(!a.keys.slot(custom) && a.keys.current(Tool::Pen) == "pen/thin" && a.options.pen.width_px == width &&
+                    a.preferences_.liquid.groups() == palette_before.groups() &&
+                    a.keys.slot("ink-pen")->options.ink_style->size == before_ink.style->size &&
+                    a.preferences_.line_selection == line_before &&
+                    a.preferences_.bucket.close_gap_distance_px == gap_before,
+                "group rollback lost the previous registered tools");
+        draft_group();
+        click(SettingsOnce);
+        all(config::Right);
+        auto library = brush::read_library(a.brush_book.path);
+        auto portable = std::ranges::find(library, custom, &brush::Preset::id);
+        require(portable != library.end() && portable->style->tips.at(0)->pixels == tip->pixels &&
+                    saved().slot(custom) && saved().current(Tool::Pen) == "pen/pressure" &&
+                    Preferences::read(a.opts.settings).liquid.groups() == wanted_palette.groups(),
+                "saving a temporary group lost its material or selection on disk");
+        show_group(false);
+        for (auto& r : a.configuration->rows)
+            if (r.different)
+                throw std::runtime_error("saved palette differs in " + r.section + " / " + r.title);
+        click(config::Back);
+        click(config::Close);
+        stage = "tool group restore rolls back the settings files when the brush library rejects a write";
+        show_group(false, "Pen options");
+        click(config::Left);
+        a.brush_book.protected_file = true;
+        click(config::Apply);
+        require(a.configuration && !a.configuration->notice.empty() && a.keys.slot(custom) && saved().slot(custom) &&
+                    Preferences::read(a.opts.settings).liquid.groups() == wanted_palette.groups() &&
+                    Preferences::read(a.opts.settings).line_selection == next_line,
+                "a failed library write published a partial group");
+        a.brush_book.protected_file = false;
+        click(config::Apply);
+        if (a.configuration)
+            throw std::runtime_error("cannot retry tool group: " + a.configuration->notice);
+        library = brush::read_library(a.brush_book.path);
+        require(!a.keys.slot(custom) && !saved().slot(custom) &&
+                    std::ranges::find(library, custom, &brush::Preset::id) == library.end() &&
+                    a.preferences_.liquid.groups() == palette_before.groups() &&
+                    a.preferences_.line_selection == line_before,
+                "removing a tool group left a brush that would reappear on restart");
+        stage = "saving a restored group from the input editor";
+        draft_group();
+        click(SettingsSave);
+        library = brush::read_library(a.brush_book.path);
+        require(!a.settings_prompt && !a.key_editor && !a.configuration && saved().slot(custom) &&
+                    std::ranges::find(library, custom, &brush::Preset::id) != library.end() &&
+                    a.preferences_.line_selection == next_line &&
+                    Preferences::read(a.opts.settings).liquid.groups() == wanted_palette.groups(),
+                "the tool editor did not save its restored palette and brush library");
+        a.preferences_.liquid = palette_before;
+        a.preferences_.line_selection = line_before;
+        a.preferences_.bucket.close_gap_distance_px = gap_before;
+        a.keys = input_before;
+        a.options = before_tools;
+        a.brush_book = std::move(original_book);
+        a.preferences_.save(a.opts.settings);
+        a.publish_input(a.keys, a.options);
+        layout();
+
+        stage = "temporary modifier rules and nested tablet preferences";
+        a.open_shortcuts(true);
+        layout();
+        send(Key::Shift, ui::Shift);
+        change(933, 1);
+        outside();
+        click(SettingsOnce);
+        require(a.keys.resolve(0,0,2)->action == Native && saved().resolve(0,0,2)->action == Disable,
+                "temporary modifier replaced the saved rule");
+        all(config::Left);
+        require(a.keys.resolve(0,0,2)->action == Disable, "rule rollback failed");
+        a.modal_settings = true;
+        a.settings_page = 2;
+        layout();
+        const auto before = a.preferences_.bridge_drag_gaps;
+        click(3658);
+        click(3659);
+        const auto model = a.calibration->model;
+        const auto button = (a.preferences_.side_eraser(model) + 1) % 4;
+        change(3756, button);
+        click(SettingsClose);
+        click(SettingsSave);
+        require(a.modal_settings && Preferences::read(a.opts.settings).bridge_drag_gaps == before,
+                "tablet save published the parent draft");
+        click(SettingsClose);
+        click(SettingsDiscard);
+        require(a.preferences_.bridge_drag_gaps == before && a.preferences_.side_eraser(model) == button &&
+                Preferences::read(a.opts.settings).side_eraser(model) == button, "parent discard lost tablet settings");
+
+        stage = "temporary brush parameters, previews and export settings";
+        a.choose_tool(Tool::Ink, "ink-pen");
+        a.open_brushes();
+        layout();
+        const auto original_size = a.brush_editor->style.size;
+        const auto active = a.brush_editor->id;
+        const auto original_name = a.keys.slot(active)->title;
+        a.brush_editor->style.size = original_size + 1;
+        field(3805, "Temporary Pen");
+        outside();
+        click(SettingsOnce);
+        require(!a.brush_editor && a.keys.slot(active)->options.ink_style->size == original_size + 1,
+                "session brush parameters did not apply");
+        a.update_brush([](auto& brush) { brush.size += 2; });
+        a.queue_input_settings();
+        a.poll_input_settings(true);
+        require(saved().slot(active)->title == original_name,"temporary brush name leaked into input file");
+        all(config::Left);
+        require(a.keys.slot(active)->title == original_name && a.keys.slot(active)->options.ink_style->size == original_size,
+                "brush rollback did not restore both the name and the size");
+        stage = "temporary print and finish settings";
+        a.open_print(false);
+        layout();
+        const auto prev_page = a.preferences_.page;
+        field(21806,"107");
+        click(SettingsClose);
+        click(SettingsSave);
+        require(a.printer.visible && !a.printer.error.empty(), "a bad print margin was accepted");
+        field(21806,"23");
+        click(SettingsClose);
+        click(SettingsOnce);
+        require(!a.printer.visible && !a.printer.prepare.valid() && a.preferences_.page.margin_mm == 23 &&
+                Preferences::read(a.opts.settings).page == prev_page, "closing print settings started a print action");
+        all(config::Left);
+        a.open_finish();
+        layout();
+        const bool white = a.finishing.draft.white;
+        click(23809);
+        click(23801);
+        click(SettingsOnce);
+        require(!a.finishing.visible && !a.finish_job.writing.valid() && a.preferences_.finish_export.white != white,
+                "closing the finish panel queued output or missed changes");
+        all(config::Right);
+        require(Preferences::read(a.opts.settings).finish_export.white != white, "finish options failed to persist");
+        stage = "discard the movie configuration without exporting";
+        a.open_movie(false);
+        layout();
+        click(23608);
+        click(23601);
+        click(SettingsDiscard);
+        require(!a.movie_dialog.visible && !a.movies.busy(), "discarding a movie dialog queued an export");
+        stage = "revert temporary light table settings";
+        a.open_light_settings();
+        layout();
+        const auto old_light = a.preferences_.table;
+        const auto persistent_light = a.project.light_version();
+        click(20520);
+        click(20526);
+        click(20501);
+        click(SettingsOnce);
+        require(!a.light_editor && a.preferences_.table.clear != old_light.clear &&
+                a.project.light_version() == persistent_light, "temporary light table settings reached storage");
+        all(config::Left);
+        require(a.preferences_.table == old_light,"failed to revert light table preferences");
+        a.liquid.settings = true;
+        layout();
+        click(14612);
+        const auto old_rotation = a.preferences_.liquid.rotate;
+        click(14620);
+        click(14601);
+        click(SettingsOnce);
+        all(config::Left);
+        require(a.preferences_.liquid.rotate == old_rotation, "compact gesture rollback");
+        a.open_pager_settings();
+        layout();
+        const auto old_policy = a.preferences_.liquid.page_return;
+        change(25202, (unsigned(old_policy)+1)%3);
+        outside();
+        click(SettingsOnce);
+        all(config::Left);
+        require(a.preferences_.liquid.page_return == old_policy, "pager rollback");
+
+        stage = "playback, timeline and project color session review";
+        const auto old_play = a.playback_settings();
+        a.open_motion_options();
+        layout();
+        click(858);
+        click(21734);
+        click(852);
+        click(SettingsOnce);
+        require(!a.motion && !a.motion_options && a.loop_motion != old_play.loop,"closing settings started motion");
+        all(config::Left);
+        require(a.playback_settings() == old_play, "motion range rollback");
+        const auto view = a.panels.layout.first(Panel::Timing);
+        const auto prior_timing = a.timing_values(view);
+        const bool editing = a.timing_edit;
+        a.timing_view = view;
+        a.timing_options = true;
+        layout();
+        click(874);
+        click(876);
+        click(878);
+        click(872);
+        click(SettingsOnce);
+        require(!a.timing_options && a.timing_edit != editing && a.project.light_version() == persistent_light,
+                "temporary timeline flags were lost or changed the saved display");
+        all(config::Left);
+        require(a.timing_edit == editing && a.timing_values(view)==prior_timing, "timeline flags did not roll back");
+        const auto color = a.profile;
+        a.open_color_panel();
+        layout();
+        click(13017);
+        click(13002);
+        click(SettingsOnce);
+        require(!a.modal_color && a.profile != color && a.stored_profile() == color,
+                "temporary proof setting leaked into project publication");
+        all(config::Left);
+        require(a.profile == color && !a.temporary_color, "working color configuration not restored");
+        a.preferences_ = previous_prefs;
+        a.settings_page = previous_page;
+        a.opts.settings = previous_file;
+        a.keys = previous_profile;
+        a.options = previous_options;
+        layout();
     }
     void input() {
         stage = "shortcut scopes";
@@ -6291,10 +7998,21 @@ struct Run {
             if(a.rebuild)layout();
         }
         require(a.file_view.rows&&!a.file_view.rows->empty(),"file rows not ready");
+        click(FileSplit);
+        a.browse_pane(true,"Key Animation");
+        a.poll_file_views();
+        if(a.file_view.second.scan.valid())a.file_view.second.scan.wait();
+        a.poll_file_views();layout();
         a.focus_document(extra);layout();
-        require(!a.file_view.open&&a.documents.at(0).folder=="Inbetween"&&a.documents.at(0).file_rows,
+        require(!a.file_view.open&&a.documents.at(0).folder=="Inbetween"&&a.documents.at(0).file_rows &&
+                a.documents.at(0).split_files && a.documents.at(0).other_files.directory=="Key Animation",
                 "focus switch lost main browser state");
         image("floating-files");
+        a.focus_document(0);layout();
+        require(a.file_view.current().directory=="Key Animation" && a.file_view.directory=="Inbetween" &&
+                s().contains(FileListRight),"reactivating a document lost its independent folders");
+        click(FileSplit);
+        a.focus_document(extra);layout();
         click(a.document_switches.at(0)[0]);
         require(!a.active_view&&!a.file_view.open&&!a.xview.open&&a.frame==4,"cannot return to original canvas");
         a.seek(0);layout();
@@ -7573,6 +9291,7 @@ struct Run {
         require(selected()->target()==Tool::FillRegion && selected()->options.process.input==Form::Ellipse &&
                 a.keys.slot("pen/thin")->target()==Tool::Pen,"draft changed the selected drawing tool");
         click(907);
+        click(SettingsDiscard);
         require(!a.shortcuts_open && a.keys.target(Tool::Pen)==Tool::Pen,"cancel applied draft");
         a.queue_input_settings();a.input_save_due=Clock::now()-1s;
         a.poll_input_settings();
@@ -7749,7 +9468,7 @@ struct Run {
                 "dragged strip lost its position");
         rotate_strip(moved);
         const auto bg_prior=a.preferences_.liquid.show_background;
-        a.open_pager_settings();layout();click(25209);click(25213);
+        a.open_pager_settings();layout();click(25209);click(25213);click(SettingsDiscard);
         require(a.preferences_.liquid.show_background==bg_prior,"cancel changed background mode");
         auto lanes=a.pager_lanes(false);
         require(!lanes->empty() && a.pager_lanes(false)==lanes,"rebuilding the scene rescanned the film");
@@ -7832,6 +9551,12 @@ struct Run {
         a.place_orb(Panel::Filmstrip,spot(.12f,.83f));
         const auto film=a.liquid.active;
         desk.orbs.at(film).open=true;
+        layout();s().paint();
+        click(*a.panels.control(film,PanelOrientation));
+        require(desk.panels.at(film).vertical && s().bounds(*a.panels.control(film,ThumbStart)).h>
+                s().bounds(*a.panels.control(film,ThumbStart)).w && a.project.active_id()==home,
+                "compact floating filmstrip did not turn");
+        click(*a.panels.control(film,PanelOrientation));
         layout();s().paint();
         const auto ref=a.project.drawings()[1].id;
         for(auto device:{Device::Touch,Device::Pen}) {
@@ -8366,14 +10091,19 @@ struct Run {
         set_glass(340,.115);
         set_glass(344,.25);
         set_glass(345,13);
+        set_glass(28854,.62);
+        set_glass(28855,2);
         require(s().glass().frost==3.3f && s().glass().dispersion==.115f && s().glass().caustic==.25f &&
-                s().glass().bevel==13.f,"display settings were not applied to the glass material");
+                s().glass().bevel==13.f && s().glass().tension==.62f && s().glass().wavelengths==15,
+                "display settings were not applied to the glass material");
         click(346);
-        require(s().glass().frost==Preferences{}.glass.frost && !a.preferences_.canvas_antialias,
+        require(s().glass()==Preferences{}.glass && !a.preferences_.canvas_antialias,
                 "glass reset also changed artwork display");
+        set_glass(28855,1);
         image("pixel-settings");
         click(341);
         require(!Preferences::read(a.opts.settings).canvas_antialias,"canvas display preference was not stored");
+        require(Preferences::read(a.opts.settings).glass.wavelengths==5,"daylight spectrum was not stored");
         a.modal_settings=true;
         layout();
         select(true);click(341);
@@ -9359,8 +11089,9 @@ struct Run {
         require(placed>serial && a.project.references(ReferenceScope::Drawing).front()==
                     local.front().transformed(a.free_transform->box.content),
                 "light proxy did not update live reference properties");
-        key(Key::Return);
-        require(!a.free_transform && a.project.light_revision()==placed,"confirmation transformed a reference twice");
+        require(!s().contains(24303),"placement should not require an Apply button");
+        key(Key::Escape);
+        require(!a.free_transform && a.project.light_revision()==placed,"Escape undid a completed reference drag");
         auto mapped=a.project.references(ReferenceScope::Drawing);
         require(mapped[0].pose!=local[0].pose && mapped[0].warp==local[0].warp && mapped[1]==local[1] &&
                     a.project.references(ReferenceScope::Shared).front().pose==mapped.front().pose &&
@@ -9422,8 +11153,11 @@ struct Run {
                                  a.project.references(ReferenceScope::Shared)[0].pose.b))<.001,
                 "touch rim scale did not update numeric scale");
         image("light-values");
+        const auto scaled_refs=a.project.references(ReferenceScope::Shared);
+        require(scaled_refs!=both && !s().contains(24303),"light drag was not applied on release");
         click(24302);
-        require(!a.free_transform && a.project.references(ReferenceScope::Shared)==both,"cancel mutated references");
+        require(!a.free_transform && a.project.references(ReferenceScope::Shared)==scaled_refs,
+                "dismissing the proxy lost live placement");
         a.choose_layout(StudioLayout::standard());
         layout();
         const auto toolbar=a.panels.layout.first(Panel::Tools);
@@ -9436,8 +11170,49 @@ struct Run {
         move(center2,{center2.x+23,center2.y+18});
         auto changedRefs=a.project.references(ReferenceScope::Shared);
         a.select_tool(Tool::Pen);
-        require(!a.free_transform && changedRefs!=both && a.project.references(ReferenceScope::Shared)==changedRefs,
+        require(!a.free_transform && changedRefs!=scaled_refs && a.project.references(ReferenceScope::Shared)==changedRefs,
                 "switching back to the pen lost the light placement");
+    }
+    void quick_drafts() {
+        stage="quick draft from the playhead";
+        a.load(cut());
+        a.set_compact(true);
+        layout();wait_for_drawings();
+        const auto at=a.frame,count=a.project.drawings().size();
+        const auto original=a.project.resolve(animation,0,at);
+        auto& prefs=a.preferences_.liquid;
+        prefs.draft=DraftAction::Switch;
+        key(Key('D'),ui::Shift);
+        layout();wait_for_drawings();
+        require(a.draft_row && a.project.draft_only(a.project.active_id()) && a.frame==at &&
+                a.project.drawings().size()==count+1,"shortcut did not create a draft");
+        const auto id=a.project.active_id();
+        auto& doc=*a.project.active().document;
+        const auto layers=doc.data.layers.size();
+        a.seek_timeline(0,at);layout();
+        auto orb=a.add_quick_orb(OrbRole::Draft,center(a.canvas_view));
+        a.orb_action(orb);layout();
+        require(a.project.active_id()==id && doc.data.layers.size()==layers,"orb did not return to existing draft");
+        prefs.draft=DraftAction::Layer;
+        a.quick_draft(at);layout();
+        require(doc.data.layers.size()==layers+1 && a.project.active_id()==id,"quick draft layer not created");
+        prefs.draft=DraftAction::Track;
+        prefs.draft_swipe=true;
+        auto p=center(a.canvas_view);p.y+=100;
+        std::array<P,3> fingers{{p,{p.x+25,p.y},{p.x-25,p.y}}};
+        auto up=fingers;
+        for(auto& point:up)point.y-=70;
+        a.touch_gesture({Input::Down,fingers,fingers,0ms});
+        a.touch_gesture({Input::Move,fingers,up,60ms});
+        a.touch_gesture({Input::Up,fingers,up,120ms});
+        layout();
+        require(a.project.draft_tracks().size()==2 && a.project.active_id()!=id &&
+                a.project.resolve(animation,0,at)==original,"three-finger swipe missed the new draft track");
+        prefs.draft_swipe=false;
+        a.touch_gesture({Input::Down,fingers,fingers,0ms});
+        a.touch_gesture({Input::Up,fingers,up,120ms});
+        require(a.project.draft_tracks().size()==2,"turned-off draft gesture still ran");
+        prefs.draft_swipe=true; prefs.draft=DraftAction::Switch;
     }
     void exercise() {
         welcome();
@@ -9478,16 +11253,21 @@ struct Run {
         advanced_selection();
         sheet_image_fixture();
         project_files();
+        unlink_files_and_cancel_exposures();
+        splitter_cursors();
         movie_controls();
+        frame_guides();
         finish_controls();
         reference_library();
         timeline_navigation();
         drag_time();
+        dense_timeline();
         checked_fill();
         ink_history_preview();
         outside_paper();
         correction_clear();
         implicit_canvas();
+        line_selection_modes();
         video_holds();
         playback_defaults();
         evicted_playback();
@@ -9507,6 +11287,7 @@ struct Run {
         special_drawing_tools();
         projected_canvas();
         display_controls();
+        workspace_appearance();
         sync_and_order();
         playback_key_scope();
         folders_and_mattes();
@@ -9522,9 +11303,13 @@ struct Run {
         shelf_tools();
         scroll_satellites();
         persistent_satellites();
+        settings_controls();
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
         a.keys = InputProfile::read({}, a.options);
+        quick_drafts();
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
         auto fixture = cut();
         auto path = tmp / "roundtrip.dga";
         fixture.save(fixture.active_id(), path);
@@ -9558,12 +11343,14 @@ int main(int argc, char** argv) {
         const bool on_sheet = argc == 6 && std::string_view(argv[2]) == "--motion";
         const bool on_erasers=argc>=5 && std::string_view(argv[2])=="--eraser-tools";
         const bool on_views=argc==5 && std::string_view(argv[2])=="--view-tools";
+        const bool on_workspace=argc==4 && std::string_view(argv[2])=="--workspace";
         const bool on_vectors=argc==5 && std::string_view(argv[2])=="--vector-tools";
         const bool on_tools=argc==5 && std::string_view(argv[2])=="--tools";
         const bool on_sut = argc >= 5 && std::string_view(argv[2]) == "--sut";
         const bool on_links=argc==6 && std::string_view(argv[2])=="--stage-library";
         const bool on_pages = argc == 5 && std::string_view(argv[2]) == "--sheet-pages";
         const bool on_sample = argc == 5 && std::string_view(argv[2]) == "--drawing";
+        const bool on_proof = argc == 5 && std::string_view(argv[2]) == "--proof";
         if (on_sample)
             o.input = fs::absolute(argv[4]);
         App app(o);
@@ -9575,8 +11362,8 @@ int main(int argc, char** argv) {
         Run r{app,
               temp.path,
               on_sheet || on_links     ? fs::path(argv[5])
-              : on_pages               ? fs::path(argv[4])
-              : on_sut || on_tools || on_vectors || on_views || on_erasers ? fs::path(argv[3])
+              : on_pages || on_proof   ? fs::path(argv[4])
+              : on_sut || on_tools || on_vectors || on_views || on_erasers || on_workspace ? fs::path(argv[3])
               : !o.brushes.empty()     ? fs::path(argv[4])
               : argc > 2 && !on_sample ? fs::path(argv[2])
                                        : fs::path{}};
@@ -9588,7 +11375,7 @@ int main(int argc, char** argv) {
                 app.open(argv[3]);
                 return;
             }
-            app.load(on_sheet || on_sample || on_pages || on_links ? Project::open(argv[3]) : cut());
+            app.load(on_sheet || on_sample || on_pages || on_links || on_proof ? Project::open(argv[3]) : cut());
 #ifdef __APPLE__
             if (windows) {
                 auto cfg = app.profile;
@@ -9665,11 +11452,26 @@ int main(int argc, char** argv) {
                     next_window_step = Clock::now() + 500ms;
                     if (window_step < 5)
                         return;
-                } else if(on_links)r.stage_library(fs::absolute(path_of(argv[4])));
+                } else if(on_proof)r.drawing_proof();
+                else if(on_links)r.stage_library(fs::absolute(path_of(argv[4])));
                 else if (on_sheet)
                     r.sheet_playback(std::stoul(argv[4]));
                 else if(on_erasers)r.eraser_materials({argv+4,std::size_t(argc-4)});
                 else if(on_views)r.view_routes(argv[4]);
+                else if(on_workspace) {
+                    r.welcome();
+                    r.settings_controls();
+                    r.frame_guides();
+                    r.finish_controls();
+                    r.line_selection_modes();
+                    r.film_tracks();
+                    r.dense_timeline();
+                    r.drag_time();
+                    r.project_files();
+                    r.unlink_files_and_cancel_exposures();
+                    r.splitter_cursors();
+                    r.workspace_appearance();
+                }
                 else if(on_vectors)r.imported_corrections(argv[4]);
                 else if(on_tools)r.imported_regions(argv[4]);
                 else if (on_sut)

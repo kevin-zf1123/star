@@ -1,10 +1,10 @@
 # Core Text 字体后端
 
-英文权威合同见 [Core Text font backend](../text-font-backend-contract.md)。`retas::TextFontBackend::prepare` 为普通core合成及PreviewScene准备派生文字像素；`prepare_image`另支持mixed child DPI的image/CEL缩略图几何，公开头文件不含 Qt 类型。CLI 需要显式选择：
+英文合同见 [Core Text font backend](../text-font-backend-contract.md)。`retas::TextFontBackend::prepare` 为普通合成和 `PreviewScene` 准备文字像素。图像和 CEL 缩略图可能含有不同分辨率的子层时，请使用 `prepare_image`。命令行需显式选择系统字体后端。
 
 ```sh
-paintman_process input.cel text.png render --text-font-backend qt
-paintman_process input.cel text16.png render --png16 --text-font-backend qt
+paintman_process input.cel text.png render --text-font-backend system
+paintman_process input.cel text16.png render --png16 --text-font-backend system
 ```
 
 选项为 `render` 选择image准备，为 `raster-export` 选择[独立Text mask terminal](raster-export-contract.zh.md)，为 `layer-convert` 选择[普通Text图层转换](layer-plane-workflow-contract.zh.md)，为 `motion-check` 选择[CEL MotionCheck](sequence-playback-contract.zh.md)；未知值和重复值在替换输出前失败。默认不生成字体。被保留的源文字参数不变且仍可编辑；Layer Convert可按keep-source策略删除可编辑来源。缓存不持久化；保存可从已准备图像重建普通 preview resource。
@@ -15,19 +15,19 @@ paintman_process input.cel text16.png render --png16 --text-font-backend qt
 
 调用期间要求稳定、独占借用的文档；不得经重入修改同源或销毁 application。`prepare(data,stop)` 完成所有候选后统一发布指针，格式、参数、取消、分配和资源失败保留全部旧指针。匹配完整 specific、源尺寸及 DPI；Child/document DPI或owner属性离开profile后，普通consumer不再接收缓存；仅将owner DPI改为另一有限正值仍可复用缓存。
 
-Backend 必须在 application 主线程创建、使用及销毁。多个实例共享自有 offscreen `QGuiApplication`，或借用调用方保持存活的既有 GUI application。普通 `QCoreApplication` 明确拒绝。macOS/Linux 独立首调用先核 OS 主线程；其他 host 需要已初始化的 Qt 主线程。本后端不创建 widget、窗口、event loop 或打印机。
+后端逐行调用 `spiderui::rasterize_text`。Apple 平台使用 Core Text，Windows 使用 GDI，Android 使用 Canvas 适配器，Linux 和 FreeBSD 使用 Fontconfig、HarfBuzz 与 FreeType。请安装能覆盖文档所用文字的字体。实际字体选择和各平台的度量结果都会影响输出。后端不创建窗口或应用事件循环。
 
-`PAINTMAN_TEXT_FONT_BACKEND` 默认开启，找到 Qt6.9 Gui 即可启用，不依赖 desktop UI。运行环境需要动态 offscreen plugin 与字体。开发构建加入配置 Qt prefix 的插件路径，并在创建 application 前检查 offscreen plugin。`text_font_backend_available()` 只报告构建能力；关闭或不可用的构建通过 constructor 受控失败。
+首次配置时，`STAR_PLATFORM_TEXT` 默认采用 `RETAS_BUILD_STUDIO` 的值。只构建命令行程序时，开启这项功能也需要 spiderUI SDK。`text_font_backend_available()` 报告编译时是否启用了该功能。未启用时，构造后端会抛出异常。C++ 调用方使用 `Platform` 枚举值，命令行使用 `--text-font-backend system`。下文验证记录中的 QImage 测试对应历史桌面适配器。
 
-Qt 字体适配器当前支持 1 至 4,096 磅、1 至 8,192 像素的字号，局部坐标绝对值至多 1,000,000。这些范围只描述当前适配器。它检查光栅和两张遮罩的实测尺寸及补齐后的像素总数。准备时核算载荷、分行缓冲区、候选存储、字体临时空间、QImage 和最终遮罩。原生字符串保留 16 位长度。计数不覆盖 Qt 字体数据库或整个进程。
+适配器支持 1 至 4,096 磅、1 至 8,192 像素的字号，局部坐标绝对值至多 1,000,000。它检查光栅和两张遮罩的实测尺寸及补齐后的像素总数。准备时核算载荷、分行缓冲区、候选存储、字体临时空间和遮罩。原生字符串保留 16 位长度。计数不含平台字体服务内部的分配。
 
 ## 静态几何与现代字体适配
 
-原版 `640410 → 7437C0` 将 DPI 截整数，再经 `RCLength(size,5)` 和 `rtDouble2Int` 换算字号；精确半值向零。本后端使用该换算，不施加 bold/italic/vertical override。Qt 选择安装字体及 fallback 字形，关闭抗锯齿后将 coverage 约为二值 mask，以 COLORREF 低 R/G/B 字节着色，高字节不作 alpha。Qt metrics、fallback 与线段像素属于现代适配结果，不是原版 GDI golden。
+原版 `640410 → 7437C0` 将 DPI 截为整数，再通过 `RCLength(size,5)` 和 `rtDouble2Int` 换算字号，精确半值向零取整。后端沿用该换算，不额外指定粗体、斜体或竖排。平台负责文字整形和栅格化。字形像素的 alpha 值达到 128 时，对应的二值遮罩位置设为 1。颜色取自 COLORREF 的低三字节，高字节不作 alpha。
 
 两个 wire 字符串先按原版 `RCArchive::ReadString` 在补零 backing 上变换：在当前 NUL 前遇 CR 时测试 `i+2`，非零才把 `strlen(i+1)` 字节右移一位，不搬 NUL；随后总把 `i+1` 写为 LF。因此 `A\rB` 变 `A\r\n`，`A\rBC` 变 `A\r\nBC`，尾部已有的 `A\r\n` 不变，`A\r\0B` 则暴露保留 B。变换后的 C 字符串经明确的现代 CP936 adapter 解码，消费到无效编码会拒绝全部候选；raw payload/suffix 不变。
 
-显示 parser 仅按 LF 分行，每段去掉一个末尾 CR，保留最后空段。空段按空格行高计数、不增宽；总宽为逐行 advance 最大值，总高为行高累加，不 wrap。实测宽高为零时先改为一再布局字形/指示线，包括仅由空行构成的非空文本。空显示文本抑制指示线。线开启时，端点位于正文锚点右侧则文字向左展开，否则向右；连接点为 `(textX,textY+height-1)`。指示线包含端点至连接点及正文底部下划线。它裁到正文矩形与非空端点 min/max 矩形的 union，不扩端点；不透明交叠处字形优先。
+显示 parser 仅按 LF 分行，每段去掉一个末尾 CR，保留最后空段。空段使用空格的高度，不增加宽度。总宽度取所有非空行位图的最大宽度，行高统一取实测最大值，不自动折行。实测宽高为零时先改为一再布局字形/指示线，包括仅由空行构成的非空文本。空显示文本抑制指示线。线开启时，端点位于正文锚点右侧则文字向左展开，否则向右；连接点为 `(textX,textY+height-1)`。指示线包含端点至连接点及正文底部下划线。它裁到正文矩形与非空端点 min/max 矩形的 union，不扩端点；不透明交叠处字形优先。
 
 静态权威为 PaintMan6.6.0.0 的 `640470/6415F0/6418F0/641A90/641CE0/7437C0`，以及 rcwCmn 导出 ASM20334–20373 的 ReadString。英文合同链接相邻 TEXT lifecycle、wire grammar；本次条件搬移说明细化其笼统 CR 展开摘要。
 
@@ -73,11 +73,11 @@ Preview通用raster adapter通常要求owner DPI等于document；仅本producer�
 
 这些mask的origin为绝对坐标，terminal不再叠加owner XY。缓存绑定完整payload、源尺寸/child DPI、target DPI及owner raw XY。移动会改变投影端点分离、字形对齐和指示线形状：`q=.5`、local textX0/endpointX1在ownerX0时重合；ownerX1时投影为0/1，字形改向左。因此owner移动后缓存失效，须重新成功执行prepare_image；浓度及有限正owner DPI后改仍可复用。所有候选使用同一累计预算，最后原子发布；空Text保留合法零绘制image bundle并抑制leader。
 
-TextRasterCache尾部新增image-geometry discriminator及源owner origin；普通merged-raster getter拒绝该discriminator。Core image/pixel即使owner浓度100也要求原生整篇路由；域外混合图或过期fingerprint明确拒绝，不遗漏文字或回退straight合成。显式Qt Layer Convert仍重建独立mode0 mask，默认provider不能消费static image/display cache。旧dynamic/UI行为不变。
+TextRasterCache尾部新增image-geometry discriminator及源owner origin；普通merged-raster getter拒绝该discriminator。Core image/pixel即使owner浓度100也要求原生整篇路由；域外混合图或过期fingerprint明确拒绝，不遗漏文字或回退straight合成。显式选择平台字体的 Layer Convert仍重建独立mode0 mask，默认provider不能消费static image/display cache。旧dynamic/UI行为不变。
 
 原版440500为StandardImage及CEL PlainPreview/QualityPreview写正placement DPI，故这些image请求及重新生成的保存缩略图、显式CLI render共用image几何。普通view651080及print intermediate448720传零placement DPI，实际destination rect与按target DPI生成的leader bitmap几何不同；普通Preview因此构造独立零placement bitmap adapter，不使用image origins；纯Text print intermediate见下文，mixed-owner完整print路线继续独立跟踪。prepare仍要求child=document DPI；mixed普通Preview消费prepare_image准备的bitmap。MotionCheck按下文重建独立正placement mask；LAYP仍用普通零placement路径；LightTable使用下文显式profile。
 
-静态依据为PaintMan ASM956649–956719的target-DPI生成与独立placement、955974–956095的6415F0相加/比例/截断和布局、956404–956533的641A90 leader/笔宽、104542–104551的image/thumbnail正placement、982794–982810的view零packet、116375–116407的print零packet。重建显式将ratio及坐标乘积收敛到binary64，沿用Raster Export数值策略；未核验x87控制状态下的临界行为不在声明内。语义来自静态逆向；Qt字形/线段仍为现代adapter，无原版GDI像素golden。
+静态依据为PaintMan ASM956649–956719的target-DPI生成与独立placement、955974–956095的6415F0相加/比例/截断和布局、956404–956533的641A90 leader/笔宽、104542–104551的image/thumbnail正placement、982794–982810的view零packet、116375–116407的print零packet。重建显式将ratio及坐标乘积收敛到binary64，沿用Raster Export数值策略；未核验x87控制状态下的临界行为不在声明内。语义来自静态逆向；平台字形和线段仍为现代adapter，无原版GDI像素golden。
 
 ## 普通view的mixed child DPI
 
@@ -91,21 +91,21 @@ Blit静态依据为PaintMan ASM956708–956864的零placement矩形/交集/sourc
 
 ## CEL MotionCheck Text
 
-`MotionFrameRequest::text_fonts=MotionTextFonts::Qt`为prepare_motion_check_frame及MotionCheckSession惰性帧启用普通Text/Indication。默认None拒绝可见非空Text，即使外部已有显示cache。生产命令支持`motion-check --text-font-backend qt`；未知或重复provider在输出发布前失败。此选择不增加PFF字段，Score播放仍为独立消费者。
+`MotionFrameRequest::text_fonts=MotionTextFonts::Platform`为prepare_motion_check_frame及MotionCheckSession惰性帧启用普通Text/Indication。默认None拒绝可见非空Text，即使外部已有显示cache。生产命令支持`motion-check --text-font-backend system`；未知或重复provider在输出发布前失败。此选择不增加PFF字段，Score播放仍为独立消费者。
 
-Motion先按owner/child可见性和OnlyLine过滤，再decode或初始化字体；runtime空字符串在字体/owner访问前抑制两张mask。可见非空Text即使density0或完全离页仍验证字体。既有整帧空交集策略直接填BG，不准备source。字体继续要求主线程和QGuiApplication；QCore-only仅在实际需要字体时失败。
+Motion先按owner/child可见性和OnlyLine过滤，再decode或初始化字体；runtime空字符串在字体/owner访问前抑制两张mask。可见非空Text即使density0或完全离页仍验证字体。既有整帧空交集策略直接填BG，不准备source。仅在帧需要字体时调用系统栅格器。
 
 Mask按raw payload私有重建，target为document DPI，使用上文正placement比例及绝对origin，支持mixed child DPI和raw owner相位；不消费或替换调用方runtime_text_cache。Glyph→leader直接写共同BYTE补色cache，使用owner density0..100，忽略child浓度/mode/固定色、owner mode及Adjust RGB。Motion不停在owner2/4；显式BG阻止image根single-child copy/归一化，隐藏第二child不改变结果。先向raw cache插入LightTable，再整数shift结算BG，最后按物理tile减采样；播放Scale不改变字体DPI或放置。
 
-Session冻结含未保存内容的raw Text，并清除派生Text cache引用，包括嵌套original-content快照。其他帧首次请求时私有准备，只有完整不透明帧进入cache。字体、decode、取消或准入失败使tick失效，不发布帧或保存偏好。字体payload、scratch估算、mask及两次render访问与retained/result/source/helper共同核算存储和工作量。遮罩按补齐后的像素数累计。Qt私有运行分配不在该保守账本内。
+Session冻结含未保存内容的raw Text，并清除派生Text cache引用，包括嵌套original-content快照。其他帧首次请求时私有准备，只有完整不透明帧进入cache。字体、decode、取消或准入失败使tick失效，不发布帧或保存偏好。字体payload、scratch估算、mask及两次render访问与retained/result/source/helper共同核算存储和工作量。遮罩按补齐后的像素数累计。平台字体服务的内部分配不在该保守账本内。
 
-静态依据为PaintMan ASM1082768–1082826/1084376–1084417的CEL Motion请求、104542–104557正DPI包、105132–105221 OnlyLine、105371–105387 production Paint例外、956625–956757 child/empty早返及先生成bitmap再求交、956779–956870 glyph/leader terminal、105063–105068/105570–105575显式BG阻止copy/归一化、105837–106098 LightTable再BG，以及后续68C6D0减采样。Qt coverage仍为现代adapter，无原版GDI像素golden。
+静态依据为PaintMan ASM1082768–1082826/1084376–1084417的CEL Motion请求、104542–104557正DPI包、105132–105221 OnlyLine、105371–105387 production Paint例外、956625–956757 child/empty早返及先生成bitmap再求交、956779–956870 glyph/leader terminal、105063–105068/105570–105575显式BG阻止copy/归一化、105837–106098 LightTable再BG，以及后续68C6D0减采样。平台字形覆盖率仍为现代adapter，无原版GDI像素golden。
 
 Motion Text扩展在macOS arm64通过9049项CPU/真实CLI检查及十项受影响suite：既有Text view/image/density/font/unavailable、Preview、Batch driver/CLI与Score Motion。覆盖两owner、mixed DPI、浓度0/1/50/100、BG/LightTable、owner2/4、Adjust、负坐标/子区、字体后Scale50、隐藏/空Text/按需初始化、资源边界、失败、raw/cache快照隔离及真实双帧PNG。公开MotionFrameRequest/PreviewOptions布局变化要求consumer重编。命令见英文合同；未执行原版、Windows、UI交互、打印机、真笔或鼠标验证。
 
 ## 纯Text CEL打印图像
 
-cel_text_print.hpp中的`render_cel_text_print_image(data, CelPrintTextFonts::Qt, stop)`提供不含Qt类型的公开CPU接口，准入非opaque普通Text/Indication owner及exact Text child（无raster carrier），另允许混合canonical1/2/8/16/24/32/64位General `0x10000100` owner／`0x10000001` raster child的原生depth/DPI分派，返回document尺寸/DPI的不透明32位白纸图。General-only及准入Line/Temp/Paint/Select/Ruler/Shape/Frame-only图可用None且不初始化字体；隐藏child仍参与graph准入。其他owner/child域返回nullopt；准入数据的格式、取消和资源失败抛异常。默认None拒绝参与的非空Text；隐藏child及runtime空字符串无需字体。Content owner可见性被明确忽略，因此隐藏Text owner的可见非空child仍需字体；Frame保留自身owner/child可见性门控。源数据、外部runtime cache及history不变。
+cel_text_print.hpp中的`render_cel_text_print_image(data, CelPrintTextFonts::Platform, stop)`提供公开 CPU 接口，准入非opaque普通Text/Indication owner及exact Text child（无raster carrier），另允许混合canonical1/2/8/16/24/32/64位General `0x10000100` owner／`0x10000001` raster child的原生depth/DPI分派，返回document尺寸/DPI的不透明32位白纸图。General-only及准入Line/Temp/Paint/Select/Ruler/Shape/Frame-only图可用None且不初始化字体；隐藏child仍参与graph准入。其他owner/child域返回nullopt；准入数据的格式、取消和资源失败抛异常。默认None拒绝参与的非空Text；隐藏child及runtime空字符串无需字体。Content owner可见性被明确忽略，因此隐藏Text owner的可见非空child仍需字体；Frame保留自身owner/child可见性门控。源数据、外部runtime cache及history不变。
 
 原版打印收集所有owner，content intermediate逆序访问owner和child，Frame另作正序后置pass，保留child可见性；owner mode2/4不停栈。没有production visibility/density强制、root single-child计数/copy、image归一化或背景family扫描。每个非空Text child私有生成target document DPI的正image几何字形/指示线bitmap，再通过独立零placement几何移位并裁剪descriptor；先glyph后leader，使用owner density0..100及BYTE补色terminal。Child浓度/mode/固定色及Adjust RGB不进入Text terminal。
 
@@ -177,7 +177,7 @@ Outline为width1 opaque替换；safe area与marks以alpha64画在保留alpha的�
 
 静态依据为PaintMan ASM2916967/2916972的Frame空+A8及独立+BC61ED90，116263–116280/116531–116550的两个target32，116655–116667的正序exactFrame后置pass，897551–897601的owner可见性/正序child，937272–937304的child可见性及颜色，937353–937421/937453–937549的outline/alpha64 helper，以及116741–116758的Frame后Optimize与448320 finish。RcwCmn264781/214726–214750/218789–218817/171231–171255闭合identity整页ChangeResolution→CopyAll保留raw alpha，264836/214164–214266闭合DrawSegment2及shift8 mixer。原版任意缩放/设备和x87几何像素仍未验证。
 
-私有prepared image保留content alpha与按值Frame segment plan，source/graph/target/geometry/遍历/取消共享账本；segment在首写前收费，长遍历内部poll。公开CPU在document尺寸stamp Frame后opaque白纸finish；实际QImage依既有顺序raw content→有界Qt FastTransformation→最终尺寸1px Frame→白纸finish，QImage backing/缩放/访问纳入共享保守账本。无Frame绘制时保留原先opaque后缩放，因Qt ARGB32 scaler会舍入部分alpha RGB；八组独立alpha验证兼容。变尺寸Frame保留既有现代raw ARGB32 adapter行为，不认证原版ChangeResolution。公开签名、源bytes、Origin cache、history及schema不改。
+准备好的图像保留内容的 alpha，并按值保存 Frame 线段计划。源数据、图层关系、目标图像、几何及遍历共享计数和取消检查。渲染器在写入像素前核算线段处理量，在长时间遍历中轮询取消请求。公开 CPU 接口按文档尺寸绘制 Frame，再合成不透明白纸。源字节、Origin 缓存、历史和文件格式均保持不变。
 
 Exact Adjust `0x40000200` owner及非opaque、非raster的 `0x40000010` child在绘图前按完整saved栈绑定RGB表。共享[Adjust planner](adjust-render-contract.zh.md)保留saved Adjust可见性、child正序合表、由下一个非Adjust owner消耗的单pending restore（包含隐藏owner及空Text）、当前会话表、安全BYTE identity和unsafe helper拒绝。Adjust自身不出墨；Content打印仍包含隐藏的非Adjust owner，Text虽消耗one-shot scope但忽略被分配的表。
 
@@ -191,13 +191,13 @@ General同DPI RGBA32/64在各source浓度/white-key/opaque终端前查表；同D
 
 原版Adjust+A8指61B270，配对PE字节C2 0C 00即ret12（vtable9E34E4+A8，ASM2916883/891369）。448230保存原source指针（115924–115926），448720仅清draw packet。63C4A0独立读owner+F0/F4/F8并传RGBA leaf（948048–948084/948213–948268）；43FE40完整栈及61B350 child合表建立绑定/scope（103431–103446/103654–103668/891460–891516）。因此零packet不代表Adjust全栈no-op。Planner storage/work、retained witness、cache生成及打印目标共享存储和工作量计数，取消不发布；inactive payload仍验证bounded framing，active unsafe archive helper保持原拒绝政策。
 
-最终32to24传输对非零alpha保留raw补色RGB，零alpha写白；公开Raster将纸面像素存为opaque。因此50%红字形在白纸上为`(255,128,128)`，重合red→blue mask为`(192,65,128)`，不unpremultiply也不再次乘alpha。可见非空density0/离页child仍先验证字体/owner。字体遵循显式主线程/QGuiApplication及既有point/pixel/coordinate/mask限制。Raw源元数据、target padded backing、payload/decode、字体scratch、bitmap、零placement描述及paint访问共同核算存储和工作量。当前页面适配器每轴最多 20,000 像素。这些计数不表示进程峰值内存。
+最终32to24传输对非零alpha保留raw补色RGB，零alpha写白；公开Raster将纸面像素存为opaque。因此50%红字形在白纸上为`(255,128,128)`，重合red→blue mask为`(192,65,128)`，不unpremultiply也不再次乘alpha。可见非空density0/离页child仍先验证字体/owner。字体准备沿用上文的字号、像素、坐标和遮罩限制。Raw源元数据、target padded backing、payload/decode、字体scratch、bitmap、零placement描述及paint访问共同核算存储和工作量。当前页面适配器每轴最多 20,000 像素。这些计数不表示进程峰值内存。
 
-默认cel_print_image在可选core字体后端可用且图满足认证域时选择Color路线，包含有界非空NotPrint；下文[显式family span](#notprint保留原始source索引)支持Color/LayerPalette过滤并保留原索引；core字体关闭时保留显示cache fallback，启用后真实错误直接传播。Output_size保持上述有界现代Qt adapter，仅含Frame的graph查询既有QSettings颜色；其他owner/child域保留fallback。显式General LayerPalette会话见下文，其他LAYP producer、完整FILE_PRINT及实体打印仍独立。
+默认的 `render_cel_text_print_image` 重载选择 Color。[显式图层族列表](#notprint保留原始source索引)支持 Color 和 LayerPalette 过滤，并保留原始源索引。遇到不支持的父子图层类型，接口返回 `std::nullopt`。已准入数据的格式错误和渲染失败会向调用方传播。CPU 接口按文档尺寸输出光栅。实体打印和输出缩放由其他操作负责。
 
 原版非空NotPrint列表并非正常整表scan：448620只载首项，非匹配owner循环不推进entry或到达终止。既有std::find是明确的现代安全修复；不重现死循环，也不宣称原版具备正确scan。显式span与QImage设置路线共享这一安全membership修复，见下文。
 
-静态依据为PaintMan ASM116004–116111的448620收集/异常列表循环，116202–116313/116374–116407/116484–116498的448720固定32位文档目标、零packet和直接owner遍历，以及919150–919189/956625–956864的Text遍历/早返/blit。导出ASM在115998折叠448320；其final transfer已独立静态读取配对PaintMan.exe的VA448452–4484A4：shift/test alpha，零选RGBFF，非零抽取原RGB，再opaque写出；后续resolution转换见116531–116598。Qt字形仍为现代adapter。
+静态依据为PaintMan ASM116004–116111的448620收集/异常列表循环，116202–116313/116374–116407/116484–116498的448720固定32位文档目标、零packet和直接owner遍历，以及919150–919189/956625–956864的Text遍历/早返/blit。导出ASM在115998折叠448320；其final transfer已独立静态读取配对PaintMan.exe的VA448452–4484A4：shift/test alpha，零选RGBFF，非零抽取原RGB，再opaque写出；后续resolution转换见116531–116598。平台字形仍为现代adapter。
 
 Frame打印在macOS arm64十二项focused通过：CEL Frame Print300083、CEL Shape Print1189、CEL Ruler Print2226、CEL Paint Print1222、CEL Adjust Print2131、CEL Temp Print2220、CEL Line Print2222、General Print Depth19798、General/Text Print5764、Text Print5097、unavailable QImage adapter6及Frame Move215 checks。新增覆盖独立safe-area端点和raw alpha65/114字面量、opaque/部分alpha内容、owner/child正序覆盖、visibility/忽略字段、Origin/Camera权威位置、rotation/scale0、负endpoint裁剪、preference高byte色、CEL/DGA重开、实际QImage与部分浓度Shape混合；变尺寸实际图仍1输出px outline，八种alpha保留无Frame Qt缩放像素。共享storage/work、首写前拒绝、分配失败及late取消保留源bytes。命令见英文合同；不构造widget/printer，不执行原版、Windows或实体输入。
 
@@ -223,7 +223,7 @@ Print沿原版zero draw packet，force-density/copy均0，没有image root-count
 
 Owner rawXY/浓度在resolve后仅一次应用；隐藏content owner仍打印，child完整准入后按visibility过滤，owner4继续下层。Owner2 opaque100对fresh白/A0也走present leaf，null cache完整准入后跳过。Adjust对resolved WORD cache单次查表；inverse BYTE表下蓝/A32768/owner50纸色为 `(255,255,192)`，opaque空白为black。SDK64每逻辑块及padding保留RGB48白/A16零；八字节tile、重复准备、metadata、空块初始化及typed访问共用前序存储和工作量计数和取消。
 
-内容alpha保留至Frame后置pass：蓝WORD/owner50的intermediate `(192,192,255,A63)`经一次标准gray helper得`(163,163,226,A112)`，paper后为opaque `(163,163,226)`。实际QImage consumer使用同prepared32图像，无Frame时保留先opaque后Qt缩放。公开signature/ABI/native格式、源bytes、runtime cache extent及history不变。有界NotPrint、LAYP-off、同DPI、有界normal2/关闭minimum-width及style和既有材料证书仍适用；原版AA选择、partial refresh、printer及平台像素仍独立。
+内容alpha保留至Frame后置pass：蓝WORD/owner50的intermediate `(192,192,255,A63)`经一次标准gray helper得`(163,163,226,A112)`，paper后为opaque `(163,163,226)`。公开signature/ABI/native格式、源bytes、runtime cache extent及history不变。有界NotPrint、LAYP-off、同DPI、有界normal2/关闭minimum-width及style和既有材料证书仍适用；原版AA选择、partial refresh、printer及平台像素仍独立。
 
 静态依据为PaintMan ASM116202–116280/116374–116407的448720 fixed32/zero0x38 packet，2918299–2918417/924721–924741的Ruler/Shape/null 62E720，950927–950975/947900–947909/948242–948269的same-DPI actual64→32 64DE10，977933–977942/978608–978638/978765–978778的WORD浓度/查表，116004–116111不检查content visibility的收集，116531–116598/116655–116667/116738–116759的Frame先于paper，以及原PE VA448452–4484A4的448320 raw RGB/A0白纸结束。[WORD参考cache证明](light-table-render-contract.zh.md#depth64既有参考缓存)提供共享owner-depth继承、SDK64白A0及WORD材料/resolve锚点；print仍独立no-copy/no-straight。
 
@@ -349,7 +349,7 @@ auto image = paintman::cel_print_image(data, settings, {},
     retas::CelPrintPlaneMode::LayerPalette);
 ```
 
-CelPrintPlaneMode::LayerPalette显式选择原版General LAYP路径；旧CPU/QImage overload保留Color，child mode4不自动启用LAYP。新增overload保留旧symbol及布局，要求显式参数；会话不是持久打印设置。准入canonical General、普通Text/Indication、Frame、安全Adjust、下文[Line/Vert/Temp分派](#line和temp的layp打印分派)及[Paint/Select/Ruler/Shape选择](#矢量layp选择与raster转换)；其他owner/child域在core返回nullopt，显式QImage抛错。QImage须有界NotPrint且不回退彩色Preview。General-only不初始化字体，关闭字体能力时也可用；参与的非空Text仍须显式Qt provider。
+CelPrintPlaneMode::LayerPalette显式选择原版General LAYP路径；默认 CPU 重载保留 Color，子层模式 4 不会自动启用 LAYP。新增overload保留旧symbol及布局，要求显式参数；会话不是持久打印设置。准入canonical General、普通Text/Indication、Frame、安全Adjust、下文[Line/Vert/Temp分派](#line和temp的layp打印分派)及[Paint/Select/Ruler/Shape选择](#矢量layp选择与raster转换)；其他父子图层组合返回 `std::nullopt`。General-only不初始化字体，关闭字体能力时也可用；参与的非空Text仍须显式平台字体后端。
 
 General仅绘制data.current_layer及该owner.current_plane的可见mode4 child，忽略owner可见性。任意负current owner index不选General；非法非负owner index或活动General的非法current child按有界输入拒绝，不能把原版getter返回null后的解引用解释为空白。全部General metadata/backing仍认证，含inactive/hidden sibling。Raw owner XY定位source；owner尺寸/DPI、typed位置、child XY/浓度与fixed RGB不选样本，child Common DPI须与actual Raster metadata一致且有限正。
 
@@ -439,7 +439,7 @@ Source数组和current index保留，先对原完整saved栈准备Adjust，包�
 
 内容按原逆序、Frame按原正序处理，只省略被排除输出；保留owner继续遵循print可见性/child规则及owner2/4不停栈。被排除General按metadata-only inactive处理，不访问其活动child或物理灰叶；被排除证书内vector仍完整graph/材料/cache准入和实际cache生成，再省略transfer，也不执行LAYP活动child/RTTI检查。既有producer证书仍适用，排除不能放宽不支持的Paint child metadata。被排除可见Text/Indication仍decode有界payload，不创建字体/mask；非空Text另检查owner数值，空或NUL-leading Text保留既有早返。被排除Frame保留child24-byte framing检查，不生成geometry/segments；仅保留可见Frame计算数值geometry证书。
 
-全部Frame被排除时plan实际为空，QImage采用先opaque后缩放；保留Frame仍在未finish内容缩放后按最终尺寸画1px线。未知family不再把证书内打印切换到Preview；core字体可用时，非空NotPrint保留的Text仍用真实Qt producer。关闭字体的Color在仍有Text/Indication时保留legacy显示cache fallback；非空列表排除全部Text family后可用None core。显式LayerPalette始终使用认证路线或拒绝；其他source域保留既有Color fallback，准入后的producer错误传播。
+排除全部 Frame 后，Frame 线段计划为空。未知的图层族不改变渲染路径。保留的可见非空文字仍需 `CelPrintTextFonts::Platform`。排除所有文字图层族时可以选择 `None`。显式 LayerPalette 模式会报告不支持的图层组合，并向上传播已准入源的处理错误。
 
 Membership分配前计入span输入字节、每原owner一字节及owner_count*entry_count最坏比较量，与source/cache/字体/Frame/QImage共同核算存储和工作量；每owner查询检查stop，空span不增加成本。被排除vector仍完整隐藏/null准入及真实WORD/cache分配取消；坏General backing、可见Text payload或完整Adjust framing仍拒绝。失败不返回图像，源bytes、共享backing、runtime与history不变。
 
@@ -449,13 +449,13 @@ Membership分配前计入span输入字节、每原owner一字节及owner_count*e
 
 ## LightTable Text参考源
 
-[灯箱CPU合同](light-table-render-contract.zh.md#普通text参考源)现提供prepare_light_table_source(data, mode, LightTableTextFonts::Qt, stop)，为普通Text/Indication部分浓度和mixed child DPI私有重建正placement mask；旧双参数None路线保留原cache准入。隐藏/Only过滤及空Text不初始化字体，可见非空density0/离页Text仍验证字体，源和显示cache不变。
+[灯箱CPU合同](light-table-render-contract.zh.md#普通text参考源)现提供prepare_light_table_source(data, mode, LightTableTextFonts::Platform, stop)，为普通Text/Indication部分浓度和mixed child DPI私有重建正placement mask；旧双参数None路线保留原cache准入。隐藏/Only过滤及空Text不初始化字体，可见非空density0/离页Text仍验证字体，源和显示cache不变。
 
 此consumer保留LightTable根single-owner/saved-child copy决定及raw/straight归一化，不执行BG finish。Glyph→leader仍取owner浓度，row/set浓度及Color/Monotone/Halftone后置于实际row/cache内核。累计账本包含source/filtered元数据、result/scratch及私有字体/mask工作；General及Adjust保留profile，vector helper依各bounded source证书准入。既有model默认保留None路线，自动model/UI选择独立；同显式profile另接[有界Ruler32/64 cache](light-table-render-contract.zh.md#ruler参考缓存)，共享计费、完整graph准入、fresh白A0和消费既有root-copy（含A0复制）的typed终端；Ruler仍不计root count，cache单次查表，整篇source末尾才决定straight。旧None/model/UI默认不变。同profile另接[有界Shape32/64 cache](light-table-render-contract.zh.md#shape参考缓存)，沿用Line/首Face normal2证书和共享deferred材料准入；Shape即使空/null也计root count，仅sole renderable owner加单saved child才copy。Cache Adjust、source finish与row浓度仍独立；Shape九项focused通过，含6297专项source/row checks。[有界Temp source](light-table-render-contract.zh.md#temp参考源重绘)另重绘document-sized normal1 temporary，raw owner XY进入几何，保留LC材料、共享计费与root copy，小owner范围不裁它；原版direct redraw无null gate，缺carrier安全拒绝。它不同于print cache消费，AA2 quality可按下文显式选择；十一项focused通过，含12435专项Temp source/row checks。[普通Line/Vert-Line](light-table-render-contract.zh.md#普通line参考源重绘)亦接同target-sized normal1 source，四Pure/Vert alias及LC材料，不使用Common/Raster8 display cache；root copy、Adjust与row浓度仍独立。十二项focused通过，含24840专项Line source/row checks。[Paint/Select](light-table-render-contract.zh.md#paint与select参考源重绘)亦走normal1 target重绘，逆LC、正序全部Face直接under-alpha合成，Face-only/mixed Texture统一deferred准备；effective density0..100/modes1..5、共享资源、child visibility、root copy与后置row仍独立；十三项focused通过，含9473专项Paint source/row checks。[Quality重载](light-table-render-contract.zh.md#显式直接矢量质量)为直接Line/Temp/Paint/Select选择Normal1/AA2；旧overload仍Normal1，Ruler/Shape cache不改。两quality的Paint材料都deferred；十三项focused通过，含4701 quality及两quality关闭字体source检查。PreviewOptions加字段，C++ consumer必须重编，native schema不改。共享[矢量owner终端](light-table-render-contract.zh.md#矢量参考owner浓度与mode)准入effective density0..100及数值mode1..5：owner2局部强制opaque100，其余按fresh child-mode1 normal转移；global copy/straight、Paint212 density100覆盖、density0完整准入和后置row浓度仍独立。[直接矢量owner64 profile](light-table-render-contract.zh.md#depth64直接参考owner)在document DPI准入Line/Vert-Line/Temp/Paint/Select32/64，两quality都重绘actual target32，材料、成本和外层终端不变；Ruler/Shape使用下文独立actual-depth WORD cache；Direct-owner mixed DPI沿所链接几何/材料证书。[既有WORD参考缓存](light-table-render-contract.zh.md#depth64既有参考缓存)另准入Ruler/Shape32/64，actual-depth normal2 cache resolve后单次typed→32；WORD A32768在owner50为A63，八字节tile、完整隐藏/deferred准入、fresh白A0、root copy/straight及后置row仍共享；[平移Paint/Select source](light-table-render-contract.zh.md#平移paint与select的材料查询)在非零XY使用global gradient query及原版Texture inverse次序，独立于stored Ruler/Shape cache定位；两owner depth/quality仍共享准入及后置row浓度；没有LightTable CLI；Ruler新增八项focused通过，含12471专项source/row checks。既有Text扩展曾九项focused通过，含Text LightTable221554专项及显式关闭能力source分支；命令、计数与未验证边界见链接合同。
 
 ## 剩余消费者与验证
 
-[Raster Export](raster-export-contract.zh.md)已为普通Text/Indication接通独立原版`642010` terminal，覆盖owner部分浓度、mixed child DPI、空Text指示线及透明覆盖。其显式Qt选项共享字体生成，但独立建立两张mask，不消费本显示缓存。[普通Text/Indication Layer Convert](layer-plane-workflow-contract.zh.md)已接target-DPI双mask，以density100/mode0直接写32/64位目标；Plane Convert原版门控保留，其他owner下Text仍不支持。两类原生mask路径均不消费本显示缓存；明确准入owner/child域之外的print混合图仍在范围外；部分浓度或image-only graph须符合原生整篇准入。既有 UI Text 行为不变，见[工具合同](light-table-text-tools-contract.zh.md)。
+[Raster Export](raster-export-contract.zh.md)已为普通Text/Indication接通独立原版`642010` terminal，覆盖owner部分浓度、mixed child DPI、空Text指示线及透明覆盖。其显式平台字体选项共享字体生成，但独立建立两张mask，不消费本显示缓存。[普通Text/Indication Layer Convert](layer-plane-workflow-contract.zh.md)已接target-DPI双mask，以density100/mode0直接写32/64位目标；Plane Convert原版门控保留，其他owner下Text仍不支持。两类原生mask路径均不消费本显示缓存；明确准入owner/child域之外的print混合图仍在范围外；部分浓度或image-only graph须符合原生整篇准入。既有 UI Text 行为不变，见[工具合同](light-table-text-tools-contract.zh.md)。
 
 本次LAYP变更在macOS arm64通过五项focused：Text Plane View9331、Text View DPI8778、Text Density9314、Text Display Properties86367及Preview6425 checks。新增专项覆盖独立彩色浓度字面量、非active/不同mode的child、owner/child逆序、隐藏及owner2/4停止、General灰度mask对照、mixed-DPI负放置、tile256 damage、实际字体、空Text、cache fingerprint/backing/work上限及旧scene寿命。不运行原版、UI、Windows或实体输入。构建和CTest命令见英文合同。此前macOS arm64十二项focused通过：Text View DPI8778、Text Image DPI49319、Text Density9314、Text Owner DPI49243、Text Display Properties86367、字体22142、不可用分支2、Text Layer Conversion229、Text Raster Export67、Preview6425、RETAS Resource95、Native Line Output1747 checks。View-DPI专项覆盖bitmap较小/较大双裁剪、负origin、target256 source offset及子区一致、浓度0/50/100、空Text、浮动helper明确拒绝、两owner和q0.5/2的真实字形、owner相位及scene寿命。Image-DPI专项覆盖四种child比例和两种owner、target-DPI字形尺寸、绝对几何、owner相位/负半值截断、leader笔宽/union裁剪、默认provider隔离、mixed/ordinary候选原子失败和取消、保存resource及真实32/16位CLI PNG。浓度专项覆盖BYTE/WORD舍入和交叠字面量、可见child/owner顺序、隐藏及零child计数、Preview快照寿命/栈门控、域外混合图拒绝、backing校验、累计元数据限制、实际字体浓度后改、resource/CEL预览准备及真实32/16位PNG CLI。Owner-DPI专项比较两种owner的负origin、字形/指示线、core32/64/pixel/Preview、cache后改、CEL元数据及真实32/16位PNG CLI；无效owner DPI及原prepare方法中的mixed child DPI仍明确拒绝。显示属性专项检查字面白色/彩色字形、透明洞、共同属性后改、owner-mode栈停止、活动Adjust、旧缓存隔离、彩色LAYP view及真实32/16位CLI PNG。专项覆盖 CPU 字形、字面颜色、负原点、字符串边界、半值字号、指示线布局、隐藏目标、缓存失效、原子失败/取消、application 生命周期、独立进程启动与真实32/64位 CLI PNG。不可用分支通过不带私有 Qt capability 定义的直接编译验证，未另跑完整无Qt配置。不运行原版、UI交互、Windows、真实数位笔或鼠标控制。公开 C++ 缓存布局变化要求 consumer 重编，CEL/DGA schema 不变。
 

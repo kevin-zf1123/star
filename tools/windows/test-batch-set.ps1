@@ -1,15 +1,12 @@
 param(
     [string]$Project = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path,
     [string]$BuildDirectory,
-    [string]$QtRoot = $env:PAINTMAN_QT_ROOT,
     [string]$TempDirectory
 )
 $ErrorActionPreference = 'Stop'
 # Ninja parses MSVC /showIncludes output to track header dependencies.
 $env:VSLANG = '1033'
-if (!$QtRoot) { throw 'Set PAINTMAN_QT_ROOT or pass -QtRoot for the MSVC Qt 6.9 installation.' }
 $Project = (Resolve-Path $Project).Path
-$QtRoot = (Resolve-Path $QtRoot).Path
 $vs = & 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Visual Studio C++ tools not found.' }
 $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
@@ -19,9 +16,13 @@ $command = '"' + $devcmd + '" -no_logo -arch=x64 -host_arch=x64 >nul && set'
         [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
     }
 }
+if ($LASTEXITCODE -ne 0) { throw 'Failed to enter the Visual Studio x64 developer environment.' }
+$env:PATH = (Join-Path $vs 'VC/Tools/Llvm/x64/bin') + ';' + $env:PATH
+$clang = Get-Command clang-cl.exe -CommandType Application -ErrorAction Stop
 $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 $ctest = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe'
-$env:PATH = (Join-Path $QtRoot 'bin') + ';' + (Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja') + ';' + $env:PATH
+$env:PATH = (Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja') + ';' + $env:PATH
+if (!$env:STUDIO_SDK_PREFIX) { $env:STUDIO_SDK_PREFIX = Join-Path $Project 'build/ci-desktop/sdk' }
 if (!$BuildDirectory) { $BuildDirectory = Join-Path $Project 'build/windows-batch-set-contracts' }
 New-Item -ItemType Directory -Force -Path $BuildDirectory | Out-Null
 $BuildDirectory = (Resolve-Path $BuildDirectory).Path
@@ -30,16 +31,25 @@ if ($TempDirectory) {
     $env:TEMP = (Resolve-Path $TempDirectory).Path
     $env:TMP = $env:TEMP
 }
+$options = @(
+    '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DRETAS_BUILD_STUDIO=OFF', '-DSTAR_PLATFORM_TEXT=OFF',
+    '-DPAINTMAN_BUILD_TESTS=ON', "-DCMAKE_PREFIX_PATH=$env:STUDIO_SDK_PREFIX",
+    "-DCMAKE_C_COMPILER=$($clang.Source)", "-DCMAKE_CXX_COMPILER=$($clang.Source)"
+)
+$zlib = Join-Path $env:STUDIO_SDK_PREFIX 'lib/zlibstatic.lib'
+if (Test-Path -LiteralPath $zlib) {
+    $options += @("-DZLIB_LIBRARY=$zlib", "-DZLIB_INCLUDE_DIR=$env:STUDIO_SDK_PREFIX/include")
+}
 # Avoid VS CMake compiler discovery from a non-ASCII SSH working directory.
 Push-Location $env:TEMP
 try {
-    & $cmake -S $Project -B $BuildDirectory -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPAINTMAN_BUILD_UI=ON -DPAINTMAN_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$QtRoot"
+    & $cmake -S $Project -B $BuildDirectory -G Ninja @options
     if ($LASTEXITCODE -ne 0) { throw 'Production BatchSet CLI configure failed.' }
     $targets = @('paintman_process', 'paintman_batch_set_contracts', 'paintman_batch_set_archive_contracts', 'paintman_batch_set_process_cli_contracts', 'paintman_score_sound_contracts', 'paintman_score_sound_process_cli_contracts', 'paintman_score_document_contracts', 'paintman_document_history_contracts')
     $log = Join-Path $BuildDirectory 'batch-set-build.log'
     & $cmake --build $BuildDirectory --target @targets --parallel 8 *> $log
     if ($LASTEXITCODE -ne 0) {
-        Get-Content $log | Select-String 'FAILED:|error C|fatal error|error LNK|ninja:' | ForEach-Object { $_.Line }
+        Get-Content $log | Select-String 'FAILED:|error C|error:|fatal error|error LNK|ninja:' | ForEach-Object { $_.Line }
         throw ('Production BatchSet CLI build failed; see ' + $log)
     }
     & $ctest --test-dir $BuildDirectory --output-on-failure -V -R '^paintman_(batch_set|batch_set_archive|batch_set_process_cli|score_sound|score_sound_process_cli|score_document|document_history)_contracts$'

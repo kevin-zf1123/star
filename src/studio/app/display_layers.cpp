@@ -1,11 +1,77 @@
 #include "app.hpp"
+#include "../../canvas/overlay_lengths.hpp"
 #include "retas/frame_move.hpp"
+#include "retas/layer_plane.hpp"
 #include "retas/vanishing_point_move.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 namespace retas::studio {
 namespace {
+template <class ProjectPoint>
+void paper_frame(ui::Painter& paint, const DocumentData& data, FrameTarget target, bool origin,
+                 const ProjectPoint& project_point) {
+    const auto frame = frame_print_geometry(data, target);
+    const auto ink = ui::Color::rgb(origin ? 0x3884c5 : 0xe85133, .78f);
+    const auto fine = ui::Color::rgb(origin ? 0x3884c5 : 0xe85133, .48f);
+    auto point = [&](FramePoint p) { return project_point(p.x, p.y); };
+    auto outline = [&](const auto& points, ui::Color color) {
+        for (std::size_t k = 0; k < points.size(); ++k)
+            paint.line(point(points[k]), point(points[(k + 1) % points.size()]), color, 1);
+    };
+    outline(frame.outline, ink);
+    const auto& base = data.base;
+    const auto px = [&](int i) { return overlay_detail::pixels(base.lengths[i], base.dpi); };
+    if (px(10) || px(11) || px(12) || px(13))
+        outline(frame.safe_area, fine);
+    for (auto& mark : frame.marks)
+        paint.line(point(mark[0]), point(mark[1]), fine, 1);
+    if (!origin)
+        return;
+
+    // Paper margins describe the output crop independently of a moved frame.
+    const int left = px(6), top = px(7);
+    const auto right = std::int64_t(base.width()) - px(8), bottom = std::int64_t(base.height()) - px(9);
+    if (left >= 0 && top >= 0 && right > left && bottom > top && right <= base.width() && bottom <= base.height()) {
+        const std::array<FramePoint, 4> crop{
+            {{left, top}, {left, int(bottom)}, {int(right), int(bottom)}, {int(right), top}}};
+        if (crop != frame.outline)
+            outline(crop, ui::Color::rgb(0xbd4cab, .72f));
+    }
+
+    // Stylos COriginFramePlane uses a 36-point centre hole and two
+    // 38-point slots. All three belong to the unscaled origin rectangle.
+    const auto cm = [&](double length) { return overlay_detail::pixels({length, 1, base.dpi}, base.dpi); };
+    const auto rect = frame_geometry(data, target).unscaled;
+    const auto pose = frame_parameters(data, target);
+    const double theta = pose.angle * std::numbers::pi / 180;
+    const double c = std::cos(theta) * pose.scale / 100, s = std::sin(theta) * pose.scale / 100;
+    const double cx = rect.x + rect.width * .5 - pose.point.x;
+    const double cy = double(rect.y) - cm(.7) - pose.point.y;
+    const auto hole_ink = ui::Color::rgb(0x6495bc, .95f);
+    auto hole = [&](double left, double right, double radius) {
+        ui::Point first{}, previous{};
+        const int count = left == right ? 36 : 38;
+        for (int i = 0; i < count; ++i) {
+            const bool second = count == 38 && i >= 19;
+            const double a = (i - int(second)) * std::numbers::pi / 18;
+            const auto x = cx + (second ? left : right) + radius * std::sin(a);
+            const auto y = cy - radius * std::cos(a);
+            auto point = project_point(pose.point.x + c * x - s * y, pose.point.y + s * x + c * y);
+            if (i)
+                paint.line(previous, point, hole_ink, 1.2f);
+            else
+                first = point;
+            previous = point;
+        }
+        paint.line(previous, first, hole_ink, 1.2f);
+    };
+    hole(0, 0, cm(.3));
+    const double outer = cm(10.8), inner = outer - cm(1.5), radius = cm(.15);
+    hole(-outer, -inner, radius);
+    hole(inner, outer, radius);
+}
+
 // Correction numbers follow the order shown in the layer panel, including
 // both raster and vector correction layers.
 template <class Visit> void each_layer(const DocumentData& data, std::string_view command, Visit visit) {
@@ -25,9 +91,6 @@ template <class Visit> void each_layer(const DocumentData& data, std::string_vie
         case 0x18004000:
         case 0x48040800:
             label = "VIEW_LAYER_INDICATE";
-            break;
-        case 0x40001000:
-            label = "VIEW_LAYER_CAMERAFRAME";
             break;
         case 0x40020000:
             label = "VIEW_LAYER_VANISHINGPOINT";
@@ -72,12 +135,15 @@ bool App::toggle_layer_group(std::string_view command) {
 void App::paint_guides(ui::Painter& paint) {
     const auto& data = project.active().document->data;
     const double scale = double(paper.w) / data.base.width();
-    auto project_point = [&](FramePoint point) {
-        return paper_transform.map({float(paper.x + point.x * scale), float(paper.y + point.y * scale)});
+    auto project_point = [&](double x, double y) {
+        return paper_transform.map({float(paper.x + x * scale), float(paper.y + y * scale)});
     };
+    bool has_frame = false;
     for (std::size_t i = 0; i < data.layers.size(); ++i) {
         auto& layer = data.layers[i];
-        if (layer.opaque || !layer.common.flags[1] || (layer.family != 0x40001000 && layer.family != 0x40020000))
+        has_frame |= layer.family == 0x40001000;
+        if (layer.opaque || !layer.common.flags[1] || !layer.appearance.visible() ||
+            (layer.family != 0x40001000 && layer.family != 0x40020000))
             continue;
         for (std::size_t j = 0; j < layer.planes.size(); ++j) {
             auto& child = layer.planes[j];
@@ -85,10 +151,8 @@ void App::paint_guides(ui::Painter& paint) {
                 continue;
             try {
                 if (child.family == 0x40001008 || child.family == 0x40002008) {
-                    auto corners = frame_geometry(data, {i, j}).corners;
-                    auto color = ui::Color::rgb(child.family == 0x40001008 ? 0x3884c5 : 0xe85133, .76f);
-                    for (int k = 0; k < 4; ++k)
-                        paint.line(project_point(corners[k]), project_point(corners[(k + 1) % 4]), color, 1);
+                    if (preferences_.paper_guides)
+                        paper_frame(paint, data, {i, j}, child.family == 0x40001008, project_point);
                 } else if (child.family == 0x40000080) {
                     auto raw = vanishing_point_parameters(data, {i, j});
                     auto params = materialize_vanishing_point_parameters(raw);
@@ -96,10 +160,10 @@ void App::paint_guides(ui::Painter& paint) {
                     auto color = ui::Color::rgb(((params.color & 255) << 16) | (params.color & 0xff00) |
                                                     ((params.color >> 16) & 255),
                                                 std::clamp(params.opacity / 100.f, 0.f, 1.f));
-                    auto center = project_point({0, 0});
-                    auto end = project_point({data.base.width(), data.base.height()});
+                    auto center = project_point(0, 0);
+                    auto end = project_point(data.base.width(), data.base.height());
                     for (auto pt : points) {
-                        auto pivot = project_point(pt);
+                        auto pivot = project_point(pt.x, pt.y);
                         double radius = std::hypot(center.x - pivot.x, center.y - pivot.y) +
                                         std::hypot(center.x - end.x, center.y - end.y);
                         for (int angle = 0; angle < 180; angle += std::max(1, params.angle_step)) {
@@ -117,5 +181,18 @@ void App::paint_guides(ui::Painter& paint) {
             }
         }
     }
+    if (preferences_.paper_guides && !has_frame && (data.dga || data.base.frame_mode)) {
+        // Newly created drawings can carry just BaseInfo. Keep the implicit
+        // origin out of the document, undo stack and saved layer list.
+        try {
+            DocumentData view;
+            view.base = data.base;
+            LayerCreateOptions options;
+            options.family = 0x40001000;
+            view.layers.push_back(make_layer(view.base, options));
+            paper_frame(paint, view, {0, 0}, true, project_point);
+        } catch (const std::exception&) {
+        }
+    }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

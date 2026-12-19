@@ -354,7 +354,8 @@ struct Kernel {
             std::set<std::size_t> owners;
             for(int sc:e.vertex(v).subcurves){const int lc=e.model(e.sub(sc).model).line;if(lc>=0){const auto it=line_planes.find(lc);
                 if(it==line_planes.end())throw std::invalid_argument("Boundary Line has no owner plane");owners.insert(it->second);}}
-            if(owners.size()>1)throw std::invalid_argument("Boundary multi-plane pointer repair order is unsupported");
+            if(owners.size()>1 && !e.repair_in_plane_order)
+                throw std::invalid_argument("Boundary multi-plane pointer repair order is unsupported");
             for(auto owner:owners)e.repair_vertex(v,owner,line_planes);
         }
         e.slots[4].reset();

@@ -5,15 +5,10 @@
 
 namespace retas {
 struct DocumentData;
-// Build capability only. The Qt offscreen platform and fonts must also be
-// installed. No Qt types, widgets or persistent font data enter this API.
+// The platform shaper rasterizes UTF-8 without creating a GUI application.
+// Actual coverage and substitution depend on the installed fonts.
 bool text_font_backend_available() noexcept;
 
-// Construct, use and destroy on the application main thread. Reuses an existing
-// QGuiApplication, or owns an offscreen application until the last backend dies.
-// An existing QCoreApplication is insufficient and is rejected.
-// Standalone OS-main-thread bootstrap is provided on macOS/Linux; other hosts
-// require a previously initialized Qt main thread. Keep borrowed GUI apps alive.
 class TextFontBackend {
     struct Impl;
     std::unique_ptr<Impl> impl_;

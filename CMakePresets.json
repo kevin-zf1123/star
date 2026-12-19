@@ -20,8 +20,8 @@
       },
       "cacheVariables": {
         "CMAKE_OSX_ARCHITECTURES": "arm64",
-        "CMAKE_PREFIX_PATH": "/opt/homebrew/opt/qt",
-        "PAINTMAN_BUILD_UI": "ON"
+        "RETAS_BUILD_STUDIO": "ON",
+        "CMAKE_PREFIX_PATH": "$env{STUDIO_SDK_PREFIX}"
       }
     },
     {
@@ -33,8 +33,10 @@
         "rhs": "Windows"
       },
       "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "$env{PAINTMAN_QT_ROOT}",
-        "PAINTMAN_BUILD_UI": "ON"
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "RETAS_BUILD_STUDIO": "ON",
+        "CMAKE_PREFIX_PATH": "$env{STUDIO_SDK_PREFIX}"
       }
     },
     {
@@ -42,9 +44,6 @@
       "inherits": "base",
       "cacheVariables": {
         "RETAS_BUILD_STUDIO": "ON",
-        "PAINTMAN_BUILD_UI": "OFF",
-        "PAINTMAN_TEXT_FONT_BACKEND": "OFF",
-        "PAINTMAN_QT_AUDIO": "OFF",
         "CMAKE_PREFIX_PATH": "$env{STUDIO_SDK_PREFIX}"
       }
     }
@@ -69,7 +68,9 @@
     {
       "name": "studio-tests",
       "configurePreset": "studio",
-      "targets": ["retas_studio_tests"]
+      "targets": [
+        "retas_studio_tests"
+      ]
     }
   ],
   "testPresets": [

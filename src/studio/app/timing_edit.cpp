@@ -4,6 +4,48 @@
 namespace retas::studio {
 using ui::Id;
 using ui::Rect;
+bool App::can_cancel_exposure(ScoreBank which, std::size_t row, std::size_t at) const {
+    return project.sheet() && !motion && !playing && !gesture && !helper_drag && !opening.valid() && !cut.job.valid() &&
+           !xview.adding.valid() && !file_view.organizing() && !project.track_locked(which, row) &&
+           project.timeline_span(which, {row, at}).has_value();
+}
+ui::MenuItem App::cancel_exposure_item(ScoreBank which, std::size_t row, std::size_t at, bool timeline) const {
+    auto label = tr("timing.cancel");
+    if (auto interval = project.timeline_span(which, {row, at})) {
+        const auto first = interval->source.second;
+        label += tr("motion.frame") + std::to_string(first + 1);
+        if (interval->count > 1)
+            label += "–" + std::to_string(first + interval->count);
+        label += tr("motion.frame_suffix");
+    }
+    return {std::move(label), "cancelExposure", {}, (!timeline || timing_edit) && can_cancel_exposure(which, row, at)};
+}
+void App::cancel_exposure(ScoreBank which, std::size_t row, std::size_t at) {
+    if (!can_cancel_exposure(which, row, at))
+        return;
+    try {
+        if (!project.cancel_exposure(which, row, at))
+            return;
+        progress = {};
+        clear_exposures();
+        preloaded_at.reset();
+        composition.clear();
+        bank = which;
+        if (xview.open && row < layers(project.sheet()->data(), which).size()) {
+            focus_cell({which, row, at}, false, false);
+            xview.error = tr("timing.cancelled");
+        } else {
+            timeline_selection = {{row, at}};
+            timeline_anchor = TimelineCell{row, at};
+            seek_timeline(row, at);
+            timeline_focus = true;
+        }
+        message(tr("timing.cancelled"));
+        rebuild = true;
+    } catch (const std::exception& error) {
+        message(tr(error.what()));
+    }
+}
 void App::seek_timeline(std::size_t row,std::size_t f) {
     if(!project.sheet() || row>=project.timeline_tracks() ||
        f>=std::size_t(project.sheet()->data().general.frame_count))return;
@@ -24,8 +66,65 @@ void App::seek_timeline(std::size_t row,std::size_t f) {
     composition.clear();refresh();
     rebuild=true;
 }
+void App::quick_draft(std::size_t at) {
+    if(!project.sheet() || !project.active_id()) {message(tr("draft.needCut"));return;}
+    if(opening.valid() || motion || playing || gesture || helper_drag || in_light_page() ||
+       file_view.open || home.visible || dialog || alignment || (free_transform && !free_transform->lighting()))return;
+    if(writing_files() || cut.job.valid() || xview.adding.valid()) {
+        message(tr("app.wait_for_background_saves_to_finish"));return;
+    }
+    if(at>=std::size_t(project.sheet()->data().general.frame_count))return;
+    try {
+        const auto first=project.sheet()->data().derived_layers.size();
+        const auto end=project.timeline_tracks();
+        std::size_t existing=end,empty=end;
+        auto consider=[&](std::size_t row) {
+            if(row<first || row>=end)return;
+            const auto& lane=project.draft_tracks()[row-first];
+            if(lane.at(at)) {
+                if(existing==end)existing=row;
+            } else if(empty==end && !lane.locked && lane.visible)empty=row;
+        };
+        consider(timeline_row());
+        for(auto row=first;row<end;++row)consider(row);
+        const auto action=preferences_.liquid.draft;
+        const bool use=existing!=end && action!=DraftAction::Track;
+        auto row=use?existing:existing==end?empty:end;
+        if(project.sheet_locked() && !(use && action==DraftAction::Switch))
+            throw std::invalid_argument("timing.lockedSheet");
+        if(use && action==DraftAction::Layer && project.track_locked(bank,row))
+            throw std::invalid_argument("timing.lockedTrack");
+        if(!use) {
+            std::string title;
+            unsigned number=0;
+            do {title=tr("timing.draftNameLabel")+" "+std::to_string(++number);}
+            while(std::ranges::find(project.draft_tracks(),title,&DraftLane::name)!=project.draft_tracks().end());
+            project.new_draft(row,at,std::move(title));
+            clear_exposures();
+            preloaded_at.reset();
+        } else if(!project.draft_tracks()[row-first].visible && !project.sheet_locked()) {
+            project.show_draft(row,true);
+            clear_exposures();
+        }
+        cancel_transform();
+        timeline_selection={{row,at}};
+        timeline_anchor=TimelineCell{row,at};
+        solo_track=false;
+        seek_timeline(row,at);
+        timeline_focus=false;
+        for(auto& [_,v]:panels.layout.panels)if(v.kind==Panel::Timing) {
+            v.manual_page=true;
+            const auto lines=std::max<std::size_t>(1,v.visible_tracks);
+            if(row<v.track_page || row>=v.track_page+lines)v.track_page=row+1>lines?row+1-lines:0;
+        }
+        if(use && action==DraftAction::Layer)insert_draft_layer();
+        message(tr(!use?"draft.created":action==DraftAction::Layer?"draft.layer":"draft.activate")+
+                "  ·  "+project.active().name);
+        rebuild=true;
+    } catch(const std::exception& e){message(tr(e.what()));}
+}
 void App::timing_apply(TimelineMove plan,bool replace) {
-    if(plan.spans.empty() || !project.sheet() || motion || gesture || opening.valid())return;
+    if(plan.spans.empty() || !project.sheet() || !timing_edit || motion || playing || gesture || opening.valid())return;
     if(plan.overwrite && !replace) {
         replace_exposures=std::move(plan);
         rebuild=true;return;
@@ -36,13 +135,21 @@ void App::timing_apply(TimelineMove plan,bool replace) {
     try {
         if(!project.move_films(plan,replace))return;
         timeline_selection.clear();
-        for(const auto& span:plan.spans)timeline_selection.insert(span.target);
+        for(const auto& span:plan.spans) {
+            auto where=span.target;
+            if(plan.edge==TimelineEdge::Last)where.second+=span.count-1;
+            timeline_selection.insert(where);
+        }
         auto first=*timeline_selection.begin();
         timeline_anchor=first;
         progress={};clear_exposures();preloaded_at.reset();
         bank=plan.bank;
         seek_timeline(first.first,first.second);
-        message(tr(plan.copy?"timing.copied":"timing.moved")+"  ·  "+std::to_string(plan.spans.size()));
+        if(plan.edge) {
+            const auto& block=plan.spans.front();
+            message(tr("timing.resize")+"  ·  "+std::to_string(block.target.second+1)+" – "+
+                    std::to_string(block.target.second+block.count)+" f");
+        } else message(tr(plan.copy?"timing.copied":"timing.moved")+"  ·  "+std::to_string(plan.spans.size()));
         timeline_focus=true;
         rebuild=true;
     } catch(const std::exception& e){message(tr(e.what()));}
@@ -62,7 +169,7 @@ void App::timing_replace_dialog(Rect screen) {
         begin=std::min(begin,span.target.second);
         end=std::max(end,span.target.second+span.count);
     }
-    label(27922,Dlg,{15,86,w-30,32},tr(drop.copy?"timing.copy":"timing.move")+"  ·  "+
+    label(27922,Dlg,{15,86,w-30,32},tr(drop.edge?"timing.resize":drop.copy?"timing.copy":"timing.move")+"  ·  "+
           std::to_string(drop.spans.size())+"   /   "+std::to_string(begin+1)+" – "+std::to_string(end)+" f",13);
     const float column=(w-42)/2;
     button(27923,Dlg,{15,h-52,column,36},tr("timing.replace"),[this]{
@@ -79,6 +186,7 @@ void App::timing_menu(Id control,ui::Point anchor,std::size_t row,std::size_t f)
     bool draft=row>=native;
     bool board=project.sheet_locked(),locked=project.track_locked(bank,row);
     std::vector<ui::MenuItem> menu;
+    menu.push_back({tr("timing.assign")+"  ·  "+std::to_string(f+1),"assign",{},can_assign_film(row)});
     if(draft) {
         auto& lane=project.draft_tracks()[row-native];
         menu.push_back({tr("timing.visible"),"draft.show",{},!board,lane.visible});
@@ -86,6 +194,8 @@ void App::timing_menu(Id control,ui::Point anchor,std::size_t row,std::size_t f)
     } else if(bank==ScoreBank::Derived)
         menu.push_back({tr("versions.menu"),"display",{},!motion && project.resolve(bank,row,f).has_value()});
     menu.push_back({tr("timing.blank"),"blank",{},!motion && !locked});
+    menu.push_back(cancel_exposure_item(bank,row,f,true));
+    menu.push_back({tr("draft.quick"),"quickDraft",{},!motion && !board});
     menu.push_back({tr("timing.draft"),"draft",{},!motion && !board});
     menu.push_back({tr("timing.lockTrack"),"lock",{},!motion && !board,
                     draft?project.draft_tracks()[row-native].locked:project.sheet()->protection().tracks.contains({bank,row})});

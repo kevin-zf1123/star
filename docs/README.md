@@ -14,7 +14,9 @@ Use the English contracts for implementation. Where available, 中文 links open
 - [References and branch review](studio.md#light-table-and-review) · [透光台与送审](zh/studio.zh.md#透光台与送审)
 - [Native extension SDK](../sdk/README.md) · [动态扩展 SDK](../sdk/README.zh.md)
 
-The Studio guide covers the spiderUI frontend. Contracts naming Qt widgets or the PaintMan main window describe the separate Qt executable. 工具在旧版 Qt 窗口中有入口，并不代表 Studio 工作台已经接入该工具。
+Use the Studio guide and the [workbench commands](../src/studio/app/commands.cpp) for the available controls. The feature contracts also describe native PaintMan behavior and core operations that may only have a command-line entry point.
+
+当前可用的界面操作以工作台指南和[工作台命令](../src/studio/app/commands.cpp)为准。功能契约也记录原版 PaintMan 的行为，部分内核操作只提供命令行入口。
 
 ## Drawing and input / 作画与输入
 
@@ -151,6 +153,6 @@ The Studio guide covers the spiderUI frontend. Contracts naming Qt widgets or th
 
 [PaintMan notes](paintman-notes.md) · [Feature plan](paintman-feature-plan.md) · [Gap audit](paintman-gap-audit.md) · [Tool coverage](paintman-tool-coverage.md)
 
-These documents record work at different stages. For example, the [workspace contract](workspace-ui-contract.md) and [Qt canvas](../src/ui/canvas) describe the desktop entry points for ABEF, TRNS, BFIL, FRMV and VPMV. Check the active route and its tests before using a gap count.
+Use [workbench tests](../tests/studio/workbench.cpp) to check interactive behavior and the [CLI tests](../tests/cli.cmake) for file operations. The planning documents describe comparison targets and may refer to other window layouts.
 
-以上材料记录了不同阶段的实现情况。核对喷枪效果、变换、连续填充、画框移动和消失点移动的界面入口时，请查阅[工作区契约](zh/workspace-ui-contract.zh.md)及对应的实际代码与测试。
+交互行为可查阅[工作台测试](../tests/studio/workbench.cpp)，文件操作可查阅[命令行测试](../tests/cli.cmake)。规划材料列出对照目标，其中的窗口布局可能与工作台不同。

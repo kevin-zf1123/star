@@ -17,6 +17,13 @@ struct StoredLinePlane {
     std::uint64_t reserved_work{};
     std::uint64_t color{}; // Formal Vert-Line Common.color, independent of LC.
 };
+// The drawing mask controls coverage. Stored LC and plane opacity bytes
+// do not attenuate the fixed plane RGB in the editor.
+inline void use_drawing_inks(std::span<StoredLinePlane> planes) {
+    for (auto& plane : planes)
+        for (auto& stroke : plane.lines.strokes)
+            stroke.color = plane.color | 0xffff000000000000ull;
+}
 std::vector<StoredLinePlane> decode_stored_line_planes(const Layer&);
 std::vector<StoredLinePlane> decode_drawing_output_planes(const Layer&);
 // The caller owns the freshly encoded graph. An unchanged join may reuse its

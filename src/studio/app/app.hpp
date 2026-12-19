@@ -30,6 +30,7 @@
 #include "cut_dialog.hpp"
 #include "xsheet.hpp"
 #include "input.hpp"
+#include "config_manager.hpp"
 #include "retas/studio/motion.hpp"
 #include "icons.hpp"
 #include "../paths.hpp"
@@ -75,6 +76,7 @@ struct CursorSettings {
                                      CursorShape::ToolIcon};
     unsigned direction{}, tiny{2}, dynamics{};
     bool hide_drawing{}, hover{}, platform{true};
+    bool operator==(const CursorSettings&) const = default;
 };
 struct PenRate {
     bool active{};
@@ -111,7 +113,25 @@ struct LightEditor {
     std::array<std::string,3> fields;
     std::string error;
 };
+struct InbetweenRatios {
+    static constexpr std::size_t limit = 64;
+    std::vector<std::string> values{"1/3","1/2","2/3","1/4","3/4","1/5","2/5","3/5","4/5","1/6","5/6","1/8","3/8","5/8","7/8"};
+    static std::optional<std::string> canonical(std::string_view);
+};
+struct WorkspaceAppearance {
+    enum class Sheet {Follow,Light,Dark,Custom};
+    Sheet sheet{Sheet::Follow};
+    unsigned paper{0xfff8e8};
+    std::string background, name;
+    unsigned opacity{100};
+    bool operator==(const WorkspaceAppearance&) const=default;
+    static bool managed_image(std::string_view);
+};
+enum class SettingsArea { Environment, Input, Compact, Pager, Light, Pressure, Movie, Print, Finish,
+                          Motion, Timeline, Color, Brush, Extensions, ToolOptions };
+enum class SettingsChoice { Save, Session, Discard };
 struct Preferences {
+    WorkspaceAppearance appearance;
     std::string language{"zh-Hans"};
     DockSnap snap{DockSnap::Deliberate};
     GlassPlacement placement{GlassPlacement::Panels};
@@ -124,6 +144,7 @@ struct Preferences {
     bool bridge_drag_gaps{true};
     bool trackpad_pan{true}, trackpad_rotate{true}, trackpad_zoom{true}, trackpad_swipe{true};
     bool all_tracks{true}, timeline_thumbnails{true};
+    bool timeline_edits{true}, timeline_solo{};
     unsigned background_opacity{100};
     LightOptions table;
     LiquidSettings liquid;
@@ -144,6 +165,11 @@ struct Preferences {
     bool normalize_sut_multiply{true};
     bool implicit_canvas{};
     bool physical_width{}, live_antialias{true}, auto_shadow{true}, canvas_antialias{true};
+    bool paper_guides{true};
+    std::size_t modifier_scope{1}; // Open on the current tool until another scope is chosen.
+    fs::path backup_folder;
+    // Stylos VecselectType, point clipping or whole intersecting/contained lines.
+    unsigned line_selection{0x321};
     MoviePreferences video_export;
     finish::Options finish_export;
     std::vector<unsigned> trace_colors;
@@ -154,6 +180,8 @@ struct Preferences {
     unsigned exposure_cache{2}; // 0 on demand, 1 nearby exposures, 2 playback range
     NumberingOrder numbering{NumberingOrder::Appearance};
     bool four_point{},drag_align{true}, skip_align_preview{};
+    bool direct_half{};
+    InbetweenRatios inbetween;
     unsigned extra_onions{3};
     std::set<int> onion_steps{-1, 1};
     bool slide_fill{true},fill_over{};
@@ -163,6 +191,14 @@ struct Preferences {
     bool keep_all_previews{};
     std::optional<bool> saved_minimum_width;
     bool light{}, vertical{}, vsync{true};
+    // A save from another panel must leave these groups at their last
+    // durable values. Each snapshot only owns plain settings, never a chain.
+    std::map<SettingsArea, std::shared_ptr<const Preferences>> held;
+    void protect(SettingsArea, const Preferences&);
+    void restore(SettingsArea, const Preferences&);
+    bool same_environment(const Preferences&) const;
+    bool same_compact(const Preferences&) const;
+    bool same_tool_options(const Preferences&) const;
     void save_colors(const fs::path&) const;
     static Preferences read(const fs::path&);
     void save(const fs::path&) const;
@@ -171,6 +207,7 @@ struct Preferences {
 };
 struct Options {
     fs::path worker, project, plugins, capture, settings, input, brushes;
+    ProjectFiles::Recycle recycle{};
     bool compact{};
     int width{1280}, height{828};
     bool explicit_window_size{};
@@ -269,6 +306,9 @@ struct ProjectSession {
     std::map<ui::Id, BrowserView> browsers;
     SheetView xview;
     ColorProfile profile;
+    std::optional<ColorProfile> temporary_color;
+    const ColorProfile& stored_profile() const { return temporary_color ? *temporary_color : profile; }
+    void save_color_settings(const ColorProfile&);
     std::uint64_t media_selection{};
     std::optional<DrawingId> subview;
     double angle{};
@@ -396,6 +436,8 @@ struct ProjectSession {
     std::optional<TrackMix> track_mix;
     PlaybackSlots playback;
     MotionSelection motion_selection;
+    std::optional<PlaybackSettings> temporary_playback;
+    void set_playback_settings(const PlaybackSettings&);
     std::map<ui::Id,WorkFilter> assignment_filters;
     std::string last_notice;
     std::string recovery_key;
@@ -439,12 +481,21 @@ struct DocumentPosition {
     bool from_sheet{};
     SheetDisplay display{SheetDisplay::Grid};
     SheetReader reader;
+    FilePosition other_files;
+    bool split_files{}, right_files{}, other_visited{};
 };
 struct App : ProjectSession {
     bool file_mode_available() const;
     DrawingId number_target() const;
     void show_files(bool open=true);
     void browse_folder(fs::path);
+    void browse_pane(bool right,fs::path);
+    void split_files(bool split);
+    void capture_file_scrolls();
+    void confirm_file_item(ProjectFiles::Action);
+    void move_file_item(bool right,const ProjectFiles::Entry&,FileTarget);
+    std::optional<FileTarget> file_target(ui::Point,ui::Id);
+    void file_pane(ui::Rect,bool right,float top);
     void open_file_item(const fs::path&);
     void import_file_item(fs::path,fs::path,std::shared_ptr<void> lease={});
     bool accept_file_drop(const ui::DroppedFile&);
@@ -463,9 +514,13 @@ struct App : ProjectSession {
     void movie_status(ui::Id parent,ui::Rect area);
     finish::Dialog finishing;
     finish::Job finish_job;
-    std::array<ui::Picture,2> finish_pictures;
-    float finish_zoom{1};
+    std::array<finish::Page,2> finish_pictures;
+    double finish_zoom{1};
     ui::Point finish_pan{};
+    void set_finish_view(double zoom, ui::Point pan);
+    void poll_finish_detail();
+    void zoom_finish(ui::Rect, double, ui::Point, ui::Point, double, ui::Point);
+    bool touch_finish(const ui::TouchGesture&);
     void open_finish();
     void start_finish();
     void finish_panel(ui::Rect);
@@ -521,6 +576,63 @@ struct App : ProjectSession {
     ProjectSession* session(std::uint64_t);
     Options opts;
     Preferences preferences_;
+    // Session-only choices must not leak into an unrelated preference save.
+    WorkspaceAppearance appearance;
+    struct BackgroundImage {
+        ui::Picture image;
+        Bytes png;
+        std::string name;
+    } wallpaper;
+    struct EnvironmentEdit {
+        Preferences before;
+        WorkspaceAppearance appearance;
+        BackgroundImage wallpaper;
+        std::string background_error;
+        ui::Theme theme;
+        ui::Glass glass;
+        bool vertical{}, vsync{};
+        std::optional<StudioLayout> layout;
+    };
+    std::optional<EnvironmentEdit> environment_edit, temporary_environment;
+    std::optional<Preferences> compact_edit;
+    std::optional<std::pair<std::uint64_t, DrawingId>> temporary_plate;
+    struct ExitPrompt {
+        SettingsArea area;
+        std::function<void(SettingsChoice)> choose;
+        bool allow_save;
+    };
+    std::optional<ExitPrompt> settings_prompt;
+    std::shared_ptr<config::Manager> configuration;
+    void open_configuration(config::Origin);
+    void apply_live_preferences(Preferences);
+    static BackgroundImage background_image(ui::Picture, std::string);
+    void publish_preferences(Preferences&, const BackgroundImage&);
+    void discard_background(const std::string& name) const;
+    std::set<SettingsArea> temporary_settings;
+    std::string settings_notice;
+    void settings_modal(ui::Widget, ui::Id close, std::function<void()>, ui::Rect control = {});
+    void dismiss_settings();
+    void request_settings_exit(SettingsArea, bool changed, std::function<void(SettingsChoice)>, bool save = true);
+    void settings_overlay(ui::Rect);
+    void apply_preferences(SettingsArea, Preferences, SettingsChoice);
+    void begin_environment();
+    bool environment_changed() const;
+    void restore_environment(const EnvironmentEdit&);
+    bool finish_environment(SettingsChoice);
+    void exit_environment(std::function<void()> after = {});
+    bool performance_changed() const;
+    std::future<BackgroundImage> background_job;
+    std::string background_error;
+    std::optional<std::string> paper_edit;
+    void load_background(fs::path,bool restoring=false);
+    void poll_background();
+    void paint_background(ui::Painter&,ui::Rect,float strength=1.f) const;
+    void save_display_preferences();
+    static bool valid_paper_color(std::string_view);
+    bool valid_sheet_color();
+    ui::Theme sheet_theme() const;
+    ui::Palette sheet_colors() const;
+    float workspace_appearance_controls(ui::Id,float y,float width);
     void cut_page(CutPage);
     void film_picker(ui::Rect);
     void film_filter(ui::Id,ui::Rect);
@@ -579,6 +691,9 @@ struct App : ProjectSession {
     LiquidUI liquid;
     void set_compact(bool);
     void liquid_workspace(ui::Rect);
+    ui::Rect compact_home(ui::Id) const;
+    void compact_pressure(ui::Id held=0,ui::Rect box={});
+    ui::Rect pager_home(ui::Id) const;
     void status_toast(ui::Rect, bool sheet);
     void draw_orb(ui::Painter&, ui::Rect, ui::Id);
     void orb_input(ui::Id, ui::Id, const ui::Event&);
@@ -736,13 +851,21 @@ struct App : ProjectSession {
     void color_panel(ui::Rect);
     InputProfile keys;
     std::optional<InputEditor> key_editor;
+    struct TemporaryInput {
+        InputProfile before;
+        std::set<std::string> slots, brushes;
+        bool groups{};
+    };
+    std::optional<TemporaryInput> temporary_input;
+    InputProfile persistent_input(const InputProfile&) const;
     std::string contact_subtool;
     unsigned mouse_modifiers{};
     std::optional<Clock::time_point> input_save_due;
     std::future<void> input_save;
     void queue_input_settings();
     void poll_input_settings(bool flush=false);
-    void write_input_settings(const InputProfile&,const StrokeOptions&);
+    void write_input_settings(const InputProfile&,const StrokeOptions&,bool save_bindings=false);
+    void publish_input(const InputProfile&, const StrokeOptions&);
     fs::path binding_path() const;
     void open_shortcuts(bool modifiers = false);
     void choose_tool(Tool, std::string_view subtool);
@@ -763,7 +886,8 @@ struct App : ProjectSession {
     float ink_opacity{1};
     std::optional<ui::Point> last_pointer;
     bool key_capture(const ui::Event&);
-    void commit_bindings();
+    void commit_bindings(bool persist=true);
+    void exit_bindings(std::function<void()> after = {});
     void save_all();
     bool in_light_page() const { return bool(paging_source || preview_source); }
     void register_selection();
@@ -797,6 +921,27 @@ struct App : ProjectSession {
     bool pending_return{};
     bool motion{}, motion_timeline{true};
     bool suppress_mapping{}, timing_edit{true}, timing_options{}, solo_track{};
+    struct TimingView {
+        ui::Id view{};
+        std::uint64_t project{};
+        bool all_ticks{}, slider_left{}, visible{}, tint{};
+        unsigned earlier{}, later{};
+        std::size_t span{};
+        bool operator==(const TimingView&) const = default;
+    };
+    struct TimingEdit {
+        TimingView view;
+        Preferences before;
+        LightDisplay light, retained;
+    };
+    std::optional<TimingEdit> timing_edit_start;
+    std::optional<TimingView> temporary_timing;
+    TimingView timing_values(ui::Id view) const;
+    void restore_timing(const TimingView&);
+    void exit_timing(std::function<void()> after = {});
+    PlaybackSettings playback_settings() const;
+    void exit_playback();
+    std::string motion_notice;
     ui::Id active_timeline{}, playback_origin{};
     bool timeline_focus{};
     std::map<ui::Id,std::size_t> preset_pages;
@@ -829,6 +974,10 @@ struct App : ProjectSession {
         ui::Point start{};
         std::size_t page{}, row{}, track{}, frame{};
         bool moved{}, multiple{}, extend{}, clone{};
+        std::optional<TimelineEdge> edge;
+        std::size_t edge_frame{};
+        ScoreBank bank{};
+        std::uint64_t sheet_revision{},mapping_revision{},timing_revision{};
         std::optional<TimelineMove> preview;
         TimelineCell target{};
         std::string problem;
@@ -843,6 +992,11 @@ struct App : ProjectSession {
     void timing_replace_dialog(ui::Rect);
     void timing_apply(TimelineMove,bool replace=false);
     void timing_menu(ui::Id,ui::Point,std::size_t row,std::size_t frame);
+    bool can_cancel_exposure(ScoreBank,std::size_t row,std::size_t at) const;
+    ui::MenuItem cancel_exposure_item(ScoreBank,std::size_t row,std::size_t at,bool timeline) const;
+    void cancel_exposure(ScoreBank,std::size_t row,std::size_t at);
+    void quick_draft(std::size_t at);
+    void insert_draft_layer();
     void seek_timeline(std::size_t row,std::size_t f);
     void linked_timeline(ui::Rect);
     std::optional<GridDrag> grid_drag;
@@ -1049,6 +1203,20 @@ struct App : ProjectSession {
     std::size_t cursor_group{};
     bool cursor_dirty{};
     bool native_cursor{};
+    struct ResizePointers;
+    std::shared_ptr<ResizePointers> resize_pointers;
+    struct ResizeHover {
+        ui::Id control{},view{},surface{};
+        ui::Point at{};
+        ui::Device device{};
+        unsigned modifiers{};
+    };
+    std::optional<ResizeHover> resize_hover;
+    std::optional<ui::Axis> resize_cursor;
+    void resize_input(ui::Id control,ui::Id view,const ui::Event&);
+    std::optional<ui::Axis> resize_direction();
+    std::optional<ui::Axis> timeline_resize_direction(const ResizeHover&);
+    void set_resize_cursor(std::optional<ui::Axis>);
     ui::Rect cursor_area{};
     struct SizePreview {
         Clock::time_point until{};
@@ -1078,7 +1246,7 @@ struct App : ProjectSession {
     bool transform_current() const;
     void poll_transform();
     void accept_transform();
-    void cancel_transform(bool restore_lights = true);
+    void cancel_transform();
     void set_transform_box(const TransformBox&);
     void sync_light_fields(std::span<const Reference>);
     std::optional<TransformBox::Handle> transform_target(const ui::Event&) const;
@@ -1095,6 +1263,10 @@ struct App : ProjectSession {
     bool toggle_layer_group(std::string_view);
     void paint_selection_tools(ui::Painter&);
     void selection_options(Tool,float,float&);
+    void line_selection_options(float width, float& y);
+    struct LineHighlight;
+    std::shared_ptr<LineHighlight> line_highlight;
+    void paint_line_highlight(ui::Painter&);
     struct RangeStroke;
     std::shared_ptr<RangeStroke> range_stroke;
     void select_region(RegionSelection, const std::string& label);
@@ -1142,8 +1314,21 @@ struct App : ProjectSession {
     bool observe_autosave_edits();
     unsigned settings_page{};
     float display_scroll{};
+    float registration_scroll{};
+    std::size_t ratio_index{};
+    std::string ratio_edit, ratio_message;
     std::optional<PluginInfo> trust_request;
     std::optional<DrawingId> candidate;
+    struct FilmAssignment {
+        Placement at;
+        std::uint64_t serial{}, sheet{}, timing{}, mappings{};
+        std::string number, error;
+    };
+    std::optional<FilmAssignment> film_assignment;
+    bool can_assign_film(std::size_t row) const;
+    void assign_film(std::size_t row, std::size_t f);
+    std::vector<DrawingId> assignment_choices() const;
+    void apply_assignment();
     bool modal_report{}, modal_assignment{}, modal_controls{};
     ExposureReport report;
     std::size_t report_start{}, control_start{};
@@ -1154,6 +1339,8 @@ struct App : ProjectSession {
     StrokeOptions options;
     BrushBook brush_book;
     std::optional<BrushEditor> brush_editor;
+    std::map<std::string, brush::Preset> temporary_brushes;
+    void exit_brushes();
     void start_brushes();
     void poll_brush_preview();
     void poll_brushes();
@@ -1186,7 +1373,7 @@ struct App : ProjectSession {
     void pressure_panel(ui::Rect);
     void pressure_sample(const ui::Event&, ui::Rect);
     void poll_pressure();
-    void close_pressure(bool apply);
+    void close_pressure(bool apply, bool persist=true);
 
     ui::Point previous{}, box_start{}, box_end{};
     ui::Rect paper{}, canvas_view{};
@@ -1369,6 +1556,7 @@ struct App : ProjectSession {
     void timeline(ui::Rect);
     void dock_workspace(ui::Rect);
     void float_controls(ui::Id root, ui::Id view, ui::Id node, float width, bool folded);
+    void rotate_floating_panel(ui::Id view);
     void place_float(ui::DockLayout&, ui::Id root, ui::Rect);
     ui::Rect drag_bounds(ui::Rect, ui::Point minimum) const;
     void drag_hint();
@@ -1572,7 +1760,6 @@ struct App : ProjectSession {
     void cycle_reference(int);
     bool edit_command(std::string_view);
     std::shared_ptr<const SelectionCopyPacket> clipboard;
-    std::weak_ptr<Document> clipboard_source;
     bool show_selection{true};
     struct Alignment {
         DrawingId target{};
@@ -1599,6 +1786,8 @@ struct App : ProjectSession {
     };
     std::optional<Alignment> alignment;
     void prepare_alignment();
+    void alignment_settings(ui::Rect);
+    void alignment_ratios(ui::Rect,bool quick);
     void alignment_choices(ui::Rect);
     void current_alignment(ui::Rect);
     void reference_linear(DrawingId,double scale,double angle);
@@ -1685,7 +1874,7 @@ enum : ui::Id {
     PanelCollapse = 753,
     PanelScroll = 754,
     NavigatorImage = 755,
-    PanelPin = 756, PanelSizer = 757,
+    PanelPin = 756, PanelSizer = 757, PanelOrientation = 758,
     ColorMode = 980,
     ColorInk = 981,
     ColorSliders = 12000,
@@ -1699,6 +1888,14 @@ enum : ui::Id {
     FileRoot = 23704, FileParent = 23705, FileReload = 23706, FileNew = 23707, FileChoose = 23708,
     FileChange = 23709, FileOpen = 23710, FileName = 23711, FileConfirm = 23712, FileSkip = 23713,
     FileReplace = 23714, FileDone = 23715, FileCancel = 23716, FileLabel = 23717,
+    FileSplit = 23720, FileDelete = 23721, FilePath = 23722, FileDragHint = 23723,
+    FileListRight = 23724, FileRowsRight = 23725, FilePathRight = 23726,
+    FileRootRight = 23727, FileParentRight = 23728, FilePathScroll = 23729, FilePathScrollRight = 23730,
+    FileUnlink = 23731, FileUnlinkInfo = 23732, SheetCancelExposure = 15041,
+    ChooseBackdrop = 28900, ClearBackdrop = 28901, BackdropOpacity = 28902, BackdropInfo = 28903,
+    SheetTone = 28904, SheetHex = 28905, SheetPaperPreview = 28906, SheetColorError = 28907,
+    SheetRed = 28908, SheetGreen = 28909, SheetBlue = 28910, SheetSwatches = 28911,
+    SettingsClose = 29000, SettingsPrompt, SettingsPromptClose, SettingsSave, SettingsOnce, SettingsDiscard,
     FilmMultiple = 21015, FilmCompletion = 21016,
     CanvasCompletion = 21014,
     HomeButton = 21013,

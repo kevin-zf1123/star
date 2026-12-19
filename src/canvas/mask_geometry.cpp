@@ -97,7 +97,7 @@ Rect StylosRangeBrush::append(BinaryMask& mask,ContinuousViewPoint p,double pres
 Rect mask_polygon(BinaryMask& mask,std::span<const MaskPoint> points,
                    std::int64_t max_rows,PolygonEdgeMode edge_mode){
     // RCVOffscreen::FillPolygon, rcwCmn 0x10556210.
-    // This is an integer scanline mask, not QPainter's polygon rasterization.
+    // Each integer scanline includes both endpoints of the clipped span.
     struct Edge{int first,last;double x,step;};
     std::vector<Edge> edges;edges.reserve(points.size());
     int min_x=mask.width(),max_x=-1,min_y=mask.height(),max_y=-1;

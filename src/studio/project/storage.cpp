@@ -8,6 +8,7 @@
 #include "../../canvas/raster/project_bytes.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include "../render/lettering.hpp"
+#include "../drawing_planes.hpp"
 #include "../media/image_types.hpp"
 #include "../paths.hpp"
 #include "labels.hpp"
@@ -552,6 +553,7 @@ WrittenDrawing cut_io::native_snapshot(DrawingKey key,
         }
         if (minimum_line_width)
             preview.minimum_line_width = *minimum_line_width;
+        preview.drawing_plane_inks = true;
     }
     data.original.reset();
     data.original_content.reset();
@@ -631,8 +633,10 @@ std::future<void> Project::export_png(DrawingId id, const fs::path& file) const 
         doc.has_floating_transform() || doc.has_text_preview())
         throw std::logic_error("Finish the tool before exporting");
     return std::async(std::launch::async,
-                      [target = fs::absolute(file), data = doc.data, icc = metadata_.color().working] {
+                      [target = fs::absolute(file), data = doc.data, icc = metadata_.color().working]() mutable {
                           check_target(target, {}, nullptr);
+                          for (auto& layer : data.layers)
+                              resolve_drawing_inks(layer);
                           auto rendered = render_retas_image_base(data, 32);
                           PngSettings settings;
                           settings.icc = icc;

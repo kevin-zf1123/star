@@ -6,6 +6,7 @@
 #include "retas/joint_line.hpp"
 #include "retas/line_smooth_tool_preferences.hpp"
 #include <spiderui/ui.hpp>
+#include <chrono>
 #include <filesystem>
 #include <deque>
 #include <map>
@@ -88,6 +89,7 @@ struct Subtool {
 struct AutoAction {
     std::string id, title;
     std::vector<std::string> steps;
+    bool operator==(const AutoAction&) const = default;
 };
 struct ShortcutImport {
     std::size_t commands{},tools{},conflicts{},unavailable{};
@@ -118,8 +120,11 @@ struct InputProfile {
     JointLineSettings joint;
     LineSmoothToolSettings smooth;
     static InputProfile read(const std::filesystem::path&, StrokeOptions&);
-    ShortcutImport import_stylos(std::span<const std::uint8_t> data,bool command_for_control);
+    static InputProfile decode(std::string, StrokeOptions&, bool personal = true);
+    ShortcutImport import_stylos(std::span<const std::uint8_t> data,bool command_for_control,
+                                 bool preview_conflicts=false);
     void save(const std::filesystem::path&, const StrokeOptions&) const;
+    std::string encoded(const StrokeOptions&) const;
     unsigned modifiers(unsigned ui_flags) const;
     const ModifierRule* resolve(unsigned tool, unsigned layer, unsigned mask, std::string_view subtool = {}) const;
     void assign(ModifierRule);
@@ -162,18 +167,35 @@ struct ToolSize {
     std::string text() const;
 };
 ToolSize tool_size(Tool, StrokeOptions&, InputProfile&);
+enum class ShortcutCapture { None, Find, Edit, Add };
+struct Preferences;
 struct InputEditor {
     InputProfile profile;
-    std::size_t category{3}, chosen{}, target{}, scope{}, source_tool{}, source_slot{};
+    std::size_t category{3}, chosen{}, target{}, source_tool{}, source_slot{};
     Tool editing_group{Tool::Pen};
     std::string editing_subtool,tool_name,search_text,applied_search;
     StrokeOptions tool_options;
-    std::set<std::string> new_brushes;
+    std::set<std::string> new_brushes, edited_slots;
+    // A backup opened from this editor remains a draft until the user exits.
+    std::shared_ptr<Preferences> restored_groups;
     std::optional<AutoAction> editing_action;
     std::size_t step_index{}, add_step{};
     std::set<std::string> collapsed_groups;
     unsigned mask{2}, layer_code{};
-    bool listening{}, replace{}, dirty{}, adding{};
+    ShortcutCapture capture{};
+    bool replace{}, dirty{}, reveal{}, space_down{};
+    std::size_t match_number{}, match_count{};
+    std::chrono::steady_clock::time_point last_tap{};
+    ui::Point tap_position{};
+    ui::Device tap_device{};
+    bool listening() const { return capture != ShortcutCapture::None && !replace; }
+    void reset_capture() {
+        capture = ShortcutCapture::None;
+        replace = reveal = space_down = false;
+        match_number = match_count = 0;
+        last_tap = {};
+        hint.clear();
+    }
     std::set<std::string> expanded;
     Binding chord;
     std::string hint;

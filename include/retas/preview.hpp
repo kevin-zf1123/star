@@ -78,12 +78,12 @@ struct PreviewOptions {
     std::array<std::uint64_t,2> resources{};
     // Motion's independent positive-placement Text consumer. It rebuilds
     // private masks from raw payload, ignoring all external display caches.
-    bool motion_qt_text_fonts{};
+    bool motion_platform_text_fonts{};
     std::stop_token motion_stop;
     // LightTable's positive-placement Text source keeps its own root copy and
     // normalization decision. It shares mask generation, not Motion's finish.
     // Its bounded vector caches/redraws share costs and the root-copy terminal.
-    bool reference_qt_text_fonts{};
+    bool reference_platform_text_fonts{};
     std::stop_token reference_stop;
     //611D80's nonzero quality sets440500 flag200 for direct vector redraws.
     bool reference_vector_aa2{};
@@ -96,6 +96,9 @@ struct PreviewOptions {
     // A superseded edit preparation can stop without cancelling the
     // resulting immutable scene once publication has completed.
     std::stop_token edit_stop;
+    // Studio motion checks use the same fixed drawing inks as the canvas.
+    // Native output requests can still reproduce archived stroke materials.
+    bool drawing_plane_inks{};
 };
 class FloatingPreview;
 std::shared_ptr<const FloatingPreview> prepare_floating_preview(const DocumentData&,const FloatingSelection&,PreviewOptions options={});

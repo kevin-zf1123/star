@@ -80,6 +80,7 @@ void App::open_motion_options() {
         return;
     }
     motion_options = rebuild = true;
+    motion_notice.clear();
     motion_from = std::to_string(range_begin + 1);
     motion_to = std::to_string(range_end + 1);
     motion_draft = motion_selection;
@@ -121,6 +122,58 @@ std::pair<std::size_t, std::size_t> App::motion_draft_range() {
         throw std::invalid_argument(tr("motion.check_the_start_and_end_against_the_sheet"));
     return {first, last};
 }
+PlaybackSettings App::playback_settings() const {
+    const auto id = playback_timeline();
+    return {range_begin, range_end, loop_motion, id && panels.layout.panels.at(id).play_visible,
+            motion_selection.mode, motion_selection.custom};
+}
+void ProjectSession::set_playback_settings(const PlaybackSettings& play) {
+    range_begin = play.first;
+    range_end = play.last;
+    loop_motion = play.loop;
+    motion_selection = {play.mode, play.custom};
+}
+void App::exit_playback() {
+    const auto prior = playback_settings();
+    const bool changed = draft_loop != prior.loop || draft_visible != prior.visible ||
+        draft_playhead != preferences_.motion_playhead || draft_shadow != preferences_.motion_shadow ||
+        motion_draft.mode != prior.mode || motion_draft.custom != prior.custom ||
+        (!draft_visible && (motion_from != std::to_string(prior.first + 1) || motion_to != std::to_string(prior.last + 1)));
+    request_settings_exit(SettingsArea::Motion, changed, [this, prior](SettingsChoice choice) {
+        if (choice != SettingsChoice::Discard) {
+            auto play = prior;
+            try {
+                if (!draft_visible) std::tie(play.first, play.last) = motion_draft_range();
+                if (motion_draft.resolve(project.sheet()->data(), bank, track).empty())
+                    throw std::invalid_argument("motion.select_at_least_one_track");
+            } catch (const std::exception& ex) {
+                motion_notice = tr(ex.what());
+                return;
+            }
+            play.loop = draft_loop;
+            play.visible = draft_visible;
+            play.mode = motion_draft.mode;
+            play.custom = motion_draft.custom;
+            auto next = preferences_;
+            next.motion_playhead = draft_playhead;
+            next.motion_shadow = draft_shadow;
+            apply_preferences(SettingsArea::Motion, std::move(next), choice);
+            if (choice == SettingsChoice::Session) {
+                if (!temporary_playback) temporary_playback = prior;
+            } else {
+                temporary_playback.reset();
+                home.save_playback(project, play);
+            }
+            set_playback_settings(play);
+            if (auto view = playback_timeline()) {
+                panels.layout.panels.at(view).play_visible = play.visible;
+                panels.changed = true;
+            }
+        }
+        motion_options = false;
+        rebuild = true;
+    });
+}
 void App::motion_panel(Box screen) {
     const auto& sheet = project.sheet()->data();
     const float w = std::min(screen.w - 24, 540.f), h = std::min(screen.h - 24, 568.f);
@@ -131,11 +184,7 @@ void App::motion_panel(Box screen) {
     };
     Widget modal{Dlg, 0, Kind::Modal, r, 32};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, auto, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(modal);
+    settings_modal(std::move(modal), 852, [this] { exit_playback(); }, {w-45,11,30,30});
     label(850, Dlg, {20, 12, 178, 32}, tr("motion.playback_range"), 18);
     label(851,
           Dlg,
@@ -144,7 +193,6 @@ void App::motion_panel(Box screen) {
               " fps",
           13,
           ui::Align::Right);
-    icon(852, Dlg, {w - 45, 11, 30, 30}, Glyph::Close, tr("dialogs.off"), close);
     auto scope_hint = [this] {
         if (draft_visible) {
             if (auto bounds = viewport_range(playback_timeline()))
@@ -174,6 +222,7 @@ void App::motion_panel(Box screen) {
             if (e.type == ui::Input::Change){
                 motion_from = s.get(853).text;
                 motion_to = s.get(854).text;
+                motion_notice.clear();
                 if (draft_visible)
                     set_scope(false);
             }
@@ -261,11 +310,11 @@ void App::motion_panel(Box screen) {
     button(21731,Dlg,{w-227,h-127,96,31},tr("motion.store"),[this]{store_motion();});
     button(21732,Dlg,{w-123,h-127,103,31},tr("motion.recall"),[this]{load_motion(playback_slot);},
            false,bool(playback[playback_slot]));
-    label(861, Dlg, {20, h - 88, w - 40, 24}, scope_hint(), 12);
+    label(861, Dlg, {20, h - 88, w - 40, 24}, motion_notice.empty() ? scope_hint() : motion_notice, 12);
     button(23631,Dlg,{20,h-53,std::min(w-268,173.f),33},tr("movie.title"),[this] {
         open_movie(false,true);
     },false,!motion_draft.resolve(sheet,bank,track).empty());
-    button(862, Dlg, {w - 240, h - 53, 94, 33}, tr("dialogs.back"), close);
+    button(862, Dlg, {w - 240, h - 53, 94, 33}, tr("dialogs.back"), [this]{exit_playback();});
     button(
         863,
         Dlg,
@@ -552,7 +601,6 @@ void App::motion_tick() {
 }
 void App::motion_paint(ui::Painter& p, Box viewport) {
     auto c = ui::palette(scene().theme());
-    p.box(viewport, c.background);
     if (!playing_picture || !visible_motion_frame) {
         p.text(viewport, tr("motion.preparing_playback"), c.secondary, 14, ui::Align::Center);
         return;

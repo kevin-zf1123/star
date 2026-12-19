@@ -1,5 +1,6 @@
 #pragma once
 #include "../media/image.hpp"
+#include "retas/studio/motion.hpp"
 #include "track_appearance.hpp"
 #include <chrono>
 #include <future>
@@ -23,6 +24,13 @@ struct RestoredDrawing {
     bool unbound{};
     std::optional<std::size_t> draft;
 };
+struct PlaybackSettings {
+    std::size_t first{}, last{};
+    bool loop{true}, visible{};
+    MotionSelection::Mode mode{};
+    std::set<MotionTrack> custom;
+    bool operator==(const PlaybackSettings&) const = default;
+};
 struct RecentProject {
     fs::path path;
     std::string name, detail;
@@ -31,9 +39,23 @@ struct RecentProject {
     unsigned frames{};
     std::optional<TrackMix> preview;
     std::optional<RecentDrawing> drawing;
+    std::optional<PlaybackSettings> playback;
+};
+std::string studio_version();
+struct HomeVersion {
+    static constexpr spiderui::Id brand = 21001;
+    using Time = std::chrono::steady_clock::time_point;
+    bool hovered{}, pinned{}, dismissed{};
+    float progress{};
+    Time last{};
+    bool visible() const { return pinned || (hovered && !dismissed); }
+    void hover(bool over);
+    void toggle();
+    bool advance(Time now, bool reduced_motion);
 };
 struct Home {
     bool visible{}, session{}, ready{}, dirty{}, read_error{};
+    HomeVersion version;
     float scroll{};
     fs::path location, session_file;
     std::vector<RecentProject> recent;
@@ -48,6 +70,8 @@ struct Home {
     void remember(RecentProject);
     const TrackMix& preview(const fs::path&) const;
     void save_preview(const fs::path&, const TrackMix&);
+    const PlaybackSettings* playback(const Project&) const;
+    void save_playback(const Project&, const PlaybackSettings&);
     void remove(const fs::path&);
     void flush();
 };

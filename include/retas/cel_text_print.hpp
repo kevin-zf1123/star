@@ -5,7 +5,7 @@
 #include <stop_token>
 
 namespace retas {
-enum class CelPrintTextFonts { None, Qt };
+enum class CelPrintTextFonts { None, Platform };
 enum class CelPrintPlaneMode { Color, LayerPalette };
 // Document-sized opaque white-paper image for the native print intermediate's
 // ordinary Text/Indication, canonical General rasters (native depth/DPI dispatch)
@@ -23,7 +23,7 @@ enum class CelPrintPlaneMode { Color, LayerPalette };
 // Private vector caches follow fresh-load block allocation: every logical
 // tile retains transparent-white backing, including edge padding.
 // Hidden content owners participate; Frame retains owner/child visibility.
-// Nonempty Text requires the explicit main-thread Qt font adapter. Source data,
+// Nonempty Text requires the explicit platform font adapter. Source data,
 // caches and history are unchanged. This function owns no printer or window.
 std::optional<Raster> render_cel_text_print_image(const DocumentData&,
     CelPrintTextFonts=CelPrintTextFonts::None,std::stop_token={});

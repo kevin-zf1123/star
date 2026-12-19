@@ -14,7 +14,7 @@ The headless consumer is:
 ```sh
 paintman_process input.cel prepared.cel raster-export
 paintman_process input.cel prepared.dga raster-export --export-whole 1
-paintman_process input.cel text.cel raster-export --text-font-backend qt
+paintman_process input.cel text.cel raster-export --text-font-backend system
 paintman_process prepared.cel output.png render
 ```
 
@@ -22,7 +22,7 @@ paintman_process prepared.cel output.png render
 
 ## Options and page geometry
 
-`RasterExportOptions` contains a size mode, pixel width/height, DPI, `whole`, sixteen category switches, integer `trace_type`/`trace_value`, optional main-line recoloring, and `text_fonts` (`RasterExportTextFonts::None` or `Qt`). Text fonts default to `None`; `--text-font-backend qt` explicitly selects the Qt implementation. Category defaults match native profile0. Width/height/DPI zero select their source-document initial values; other supplied values must produce valid geometry. `whole` defaults to false. Trace defaults are type1 and value100; recoloring defaults to disabled, with opaque black as its stored color.
+`RasterExportOptions` contains a size mode, pixel width/height, DPI, `whole`, sixteen category switches, integer `trace_type`/`trace_value`, optional main-line recoloring, and `text_fonts` (`RasterExportTextFonts::None` or `Platform`). Text fonts default to `None`; `--text-font-backend system` explicitly selects the platform font backend. Category defaults match native profile0. Width/height/DPI zero select their source-document initial values; other supplied values must produce valid geometry. `whole` defaults to false. Trace defaults are type1 and value100; recoloring defaults to disabled, with opaque black as its stored color.
 
 Let `px(L,D)` be native Length conversion, including `legacy_rt_double_to_int` rounding. BaseInfo is copied before changing the fields below. Dialog DPI, frame mode, scale, flags and unrelated Lengths retain their source values.
 
@@ -100,7 +100,7 @@ For nonzero trace type, the temporary uses black coverage; alpha at least `uint8
 
 ## Text mask materialization
 
-With `text_fonts=Qt`, ordinary Text `40000800` and Indication `48040800` owners consume exact `40000004` children through native `642010`. Category and visibility gates run before parsing Text or constructing the optional font runtime. Excluded malformed Text therefore does not require fonts. An admitted request follows the [font backend's main-thread and application lifetime rules](text-font-backend-contract.md#runtime-and-resource-ownership); a QCore-only host rejects. Display caches are neither required nor consumed, and no cache pointer is published to the source.
+With `text_fonts=Platform`, ordinary Text `40000800` and Indication `48040800` owners consume exact `40000004` children through native `642010`. Category and visibility gates run before parsing Text or constructing the optional font runtime. Excluded malformed Text therefore does not require fonts. An admitted request follows the [font backend's resource rules](text-font-backend-contract.md#runtime-and-resource-ownership). Display caches are neither required nor consumed, and no cache pointer is published to the source.
 
 Each child builds independent binary glyph and optional leader masks at the **source document DPI**. The shared bounded font adapter retains native ReadString mutation, point-size conversion and line layout. Measured zero width/height become one before layout. Unlike ordinary display, this terminal does not suppress an empty Text's enabled leader. Owner width/height and DPI do not define Text geometry. Child DPI must be finite and positive; document/font limits remain those of the font backend. For each anchor component, it first adds the local anchor to the crop-shifted owner origin with a signed32 check, then multiplies the whole sum by `sourceDocumentDPI / childDPI` and truncates. This order matters for mixed DPI and cropped pages.
 
@@ -120,7 +120,7 @@ The caller then applies ChangeResolution2/Copy1 to the old cropped width/height,
 
 ## Errors, limits and evidence
 
-The source must have bounded, restored content. Consumed opaque owners/children, malformed physical blocks, invalid numeric geometry and unsupported vector consumers reject. Admitted Text rejects by default; explicit Qt selection enables the ordinary Text/Indication terminal above. Text under other owner families remains unsupported. A disabled/unavailable backend rejects only when an admitted Text requires it. Grid/Guide/Vanishing and other child kinds without a native materializer leave their admitted sink empty. These rules preserve existing renderer boundaries rather than silently emitting missing Text pixels.
+The source must have bounded, restored content. Consumed opaque owners/children, malformed physical blocks, invalid numeric geometry and unsupported vector consumers reject. Admitted Text rejects by default; explicit platform font selection enables the ordinary Text/Indication terminal above. Text under other owner families remains unsupported. A disabled/unavailable backend rejects only when an admitted Text requires it. Grid/Guide/Vanishing and other child kinds without a native materializer leave their admitted sink empty. These rules preserve existing renderer boundaries rather than silently emitting missing Text pixels.
 
 Source metadata and map nodes are admitted before copying. Page metadata, Adjust tables, source validation, sampling temporaries, vector preparations, COW blocks and merges share cumulative byte and work counters. Dimensions and pixel counts must fit the renderer and its backing type. Physical line writes outside owned temporary backing reject. Cancellation and all exceptions discard the whole candidate; no live source, history or existing CLI output is partially published.
 

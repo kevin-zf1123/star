@@ -94,10 +94,10 @@ BatchSetArchive load_batch_set_directory(const std::filesystem::path& root,
 // Pre-encode the entire candidate before publication. Preserves all loaded
 // orphan/stale files. An existing destination must be the captured source root
 // with unchanged filesystem generation; unrelated existing trees reject.
-// On Windows, native same-parent directory renames preserve the original in
+// On Windows and FreeBSD 15.1, same-parent directory renames preserve the original in
 // a backup and attempt rollback if candidate publication fails; the root can
 // briefly be absent. This is not a crash transaction or atomic exchange.
-// On macOS a same-parent staged tree is atomically exchanged with the existing tree;
+// On macOS and Linux a staged tree is atomically exchanged with the existing tree.
 // this is a modern whole-tree policy, stronger than native per-leaf Close.
 // Path ancestors/relative members reject symlinks and traversal (macOS's
 // protected /tmp and /var aliases are admitted).
@@ -107,8 +107,8 @@ BatchSetArchive load_batch_set_directory(const std::filesystem::path& root,
 // a retained existing directory into an absent slot by deleting its files.
 // Concurrent mutation of source/destination directories is unsupported.
 // Cancellation before publication leaves the destination intact. Read-only
-// cleanup targets reject before staging; macOS also rejects immutable/append
-// flags. Normal cleanup removes the old exchanged stage or Windows backup.
+// cleanup targets reject before staging. macOS and FreeBSD check immutable
+// and append-only flags. Normal cleanup removes the displaced tree.
 // An exceptional cleanup failure is reported explicitly as published/not-published; it is never silently ignored.
 // Nullopt typed optional fields omit pending writes and retain unshadowed old
 // records; empty strings explicitly write native space. Orphan PFF bytes are

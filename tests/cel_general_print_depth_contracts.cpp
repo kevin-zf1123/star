@@ -2,11 +2,7 @@
 #include "retas/text_tool.hpp"
 #include "retas/text_font_backend.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
 #include <iostream>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 namespace {
 int checks{};
@@ -57,16 +53,10 @@ void rgb24(){
 }
 void mixed_text(TextFontBackend& fonts){
     for(int depth:{1,8,24}){auto d=fixture(depth);auto& p=d.layers[0].planes[0];p.common.flags[4]=1;p.common.color=color(0,0,255);auto& b=tile(*p.raster);std::fill(b.begin(),b.end(),255);
-        Layer t;t.family=0x48040800;t.common.resolution=72;t.common.opacity=50;Plane q;q.family=0x40000004;q.common.resolution=144;TextParameters text;text.text=ascii("H");text.font_name=ascii("Arial");text.font_size=8;text.text_anchor={8,8};text.text_color=0xff;q.specific=encode_text_parameters(text);t.planes={q};d.layers.push_back(t);fonts.prepare(d);const auto& m=*d.layers.back().planes[0].runtime_text_cache->masks;auto out=render_cel_text_print_image(d,CelPrintTextFonts::Qt);check(bool(out),"mixed low-depth/Text print graph admitted");bool ink{};
+        Layer t;t.family=0x48040800;t.common.resolution=72;t.common.opacity=50;Plane q;q.family=0x40000004;q.common.resolution=144;TextParameters text;text.text=ascii("H");text.font_name=ascii("Arial");text.font_size=8;text.text_anchor={8,8};text.text_color=0xff;q.specific=encode_text_parameters(text);t.planes={q};d.layers.push_back(t);fonts.prepare(d);const auto& m=*d.layers.back().planes[0].runtime_text_cache->masks;auto out=render_cel_text_print_image(d,CelPrintTextFonts::Platform);check(bool(out),"mixed low-depth/Text print graph admitted");bool ink{};
         for(int y=0;y<m.glyph.raster.height;++y)for(int x=0;x<m.glyph.raster.width;++x)if(m.glyph.raster.pixel(x,y).a){ink=true;const auto expected=depth==24?Pixel::rgba8(255,128,128):Pixel::rgba8(127,0,128);check(out->pixel(m.glyph.origin[0]+x,m.glyph.origin[1]+y)==expected,"low-depth leaf combines directly behind real Text instead of precomposing its owner");}check(ink,"actual Text glyph coverage exercised");
     }
 }
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-void adapter(){for(int scale:{1,2,4,8}){auto d=fixture(1,80,60,scale);mask(*d.layers[0].planes[0].raster,2*scale,3*scale);d.layers[0].common.flags[1]=0;const auto expected=print(d);const auto actual=paintman::cel_print_image(d,{});for(int y=0;y<60;++y)for(int x=0;x<80;++x){const auto c=actual.pixel(x,y);check(expected.pixel(x,y)==Pixel::rgba8(qRed(c),qGreen(c),qBlue(c),qAlpha(c)),"actual QImage entry consumes hidden-owner bitmap sources at every DPI selector");}}}
-#endif
 }
-int main(int argc,char** argv){try{{QCoreApplication app(argc,argv);same_dpi_masks();scaled_masks();rgb24();
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-adapter();
-#endif
+int main(int argc,char** argv){try{{same_dpi_masks();scaled_masks();rgb24();
 }TextFontBackend fonts;mixed_text(fonts);std::cout<<checks<<" CEL General print depth checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

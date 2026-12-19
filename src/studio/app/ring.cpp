@@ -123,7 +123,10 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         add(Glyph::Back,tr("key_manager.set_playback_start"),[this,row,frame]{timeline_action("in",row,frame);});
         add(Glyph::Forward,tr("key_manager.set_playback_end"),[this,row,frame]{timeline_action("out",row,frame);});
         add(Glyph::Add,tr("timeline.new_here"),[this,row,frame]{timeline_action("new",row,frame);});
+        add(Glyph::Pencil,tr("draft.quick"),[this,frame]{quick_draft(frame);});
         add(Glyph::Close,tr("timing.blank"),[this,row,frame]{timeline_action("blank",row,frame);});
+        if(timing_edit && can_cancel_exposure(bank,row,frame))
+            add(Glyph::Remove,tr("timing.cancel"),[this,row,frame]{timeline_action("cancelExposure",row,frame);});
         add(Glyph::LayerLock,tr("timing.trackOptions"),[this,row,frame]{timeline_action("tracks",row,frame);});
         add(Glyph::Check,tr("work.toggle_tip"),[this,row,frame]{timeline_action("done",row,frame);});
         add(Glyph::Movie,tr("media.title"),[this]{open_media();});
@@ -132,6 +135,7 @@ void App::show_ring(Id view, P origin, RingKind kind) {
             add(family->icon,tr(family->title),[this,family,c]{pin_orb(*family,c);});
     } else if (kind == RingKind::Add) {
         add(Glyph::Timeline,tr("pager.track"),[this,c]{add_quick_orb(OrbRole::TrackPager,c);});
+        add(Glyph::Pencil,tr("draft.quick"),[this,c]{add_quick_orb(OrbRole::Draft,c);});
         add(Glyph::Light,tr("pager.light"),[this,c]{add_quick_orb(OrbRole::LightPager,c);});
         add(Glyph::Dropper,tr("pager.pick"),[this,c]{add_quick_orb(OrbRole::ColorPick,c);});
         add(Glyph::Play,tr("pager.play"),[this,c]{add_quick_orb(OrbRole::Playback,c);});

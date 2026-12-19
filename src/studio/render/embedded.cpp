@@ -27,6 +27,7 @@ Result Child::render(const RenderKey& key, const DocumentData& data, unsigned) {
     options.motion_check = key.motion_check;
     options.motion_show_shadow = key.motion_check && key.motion_show_shadow;
     options.stylos_score_pixels = key.motion_check;
+    options.drawing_plane_inks = true;
     auto display = lettering::worker_copy(data);
     // The desktop forwards the compressed bytes to the worker process.
     // Here expand them in a private render snapshot so prefetching a cut

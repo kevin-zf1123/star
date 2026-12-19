@@ -23,6 +23,7 @@ void process(std::span<std::uint8_t> mapping) {
         options.motion_show_shadow = h.motion_check == MotionWithShadow;
         options.minimum_line_width = h.minimum_width;
         options.drawing_vector_antialias = h.antialias;
+        options.drawing_plane_inks = true;
         const PreviewScene scene(doc, nullptr, {}, options);
         if (auto bg = scene.background()) {
             h.has_background = 1;

@@ -8,6 +8,8 @@
 #include "retas/batch_image_codec.hpp"
 #include "retas/studio/color.hpp"
 #include "retas/vector_color_metadata.hpp"
+#include "retas/vector_geometry.hpp"
+#include "retas/layer_plane.hpp"
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -37,6 +39,145 @@ Project sample(bool vector) {
         plane.raster->set_pixel(1,1,Pixel::rgba8(36,105,165,128));
     }
     return p;
+}
+void check_preview(const fs::path& root) {
+    CutSpec spec;
+    spec.width = 1281;
+    spec.height = 731;
+    spec.frames = 8;
+    spec.drawings = 1;
+    spec.hold = 1;
+    spec.vector = true;
+    auto p = Project::create_cut(spec);
+    auto& data = p.active().document->data;
+    const auto primary = std::size_t(data.layers[0].current_plane);
+    auto& planes = data.layers[0].planes;
+    const auto trace = std::size_t(std::ranges::find(planes, 0x21220001u, &Plane::family) - planes.begin());
+    require(trace < planes.size(), "trace ink");
+    auto stroke = [&](std::size_t plane, double y, double slope, unsigned color) {
+        p.select_plane(0, plane);
+        std::vector<VectorBrushStrokeSample> points;
+        for (int x = 120; x <= 420; x += 6)
+            points.push_back({{double(x), y + (x - 120) * slope}, 1});
+        StylosPenSettings pen;
+        pen.sampling = false;
+        pen.width_px = 3;
+        require(p.stroke(p.key(p.active_id()), pen, pack_ink(0), points), "preview crossing stroke");
+        auto& layer = data.layers[0];
+        auto& child = layer.planes[plane];
+        set_vector_layer_line_colors(layer, vector_line_plane_references(child), pack_ink(0xff0000));
+        child.common.color = pack_ink(color);
+    };
+    stroke(primary, 200, .25, 0);
+    stroke(trace, 275, -.25, 0x0000ff);
+    const auto wire = data.layers[0].specific;
+    finish::Sample source{data, p.encoding(), false};
+    auto check = [&](const finish::Page& page) {
+        const auto image = page->at_scale(3);
+        require(image->width == 1281 && image->height == 731 && page->at_scale(.25)->width < 400,
+                "zoomed preview used a thumbnail, or missing reduced levels");
+        const auto& bytes = image->rgba;
+        unsigned blue{}, black{}, soft{};
+        for (std::size_t i = 0; i < bytes.size(); i += 4) {
+            require(bytes[i] <= bytes[i + 2], "preview used the red ink on an archived stroke");
+            blue += bytes[i + 2] > bytes[i] + 128;
+            black += !bytes[i] && !bytes[i + 1] && !bytes[i + 2];
+            soft += bytes[i + 1] > 0 && bytes[i + 1] < 255;
+        }
+        require(blue > 200 && black > 200, "missing plane ink at a crossing");
+        return soft;
+    };
+    finish::Options options;
+    auto& style = options.style[2];
+    const auto first = finish::preview(source, style, {});
+    require(first.before && first.after && first.error.empty(), "binary preview failed");
+    require(check(first.before) > 0 && check(first.after) == 0, "binary mode or original coverage");
+    style.vector_level = 220;
+    auto wide = finish::preview(source, style, {});
+    require(wide.before == first.before && wide.after->levels[0]->rgba != first.after->levels[0]->rgba,
+            "line width changed the original or did not refresh output");
+    style.vectors = finish::VectorMode::Raster;
+    auto smooth = finish::preview(source, style, {});
+    require(smooth.before == first.before && check(smooth.after) > 0, "antialiasing ignored");
+    style.binary_raster = false;
+    auto other = finish::preview(source, style, {});
+    require(other.after->levels[0]->rgba == smooth.after->levels[0]->rgba,
+            "bitmap settings changed a pure vector plane");
+    finish::Progress progress;
+    finish::Plan::capture(p, options).write(root, progress);
+    auto saved = decode_tga(read_file(root / "A/A0001.tga"));
+    const auto& bytes = smooth.after->levels[0]->rgba;
+    for (int y = 190; y < 285; ++y)
+        for (int x = 100; x < 450; ++x) {
+            auto at = (std::size_t(y) * saved.width + x) * 4;
+            require(saved.pixel(x, y) == Pixel::rgba8(bytes[at], bytes[at + 1], bytes[at + 2]),
+                    "exported ink did not match the displayed result");
+        }
+    style.vectors = finish::VectorMode::Vector;
+    auto kept = finish::preview(source, style, {});
+    if (!kept.after)
+        throw std::runtime_error("vector preview: " + kept.error);
+    check(kept.after);
+    for (const auto& page : {kept.before, kept.after}) {
+        require(bool(page->vectors), "retained vectors did not reach display renderer");
+        auto view = finish::draw_region({page->vectors, {105, 185, 192, 104}, 4}, {});
+        require(view && view->width == 768 && view->height == 416, "high resolution viewport size");
+        unsigned blue{}, black{};
+        for (std::size_t n = 0; n < view->rgba.size(); n += 4) {
+            const auto* px = view->rgba.data() + n;
+            blue += px[2] > px[0] + 64;
+            black += !px[0] && !px[1] && !px[2];
+            require(px[0] <= px[2], "redraw reintroduced archived stroke colors");
+        }
+        require(blue > 1000 && black > 1000, "zoomed region missed a translated line");
+    }
+    auto prepared = finish::prepare_preview(source, style, {});
+    auto cel = decode_cel(encode_cel(prepared));
+    require(cel.layers.at(0).family == 0x21200000 && cel.layers[0].planes.size() == 3 &&
+                !vector_line_plane_references(cel.layers[0].planes[2]).empty(),
+            "lost editable trace plane");
+    require(data.layers[0].specific == wire && source.drawing.layers[0].specific == wire,
+            "preview modified the drawing");
+}
+void bitmap_preview() {
+    auto p = sample(false);
+    auto& data = p.active().document->data;
+    auto& owner = data.layers.front();
+    owner.family = 0x12000200;
+    owner.common.depth = 1;
+    owner.common.x = 4;
+    owner.common.y = 3;
+    owner.planes = {make_plane(owner, 0x11210001, ascii("Red"), pack_ink(0xff0000))};
+    auto& raster = *owner.planes[0].raster;
+    auto& tile = raster.tiles[{1, 0}];
+    tile = std::make_shared<Bytes>(raster.tile_bytes(), 0);
+    for (int y = 0; y < 4; ++y)
+        (*tile)[y * 32 + 3] = 255;
+    data.base.lengths[6].value = 3;
+    data.base.lengths[7].value = 2;
+    finish::Sample source{data, p.encoding(), false};
+    finish::Style style;
+    auto color = [&](int x, int y) {
+        auto pair = finish::preview(source, style, {});
+        if (!pair.after)
+            throw std::runtime_error(pair.error);
+        auto& image = pair.after->levels[0];
+        auto at = image->rgba.data() + 4 * (y * image->width + x);
+        return Pixel::rgba8(at[0], at[1], at[2]);
+    };
+    const auto white = Pixel::rgba8(255, 255, 255);
+    style.raster_level = 127;
+    require(color(36, 1) == white, "bitmap threshold admitted less than half coverage");
+    style.raster_level = 128;
+    require(color(36, 1) == Pixel::rgba8(255, 0, 0), "bitmap threshold tie or cropped placement");
+    style.raster_level = 255;
+    require(color(37, 1) == white, "blank bitmap became ink at maximum width");
+    style.binary_raster = false;
+    auto smooth = color(36, 1);
+    require(smooth.r == 65535 && smooth.g > 0 && smooth.g < 65535 && smooth.b == smooth.g,
+            "smooth bitmap lost coverage");
+    style.vectors = finish::VectorMode::Raster;
+    require(color(36, 1) == smooth, "vector mode affected bitmap ink");
 }
 void check_names(const fs::path& path) {
     auto p=sample(true);
@@ -249,6 +390,8 @@ int main(int argc,char** argv) try {
         return 0;
     }
     Temporary tmp;
+    check_preview(tmp.path/"preview");
+    bitmap_preview();
     check_names(tmp.path/"ink");
     check_alpha(tmp.path);
     check_fraction(tmp.path/"fractions");

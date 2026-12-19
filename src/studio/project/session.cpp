@@ -292,7 +292,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p,
     auto& links = j["links"] = Json::array();
     if (!discard)
         for (auto& [b, id] : p.mappings_)
-            links.push_back({b.bank == ScoreBank::Primary, b.track, b.name, b.label, id});
+            links.push_back({b.bank == ScoreBank::Primary, b.track, b.name, b.label, id.value_or(0)});
     std::unique_ptr<ScoreDocument> score;
     if (p.sheet_ && !discard &&
         (p.sheet_->modified() || p.source_.empty() || p.mapping_generation_ != p.saved_mappings_))
@@ -636,14 +636,15 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     } else
         out.profile = p.metadata_.color();
     for (auto& link : j.at("links")) {
-        auto found = ids.find(link.at(4).get<DrawingId>());
-        if (found == ids.end())
+        const auto linked=link.at(4).get<DrawingId>();
+        auto found = ids.find(linked);
+        if (linked && found == ids.end())
             continue;
         Project::Binding b{link.at(0).get<bool>() ? ScoreBank::Primary : ScoreBank::Derived,
                            link.at(1).get<std::size_t>(),
                            link.at(2).get<std::string>(),
                            link.at(3).get<std::string>()};
-        p.mappings_[std::move(b)] = found->second;
+        p.mappings_[std::move(b)] = linked?std::optional{found->second}:std::nullopt;
     }
     if (auto w = j.find("workFile"); w != j.end()) {
         try {

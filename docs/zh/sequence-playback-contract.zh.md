@@ -30,7 +30,7 @@ PFF精确有序字段为：Scale(binary64)；Pause、PauseTime、ShowLightTable�
 
 固定区域为初始page或含origin的选区bounds；ShowAll按各已载入frame的全page。Scale<100按原版rounding缩cache，>=100保持未缩尺寸，显示缩放留给view。缓存和不可用帧的替代图均在分配前检查尺寸和存储大小。
 
-Motion用native output request处理完整准入stack，排除selection及可选shadow。OnlyLine改child visibility而保留隐藏vector owner；二值Paint沿强制production visibility/opacity。Formal Line（含64bit owner）用page-sized target32 AA2 temporary及负owner XY。Paint/Select、Temp用同一request几何；Shape/Ruler沿已准入普通helper。Unsafe普通Line/Pure组合明确拒绝。普通Text/Indication由显式MotionFrameRequest::text_fonts=MotionTextFonts::Qt启用，默认None拒绝可见非空Text。私有正placement mask支持mixed child DPI和owner density0..100，先glyph后leader，无owner2/4栈停止，忽略child共同modifier及Adjust颜色。隐藏/OnlyLine排除和空Text不初始化字体；可见非空density0/离页Text仍验证字体。外部显示cache不消费，session快照递归清除其引用，见[Text字体合同](text-font-backend-contract.zh.md#cel-motioncheck-text)。
+Motion用native output request处理完整准入stack，排除selection及可选shadow。OnlyLine改child visibility而保留隐藏vector owner；二值Paint沿强制production visibility/opacity。Formal Line（含64bit owner）用page-sized target32 AA2 temporary及负owner XY。Paint/Select、Temp用同一request几何；Shape/Ruler沿已准入普通helper。Unsafe普通Line/Pure组合明确拒绝。普通Text/Indication由显式MotionFrameRequest::text_fonts=MotionTextFonts::Platform启用，默认None拒绝可见非空Text。私有正placement mask支持mixed child DPI和owner density0..100，先glyph后leader，无owner2/4栈停止，忽略child共同modifier及Adjust颜色。隐藏/OnlyLine排除和空Text不初始化字体；可见非空density0/离页Text仍验证字体。外部显示cache不消费，session快照递归清除其引用，见[Text字体合同](text-font-backend-contract.zh.md#cel-motioncheck-text)。
 
 Root cache为白色补色RGB；LightTable单独再乘alpha后插入；缩放前用整数shift terminal合显式BG。每个256像素source物理tile交集映射到完整destination，分母为source交集。目标tile宽较小时用截断的12bit bin step及整数均值，各source tile重新开始，保留原版丢尾；否则Stretch使用quotient/remainder误差相位。空交集和空bin显式填BG，不重现原版unchecked行为。
 
@@ -59,10 +59,10 @@ paintman_process recipe - batch-sequence --frame A.cel --frame B.cel \
   --current 0 --first 1 --last 2 --dirty discard
 paintman_process A.cel - sequence-preview --frame A.cel --frame B.cel --steps 3
 paintman_process A.cel frame.png motion-check --frame A.cel --frame B.cel \
-  --steps 3 --tick-ms 41 --prefs motion.pff --text-font-backend qt
+  --steps 3 --tick-ms 41 --prefs motion.pff --text-font-backend system
 ```
 
-text-font-backend qt在application主线程显式启用现代Qt Text adapter，不增加PFF字段；未知或重复provider在PNG/偏好发布前失败。current零基、range一基；dirty默认Cancel。tick-ms提供逻辑clock，不sleep或模拟输入；blank event导出BlankColor。command整数在最后请求tick提交；偏好只在成功正常close后写出。Batch current/files及accepted数字包见[BatchSet合同](../batch-set-contract.md)。
+`--text-font-backend system` 为本次请求启用平台字体后端，不增加 PFF 字段。未知或重复provider在PNG/偏好发布前失败。current零基、range一基；dirty默认Cancel。tick-ms提供逻辑clock，不sleep或模拟输入；blank event导出BlankColor。command整数在最后请求tick提交；偏好只在成功正常close后写出。Batch current/files及accepted数字包见[BatchSet合同](../batch-set-contract.md)。
 
 静态锚点：PaintMan6.6.0.0 x86 Source2范围/结算1158182–1158602、cleanup1158684–1158712、46D700导航178309–178667、LAYP201995–202572及206110–206328；Motion440500的0x201/203为1082784/1084393，AA2分派105231–105253、926231–926255、794581–794594，缩cache为68C6D0。batch_driver及batch_workflow_cli专项覆盖字面像素、clock、偏好、live所有权、失败及生产命令。本轮未执行原版、UI/UX、真笔/鼠标或Windows验证。
 

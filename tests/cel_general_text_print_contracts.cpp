@@ -2,13 +2,9 @@
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 namespace {
 int checks{};std::stop_source* cancel_on_tile{};
@@ -17,7 +13,7 @@ template<class F>void rejects(F f,const char* why){bool failed{};try{f();}catch(
 DocumentData general(int depth=32){return make_document(80,60,depth,144);}
 Raster print(const DocumentData& d,CelPrintTextFonts fonts=CelPrintTextFonts::None){auto r=render_cel_text_print_image(d,fonts);check(bool(r),"bounded print graph admitted");return std::move(*r);}
 void raster_literals(){
-    int argc=1;char name[]="general-print-core-only";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);
+
     for(int depth:{32,64}){
         auto d=general(depth);auto& l=d.layers[0];auto& p=l.planes[0];p.raster->set_pixel(2,3,Pixel::rgba8(17,34,51,127));const auto before=encode_cel(d);const auto backing=p.raster->tiles.begin()->second;
         check(print(d).pixel(2,3)==Pixel::rgba8(137,145,154),"native General keeps raw127-alpha complement on opaque paper");
@@ -61,13 +57,13 @@ void mixed_fonts(TextFontBackend& fonts){
         auto d=mixed(depth);d.layers[1].family=family;d.layers[1].planes[0].common.resolution=dpi;fonts.prepare_image(d);const auto& cache=*d.layers[1].planes[0].runtime_text_cache;
         resolution_detail::Budget budget;const auto masks=cache.image_geometry?text_font_detail::zero_placement_masks(d.layers[1],d.layers[1].planes[0],*cache.masks,budget):*cache.masks;
         // Locate modern font ink only; expected channel arithmetic is literal.
-        const int ox=cache.image_geometry?0:d.layers[1].common.x,oy=cache.image_geometry?0:d.layers[1].common.y;bool ink{};const auto before=encode_cel(d);const auto out=print(d,CelPrintTextFonts::Qt);
+        const int ox=cache.image_geometry?0:d.layers[1].common.x,oy=cache.image_geometry?0:d.layers[1].common.y;bool ink{};const auto before=encode_cel(d);const auto out=print(d,CelPrintTextFonts::Platform);
         for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a){ink=true;check(out.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(192,65,128),"Text glyph then behind General preserves literal red/blue raw complement");}
-        if(depth==32&&family==0x40000800u&&dpi==144){auto alpha128=d;auto& r=*alpha128.layers[0].planes[0].raster;for(int y=0;y<60;++y)for(int x=0;x<80;++x)r.set_pixel(x,y,Pixel::rgba8(0,0,255,128));const auto asymmetric=print(alpha128,CelPrintTextFonts::Qt);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(asymmetric.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(191,64,128),"Text127 before General128 distinguishes source rounding and draw order");}
-        if(depth==32&&family==0x40000800u&&dpi==144){auto sealed=d;auto blocker=general().layers[0];blocker.common.opacity_mode=2;sealed.layers.insert(sealed.layers.begin()+1,blocker);const auto paper=print(sealed,CelPrintTextFonts::Qt);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(paper.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(255,128,128),"opaque missing block retains partial Text RGB while sealing the lower blue owner");}
+        if(depth==32&&family==0x40000800u&&dpi==144){auto alpha128=d;auto& r=*alpha128.layers[0].planes[0].raster;for(int y=0;y<60;++y)for(int x=0;x<80;++x)r.set_pixel(x,y,Pixel::rgba8(0,0,255,128));const auto asymmetric=print(alpha128,CelPrintTextFonts::Platform);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(asymmetric.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(191,64,128),"Text127 before General128 distinguishes source rounding and draw order");}
+        if(depth==32&&family==0x40000800u&&dpi==144){auto sealed=d;auto blocker=general().layers[0];blocker.common.opacity_mode=2;sealed.layers.insert(sealed.layers.begin()+1,blocker);const auto paper=print(sealed,CelPrintTextFonts::Platform);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(paper.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(255,128,128),"opaque missing block retains partial Text RGB while sealing the lower blue owner");}
         check(ink&&encode_cel(d)==before,"mixed printing leaves source payload, saved data and caches intact");
-        d.layers[1].common.flags[1]=0;d.layers[1].common.opacity_mode=2;check(print(d,CelPrintTextFonts::Qt).same_pixels(out),"hidden Text owner2 neither skips nor truncates the General lower stack");
-        std::swap(d.layers[0],d.layers[1]);const auto reversed=print(d,CelPrintTextFonts::Qt);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(reversed.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(128,65,192),"General foreground reverses the red/blue complement order");
+        d.layers[1].common.flags[1]=0;d.layers[1].common.opacity_mode=2;check(print(d,CelPrintTextFonts::Platform).same_pixels(out),"hidden Text owner2 neither skips nor truncates the General lower stack");
+        std::swap(d.layers[0],d.layers[1]);const auto reversed=print(d,CelPrintTextFonts::Platform);for(int y=0;y<masks.glyph.raster.height;++y)for(int x=0;x<masks.glyph.raster.width;++x)if(masks.glyph.raster.pixel(x,y).a)check(reversed.pixel(ox+masks.glyph.origin[0]+x,oy+masks.glyph.origin[1]+y)==Pixel::rgba8(128,65,192),"General foreground reverses the red/blue complement order");
     }
 }
 void boundaries(){
@@ -80,14 +76,9 @@ void boundaries(){
     d=general();d.layers[0].common.opacity_mode=2;const auto before=encode_cel(d);std::stop_source stop;cancel_on_tile=&stop;bool failed{};try{render_cel_text_print_image(d,CelPrintTextFonts::None,stop.get_token());}catch(const std::exception&){failed=true;}cancel_on_tile=nullptr;check(stop.stop_requested()&&failed&&encode_cel(d)==before,"cancellation during target backing allocation publishes no output or source changes");
     d=general();d.layers[0].common.opacity_mode=2;auto& p=d.layers[0].planes[0];p.common.width=p.common.height=16384;p.raster=Raster(16384,16384,32,144);check(print(d).pixel(79,59)==Pixel::rgba8(255,255,255),"huge sparse opaque source clips work and allocation to bounded target page");
 }
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-void adapter(){auto d=mixed();d.layers[0].common.flags[1]=d.layers[1].common.flags[1]=0;const auto expected=print(d,CelPrintTextFonts::Qt);const auto image=paintman::cel_print_image(d,{});for(int y=0;y<60;++y)for(int x=0;x<80;++x){const auto c=image.pixel(x,y);check(Pixel::rgba8(qRed(c),qGreen(c),qBlue(c),qAlpha(c))==expected.pixel(x,y),"actual QImage print entry consumes mixed hidden-owner CPU output");}}
-#endif
 }
-void* operator new(std::size_t n){if(cancel_on_tile&&n==262144){auto* stop=cancel_on_tile;cancel_on_tile=nullptr;stop->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(cancel_on_tile&&n==262144){auto* stop=cancel_on_tile;cancel_on_tile=nullptr;stop->request_stop();}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}void operator delete[](void* p,std::size_t)noexcept{std::free(p);}
 int main(){try{raster_literals();raster_stack_gates();TextFontBackend fonts;mixed_fonts(fonts);boundaries();
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-adapter();
-#endif
 std::cout<<checks<<" CEL General/Text print checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

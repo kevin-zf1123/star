@@ -1,23 +1,54 @@
 #pragma once
 #include "../project/files.hpp"
+#include <spiderui/ui.hpp>
+#include <chrono>
 #include <deque>
 namespace retas::studio {
-struct FileView {
-    enum class Editor { None, Folder, Number };
+struct FilePosition {
     using Entries = std::vector<ProjectFiles::Entry>;
-    bool open{}, from_sheet{}, dirty{true};
-    fs::path directory, selected, listed, loading;
+    fs::path directory, selected;
     float scroll{};
     std::shared_ptr<const Entries> rows;
+};
+struct FilePane : FilePosition {
+    bool dirty{true};
+    fs::path listed, loading;
     std::future<Entries> scan;
+};
+struct FileTarget {
+    bool right{};
+    fs::path folder;
+    spiderui::Rect highlight;
+};
+struct FileView : FilePane {
+    enum class Editor { None, Folder, Number, Delete, Unlink };
+    struct Drag {
+        bool right{}, moving{};
+        spiderui::Point start{}, pointer{};
+        std::chrono::steady_clock::time_point scrolled{};
+        ProjectFiles::Entry source;
+        std::optional<FileTarget> target;
+    };
+    bool open{}, from_sheet{}, split{}, right{}, second_opened{};
+    FilePane second;
+    FilePane& pane(bool side) { return side ? second : static_cast<FilePane&>(*this); }
+    const FilePane& pane(bool side) const { return side ? second : static_cast<const FilePane&>(*this); }
+    FilePane& current() { return pane(right); }
+    const FilePane& current() const { return pane(right); }
+    std::optional<Drag> drag;
+    std::optional<ProjectFiles::Change> confirmation;
     std::deque<ProjectFiles::Change> pending;
     std::future<ProjectFiles::Receipt> writing;
     std::string status, edit, error;
     Editor editor{Editor::None};
-    DrawingId drawing{},next_number{};
+    DrawingId drawing{}, next_number{};
     bool conflict() const {
         return !pending.empty() && pending.front().conflict && pending.front().choice == ProjectFiles::Choice::Ask;
     }
-    bool modal() const { return conflict() || editor != Editor::None; }
+    bool modal() const { return conflict() || editor != Editor::None || organizing(); }
+    bool organizing() const { return !pending.empty() && pending.front().action != ProjectFiles::Action::Add; }
 };
-} // namespace retas::studio
+std::string file_location(const Project&, const fs::path&);
+void paint_file_preview(spiderui::Painter&, spiderui::Rect, const spiderui::Palette&, const Project&,
+                        const FilePosition&, const FilePosition* other, bool right);
+}  // namespace retas::studio

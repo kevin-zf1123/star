@@ -77,6 +77,25 @@ struct Grid {
                std::size_t(std::round(std::clamp((x - 5) / std::max(1.f, length - 10), 0.f, 1.f) * (end - start)));
     }
 };
+// Leave room for the entire label, including a line box on high DPI displays.
+// A narrow frame may borrow its own holds but never a neighboring key or gap.
+float label_units(std::string_view text) {
+    float units=0;
+    for (const unsigned char ch:text) {
+        if ((ch&0xc0)==0x80) continue;
+        units+=ch>='0' && ch<='9'?.68f:1.08f;
+    }
+    return units;
+}
+float label_size(Box box,float units) {
+    return std::min({12.f,(box.w-1.25f)/std::max(.1f,units),box.h/1.42f});
+}
+struct HoldLabel {
+    Box bounds;
+    std::string text;
+    Color ink,fill;
+    float size;
+};
 // Clip the two diagonals in the coordinate space of the whole hold. Using
 // the visible rectangle as the endpoints would slide the X while panning.
 void paint_gap(ui::Painter& p, Box full, Box visible, bool portrait, bool dark) {
@@ -132,9 +151,15 @@ void App::pick_range(bool first,std::size_t f) {
     rebuild=true;
 }
 void App::timeline_action(std::string_view action,std::size_t row,std::size_t f) {
+    if(action=="quickDraft"){quick_draft(f);return;}
     if (!project.sheet() || row>=project.timeline_tracks() ||
         f>=std::size_t(project.sheet()->data().general.frame_count))return;
     const auto count=layers(project.sheet()->data(),bank).size();
+    if(action=="assign") {assign_film(row,f);return;}
+    if(action=="cancelExposure") {
+        if(timing_edit)cancel_exposure(bank,row,f);
+        return;
+    }
     if(action=="tracks") {
         auto owner=panels.control(active_timeline,TimeStart);
         if(owner && scene().contains(*owner))timing_menu(*owner,last_pointer.value_or(ui::Point{}),row,f);
@@ -209,7 +234,9 @@ void App::timeline_menu(Id view,Id owner,const ui::Event& e,std::size_t row,std:
         {tr("key_manager.set_playback_start")+number,"in",keys.key_for("STUDIO_SELECTION_IN")},
         {tr("key_manager.set_playback_end")+number,"out",keys.key_for("STUDIO_SELECTION_OUT")},
         {tr("timeline.new_here")+number,"new","",!busy() && row<layers(project.sheet()->data(),bank).size() && !project.track_locked(bank,row)},
+        {tr("timing.assign")+number,"assign","",can_assign_film(row)},
         {tr("timing.blank")+number,"blank","",!motion && !project.track_locked(bank,row)},
+        cancel_exposure_item(bank,row,f,true),
         {tr("timing.draft"),"draft","",!motion && !project.sheet_locked()},
         {tr("timing.lockTrack"),"lock","",!motion && !project.sheet_locked(),project.track_locked(bank,row)},
         {tr("timing.lockSheet"),"board","",!motion,project.sheet_locked()},
@@ -357,6 +384,45 @@ void App::seek_grid(std::size_t next, bool final) {
     redraw(Film);
 }
 namespace {
+bool pan_tool(App& app, unsigned mask) {
+    unsigned layer = 0;
+    if (app.project.active_id() && app.project.active().document->data.active_plane()) {
+        const auto& data = app.project.active().document->data;
+        layer = data.layers.at(data.current_layer).family;
+    }
+    auto tool = app.options.tool;
+    const auto* rule = app.keys.resolve(tool_tag(tool), layer, mask, app.keys.current(tool));
+    return tool == Tool::Hand || (rule && rule->action == tool_tag(Tool::Hand));
+}
+struct TrimHit {
+    TimelineEdge edge;
+    std::size_t frame;
+};
+std::optional<TrimHit> trim_hit(App& app, const Grid& grid, const PanelView& view, ui::Point pt, ui::Device device,
+                                unsigned mask, std::size_t row, std::size_t frame) {
+    if (!app.timing_edit || app.motion || app.playing || grid.frame_step < 4 ||
+        (mask & (app.keys.clone_mask | app.keys.select_mask | app.keys.range_mask)) ||
+        app.project.track_locked(app.bank, row))
+        return {};
+    const auto cell = grid.cell(frame - view.page, row - view.track_page, view.pan);
+    const auto at = grid.portrait ? pt.y - cell.y : pt.x - cell.x;
+    const auto reach = device == ui::Device::Touch ? 11.f : 6.f;
+    if (at > reach && at < grid.frame_step - reach)
+        return {};
+    auto span = app.project.timeline_span(app.bank, {row, frame});
+    if (!span)
+        return {};
+    const auto extent = grid.frame_step * span->count;
+    if (extent < 8)
+        return {};
+    const auto handle = std::min(extent * .25f, grid.frame_step < 8 ? reach : std::min(reach, grid.frame_step * .4f));
+    const auto along = (frame - span->source.second) * grid.frame_step + at;
+    if (along <= handle)
+        return TrimHit{TimelineEdge::First, span->source.second};
+    if (extent - along <= handle)
+        return TrimHit{TimelineEdge::Last, span->source.second + span->count - 1};
+    return {};
+}
 void preview_drop(App& app,App::GridDrag& g,const Grid& grid,const PanelView& view) {
     g.preview.reset();
     g.problem.clear();
@@ -367,7 +433,16 @@ void preview_drop(App& app,App::GridDrag& g,const Grid& grid,const PanelView& vi
     g.target={std::min(rows-1,view.track_page+grid.row_at(g.pointer,view.pan)),
               std::min(count-1,view.page+grid.frame_at(g.pointer,view.pan))};
     try {
-        g.preview=app.project.plan_move(app.bank,app.timeline_selection,{g.track,g.frame},g.target,g.copy_on_drop);
+        if(g.edge) {
+            if(g.bank!=app.bank || g.sheet_revision!=app.project.sheet()->content_revision() ||
+               g.mapping_revision!=app.project.mapping_revision() || g.timing_revision!=app.project.timing_revision())
+                throw std::invalid_argument("timing.stale");
+            const auto delta=grid.portrait?g.pointer.y-g.start.y:g.pointer.x-g.start.x;
+            const auto f=double(g.edge_frame)+delta/grid.frame_step+(double(view.page)-g.page)+view.pan.x-g.offset.x;
+            g.target={g.track,std::size_t(std::clamp(std::round(f),0.,double(count-1)))};
+            g.preview=app.project.plan_resize(app.bank,{g.track,g.frame},*g.edge,g.target.second);
+        } else
+            g.preview=app.project.plan_move(app.bank,app.timeline_selection,{g.track,g.frame},g.target,g.copy_on_drop);
     } catch(const std::exception& error){g.problem=error.what();}
 }
 float edge_speed(float at,float length,float pitch,float rate) {
@@ -376,6 +451,27 @@ float edge_speed(float at,float length,float pitch,float rate) {
     return rate*(std::max(0.f,1-(length-at)/zone)-std::max(0.f,1-at/zone));
 }
 } // namespace
+std::optional<ui::Axis> App::timeline_resize_direction(const ResizeHover& h) {
+    if (!project.sheet() || !panels.layout.panels.contains(h.view) || panels.control(h.view, TimeStart) != h.control)
+        return {};
+    const auto total = std::size_t(project.sheet()->data().general.frame_count), rows = project.timeline_tracks();
+    if (!total || !rows)
+        return {};
+    auto bounds = scene().bounds(h.control);
+    const auto& state = panels.layout.panels.at(h.view);
+    const Grid grid(bounds, state, total, solo_track ? 1 : rows);
+    const ui::Point pt{h.at.x - bounds.x, h.at.y - bounds.y};
+    if (grid.cells.empty() || !grid.cells.contains(pt))
+        return {};
+    const auto mask = surface_modifiers(h.modifiers);
+    if (pan_tool(*this, mask))
+        return {};
+    const auto row = std::min(rows - 1, state.track_page + grid.row_at(pt, state.pan));
+    const auto f = std::min(total - 1, state.page + grid.frame_at(pt, state.pan));
+    if (!trim_hit(*this, grid, state, pt, h.device, mask, row, f))
+        return {};
+    return grid.portrait ? ui::Axis::Vertical : ui::Axis::Horizontal;
+}
 void App::scroll_playhead(Clock::time_point now) {
     if(!grid_drag)return;
     const auto& drag=*grid_drag;
@@ -535,6 +631,7 @@ void App::time_grid(Box b) {
         auto content = p.clipped(cells);
         auto ruler = p.clipped(offset(grid.ruler));
         const auto length=std::size_t(data.general.frame_count);
+        std::vector<HoldLabel> expanded;
         for (std::size_t j = 0; j < num_tracks && v.track_page + j < project.timeline_tracks(); ++j) {
             const auto row = v.track_page + j;
             const auto* draft=row>=tracks.size()?&project.draft_tracks()[row-tracks.size()]:nullptr;
@@ -600,11 +697,11 @@ void App::time_grid(Box b) {
                 const bool tinted=alternate && (substitution->stage==FilmStage::Supervisor ||
                     substitution->stage==FilmStage::Chief || substitution->stage==FilmStage::Direction);
                 const auto text_ink=tinted?Color::rgb(0x19212c):selected?c.on_accent:c.ink;
-                content.box(area,
-                            tinted   ? tone
+                const auto fill = tinted   ? tone
                             : selected ? c.accent
                             : held   ? c.panel
-                                     : c.elevated,
+                                     : c.elevated;
+                content.box(area,fill,
                             pixel,
                             on ? red : c.edge,
                             on ? std::round(1.6f * p.scale()) * pixel : 0.f);
@@ -631,6 +728,27 @@ void App::time_grid(Box b) {
                                          : c.secondary);
                 }
                 Box number=area;
+                const bool last=f+1==length || (mark(f+1)&9);
+                const bool can_resize=timing_edit && !motion && !playing && !locked &&
+                    (grid.frame_step>=8 || (grid.frame_step>=4 && !(anchor && last)));
+                if(can_resize && (anchor || last) && (grid.frame_step>=12 || on || selected)) {
+                    const auto grip=selected?c.on_accent:on?red:c.secondary;
+                    auto handle=[&](bool end) {
+                        const auto pos=end?grid.frame_step-3.5f:1.5f;
+                        if(grid.portrait)
+                            content.box({r.x+r.w*.3f,r.y+pos,r.w*.4f,2},grip,1);
+                        else content.box({r.x+pos,r.y+r.h*.27f,2,r.h*.46f},grip,1);
+                    };
+                    if(anchor)handle(false);
+                    if(last)handle(true);
+                }
+                if(grid.portrait) {
+                    number.y+=anchor?3:0;
+                    number.h-= (anchor?3:0)+(can_resize && last?3:0);
+                } else {
+                    number.x+=anchor?3:0;
+                    number.w-= (anchor?3:0)+(can_resize && last?3:0);
+                }
                 if (anchor && preferences_.timeline_thumbnails && area.w>=35 && area.h>=18) {
                     if (auto source=project.displayed(bank,row,f)) {
                         auto c=cache.find(*source);
@@ -656,20 +774,52 @@ void App::time_grid(Box b) {
                         if(!image.number.empty())value=image.number;
                         else if(number.w>=38)value=stage_title(substitution->stage);
                     }
-                    content.text(number,
-                                 value,
-                                 text_ink,
-                                 12,
-                                 Align::Center);
+                    const auto units=label_units(value);
+                    auto visible=number.clipped(cells);
+                    auto size=label_size(visible,units);
+                    if(size>=9.f)
+                        content.text(visible,value,text_ink,size,Align::Center);
+                    else if(anchor) {
+                        const auto visible_end=std::min(length,v.page+num_frames);
+                        auto end=f+1;
+                        while(end<visible_end && !mark(end))++end;
+                        if(end>f+1) {
+                            auto span=offset(grid.segment(f,end-f,row,v)).clipped(cells);
+                            // Paint after the individual hold strokes and the playhead.
+                            // Otherwise the following frames paint over their number.
+                            size=label_size(span,units);
+                            if(size>=9.f) {
+                                const auto w=units*size+1.25f,h=size*1.42f;
+                                auto label=Box{span.x+(span.w-w)/2,span.y+(span.h-h)/2,w,h};
+                                expanded.push_back({label,std::move(value),text_ink,fill,size});
+                            }
+                        }
+                    }
                 } else {
                     auto x = r.x + r.w / 2, y = r.y + r.h / 2;
+                    const auto half=std::min(6.f,grid.frame_step*.36f);
                     content.box(
-                        p.pixel_bounds(grid.portrait ? Box{x - .5f, y - 5, 1, 10} : Box{x - 6, y - .5f, 12, 1}),
+                        p.pixel_bounds(grid.portrait ? Box{x - .5f, y - half, 1, 2*half} : Box{x - half, y - .5f, 2*half, 1}),
                         tinted?text_ink:selected ? c.on_accent : c.secondary);
                 }
                 if (!draft && bank==ScoreBank::Derived)
                     paint_completion(content,area,row,f,anchor);
             }
+        }
+        if(current>=v.page && current-v.page<num_frames) {
+            auto active=offset(grid.cell(current-v.page,0,v.pan));
+            if(grid.portrait) {
+                active.x=cells.x;
+                active.w=cells.w;
+            } else {
+                active.y=cells.y;
+                active.h=cells.h;
+            }
+            content.box(p.pixel_bounds(active),Color::rgb(0,0),1,red,1);
+        }
+        for(const auto& label:expanded) {
+            content.box(label.bounds,label.fill,2);
+            content.text(label.bounds,label.text,label.ink,label.size,Align::Center);
         }
         if(grid_drag && grid_drag->view==view && grid_drag->moved && grid_drag->type==GridDrag::Cell) {
             const auto& drag=*grid_drag;
@@ -680,8 +830,13 @@ void App::time_grid(Box b) {
                     auto r=offset(grid.segment(block.target.second,block.count,block.target.first,v));
                     if(!r.clipped(cells).empty()) {
                         content.box(r.inset(1),tint,3,color,1.5f);
-                        if(block.drawing && r.w>22 && r.h>17)
-                            content.text(r, (drag.preview->copy?"+ ":"")+project.drawing(block.drawing).number,c.ink,12,Align::Center);
+                        auto text=drag.edge?std::to_string(block.target.second+1)+" – "+
+                            std::to_string(block.target.second+block.count):
+                            block.drawing?(drag.preview->copy?"+ ":"")+project.drawing(block.drawing).number:"";
+                        auto visible=r.clipped(cells).inset(2);
+                        auto size=label_size(visible,label_units(text));
+                        if(!text.empty() && size>=9)
+                            content.text(visible,text,c.ink,size,Align::Center);
                     }
                 }
             } else if(!drag.problem.empty()) {
@@ -689,6 +844,11 @@ void App::time_grid(Box b) {
                 content.box(r.inset(1),Color::rgb(0xff5566,.25f),3,red,2);
             }
         }
+        const auto ticks=offset(grid.ruler);
+        const auto tick_size=grid.portrait?16.f:std::to_string(length).size()*7.6f+3;
+        const auto stride=std::max(1.f,std::ceil(tick_size/grid.frame_step));
+        const auto every=v.all_ticks && stride<=1?1u:6u*unsigned(std::ceil(stride/6));
+        std::array<std::vector<HoldLabel>,3> captions;
         for (std::size_t n = 0; n < num_frames && n + v.page < std::size_t(data.general.frame_count); ++n) {
             const auto f = n + v.page;
             auto pos = grid.cell(n, 0, v.pan);
@@ -697,27 +857,40 @@ void App::time_grid(Box b) {
             bool at = f == current;
             bool edge = f == marker_first || f == marker_last;
             auto ink = at ? Color::rgb(0xffffff) : edge ? c.on_accent : c.secondary;
-            if (at || edge)
+            if ((at || edge) && grid.frame_step>=2)
                 ruler.box(r.inset(.5f), at ? Color::rgb(0xc33b4b) : c.accent, 3);
-            if (v.all_ticks || f % 6 == 0 || at || edge)
-                ruler.text(r, digits(f + 1, 1), ink, 11, Align::Center);
-            else {
+            if (at || edge || f%every==0) {
+                auto label=r;
+                if(grid.portrait) {
+                    label.h=std::min(ticks.h,std::max(r.h,tick_size));
+                    label.y=std::clamp(r.y+(r.h-label.h)*.5f,ticks.y,ticks.y+std::max(0.f,ticks.h-label.h));
+                } else {
+                    label.w=std::min(ticks.w,std::max(r.w,tick_size));
+                    label.x=std::clamp(r.x+(r.w-label.w)*.5f,ticks.x,ticks.x+std::max(0.f,ticks.w-label.w));
+                }
+                auto value=digits(f+1,1);
+                auto size=std::min(11.f,label_size(label,label_units(value)));
+                if(size>=9)captions[at?0:edge?1:2].push_back({label,std::move(value),ink,
+                    at?Color::rgb(0xc33b4b):edge?c.accent:head,size});
+            } else {
                 float d = f % 6 == 3 ? 11 : 6;
                 ruler.box(p.pixel_bounds(grid.portrait ? Box{r.x + r.w - d, r.y + r.h / 2, d, 1}
                                                        : Box{r.x + r.w / 2, r.y + r.h - d, 1, d}),
                           ink);
             }
-            if (at) {
-                auto active = offset(grid.cell(n, 0, v.pan));
-                if (grid.portrait) {
-                    active.x = box.x + grid.cells.x;
-                    active.w = grid.cells.w;
-                } else {
-                    active.y = box.y + grid.cells.y;
-                    active.h = grid.cells.h;
-                }
-                content.box(p.pixel_bounds(active), Color::rgb(0, 0), 1, red, 1);
-            }
+        }
+        // Reserve the playhead and range labels first. Adjacent ticks can
+        // then be suppressed without ever slicing a multi-digit frame number.
+        std::map<float,float> occupied;
+        for(const auto& group:captions)for(const auto& item:group) {
+            const auto& b=item.bounds;
+            const auto start=grid.portrait?b.y:b.x, end=start+(grid.portrait?b.h:b.w);
+            auto next=occupied.lower_bound(start);
+            if((next!=occupied.end() && next->first<end-.01f) ||
+               (next!=occupied.begin() && std::prev(next)->second>start+.01f))continue;
+            occupied.emplace_hint(next,start,end);
+            if(stride>1)ruler.box(b.inset(.25f),item.fill,3);
+            ruler.text(b,item.text,item.ink,item.size,Align::Center);
         }
         float fraction = float(std::clamp(current, seek_first, seek_last) - seek_first) /
                          std::max<std::size_t>(1, seek_last - seek_first);
@@ -741,11 +914,14 @@ void App::time_grid(Box b) {
                Align::Center);
     };
     grid_widget.on_event = [this, view, total, rows, scrub_range](auto& s, Id id, const ui::Event& e) {
+        resize_input(id,view,e);
         // Scene can deliver focus loss after removing the old widget.
         // Release the drag before looking up any of its layout geometry.
         if (e.type == ui::Input::Cancel || e.type == ui::Input::Blur) {
-            if (grid_drag && grid_drag->control == id)
+            if (grid_drag && grid_drag->control == id) {
                 grid_drag.reset();
+                if(s.contains(id))s.invalidate(id);
+            }
             return;
         }
         if (!s.contains(id) || !panels.layout.panels.contains(view)) return;
@@ -760,7 +936,7 @@ void App::time_grid(Box b) {
                 timing_menu(id,e.position,r,frame);
             } else if (grid.cells.contains(pt)||grid.ruler.contains(pt)) {
                 auto f=std::min(total-1,v.page+grid.frame_at(pt,v.pan));
-                auto row=grid.ruler.contains(pt)?track:std::min(rows-1,v.track_page+grid.row_at(pt,v.pan));
+                auto row=grid.ruler.contains(pt)?timeline_row():std::min(rows-1,v.track_page+grid.row_at(pt,v.pan));
                 timeline_menu(view,id,e,row,f);
             }
             return;
@@ -857,16 +1033,19 @@ void App::time_grid(Box b) {
                 g.type = GridDrag::Slider;
             else if (grid.cells.contains(pt)) {
                 const auto mask = surface_modifiers(e.modifiers);
-                unsigned layer = 0;
-                if (project.active_id() && project.active().document->data.active_plane()) {
-                    auto& d = project.active().document->data;
-                    layer = d.layers.at(d.current_layer).family;
-                }
-                const auto* rule = keys.resolve(tool_tag(options.tool), layer, mask, keys.current(options.tool));
                 const bool selected=timeline_selection.contains({g.track,g.frame});
-                const bool hand=options.tool==Tool::Hand || (rule && rule->action==tool_tag(Tool::Hand));
+                const bool hand=pan_tool(*this,mask);
                 g.type = (!g.clone && (hand || (e.device==ui::Device::Touch && !selected)))?
                           GridDrag::Pan:GridDrag::Cell;
+                if(g.type==GridDrag::Cell)
+                    if(auto hit=trim_hit(*this,grid,v,pt,e.device,mask,g.track,g.frame)) {
+                        g.edge=hit->edge;
+                        g.edge_frame=hit->frame;
+                        g.bank=bank;
+                        g.sheet_revision=project.sheet()->content_revision();
+                        g.mapping_revision=project.mapping_revision();
+                        g.timing_revision=project.timing_revision();
+                    }
             } else {
                 grid_drag.reset();
                 bank = bank == ScoreBank::Derived ? ScoreBank::Primary : ScoreBank::Derived;
@@ -916,7 +1095,7 @@ void App::time_grid(Box b) {
                      double(g.row) + g.offset.y - (grid.portrait ? delta.x : delta.y) / grid.track_step);
         } else if(g.type==GridDrag::Cell && g.moved && timing_edit && !motion) {
             g.pointer=pt;
-            g.copy_on_drop=g.clone || bool(surface_modifiers(e.modifiers)&keys.clone_mask);
+            g.copy_on_drop=!g.edge && (g.clone || bool(surface_modifiers(e.modifiers)&keys.clone_mask));
             g.edge_velocity={};
             if(!final && grid.cells.contains(pt)) {
                 auto along=grid.portrait?pt.y-grid.cells.y:pt.x-grid.cells.x;
@@ -924,7 +1103,7 @@ void App::time_grid(Box b) {
                 auto length=grid.portrait?grid.cells.h:grid.cells.w;
                 auto height=grid.portrait?grid.cells.w:grid.cells.h;
                 g.edge_velocity.x=edge_speed(along,length,grid.frame_step,std::clamp(float(grid.frames),8.f,48.f));
-                if(!solo_track)g.edge_velocity.y=edge_speed(across,height,grid.track_step,7.f);
+                if(!solo_track && !g.edge)g.edge_velocity.y=edge_speed(across,height,grid.track_step,7.f);
                 g.last_tick=Clock::now();
             }
             preview_drop(*this,g,grid,v);
@@ -1436,6 +1615,79 @@ void App::timeline(Box b) {
         timeline_controls(view, PanelScroll, {b.w - 5 - scope_width, stacked ? 62.f : 32.f, scope_width, 26});
 }
 
+App::TimingView App::timing_values(Id view) const {
+    const auto& v = panels.layout.panels.at(view);
+    return {view, project_serial, v.all_ticks, v.slider_left, v.play_visible,
+            color_onion, earlier_ink, later_ink, v.frame_span};
+}
+void App::restore_timing(const TimingView& value) {
+    if (auto it = panels.layout.panels.find(value.view); it != panels.layout.panels.end()) {
+        auto& v = it->second;
+        v.all_ticks = value.all_ticks;
+        v.slider_left = value.slider_left;
+        v.play_visible = value.visible;
+        v.frame_span = value.span;
+        panels.changed = true;
+    }
+    if (project_serial == value.project) {
+        color_onion = value.tint;
+        earlier_ink = value.earlier;
+        later_ink = value.later;
+    }
+    composition.clear();
+    rebuild = true;
+}
+void App::exit_timing(std::function<void()> after) {
+    if (!timing_edit_start) return;
+    const auto& start = *timing_edit_start;
+    const auto& old = start.before;
+    const bool dirty = timing_values(start.view.view) != start.view || old.timeline_edits != timing_edit ||
+        old.timeline_solo != solo_track || old.timeline_thumbnails != preferences_.timeline_thumbnails ||
+        old.all_tracks != preferences_.all_tracks || old.background_opacity != preferences_.background_opacity ||
+        start.light.steps != onion_steps || old.liquid.show_background != preferences_.liquid.show_background;
+    request_settings_exit(SettingsArea::Timeline, dirty, [this, after](SettingsChoice choice) {
+        const auto& start = *timing_edit_start;
+        auto& before = start.before;
+        if (choice == SettingsChoice::Discard) {
+            timing_edit = before.timeline_edits;
+            solo_track = before.timeline_solo;
+            preferences_.restore(SettingsArea::Timeline, before);
+            preferences_.liquid.show_background = before.liquid.show_background;
+            onion_steps = start.light.steps;
+            onion = start.light.onion;
+            restore_timing(start.view);
+        } else {
+            auto next = preferences_;
+            next.timeline_edits = timing_edit;
+            next.timeline_solo = solo_track;
+            if (onion_steps != start.light.steps) next.onion_steps = onion_steps;
+            if (choice == SettingsChoice::Session) {
+                next.protect(SettingsArea::Timeline, before);
+                if (!temporary_timing) temporary_timing = start.view;
+                if (next.liquid.show_background != before.liquid.show_background) {
+                    next.protect(SettingsArea::Pager, before);
+                    temporary_settings.insert(SettingsArea::Pager);
+                }
+            }
+            apply_preferences(SettingsArea::Timeline, std::move(next), choice);
+            auto display = start.retained;
+            if (choice == SettingsChoice::Save) {
+                temporary_timing.reset();
+                display.color_onion = color_onion;
+                display.earlier = earlier_ink;
+                display.later = later_ink;
+                display.onion = onion;
+                display.steps = onion_steps;
+                remember_layout();
+            }
+            project.preview_light_display(display);
+        }
+        timing_edit_start.reset();
+        timing_options = false;
+        rebuild = true;
+        if (after) after();
+    });
+}
 void App::timing_settings(Box screen) {
     if (onion_side) {
         onion_editor(screen);
@@ -1450,21 +1702,19 @@ void App::timing_settings(Box screen) {
         return;
     }
     auto& v = desk.panels.at(view);
-    auto close = [this] {
-        timing_options = false;
-        rebuild = true;
-    };
+    if (!timing_edit_start || timing_edit_start->view.view != view ||
+        timing_edit_start->view.project != project_serial) {
+        timing_edit_start.emplace(TimingEdit{timing_values(view), preferences_, project.light_display(),
+                                           project.light_version().display});
+        timing_edit_start->before.timeline_edits = timing_edit;
+        timing_edit_start->before.timeline_solo = solo_track;
+    }
     float width = std::min(502.f, screen.w - 24), height = std::min(486.f, screen.h - 24);
     Widget w{Dlg, 0, Kind::Modal, {(screen.w - width) / 2, (screen.h - height) / 2, width, height}, 32};
     w.radius = 17;
     w.translucent = preferences_.placement != GlassPlacement::Off;
-    w.on_event = [close](auto&, auto, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(w);
+    settings_modal(std::move(w), 872, [this] { exit_timing(); }, {width-45,10,30,30});
     label(871, Dlg, {19, 12, width - 70, 30}, tr("timeline.timeline_onion_skin"), 17);
-    icon(872, Dlg, {width - 45, 10, 30, 30}, Glyph::Close, tr("dialogs.back"), close);
     const auto half = (width - 46) / 2;
     put({873, Dlg, Kind::Group, {0, 49, width, height - 57}});
     auto toggle = [this, half](Id id, float column, float row, std::string text, bool& flag) {
@@ -1486,9 +1736,8 @@ void App::timing_settings(Box screen) {
     toggle(876, 0, 1, tr("timeline.number_every_frame"), v.all_ticks);
     toggle(877, 1, 1, tr("timeline.vertical_slider_on_left"), v.slider_left);
     toggle(878, 0, 2, tr("timeline.tint_onion_skins"), color_onion);
-    button(879, 873, {21 + half, 78, half, 30}, tr("timeline.playback_range_tracks"), [this, close] {
-        close();
-        open_motion_options();
+    button(879, 873, {21 + half, 78, half, 30}, tr("timeline.playback_range_tracks"), [this] {
+        exit_timing([this] { open_motion_options(); });
     });
     label(880, 873, {16, 116, width - 45, 24}, tr("timeline.add_a_previous_or_next_exposure_by_distance"), 13);
     auto add = [this](int sign, Id id) { register_onion(sign, id, 891); };
@@ -1533,20 +1782,17 @@ void App::timing_settings(Box screen) {
         set_ink(later_ink);
     });
     label(891, 873, {16, 264, width - 39, 28}, tr("timeline.click_to_select_double_click_to_jump_timing"), 12);
-    button(889, 873, {15, 305, half, 31}, tr("timeline.show_timing_sheet"), [this, close] {
-        close();
-        if (!xview.open)
-            toggle_sheet();
+    button(889, 873, {15, 305, half, 31}, tr("timeline.show_timing_sheet"), [this] {
+        exit_timing([this] { if (!xview.open) toggle_sheet(); });
     });
-    button(890, 873, {21 + half, 305, half, 31}, tr("dialogs.done"), close, true);
+    button(890, 873, {21 + half, 305, half, 31}, tr("dialogs.done"), [this]{exit_timing();}, true);
     track_display(873,{15,345,width-40,28});
     button(20605,873,{15,382,width-40,31},tr("track.thumbs"),[this]{
         preferences_.timeline_thumbnails = !preferences_.timeline_thumbnails;
-        if(!opts.settings.empty() && !settings_error)preferences_.save(opts.settings);
         rebuild=true;
     },preferences_.timeline_thumbnails);
     timeline_controls(view,873,{15,423,width-40,31});
-    button(20754,873,{15,462,width-40,31},tr("media.title"),[this,close]{close();open_media();});
+    button(20754,873,{15,462,width-40,31},tr("media.title"),[this]{exit_timing([this]{open_media();});});
     scene().set_vertical_scroll(873, 502, 0);
 }
 } // namespace retas::studio

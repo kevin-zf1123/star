@@ -28,6 +28,48 @@ Project test_cut() {
 void mark(Project& p,std::size_t r,std::size_t f,std::string name) {
     set_exposure(*p.sheet(),ib,r,f,{Mark::Drawing,name},p.encoding());
 }
+void quick_drafts(const fs::path& dest) {
+    auto p=test_cut();
+    const auto row=p.timeline_tracks();
+    const auto original=p.resolve(ib,0,4);
+    const auto count=p.drawings().size();
+    const auto sheet=p.sheet()->data().derived_layers.at(0).cells;
+    auto id=p.new_draft(row,4,"Sketch");
+    require(p.displayed(ib,row,4)==id && !p.displayed(ib,row,3) && !p.displayed(ib,row,5) &&
+            p.draft_only(id) && p.drawing(id).document->data.dga &&
+            p.drawing(id).document->data.base.width()==120 && p.drawings().size()==count+1,
+            "one-frame draft must be editable and match the cut");
+    refused([&]{p.new_draft(row,4,"");},"existing draft overwritten");
+    require(p.replay_timing(false) && p.timeline_tracks()==row && p.drawings().size()==count,
+            "undo left a partial draft");
+    require(p.replay_timing(true) && p.displayed(ib,row,4)==id,"redo lost the draft identity");
+    auto other=p.new_draft(row,3,"");
+    require(other!=id && p.displayed(ib,row,4)==id && p.displayed(ib,row,3)==other,
+            "creating a draft just before an existing key replaced it");
+    p.lock_track(ib,row,true);
+    refused([&]{p.new_draft(row,6,"");},"locked draft edited");
+    p.lock_track(ib,row,false);
+    p.lock_sheet(true);
+    refused([&]{p.new_draft(row+1,6,"Second");},"created a draft on a locked sheet");
+    p.lock_sheet(false);
+    auto second=p.new_draft(row+1,35,"Second");
+    require(p.displayed(ib,row+1,35)==second && p.resolve(ib,0,4)==original &&
+            p.sheet()->data().derived_layers.at(0).cells==sheet,"draft changed formal timing");
+    p.activate(id);
+    const VectorBrushStrokeSample path[]{{{2,4},.7},{{33,12},1}};
+    require(p.stroke(p.key(id),{},0xffff000000000000ull,path),"draft does not accept pen input");
+    p.finish_cut(p.publish_cut(dest,ib,true).get());
+    auto disk=Project::open(dest);
+    require(disk.timeline_tracks()==row+2 && disk.displayed(ib,row,4) && disk.displayed(ib,row+1,35) &&
+            disk.displayed(ib,row,3)!=disk.displayed(ib,row,4) && !disk.displayed(ib,row,5) &&
+            disk.draft_only(*disk.displayed(ib,row,4)) && disk.resolve(ib,0,4),
+            "drafts failed to round-trip");
+    disk.new_draft(row,6,"");
+    disk.finish_cut(disk.publish_cut(dest,ib,true).get());
+    auto edited=Project::open(dest);
+    require(edited.displayed(ib,row,6) && !edited.displayed(ib,row,7) && edited.displayed(ib,row,4),
+            "in-place draft publication failed");
+}
 void transfer(const fs::path& dest) {
     auto cut=test_cut();
     mark(cut,0,16,"3");
@@ -117,6 +159,112 @@ void drafts(const fs::path& dest) {
     require(!round.displayed(ib,r,11) && round.resolve(ib,1,13) && !round.resolve(ib,1,14) &&
             round.drawing(*round.resolve(ib,1,12)).track=="B","draft promotion after reopen");
 }
+void assignments(const fs::path& dest) {
+    auto p=test_cut();
+    const auto b=*p.resolve(ib,1,0);
+    const auto a=*p.resolve(ib,0,0);
+    const auto before=p.sheet()->data().derived_layers;
+    refused([&]{p.place_exposure(ib,0,15,b);},"mapped over an existing drawing number");
+    require(p.place_exposure(ib,0,15,b,"A7") && p.resolve(ib,0,16)==b &&
+            !p.resolve(ib,0,14) && p.resolve(ib,0,0)==a,"cross-folder assignment shifted other cells");
+    require(p.replay_timing(false) && p.sheet()->data().derived_layers==before,"assignment undo");
+    mark(p,0,13,"A7");
+    require(!p.resolve(ib,0,13),"undo left a hidden number binding");
+    require(p.place_exposure(ib,0,13,b,"A7") && p.resolve(ib,0,14)==b &&
+            p.replay_timing(false) && !p.resolve(ib,0,14) && p.replay_timing(true) && p.resolve(ib,0,14)==b,
+            "assignment to a missing number did not undo and redo as one command");
+    const auto key=ScoreBank::Primary;
+    require(p.place_exposure(key,1,4,a,"A1") && p.resolve(key,1,5)==a &&
+            p.move_films(p.plan_resize(key,{1,5},TimelineEdge::Last,6)) && !p.resolve(key,1,7) &&
+            p.resolve(ib,1,4)!=a,"editing the key bank affected inbetween timing");
+    p.finish_cut(p.publish_cut(dest,ib,true).get());
+    auto disk=Project::open(dest);
+    require(disk.resolve(ib,0,15) && disk.resolve(ib,0,15)==disk.resolve(ib,1,0) &&
+            disk.resolve(key,1,6)==disk.resolve(ib,0,0) && !disk.resolve(key,1,7),
+            "custom assignments did not round-trip");
+}
+void cancel_holds() {
+    auto p = test_cut();
+    const auto prev = *p.resolve(ib, 0, 2), id = *p.resolve(ib, 0, 4);
+    auto art = p.drawing(id).document;
+    mark(p, 0, 6, "3");
+    set_exposure(*p.sheet(), ib, 0, 5, {Mark::Inbetween, {}}, p.encoding());
+    const auto original = p.sheet()->data().derived_layers;
+    p.lock_track(ib, 0, true);
+    refused([&] { p.cancel_exposure(ib, 0, 5); }, "canceled a locked exposure");
+    p.lock_track(ib, 0, false);
+    require(p.cancel_exposure(ib, 0, 5) && !p.resolve(ib, 0, 4) && !p.resolve(ib, 0, 5) &&
+                p.resolve(ib, 0, 3) == prev && p.resolve(ib, 0, 6) == id && p.drawing(id).document == art &&
+                (p.sheet()->data().derived_layers[0].cells[4].marker & 15) == 8 && !p.cancel_exposure(ib, 0, 4),
+            "cancel merged neighboring exposures or kept the clicked hold");
+    require(p.replay_timing(false) && p.sheet()->data().derived_layers == original && p.replay_timing(true) &&
+                !p.resolve(ib, 0, 5),
+            "cancel was not a single sheet edit");
+    auto key = ScoreBank::Primary;
+    require(p.place_exposure(key, 1, 15, id, "K3") && p.cancel_exposure(key, 1, 35) && !p.resolve(key, 1, 15) &&
+                p.resolve(ib, 0, 6) == id,
+            "primary cancellation at cut end");
+    mark(p, 1, 9, "missing");
+    require(p.cancel_exposure(ib, 1, 10) && !held_label(p.sheet()->data(), ib, 1, 9, p.encoding()),
+            "could not cancel an exposure with no matching film");
+    auto draft = p.add_draft("test");
+    p.set_draft(draft, 0, id);
+    p.set_draft(draft, 5, prev);
+    p.lock_sheet(true);
+    refused([&] { p.cancel_exposure(ib, draft, 3); }, "locked sheet let a draft be cancelled");
+    p.lock_sheet(false);
+    require(p.cancel_exposure(ib, draft, 3) && !p.displayed(ib, draft, 0) && !p.displayed(ib, draft, 4) &&
+                p.displayed(ib, draft, 5) == prev && p.replay_timing(false) && p.displayed(ib, draft, 3) == id,
+            "draft cancellation lost adjacent holds or draft history");
+}
+void resize_holds(const fs::path& dest) {
+    auto p=test_cut();
+    const auto three=*p.resolve(ib,0,4),four=*p.resolve(ib,0,6);
+    const auto before=p.sheet()->data().derived_layers;
+    auto head=TimelineEdge::First,tail=TimelineEdge::Last;
+    require(!p.timeline_span(ib,{0,11}) && p.timeline_span(ib,{0,5})->source.second==4 &&
+            p.plan_resize(ib,{0,5},head,4).spans.empty(),"wrong hold under pointer");
+    auto trim=p.plan_resize(ib,{0,5},head,22);
+    require(!trim.overwrite && p.move_films(trim) && !p.resolve(ib,0,4) && p.resolve(ib,0,5)==three &&
+            p.resolve(ib,0,6)==four && p.timeline_span(ib,{0,5})->count==1,"left handle crossed its anchor");
+    require(p.replay_timing(false) && p.sheet()->data().derived_layers==before && p.replay_timing(true),
+            "head trim undo or redo");
+    auto grow=p.plan_resize(ib,{0,5},head,3);
+    require(grow.overwrite && !p.move_films(grow) && p.resolve(ib,0,3)!=three && p.move_films(grow,true) &&
+            p.resolve(ib,0,2)!=three && p.resolve(ib,0,3)==three && p.resolve(ib,0,5)==three &&
+            p.resolve(ib,0,6)==four,"extend left did not preserve the previous hold prefix");
+    auto overlap=p.plan_resize(ib,{0,5},tail,6);
+    require(overlap.overwrite && !p.move_films(overlap) && p.move_films(overlap,true) &&
+            p.resolve(ib,0,6)==three && p.resolve(ib,0,7)==four && p.resolve(ib,0,8)!=four,
+            "right handle did not preserve the next hold suffix");
+    require(p.move_films(p.plan_resize(ib,{0,6},tail,0)) && p.resolve(ib,0,3)==three &&
+            !p.resolve(ib,0,4) && !p.resolve(ib,0,6) && p.resolve(ib,0,7)==four,"tail trim leaked a hold");
+    auto stale=p.plan_resize(ib,{0,3},tail,5);
+    p.lock_track(ib,0,true);
+    refused([&]{p.plan_resize(ib,{0,3},tail,4);},"edited locked track");
+    p.lock_track(ib,0,false);
+    refused([&]{p.move_films(stale);},"accepted outdated trim");
+    p.lock_sheet(true);
+    refused([&]{p.plan_resize(ib,{0,3},head,1);},"edited locked sheet");
+    p.lock_sheet(false);
+    require(p.move_films(p.plan_resize(ib,{0,8},tail,35)) && p.resolve(ib,0,35)==p.resolve(ib,0,8),
+            "expand through blank to end of cut");
+    const auto row=p.add_draft("D");
+    p.set_draft(row,1,three);
+    p.set_draft(row,4,four);
+    p.set_draft(row,9,0);
+    require(p.move_films(p.plan_resize(ib,{row,3},tail,5),true) && p.displayed(ib,row,5)==three &&
+            p.displayed(ib,row,6)==four && !p.displayed(ib,row,9),"draft lost next hold");
+    require(p.move_films(p.plan_resize(ib,{row,2},head,3)) && !p.displayed(ib,row,2) &&
+            p.displayed(ib,row,3)==three && p.replay_timing(false) && p.displayed(ib,row,1)==three &&
+            p.replay_timing(true),"draft trim history");
+    p.finish_cut(p.publish_cut(dest,ib,true).get());
+    auto disk=Project::open(dest);
+    require(disk.resolve(ib,0,3) && !disk.resolve(ib,0,4) && disk.resolve(ib,0,7) &&
+            disk.resolve(ib,0,35)==disk.resolve(ib,0,8) && !disk.displayed(ib,row,2) &&
+            disk.displayed(ib,row,5)==disk.resolve(ib,0,3) && disk.displayed(ib,row,6)==disk.resolve(ib,0,7),
+            "resized holds did not survive reopening");
+}
 void copy_and_replace() {
     auto p=test_cut();
     auto id=*p.resolve(ib,0,4),one=*p.resolve(ib,1,0);
@@ -167,6 +315,9 @@ void hold_overrides() {
     const auto owner=*p.resolve(ib,0,0), alt=*p.resolve(ib,1,0);
     auto key=p.bind_film(owner,alt,FilmStage::Chief);
     require(p.display_as(0,1,FilmStage::Chief,alt,key),"preview setup");
+    require(p.move_films(p.plan_resize(ib,{0,1},TimelineEdge::First,1)) &&
+            !p.displayed(ib,0,0) && p.displayed(ib,0,1)==alt && p.replay_timing(false) &&
+            p.displayed(ib,0,0)==alt,"display did not follow the resized key");
     require(p.move_films(p.plan_move(ib,{},{0,4},{1,8},false)),"move adjacent film");
     require(p.displayed(ib,0,1)==alt,"an unrelated move cleared the chosen film");
     require(p.move_films(p.plan_move(ib,{},{0,0},{1,18},false)) &&
@@ -236,9 +387,13 @@ void conflict(const fs::path& dir) {
 int main()try {
     Temporary tmp;
     copy_and_replace();
+    cancel_holds();
+    assignments(tmp.path/"assigned.star");
     for(const auto& file:{"folder","cut.star","cut.zip"}) {
         std::cout<<file<<std::endl;
         transfer(tmp.path/file);
+        quick_drafts(tmp.path/("quick-"+std::string(file)));
+        resize_holds(tmp.path/("trim-"+std::string(file)));
     }
     std::cout<<"draft"<<std::endl;
     drafts(tmp.path/"draft.star");

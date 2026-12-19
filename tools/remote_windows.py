@@ -144,11 +144,11 @@ def main():
                     "if ($LASTEXITCODE -ne 0) { throw 'Git synchronization failed.' }\n"
                     "$actual=& $git -C $project rev-parse HEAD\n"
                     "if ($actual -ne " + literal(commit) + ") { throw 'Commit mismatch.' }\n"
-                    "  & $git -C $project submodule update --init -- external/photospider\n"
-                    "if ($LASTEXITCODE -ne 0) { throw 'PhotoSpider checkout failed.' }\n"
+                    "  & $git -C $project submodule update --init -- external/photospider external/spiderUI\n"
+                    "if ($LASTEXITCODE -ne 0) { throw 'STAR submodule checkout failed.' }\n"
                     "Write-Output ('SYNC_OK '+$actual)\n"
                 )
-                if args.build or args.deploy:
+                if args.build and not args.deploy:
                     script += (ROOT / "tools/windows/build.ps1").read_text(encoding="utf-8-sig") + "\n"
                 if args.deploy:
                     script += (ROOT / "tools/windows/deploy.ps1").read_text(encoding="utf-8-sig") + "\n"

@@ -64,7 +64,7 @@ The application serializes edits on its window thread. A `Drawing` keeps a stron
 | [vector](../src/vector) and [filters](../src/filters) | Vector geometry and topology, graph mutations, renderers and image operators |
 | [workflow](../src/workflow) | Sequences, batch operations, exposure editing, shortcut resolution and playback |
 | [io](../src/io) and [platform](../src/platform) | Archive and image codecs, native preference formats, operating-system paths and fonts |
-| [ui](../src/ui) and [cli](../src/cli) | The separate Qt desktop and command-line adapters to the core |
+| [cli](../src/cli) | Headless inspection, conversion and workflow commands built on the core |
 
 The [build graph](../cmake/Studio.cmake) links the installed `spiderUI::spiderUI` target to the frontend. Only the frontend translates widget IDs and input events into application actions. The editing and rendering code shares `retas_core`. The plugin SDK exposes a C ABI with copied control descriptions and borrowed call arguments. Neither project data nor widget pointers cross that ABI.
 
@@ -114,6 +114,8 @@ The [brush attachment](../src/io/brush/archive.cpp) marks reversed model runs th
 
 The host associates each independent window with a surface ID. Its children share local coordinates, a backing scale and an output profile. [Display conversion](../src/studio/app/display.cpp) caches transformed pixels per source and output. A full redraw can release copies outside the current view, even when the film cache still owns their source. A partial redraw preserves unaffected copies. An inactive canvas can use its own project's working and proof profiles. The active canvas receives presentation notifications from its own surface.
 
+The [spiderUI compositor](../external/spiderUI/src/backdrop.hpp) tracks a drawing by its immutable image and transform. A clear lens can sample the original image through its inverse transform. For an isolated image over a solid background, a frosted lens can also reuse a filtered copy while the image pans. A zoom, new image or new background invalidates the filtered copy. Overlapping controls that contribute to the lens use the composited surface in draw order. Presentation can proceed asynchronously. An explicit pixel capture waits for GPU completion.
+
 ### Scheduling and memory
 
 [RenderService](../src/studio/render/service.cpp) copies the renderable fields of a settled document. Raster backings use copy-on-write. A caller must avoid direct writes through retained aliases. The coordinator places foreground jobs at the front, removes superseded queued jobs for the same drawing and sends one request at a time to the worker. A new job does not preempt the running job. Changing focus keeps jobs attached to their owning project. Closing a project drops its queued and completed requests, rejects its late results and releases its speculative stroke scene. The coordinator signals the window when the first unconsumed result arrives.
@@ -142,6 +144,8 @@ Imported single-plane JPEG and PNG references retain immutable encoded bytes. A 
 
 The [timeline editor](../src/studio/project/timeline_edit.cpp) plans a move against the original holds. It checks both track locks, allocates unused drawing numbers, and retains a source drawing when an exposure still uses it. The score history holds the corresponding file and registration changes. On save, [publication](../src/studio/project/timeline_save.cpp) verifies the current files, stages replacements and writes the archive or project directory. Directory rollback only replaces files that still match this operation's output.
 
+[Quick draft](../src/studio/app/timing_edit.cpp) creates a registered vector drawing and an exposure in a draft lane as one timing edit. The exposure ends at the next frame unless a key already exists there. Creating a layer on an existing draft uses that drawing's own undo history. Repositioning a light-table reference updates its view transform on release and leaves the drawing pixels intact.
+
 The application serializes saves per drawing and rejects competing destinations in its own save queue. It freezes a snapshot, performs native optimization and encoding on a background thread, checks the prior file bytes before replacement and installs the saved reference on the editing thread. If a newer edit arrived, the latest artwork remains dirty. Sheet saves and automatic checkpoints also run in the background.
 
 A save request during a drawing contact waits for the release. In per-edit autosave mode, the writer coalesces queued edits to the latest revision. The document keeps each undo step. The welcome screen distinguishes archive paths from extracted folders, and write failures keep the affected file visible in background tasks.
@@ -167,7 +171,7 @@ The same record holds `filmVersions` for role, preferred version, assignee and c
 ## Boundaries
 
 - The settled artwork renderer runs on the CPU. Frame presentation, exposure compositing and interactive raster warping have separate GPU paths. Each has its own pixel and timing checks.
-- The Studio preset excludes Qt. Tools, dialogs, font rendering and sound features documented for the Qt executable have their own entry points. The [shortcut resolver](../src/workflow/tool_shortcut.cpp) and [Qt canvas](../src/ui/canvas) describe that executable's bindings and gesture lifetimes.
+- The [font adapter](../src/platform/text_font_backend.cpp) uses spiderUI when `STAR_PLATFORM_TEXT` is enabled. The [score playback adapter](../src/io/score/score_sound_device.cpp) uses SDL3 in Studio builds. Headless builds without those capabilities report them as unavailable.
 - A generation is a runtime identity within the current process. The local file check is not a network lease, distributed lock or version server. On desktop, an extension normally runs in its own local process with a synchronous callback channel. Trusted in-process loading requires an explicit choice. Neither mode restricts native OS access.
 - The [Studio guide](studio.md) lists the tools and input formats connected to the new desktop. A supported archive envelope alone gives no assurance that all of its editing semantics are available.
 

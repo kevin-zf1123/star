@@ -4,15 +4,11 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
-#include <QCoreApplication>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -61,11 +57,8 @@ void materials(){
     for(auto root:{0x21200000u,0x20800000u}){auto d=texture(root,72);const VectorRenderContext ctx{32,24,64,72,16,{},std::nullopt,2};vector_render_detail::StoredLineCacheCosts costs{std::uint64_t(PTRDIFF_MAX)-4992ull*1024,0};forbid_tiles=true;attempted_tile=false;bool limited{};try{(void)vector_render_detail::paint_cache_for_print(d.layers[0],ctx,costs,{});}catch(const std::length_error&){limited=true;}catch(const std::bad_alloc&){}forbid_tiles=false;check(limited&&!attempted_tile,"lower-DPI WORD cache retains discriminating pre-Texture eight-byte storage admission");}
 }
 void adapter(){
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:roots)for(int depth:{32,64})for(double resolution:{72.0,432.0}){auto d=sample(root,depth,resolution);d.layers[0].common.opacity_mode=2;d.layers.insert(d.layers.begin(),lower(d,root));const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==out.width&&image.height()==out.height,"actual QImage adapter admits default-DPI vector print profile");for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage preserves lower content without default-DPI color writes or opaque fill");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed default-DPI print scaling consumes completed opaque paper");}
-#endif
 }
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{selectors_and_controls();stack_and_frame();backing_and_failures();materials();adapter();std::cout<<checks<<" CEL vector default-DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{selectors_and_controls();stack_and_frame();backing_and_failures();materials();adapter();std::cout<<checks<<" CEL vector default-DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

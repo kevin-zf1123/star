@@ -21,7 +21,7 @@ player.stop();
 
 41042先取 `a=min(first,last)`、`b=max(first,last)`；相等时仅把 b 换成 Score frame count。Worker 以整数 `q=600/FPS` 调用 Play mode1 的 `[a*q,b*q)`，末端不加一帧。FPS29、边界2/5得到40..100 tick；十帧 Score 的2/2得到40..200。非法范围和 FPS0拒绝；FPS大于600保留原版空范围结果。
 
-底层 `ScoreSoundPlayRequest::mode` 的0表示整个 data chunk，1表示600Hz tick半开范围，不是播放速率。Mode0忽略 tick。输出消费时持有共享不可变片段；完成后清除 playing 并释放 buffer。新 start 先销毁旧 Qt sink，再发布替代者，因此旧 sink 的完成不能清除新 owner。
+`ScoreSoundPlayRequest::mode` 为 0 时播放整个数据块，忽略起止时刻。为 1 时播放以 600 Hz 为单位的半开区间。播放期间，播放器保留不可变的音频片段。开始新播放前先关闭旧音频流。音频流排空后，下一次状态查询会释放它并清除播放状态。
 
 ## PCM 与时间算术
 
@@ -47,9 +47,11 @@ FF06保存无 encoding tag 的原生字节。`ScoreSoundPathEncoding` 默认2012
 
 Adapter先解码完整字符，再按冒号拆分组件。因此CP932的 `83 5C` 保持为一个字符。空/控制组件及 Unicode slash/backslash/colon拒绝。Windows/UNC绝对路径仍在portable adapter之外；原版MakeRelativePath可在不同root时回退绝对路径，因此拒绝属于重建策略，不是FF06语法。SXF不增加编码标记。
 
-## 设备 adapter 与 CLI
+## 设备输出与命令行
 
-有Qt Multimedia时，`make_score_sound_device_output()` 创建lazy provider。Factory不枚举设备；start要求QCoreApplication及所属事件线程。Start选择默认输出，通过[QAudioSink](https://doc.qt.io/qt-6/qaudiosink.html)发送 unsigned8 或native-endian signed16。设备不支持或为小数的rate使用portable floor-index/zero-order-hold重采样，先48000Hz，必要时44100Hz。通道/样本组合不支持或backend错误会失败。`play_score_sound_device` 拥有CLI application/event loop并等待完成或取消。没有Qt Multimedia时device start报告不可用；PCM和WAV接口仍可用。
+启用 `RETAS_BUILD_STUDIO=ON` 时，`make_score_sound_device_output()` 创建 SDL3 输出对象。创建时不打开设备。开始播放、停止和状态查询都在创建对象的线程上执行。开始播放时打开默认设备，接受单声道或双声道 PCM，采样格式为无符号 8 位或有符号小端 16 位。遇到小数采样率时，输出对象通过零阶保持法重采样到 48,000 Hz。整数采样率由 SDL 转换为设备格式。
+
+命令行调用 `play_score_sound_device` 等待音频流排空或收到取消请求。启动失败、停止或取消时释放音频流。未编译设备输出功能时，播放会报告设备不可用，PCM 解码和 WAV 导出仍可使用。
 
 ```sh
 paintman_process CUT/CUT.sxf selected.wav score-sound-play \
@@ -66,4 +68,4 @@ CLI默认解码并发布WAV，不打开设备。小数rate的WAV使用48000Hz，
 
 原版为PaintMan6.6.0.0 x86及配对rcwCmn6.5.8.0 x86。Public query/execute为50AD50/524B50；独立范围计算为507BE0，在既有PaintMan ASM的436869–437277、478083–478098及431623–431706。rcwCmn导出的Play1053FA90在126588–126848，Stop1053F0F0在125426–125444，完成1053EFE0在125272–125302，波形1053F750在126257–126308。DBCS路径转换1051B390/1051B440在58880–59020。Info517600及dialog132独立于通用Browse ShellExecute。
 
-`paintman_score_sound_playback_contracts` 检查字面量PCM、原生偏移、小数byte rate、路径编码、全局命令和MotionCheck集成。`paintman_score_sound_process_cli_contracts` 执行实际bind/info/play/stop与WAV输出。验证范围是CPU/CLI及设备adapter编译；未覆盖原版runtime、Qt设备执行、物理音频、UI/UX、Windows、真笔或鼠标控制。QuickTime rate舍入、硬件重采样及物理完成时机不属于静态等价结论。
+`paintman_score_sound_playback_contracts` 检查 PCM、原生偏移、小数字节率、路径编码、全局命令和 MotionCheck 集成。`paintman_score_sound_process_cli_contracts` 覆盖绑定、信息查询、播放、停止和 WAV 输出。`retas_studio_score_audio` 使用 SDL 虚拟驱动验证播放替换、线程归属、取消和资源释放。这些测试不测量物理输出延迟、硬件重采样和 QuickTime 采样率舍入。

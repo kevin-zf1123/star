@@ -1,4 +1,6 @@
 #include "cut_io.hpp"
+#include "retas/stylos_vector_layer.hpp"
+#include "retas/operations.hpp"
 #include "../../document/mask_relocation.hpp"
 #include "labels.hpp"
 #include <algorithm>
@@ -75,7 +77,61 @@ struct Project::TimingChange final:ScoreAttachment {
     std::vector<Drawing> copies;
     std::set<std::size_t> touched;
     std::vector<TimelineSpan> transfers;
+    std::optional<std::pair<Binding,DrawingId>> assignment;
+    bool was_unlinked{};
 };
+bool Project::assign_number(const Binding& key, std::size_t f, DrawingId id) {
+    // A new number binding belongs to the same undo step as the key that
+    // introduced it. An unresolved existing label may need only the binding.
+    auto step = std::make_shared<TimingChange>();
+    step->bank = key.bank;
+    step->touched.insert(key.track);
+    step->assignment.emplace(key, id);
+    auto [it, inserted] = mappings_.try_emplace(key, id);
+    ensure(inserted || !it->second, "film.number_used");
+    step->was_unlinked = !inserted;
+    it->second = id;
+    try {
+        const bool same_hold =
+            step->was_unlinked && held_label(sheet_->data(), key.bank, key.track, f, encoding()) == key.label;
+        const bool changed =
+            !same_hold && set_exposure(*sheet_, key.bank, key.track, f, {Mark::Drawing, key.label}, encoding());
+        sheet_->attach_edit(step, !changed);
+    } catch (...) {
+        if (inserted)
+            mappings_.erase(it);
+        else
+            it->second.reset();
+        throw;
+    }
+    ++mapping_generation_;
+    ++timing_revision_;
+    return true;
+}
+bool Project::timing_uses(const std::set<DrawingId>& ids) const {
+    return sheet_ && sheet_->any_attachment([&](const ScoreAttachment& item) {
+        const auto* edit = dynamic_cast<const TimingChange*>(&item);
+        if (!edit)
+            return false;
+        if (edit->assignment && ids.contains(edit->assignment->second)) {
+            auto override = mappings_.find(edit->assignment->first);
+            if (override == mappings_.end() || override->second)
+                return true;
+        }
+        for (const auto* lanes : {&edit->before, &edit->after})
+            for (const auto& lane : *lanes)
+                for (auto [_, id] : lane.keys)
+                    if (ids.contains(id))
+                        return true;
+        for (const auto& copy : edit->copies)
+            if (ids.contains(copy.id))
+                return true;
+        for (const auto& route : edit->original)
+            if (ids.contains(route.id))
+                return true;
+        return false;
+    });
+}
 void Project::changed_timing() {
     ++timing_revision_;
     ++light_revision_;
@@ -110,17 +166,64 @@ void Project::lock_track(ScoreBank bank,std::size_t row,bool on) {
     }
     changed_timing();
 }
+namespace {
+void validate_lane(std::span<const DraftLane> drafts,const std::string& name) {
+    ensure(!name.empty() && name.size()<=255 && !std::ranges::any_of(name,[](unsigned char c){return c<32;}) &&
+           drafts.size()<score_max_layers && std::ranges::find(drafts,name,&DraftLane::name)==drafts.end(),
+           "timing.draftName");
+}
+}
 std::size_t Project::add_draft(std::string name) {
     ensure(sheet_ && !sheet_locked(),"timing.lockedSheet");
-    ensure(!name.empty() && name.size()<=255 && !std::ranges::any_of(name,[](unsigned char c){return c<32;}) &&
-           drafts_.size()<score_max_layers && std::ranges::find(drafts_,name,&DraftLane::name)==drafts_.end(),
-           "timing.draftName");
+    validate_lane(drafts_,name);
     auto step=std::make_shared<TimingChange>();
     step->after=drafts_;
     step->after.push_back({std::move(name)});
     step->touched.insert(timeline_tracks());
     commit_timing(std::move(step),{});
     return timeline_tracks()-1;
+}
+DrawingId Project::new_draft(std::size_t row,std::size_t frame,std::string name) {
+    ensure(sheet_ && !sheet_locked(),"timing.lockedSheet");
+    const auto first=sheet_->data().derived_layers.size();
+    const auto frames=std::size_t(sheet_->data().general.frame_count);
+    ensure(frame<frames && row>=first && row<=timeline_tracks() && !drawings_.empty(),"xsheet.outside");
+    if(row==timeline_tracks())validate_lane(drafts_,name);
+    else {
+        ensure(!track_locked(ScoreBank::Derived,row),"timing.lockedTrack");
+        ensure(!drafts_[row-first].at(frame),"timing.overwrite");
+    }
+    const auto& base=(active_?active():drawings_.front()).document->data.base;
+    auto data=make_document(base.width(),base.height(),32,base.dpi);
+    data.base=base;
+    data.dga=true;
+    data.layers={make_stylos_vector_drawing_layer(base,default_application_preferences())};
+    // Keep the drawing in a film folder distinct from every formal column.
+    // This also lets a later drag promote it through the normal relocation path.
+    std::string folder="STAR_Draft";
+    for(unsigned index=1;std::ranges::any_of(sheet_->data().derived_layers,[&](const auto& column){
+        return ascii_lower(decode_native_preference_text(column.name,encoding()))==ascii_lower(folder);
+    });++index)folder="STAR_Draft"+std::to_string(index);
+    Names names;
+    for(const auto& d:drawings_)if(ascii_lower(d.track)==ascii_lower(folder))names.include(d);
+    Project scratch;
+    scratch.options_=options_;
+    scratch.append(std::move(data),{},"Draft.dga");
+    auto& film=scratch.drawings_.back();
+    names.allocate(film,ScoreBank::Derived,folder).set(film);
+    const auto id=film.id;
+    auto step=std::make_shared<TimingChange>();
+    step->bank=ScoreBank::Derived;
+    step->after=drafts_;
+    if(row==timeline_tracks())step->after.push_back({std::move(name)});
+    auto& lane=step->after.at(row-first);
+    lane.visible=true;
+    lane.keys[frame]=id;
+    if(frame+1<frames)lane.keys.try_emplace(frame+1,0);
+    step->copies.push_back(std::move(film));
+    step->touched.insert(row);
+    commit_timing(std::move(step),{});
+    return id;
 }
 void Project::show_draft(std::size_t row,bool visible) {
     ensure(sheet_ && !sheet_locked(),"timing.lockedSheet");
@@ -155,6 +258,34 @@ bool Project::mark_blank(ScoreBank bank,std::size_t row,std::size_t f) {
     if(row>=sheet_->data().derived_layers.size())return set_draft(row,f,0);
     return set_exposure(*sheet_,bank,row,f,{Mark::Blank,{}},encoding());
 }
+bool Project::cancel_exposure(ScoreBank bank, std::size_t row, std::size_t f) {
+    ensure(sheet_ && !sheet_locked(), "timing.lockedSheet");
+    ensure(!track_locked(bank, row), "timing.lockedTrack");
+    auto span = timeline_span(bank, {row, f});
+    if (!span)
+        return false;
+    const auto first = span->source.second, limit = first + span->count;
+    const auto& rows = layers(sheet_->data(), bank);
+    if (row >= rows.size())
+        return set_draft(row, first, 0);
+    if (production_ && bank == ScoreBank::Derived) {
+        const auto progress = production_->progress(sheet_->data(), encoding());
+        for (auto at = first; at < limit; ++at)
+            if (auto* work = progress.at(row, at); work && work->locked)
+                throw std::invalid_argument("work.locked_native_number");
+    }
+    const auto& cells = rows[row].cells;
+    // Keep the next key intact, including another occurrence of this same
+    // number. An explicit blank prevents the preceding film from extending.
+    std::vector<Cells> patch;
+    auto& strip = patch.emplace_back(cells.begin() + first, cells.begin() + limit);
+    for (auto& cell : strip) {
+        cell.marker &= ~15u;
+        cell.label = {};
+    }
+    strip.front().marker |= 8;
+    return sheet_->replace_exposures(bank,row,first,patch);
+}
 bool Project::draft_only(DrawingId id) const {
     if(!sheet_ || !std::ranges::any_of(drafts_,[&](const auto& draft){
         return std::ranges::any_of(draft.keys,[&](auto& key){return key.second==id;});
@@ -168,6 +299,159 @@ bool Project::draft_only(DrawingId id) const {
     return true;
 }
 
+std::optional<TimelineSpan> Project::timeline_span(ScoreBank bank, TimelinePoint point) const {
+    if (!sheet_ || point.first >= timeline_tracks() || point.second >= std::size_t(sheet_->data().general.frame_count))
+        return {};
+    const auto& rows = layers(sheet_->data(), bank);
+    auto [row, frame] = point;
+    DrawingId id{};
+    std::size_t end{};
+    if (row < rows.size()) {
+        const auto& cells = rows[row].cells;
+        frame = hold_start(cells, frame);
+        if (!(cells[frame].marker & 1))
+            return {};
+        end = hold_end(cells, frame) + 1;
+        id = resolve(bank, row, frame).value_or(0);
+    } else {
+        const auto& keys = drafts_[row - rows.size()].keys;
+        const auto next = keys.upper_bound(frame);
+        if (next == keys.begin() || !(id = std::prev(next)->second))
+            return {};
+        frame = std::prev(next)->first;
+        end = std::size_t(sheet_->data().general.frame_count);
+        if (next != keys.end())
+            end = std::min(end, next->first);
+    }
+    return TimelineSpan{{row, frame}, {row, frame}, end - frame, id};
+}
+
+TimelineMove Project::plan_resize(ScoreBank bank, TimelinePoint point, TimelineEdge edge, std::size_t frame) const {
+    ensure(sheet_ && !sheet_locked(), "timing.lockedSheet");
+    const auto row = point.first;
+    ensure(!track_locked(bank, row), "timing.lockedTrack");
+    ensure(frame < std::size_t(sheet_->data().general.frame_count), "timing.outside");
+    auto span = timeline_span(bank, point);
+    ensure(bool(span), "timing.needFilm");
+    const auto start = span->source.second, end = start + span->count;
+    TimelineMove plan{bank, false, false, {}, sheet_->content_revision(), mapping_generation_, timing_revision_, edge};
+    const auto first = edge == TimelineEdge::First ? std::min(frame, end - 1) : start;
+    const auto limit = edge == TimelineEdge::Last ? std::max(frame + 1, start + 1) : end;
+    if (first == start && limit == end)
+        return plan;
+    span->target.second = first;
+    span->count = limit - first;
+    plan.spans.push_back(*span);
+    // Only the newly occupied strip can overwrite another hold. A held
+    // cell just inside that strip may have its key far to the left.
+    const auto from = first < start ? first : end, to = first < start ? start : limit;
+    if (from >= to)
+        return plan;
+    const auto& rows = layers(sheet_->data(), bank);
+    if (row < rows.size()) {
+        const auto& cells = rows[row].cells;
+        plan.overwrite =
+            (cells[hold_start(cells, from)].marker & 1) != 0 ||
+            std::any_of(cells.begin() + from, cells.begin() + to, [](const auto& c) { return c.marker & 7; });
+    } else {
+        const auto& lane = drafts_[row - rows.size()];
+        plan.overwrite = lane.at(from) || std::any_of(lane.keys.lower_bound(from), lane.keys.lower_bound(to),
+                                                      [](const auto& key) { return key.second != 0; });
+    }
+    return plan;
+}
+
+bool Project::resize_film(const TimelineMove& input, bool replace) {
+    ensure(input.spans.size() == 1 && !input.copy);
+    const auto& request = input.spans.front();
+    const auto [row, first] = request.target;
+    const auto length = std::size_t(sheet_->data().general.frame_count);
+    ensure(row == request.source.first && first < length && request.count && request.count <= length - first);
+    const auto limit = first + request.count;
+    const auto plan =
+        plan_resize(input.bank, request.source, *input.edge, *input.edge == TimelineEdge::First ? first : limit - 1);
+    if (plan.spans.empty() || (plan.overwrite && !replace))
+        return false;
+    const auto& span = plan.spans.front();
+    ensure(span.source == request.source && span.target == request.target && span.count == request.count &&
+               span.drawing == request.drawing,
+           "timing.stale");
+    const auto original = timeline_span(plan.bank, span.source).value();
+    const auto start = span.source.second, end = start + original.count;
+    auto step = std::make_shared<TimingChange>();
+    step->bank = plan.bank;
+    step->touched.insert(row);
+    step->after = drafts_;
+    const auto& rows = layers(sheet_->data(), plan.bank);
+    if (row >= rows.size()) {
+        auto& lane = step->after.at(row - rows.size());
+        auto& keys = lane.keys;
+        if (first != start) {
+            keys.erase(keys.lower_bound(std::min(first, start)), keys.upper_bound(std::max(first, start)));
+            if (start < first)
+                keys[start] = 0;
+            keys[first] = span.drawing;
+        } else if (limit < end) {
+            keys[limit] = 0;
+        } else {
+            const auto suffix = lane.at(limit);
+            keys.erase(keys.lower_bound(end), keys.lower_bound(limit));
+            if (limit < length)
+                keys.try_emplace(limit, suffix);
+        }
+        commit_timing(std::move(step), {});
+        return true;
+    }
+
+    const auto& cells = rows[row].cells;
+    const auto lo = first != start ? std::min(first, start) : std::min(limit, end);
+    const auto hi = first != start ? std::max(first, start) + 1 : std::min(length, std::max(limit, end) + 1);
+    // Publish a single row patch. Preserve physical frame metadata, including
+    // the upper marker bits and each cell's opaque suffix, on the destination.
+    std::vector<Cells> patch;
+    auto& values = patch.emplace_back(cells.begin() + lo, cells.begin() + hi);
+    const auto set = [&](std::size_t f, unsigned mark, const ScoreCell* key = nullptr) {
+        auto& cell = values.at(f - lo);
+        cell.marker = (cell.marker & ~15u) | mark;
+        cell.label = key ? key->label : ScoreCell{}.label;
+    };
+    if (first != start) {
+        for (auto f = lo; f < hi; ++f)
+            set(f, 0);
+        if (start < first)
+            set(start, 8);
+        set(first, 1, &cells[start]);
+    } else if (limit < end) {
+        for (auto f = limit; f < end; ++f)
+            set(f, f == limit ? 8 : 0);
+    } else {
+        for (auto f = end; f < limit; ++f)
+            set(f, 0);
+        if (limit < length && !(cells[limit].marker & 9)) {
+            const auto& suffix = cells[hold_start(cells, limit)];
+            if (suffix.marker & 1)
+                set(limit, 1, &suffix);
+            else
+                set(limit, 8);
+        }
+    }
+    if (production_ && plan.bank == ScoreBank::Derived) {
+        auto grid = production_->progress(sheet_->data(), encoding());
+        const auto touched_end = first != start ? std::max(first, start) : std::max(limit, end);
+        for (auto f = lo; f < hi; ++f)
+            if (auto* work = grid.at(row, f); work && work->locked && (f < touched_end || values[f - lo] != cells[f]))
+                throw std::invalid_argument("work.locked_native_number");
+    }
+    check_displays();
+    if (first != start && plan.bank == ScoreBank::Derived && span.drawing)
+        step->transfers.push_back(span);
+    step->before = drafts_;
+    if (!sheet_->replace_exposures(plan.bank, row, lo, patch))
+        return false;
+    sheet_->attach_edit(step, false);
+    apply_timing(*step, true);
+    return true;
+}
 TimelineMove Project::plan_move(ScoreBank bank,const std::set<TimelinePoint>& selection,TimelinePoint origin,
                                 TimelinePoint target,bool copy) const {
     ensure(sheet_ && !sheet_locked(),"timing.lockedSheet");
@@ -175,28 +459,16 @@ TimelineMove Project::plan_move(ScoreBank bank,const std::set<TimelinePoint>& se
     const auto native=rows.size(),length=std::size_t(sheet_->data().general.frame_count);
     const auto height=timeline_tracks();
     ensure(origin.first<height && target.first<height && origin.second<length && target.second<length);
-    TimelineMove plan{bank,copy,false,{},sheet_->content_revision(),mapping_generation_,timing_revision_};
+    TimelineMove plan{bank,copy,false,{},sheet_->content_revision(),mapping_generation_,timing_revision_,{}};
     const auto dx=long(target.second)-long(origin.second),dy=long(target.first)-long(origin.first);
     if(!dx && !dy)return plan;
     auto block=[&](TimelinePoint point)->std::optional<TimelineSpan>{
         auto [row,f]=point;
         ensure(row<height && f<length);
-        std::size_t begin,end;
-        DrawingId id{};
-        if(row<native) {
-            const auto& cells=rows[row].cells;
-            begin=hold_start(cells,f);
-            if(!(cells[begin].marker&1))return {};
-            end=hold_end(cells,f);
-            id=resolve(bank,row,begin).value_or(0);
-        } else {
-            const auto& keys=drafts_[row-native].keys;
-            auto next=keys.upper_bound(f);
-            if(next==keys.begin())return {};
-            auto it=std::prev(next);id=it->second;
-            if(!id)return {};
-            begin=it->first;end=next==keys.end()?length-1:std::min(length-1,next->first-1);
-        }
+        auto original=timeline_span(bank,point);
+        if(!original)return {};
+        const auto begin=original->source.second,end=begin+original->count-1;
+        const auto id=original->drawing;
         const auto dest=long(row)+dy,at=long(begin)+dx;
         ensure(dest>=0 && dest<long(height) && at>=0 && long(end)+dx<long(length),"timing.outside");
         ensure(!track_locked(bank,std::size_t(dest)) && (copy || !track_locked(bank,row)),"timing.lockedTrack");
@@ -240,6 +512,28 @@ void Project::mark_location(Drawing& d) {
     d.pending_registration=d.relocating || old.empty();
 }
 void Project::apply_timing(const TimingChange& change,bool forward) {
+    if (change.assignment) {
+        const auto& [key, id] = *change.assignment;
+        if (forward) {
+            if (std::ranges::find(drawings_, id, &Drawing::id) != drawings_.end()) {
+                auto [it, added] = mappings_.try_emplace(key, id);
+                if (added)
+                    ++mapping_generation_;
+                else if (change.was_unlinked && !it->second) {
+                    it->second = id;
+                    ++mapping_generation_;
+                }
+            }
+        } else if (auto it = mappings_.find(key); it != mappings_.end() && it->second == id) {
+            if (change.was_unlinked)
+                it->second.reset();
+            else
+                mappings_.erase(it);
+            ++mapping_generation_;
+        }
+        ++timing_revision_;
+        return;
+    }
     auto next=forward?change.after:change.before;
     for(auto& draft:next) {
         auto previous=std::ranges::find(drafts_,draft.name,&DraftLane::name);
@@ -375,6 +669,7 @@ bool Project::move_films(const TimelineMove& input,bool replace) {
     if(input.spans.empty())return false;
     ensure(sheet_ && sheet_->content_revision()==input.sheet && mapping_generation_==input.mappings &&
            input.timeline==timing_revision_,"timing.stale");
+    if(input.edge)return resize_film(input,replace);
     std::set<TimelinePoint> selected;
     for(const auto& p:input.spans)selected.insert(p.source);
     auto plan=plan_move(input.bank,selected,input.spans.front().source,input.spans.front().target,input.copy);

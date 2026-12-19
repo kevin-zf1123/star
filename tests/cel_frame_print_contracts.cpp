@@ -3,15 +3,9 @@
 #include "retas/frame_move.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
-#include <QCoreApplication>
-#include <QSettings>
-#include <QTemporaryDir>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -40,14 +34,6 @@ void literals(){
 }
 void colors_and_adapter(){
     auto d=frame();const cel_print_detail::FrameColors colors{0x000056ef34cd12abull,0x0000f0aa80bb20ccull};auto prepared=cel_print_detail::prepare(d,CelPrintTextFonts::None,colors);draw(*prepared);check(prepared->pixels.pixel(100,100)==Pixel::rgba8(18,52,86)&&prepared->pixels.pixel(105,250)==Pixel::rgba8(196,205,213,65),"Frame consumes each preference WORD high byte and ignores preference alpha");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(unsigned alpha:{1u,2u,3u,31u,127u,128u,191u,254u}){auto plain=make_document(2,1);plain.layers[0].planes[0].raster->set_pixel(0,0,Pixel::rgba8(17,34,51,alpha));plain.layers[0].planes[0].raster->set_pixel(1,0,Pixel::rgba8(255,0,0,alpha));const auto original=paintman::cel_print_image(plain,{}),scaled=paintman::cel_print_image(plain,{},QSize{7,3}),expected=original.scaled(QSize{7,3},Qt::IgnoreAspectRatio,Qt::FastTransformation);check(scaled==expected,"unframed partial-alpha output retains existing opaque-before-Qt-scaling pixels");}
-    QSettings saved;saved.setValue("PrefInfo/StandardFrameColor",qulonglong{colors.standard});saved.setValue("PrefInfo/CameraFrameColor",qulonglong{colors.camera});const auto image=paintman::cel_print_image(d,{});cel_print_detail::finish(prepared->pixels,prepared->budget);for(int y=0;y<500;++y)for(int x=0;x<600;++x){const auto c=image.pixel(x,y);const auto p=prepared->pixels.pixel(x,y);check(qRed(c)==p.r/257&&qGreen(c)==p.g/257&&qBlue(c)==p.b/257&&qAlpha(c)==255,"actual QImage Frame consumer matches private CPU plan and explicit settings");}
-    for(auto size:{QSize{1200,1000},QSize{300,250}}){const auto scaled=paintman::cel_print_image(d,{},size);const int x=size.width()/6,y=size.height()/5;check(scaled.pixel(x,y+1)==qRgb(18,52,86)&&scaled.pixel(x+1,y+1)==qRgb(255,255,255),"actual output-size adapter scales content first and stamps Frame at one output-pixel width");}
-    check(paintman::cel_print_image(frame(false),{}).pixel(100,100)==qRgb(32,128,240),"actual QImage adapter passes independent Camera preference high bytes");
-    auto mixed=decode_cel(vector_shape_render_fixture());mixed.layers[0].common.opacity=50;for(int i=2;i<6;++i)mixed.base.lengths[i]=d.base.lengths[i];mixed.layers.push_back(d.layers[1]);check(paintman::cel_print_image(mixed,{}).pixel(16,12)==qRgb(128,128,255),"actual Frame mixture retains Shape-specific owner density through native content preparation");
-    check(paintman::cel_print_image(d,{1,1,{0x40001000}}).pixel(100,100)==qRgb(255,255,255),"nonempty NotPrint formal print consumer excludes Frame");saved.remove("PrefInfo");
-#endif
 }
 void failures(){
     auto d=frame();const auto wire=encode_cel(d);std::stop_source stop;stop.request_stop();rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,stop.get_token());},"pre-cancelled Frame print rejects without output");std::stop_source late;cancel_on_tile=&late;rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,late.get_token());},"late Frame tile allocation cancellation rejects private result");cancel_on_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"cancelled Frame print preserves complete native source");
@@ -65,6 +51,7 @@ void failures(){
     check(multi&&multi->frames.size()==1000*p->frames.size(),"each frame owner contributes all its segments");
 }
 }
-void* operator new(std::size_t n){if(fail_after==0){fail_after=-1;throw std::bad_alloc();}if(fail_after>0)--fail_after;if(cancel_on_tile&&n==262144){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(cancel_on_tile&&n==262144){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}
+void* operator new(std::size_t n){if(fail_after==0){fail_after=-1;throw std::bad_alloc();}if(fail_after>0)--fail_after;observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);QCoreApplication::setOrganizationName("retas-frame-print-tests");QCoreApplication::setApplicationName("core");QTemporaryDir dir;if(!dir.isValid())return 2;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());try{literals();colors_and_adapter();failures();std::cout<<checks<<" CEL Frame print checks passed\n";return 0;}catch(const std::exception& e){fail_after=-1;cancel_on_tile=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(){try{literals();colors_and_adapter();failures();std::cout<<checks<<" CEL Frame print checks passed\n";return 0;}catch(const std::exception& e){fail_after=-1;cancel_on_tile=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

@@ -12,10 +12,10 @@
 namespace {
 using namespace retas;
 long fail_after=-1;Bytes* mutate_backing{};int tile_trigger{};int checks{};
-Document* late_document{};
-std::size_t late_allocation{};
-bool measuring_save{};
-int late_hits{};
+thread_local Document* late_document{};
+thread_local std::size_t late_allocation{};
+thread_local bool measuring_save{};
+thread_local int late_hits{};
 void check(bool b,const char* message){++checks;if(!b)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char* message){bool failed{};try{f();}catch(const std::exception&){failed=true;}check(failed,message);}
 Raster raster(int depth,int w=1,int h=1){Raster r(w,h,depth);r.tiles[{0,0}]=std::make_shared<Bytes>(r.tile_bytes());return r;}
@@ -120,9 +120,19 @@ void failure(const std::filesystem::path& dir){
     check(late_allocation>0,"Save preparation must allocate a candidate");
     Document late(decode_cel(source));
     write_file_atomic(long_target,protected_bytes);
-    late_document=&late;late_hits=0;
-    rejects([&]{late.save(long_target);},"Reentrant mutation in save preparation is rejected before final rename");
-    late_document=nullptr;
+    bool mutation_rejected=false;
+    {
+        // Disarm before the assertion allocates an exception or the document
+        // is destroyed, even if an unexpected allocator path is taken.
+        struct Disarm { ~Disarm(){late_document=nullptr;} } disarm;
+        late_document=&late;
+        late_hits=0;
+        try {late.save(long_target);}
+        catch(const std::logic_error& error) {
+            mutation_rejected=std::string_view(error.what())=="Document changed during save preparation";
+        }
+    }
+    check(mutation_rejected,"Reentrant mutation in save preparation is rejected before final rename");
     check(late_hits==1&&late.data.layers[0].common.opacity==42&&late.data.active_plane()->raster->tiles.size()==1&&read_file(long_target)==protected_bytes,"Late Save guard preserves foreign metadata and original output without publishing optimized candidate");
 }
 }

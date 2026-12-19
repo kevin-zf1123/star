@@ -4,14 +4,10 @@
 #include "retas/text_tool.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QCoreApplication>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -32,7 +28,7 @@ DocumentData two_vert(){
 }
 Layer background(Pixel color){auto d=make_document(64,32);d.layers[0].planes[0].raster->set_pixel(15,10,color);return d.layers[0];}
 void literals(){
-    int argc=1;char name[]="line-print-core-only";char* argv[]{name,nullptr};QCoreApplication core(argc,argv);
+
     for(auto family:{0x22100000u,0x24400000u})for(int mode:{1,2,4,5})for(int density:{0,50,100}){
         auto d=two_vert();auto& l=d.layers[0];l.family=family;l.common.opacity_mode=mode;l.common.opacity=density;l.common.flags[1]=0;const auto wire=encode_cel(d);
         const auto out=print(d);const auto expected=mode==2?Pixel::rgba8(85,1,170):density==100?Pixel::rgba8(128,65,192):density==50?Pixel::rgba8(192,161,224):Pixel::rgba8(255,255,255);
@@ -67,18 +63,13 @@ DocumentData mixed(TextFontBackend& fonts){
     TextParameters t;t.text=ascii("H");t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={8,8};t.text_color=0xff00;p.specific=encode_text_parameters(t);text.planes={p};
     auto probe=d;probe.layers={text};fonts.prepare_image(probe);const auto& mask=probe.layers[0].planes[0].runtime_text_cache->masks->glyph;bool found{};
     for(int y=0;y<mask.raster.height&&!found;++y)for(int x=0;x<mask.raster.width;++x)if(mask.raster.pixel(x,y).a){text.common.x=15-mask.origin[0]-x;text.common.y=10-mask.origin[1]-y;found=true;break;}
-    check(found,"real Qt glyph provides an independent overlapping ink location");
+    check(found,"real platform glyph provides an independent overlapping ink location");
     d.layers.insert(d.layers.begin(),background(Pixel::rgba8(0,0,255)));d.layers.push_back(text);return d;
 }
 void fonts_and_adapter(TextFontBackend& fonts){
-    auto d=mixed(fonts);const auto wire=encode_cel(d);check(print(d,CelPrintTextFonts::Qt).pixel(15,10)==Pixel::rgba8(33,129,97),"Text green127 then normalized Line191 then opaque General blue preserve three independent terminal passes");
-    std::swap(d.layers[1],d.layers[2]);const auto out=print(d,CelPrintTextFonts::Qt);check(out.pixel(15,10)==Pixel::rgba8(65,33,161),"Line foreground then Text changes the literal three-owner complement order");
+    auto d=mixed(fonts);const auto wire=encode_cel(d);check(print(d,CelPrintTextFonts::Platform).pixel(15,10)==Pixel::rgba8(33,129,97),"Text green127 then normalized Line191 then opaque General blue preserve three independent terminal passes");
+    std::swap(d.layers[1],d.layers[2]);const auto out=print(d,CelPrintTextFonts::Platform);check(out.pixel(15,10)==Pixel::rgba8(65,33,161),"Line foreground then Text changes the literal three-owner complement order");
     std::swap(d.layers[1],d.layers[2]);check(encode_cel(d)==wire&&!d.layers[2].planes[0].runtime_text_cache,"mixed printing publishes no font cache or source changes");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    d.layers[1].common.flags[1]=0;const auto expected=print(d,CelPrintTextFonts::Qt);const auto image=paintman::cel_print_image(d,{});
-    check(image.size()==QSize(64,32),"actual QImage entry selects the mixed Line print consumer");
-    for(int y=0;y<32;++y)for(int x=0;x<64;++x){const auto p=image.pixel(x,y);check(Pixel::rgba8(qRed(p),qGreen(p),qBlue(p),qAlpha(p))==expected.pixel(x,y),"QImage consumer retains every mixed source and hidden owner");}
-#endif
 }
 void boundaries(){
     {auto d=two_vert();d.layers[0].family=0x21200000u;rejects([&]{render_cel_text_print_image(d);},"Line-only archive is malformed Paint input and cannot publish a print image");d.layers[0].family=0x40001000u;check(!render_cel_text_print_image(d),"Vert children do not enter the independent Frame print domain");}

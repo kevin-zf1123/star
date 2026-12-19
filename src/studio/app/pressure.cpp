@@ -131,7 +131,7 @@ void App::open_pressure(bool tilt) {
     poll_tablets();
     rebuild = true;
 }
-void App::close_pressure(bool apply) {
+void App::close_pressure(bool apply, bool persist) {
     if (!calibration)
         return;
     auto& edit = *calibration;
@@ -145,11 +145,10 @@ void App::close_pressure(bool apply) {
         };
         commit(edit.model,edit);
         for (auto& [model,draft]:edit.drafts) commit(model,draft);
-        const bool persist = !opts.settings.empty() && !settings_error;
-        if (persist)
-            prefs.save(opts.settings);
-        preferences_ = std::move(prefs);
-        message(tr(edit.tilt?"tilt.applied":persist ? "pressure.applied" : "pressure.session"), false);
+        persist = persist && !opts.settings.empty() && !settings_error;
+        apply_preferences(SettingsArea::Pressure, std::move(prefs),
+                          persist ? SettingsChoice::Save : SettingsChoice::Session);
+        if (persist) message(tr(edit.tilt ? "tilt.applied" : "pressure.applied"), false);
     }
     modal_settings = edit.return_to_preferences;
     calibration.reset();
@@ -276,17 +275,27 @@ void App::pressure_panel(Box v) {
     const auto w = std::min(872.f, v.w - 24), h = std::min(574.f, v.h - 24);
     Box r{(v.w - w) * .5f, (v.h - h) * .5f, w, h};
     ui::Widget modal{Dlg, 0, ui::Kind::Modal, r, 25};
-    modal.on_event = [this](auto&, ui::Id, const auto& e) {
-        if (e.type == Dismiss)
-            close_pressure(false);
-    };
-    put(std::move(modal));
+    settings_modal(std::move(modal), SettingsClose, [this] {
+        const auto& edit = *calibration;
+        auto changed = [&](ui::TabletModel model, const PressureDraft& draft) {
+            const auto& saved = preferences_.response(model.vendor, edit.tilt, model.product);
+            return (draft.binding_changed && draft.eraser_buttons != preferences_.side_eraser(model)) ||
+                   (draft.curve_changed && !std::ranges::equal(draft.curve.response.points, saved.response.points,
+                       [](auto a, auto b) { return a.x == b.x && a.y == b.y; }));
+        };
+        bool dirty = changed(edit.model, edit) || std::ranges::any_of(edit.drafts, [&](const auto& entry) {
+            return changed(entry.first, entry.second);
+        });
+        request_settings_exit(SettingsArea::Pressure, dirty, [this](SettingsChoice choice) {
+            close_pressure(choice != SettingsChoice::Discard, choice == SettingsChoice::Save);
+        });
+    }, {w-44, 12, 32, 32});
     const bool small = w < 690;
-    const float mode_width=small?115:158;
-    const float auto_width=small?92:116;
+    const float mode_width=small?std::min(115.f,w*.29f):158;
+    const float auto_width=small?std::min(92.f,w*.22f):116;
     const float left=small?16:181;
     const float gap=7;
-    const float device_width=w-left-16-auto_width-mode_width-gap*2;
+    const float device_width=w-left-51-auto_width-mode_width-gap*2;
     if (!small)
         label(3740,Dlg,{18,12,158,32},tr(edit.tilt?"tilt.title":"pressure.title"),18);
     edit.choices.clear();
@@ -311,7 +320,7 @@ void App::pressure_panel(Box v) {
         if (state.automatic && last_tablet!=ui::TabletModel{}) choose_tablet(last_tablet);
         rebuild=true;
     },edit.automatic,true,tr("tablet.follow_tip"));
-    dropdown(3745,Dlg,{w-mode_width-16,12,mode_width,32},
+    dropdown(3745,Dlg,{w-mode_width-51,12,mode_width,32},
              {tr("pressure.multi"),tr("pressure.single"),tr("pressure.test")},edit.mode,[this](auto n) {
         auto& state=*calibration;
         state.mode=unsigned(n);
@@ -453,7 +462,7 @@ void App::pressure_panel(Box v) {
         calibration->notice.clear();
         scene().invalidate(Pad);
     });
-    button(3752, Dlg, {28 + 2 * bw, h - 39, bw, 29}, tr("dialogs.cancel"), [this] { close_pressure(false); });
+    button(3752, Dlg, {28 + 2 * bw, h - 39, bw, 29}, tr("settings.close"), [this] { dismiss_settings(); });
     button(3753, Dlg, {33 + 3 * bw, h - 39, bw, 29}, tr("pressure.apply"), [this] { close_pressure(true); }, true);
 }
 } // namespace retas::studio

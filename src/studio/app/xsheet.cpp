@@ -49,7 +49,7 @@ bool between(std::size_t v, std::size_t a, std::size_t b) {
 } // namespace
 void App::toggle_sheet() {
     cancel_transform();
-    if (!project.has_sheet_view() || gesture || helper_drag || dragging || opening.valid())
+    if (!project.has_sheet_view() || gesture || helper_drag || dragging || opening.valid() || file_view.organizing())
         return;
     if (motion)
         motion_stop();
@@ -64,6 +64,7 @@ void App::toggle_sheet() {
     xview.drag.reset();
     xview.entry.clear();
     modal_mapping = false;
+    film_assignment.reset();
     candidate.reset();
     if (xview.open) {
         xview.previous_tap.reset();
@@ -123,14 +124,15 @@ void App::sheet_grid(Id parent, Box rect) {
     x.first_track = std::min(x.first_track, std::size_t(general.layer_count) - shape.tracks);
     Widget w{SheetGrid, parent, Kind::Canvas, rect};
     w.accessible_name = tr("workspace.timing_sheet");
+    w.context_menu=true;
     w.paint = [this, shape](ui::Painter& p, Box area) {
         const auto& x = xview;
         if (!project.sheet())
             return;
         auto& data = project.sheet()->data();
         auto& general = data.general;
-        auto c = ui::palette(scene().theme());
-        auto dark = scene().theme() == ui::Theme::Dark;
+        auto c = sheet_colors();
+        auto dark = sheet_theme() == ui::Theme::Dark;
         const auto from = x.first_frame;
         auto box = [&](float dx, float dy, float w, float h) { return Box{area.x + dx, area.y + dy, w, h}; };
         p.box(area, c.background, 8);
@@ -145,7 +147,8 @@ void App::sheet_grid(Id parent, Box rect) {
             bool guide = general.guide_line && f % general.guide_line == 0;
             auto rule = second ? c.accent : guide ? c.secondary : c.edge;
             if (f == current.frame)
-                p.box(box(0, top, area.w - 8, shape.step), Color::rgb(dark ? 0x394c6e : 0xdce9ff));
+                p.box(box(0, top, area.w - 8, shape.step),appearance.sheet==WorkspaceAppearance::Sheet::Custom?
+                      c.hover:Color::rgb(dark ? 0x394c6e : 0xdce9ff));
             else if (((f / general.fps) & 1) != 0)
                 p.box(box(0, top, area.w - 8, shape.step), c.panel);
             p.box(box(0, top, area.w - 8, second ? 2 : 1), rule);
@@ -255,7 +258,7 @@ void App::sheet_grid(Id parent, Box rect) {
             x.drag.reset();
             return;
         }
-        if (e.type != Down && e.type != Move && e.type != Up && e.type != Wheel)
+        if (e.type != Down && e.type != Move && e.type != Up && e.type != Wheel && e.type!=Context)
             return;
         const auto& g = project.sheet()->data().general;
         auto bounds = s.bounds(id);
@@ -271,6 +274,28 @@ void App::sheet_grid(Id parent, Box rect) {
         auto b = at.x >= gutter + shape.bank_width ? animation : keybank;
         if (at.x < gutter)
             b = bank;
+        if(e.type==Context) {
+            x.drag.reset();
+            x.previous_tap.reset();
+            if(at.x<gutter || at.x>=gutter+2*shape.bank_width || at.y<head ||
+               at.y>=head+shape.step*shape.frames)return;
+            const auto address=shape.cell(at,x,b);
+            std::vector<ui::MenuItem> menu{
+                cancel_exposure_item(b,address.track,address.frame,false),
+                {tr("timing.assign"),"assign",{},timing_edit && !playing && !motion &&
+                     !busy() && !project.track_locked(b,address.track) && !project.drawings().empty()}
+            };
+            s.context_menu(id,e.position,std::move(menu),
+                [this,address,serial=project_serial](std::string_view action) {
+                    if(project_serial!=serial || !project.sheet() || !xview.open)return;
+                    if(action=="cancelExposure")cancel_exposure(address.bank,address.track,address.frame);
+                    else if(action=="assign") {
+                        focus_cell(address,false,false);
+                        assign_film(address.track,address.frame);
+                    }
+                });
+            return;
+        }
         if (e.type == Down) {
             auto address = shape.cell(at, x, b);
             const float firstCue=gutter+2*shape.bank_width;
@@ -315,6 +340,7 @@ void App::sheet_grid(Id parent, Box rect) {
         auto& d = *x.drag;
         float dx = at.x - d.start.x, dy = at.y - d.start.y;
         d.moved |= std::hypot(dx, dy) > 5;
+        if(d.moved && e.device==ui::Device::Touch)s.cancel_context_press();
         if (d.handle)
             x.first_frame = clip_index((at.y - head) / std::max(1.f, bounds.h - head) * double(g.frame_count) -
                                            shape.frames * .5,
@@ -466,7 +492,8 @@ void App::sheet_workspace(Box area) {
                                          {15013, 76, "xsheet.repeat", "STUDIO_REPEAT"},
                                          {15014, 86, "xsheet.transfer", "STUDIO_TRANSFER"},
                                          {15015, 87, "cut.add", "STUDIO_ADD_DRAWING"},
-                                         {15030, 99, "xsheet.make", "STUDIO_DRAWINGS"}};
+                                         {15030, 99, "xsheet.make", "STUDIO_DRAWINGS"},
+                                         {SheetCancelExposure,124,"timing.cancel","XS_CANCEL_EXPOSURE"}};
     constexpr float more_width = 68, gap = 4;
     const bool show_play = w >= 280 + offset, show_settings = w >= 330 + offset;
     const float right = w - (show_settings ? 90 : show_play ? 49 : 6);

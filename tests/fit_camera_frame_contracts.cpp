@@ -1,19 +1,16 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/document_geometry.hpp"
 #include "retas/floating.hpp"
 #include "vector_document_geometry_fixture.hpp"
 #include "../src/document/selection/selection_raster.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <cstdlib>
 #include <iostream>
 #include <new>
 namespace {
-long fail_after=-1;std::size_t allocations{};bool count_allocations{};void(*allocation_hook)(){};
+long fail_after=-1;void(*allocation_hook)(){};
 }
-[[gnu::noinline]] void* operator new(std::size_t n){if(auto f=allocation_hook){allocation_hook=nullptr;f();}if(count_allocations)++allocations;if(fail_after==0){fail_after=-1;throw std::bad_alloc();}if(fail_after>0)--fail_after;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+[[gnu::noinline]] void* operator new(std::size_t n){if(auto f=allocation_hook){allocation_hook=nullptr;f();}if(fail_after==0){fail_after=-1;throw std::bad_alloc();}if(fail_after>0)--fail_after;if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 [[gnu::noinline]] void operator delete(void* p)noexcept{std::free(p);}
 [[gnu::noinline]] void* operator new[](std::size_t n){return ::operator new(n);}
 [[gnu::noinline]] void operator delete[](void* p)noexcept{::operator delete(p);}
@@ -51,7 +48,31 @@ void vector_families(){for(int depth:{32,64})for(auto family:{0x22100000u,0x2440
         if(shape){const auto a=decode_vector_shape_archive(output),b=decode_vector_shape_archive(owner);check(a.shapes[0].value.x==b.shapes[0].value.x+64&&a.shapes[0].value.y==b.shapes[0].value.y+96,"Fit translates Shape extension with pool");}
         if(ruler){const auto a=decode_vector_ruler_archive(output),b=decode_vector_ruler_archive(owner);check(a.rulers[0].value.x==b.rulers[0].value.x+64&&a.rulers[0].value.y==b.rulers[0].value.y+96,"Fit translates Ruler extension with pool");}
     }}
-void failures(){auto data=source();data.layers[0].planes[0].raster->set_pixel(2,2,Pixel::rgba8(3,5,7));Document base(data);history(base);base.set_region_selection(rectangle_selection({1,1,2,2}));auto counted=base;allocations=0;count_allocations=true;counted.fit_camera_frame();count_allocations=false;const auto count=allocations;check(count>0&&count<1000,"bounded Fit allocation preparation");for(std::size_t i=0;i<count;++i){auto d=base;const auto before=snapshot(d);bool failed{};try{fail_after=long(i);d.fit_camera_frame();}catch(const std::bad_alloc&){failed=true;}catch(...){fail_after=-1;throw;}fail_after=-1;check(failed&&same(before,snapshot(d)),"every Fit allocation failure preserves document history dirty and runtime selection");}
+void failures(){auto data=source();data.layers[0].planes[0].raster->set_pixel(2,2,Pixel::rgba8(3,5,7));Document base(data);history(base);base.set_region_selection(rectangle_selection({1,1,2,2}));
+    // Snapshotting or an earlier attempt may have materialized a shared
+    // raster. Sweep the allocations that actually occur until publication.
+    auto reference=base;
+    reference.fit_camera_frame();
+    const auto expected=snapshot(reference);
+    bool completed=false;
+    for(long index=0;index<1000;++index){
+        auto trial=base;
+        const auto initial=snapshot(trial);
+        try {
+            fail_after=index;
+            trial.fit_camera_frame();
+        } catch(const std::bad_alloc&) {
+            fail_after=-1;
+            check(same(initial,snapshot(trial)),"allocation failure preserves the complete transaction");
+            continue;
+        } catch(...) {fail_after=-1;throw;}
+        const bool reached_end=fail_after>=0;
+        fail_after=-1;
+        check(index>0 && reached_end && same(expected,snapshot(trial)),"complete transaction commits after allocation sweep");
+        completed=true;
+        break;
+    }
+    check(completed,"allocation sweep reaches successful publication");
     auto bad=base;bad.data.layers.push_back(Layer{});bad.data.layers.back().family=0xdead0000;bad.data.layers.back().opaque=true;bad.data.layers.back().opaque_record=Bytes{1,2,3};const auto before=snapshot(bad);rejects([&]{bad.fit_camera_frame();},"unsupported later root rejects entire Fit");check(same(before,snapshot(bad)),"late root rejection does not publish earlier moves");
     auto d=base;reentrant=&d;allocation_hook=[](){reentrant->publish_attached_temporary_layers({});};rejects([&]{d.fit_camera_frame();},"temporary carrier publication during preparation invalidates Fit");check(d.attached_temporary_generation()==1&&encode_cel(d.data)==encode_cel(base.data)&&d.can_redo(),"stale Fit preserves newer temporary generation and old pixels/history");
     auto floated=Document(data);floated.data.layers[0].common.flags[2]=floated.data.layers[0].planes[0].common.flags[2]=1;floated.set_region_selection(rectangle_selection({1,1,3,3}));floated.begin_floating_selection_move("capture");check(floated.has_floating_selection(),"prepare real floating pixels");const auto retained=snapshot(floated);check(!floated.fit_camera_frame(false).floating_settled&&same(retained,snapshot(floated)),"declined Fit does not settle floating");const auto result=floated.fit_camera_frame();check(result.floating_settled&&!floated.has_floating_selection()&&!floated.can_undo(),"accepted Fit settles floating then clears geometry history");
@@ -59,10 +80,10 @@ void failures(){auto data=source();data.layers[0].planes[0].raster->set_pixel(2,
 void indications_and_limits(){auto data=source();auto vector=decode_cel(retas_test::vector_line_fixture(32,0x22100000,0x21120001)).layers[0];auto archive=decode_vector_line_archive(vector);archive.models[0].value.flags|=0x10000u;vector.specific=encode_vector_line_archive(archive);vector.common.flags[3]=vector.planes[0].common.flags[3]=1;data.layers.push_back(vector);Document d(data);d.vector_indication_active=true;d.fit_camera_frame();check(!d.vector_indication_active&&d.data.layers.back().common.flags[3]==0&&d.data.layers.back().planes[0].common.flags[3]==0&&(decode_vector_line_archive(d.data.layers.back()).models[0].value.flags&0x10000u)==0,"Fit clears typed indication marks and latch even with no floating payload");
     Document stale(data);stale.vector_indication_active=true;reentrant=&stale;allocation_hook=[](){reentrant->vector_indication_active=false;};rejects([&]{stale.fit_camera_frame();},"indication latch changed during preparation invalidates Fit");check(!stale.vector_indication_active&&stale.data.base.width()==8&&stale.data.layers.back().common.flags[3]==1,"stale candidate preserves newer latch and unpublished source marks");
     data=source();data.base.lengths[4]={20001,0,144};data.base.lengths[5]={1,0,144};for(int i=6;i<10;++i)data.base.lengths[i]={0,0,144};data.layers[1].planes[0].specific=encode_frame_parameters({{10000,0},100,0});Document large(data);check(large.fit_camera_frame().geometry_changed&&large.data.base.width()==20001&&large.data.base.height()==1,"Fit bypasses ImageSize upper20000 and lower64 dialog gates");
-    data.base.lengths[4]={100001,0,144};Document excessive(data);const auto before=snapshot(excessive);rejects([&]{excessive.fit_camera_frame();},"Fit retains portable allocation domain");check(same(before,snapshot(excessive)),"oversize request does not mutate page");}
-QJsonObject run(const QString& exe,const QStringList& args,bool success=true){QProcess p;p.start(exe,args);check(p.waitForFinished(30000)&&p.exitStatus()==QProcess::NormalExit,"Fit CLI terminates");if((p.exitCode()==0)!=success)throw std::runtime_error(p.readAllStandardError().toStdString());check(true,"Fit CLI expected exit status");if(!success)return {};const auto j=QJsonDocument::fromJson(p.readAllStandardOutput());check(j.isObject(),"Fit CLI JSON result");return j.object();}
-void cli(const QString& exe){QTemporaryDir dir;check(dir.isValid(),"temporary CLI files");const auto input=dir.filePath(QString::fromUtf8("元 ; $(literal).cel")),output=dir.filePath("result.dga");const auto path=[](const QString& p){return std::filesystem::path(p.toStdString());};const auto bytes=encode_cel(source());write_file_atomic(path(input),bytes);for(const QString name:{"fit-camera-frame","CEL_FITCAMERAFRAME"}){const auto report=run(exe,{input,output,name});const auto saved=decode_cel(read_file(path(output)));check(report["geometry_changed"].toBool()&&report["metadata_changed"].toBool()&&!report["can_undo"].toBool()&&saved.dga&&saved.base.width()==7&&saved.base.height()==4&&read_file(path(input))==bytes,"both aliases execute full Fit and save DGA while protecting source");}const auto declined=run(exe,{input,output,"fit-camera-frame","--geometry-confirm","0"});check(!declined["geometry_changed"].toBool()&&decode_cel(read_file(path(output))).base.width()==8,"CLI confirmation false saves unchanged page");
-    const Bytes sentinel{1,3,9};for(const QStringList flags:std::vector<QStringList>{{"--layer","0"},{"--geometry-confirm","2"},{"--image-width","8","0","144"}}){write_file_atomic(path(output),sentinel);run(exe,QStringList{input,output,"fit-camera-frame"}+flags,false);check(read_file(path(output))==sentinel&&read_file(path(input))==bytes,"invalid Fit arguments preserve complete files");}
+    data.base.lengths[4]={2147483647,0,144};Document excessive(data);const auto before=snapshot(excessive);rejects([&]{excessive.fit_camera_frame();},"Fit rejects an unrepresentable canvas extent");check(same(before,snapshot(excessive)),"oversize request does not mutate page");}
+nlohmann::json run(const std::string& exe,const test_cli::Arguments& args,bool success=true){const auto p=test_cli::invoke(exe,args);if((p.code==0)!=success)throw std::runtime_error(p.error);check(true,"Fit CLI expected exit status");if(!success)return {};const auto j=nlohmann::json::parse(p.out);check(j.is_object(),"Fit CLI JSON result");return j;}
+void cli(const std::string& exe){test_cli::TemporaryDirectory dir;const auto input=dir.file(std::string("元 ; $(literal).cel")),output=dir.file("result.dga");const auto path=[](const std::string& p){return test_cli::path(p);};const auto bytes=encode_cel(source());write_file_atomic(path(input),bytes);for(const std::string name:{"fit-camera-frame","CEL_FITCAMERAFRAME"}){const auto report=run(exe,{input,output,name});const auto saved=decode_cel(read_file(path(output)));check(report["geometry_changed"].get<bool>()&&report["metadata_changed"].get<bool>()&&!report["can_undo"].get<bool>()&&saved.dga&&saved.base.width()==7&&saved.base.height()==4&&read_file(path(input))==bytes,"both aliases execute full Fit and save DGA while protecting source");}const auto declined=run(exe,{input,output,"fit-camera-frame","--geometry-confirm","0"});check(!declined["geometry_changed"].get<bool>()&&decode_cel(read_file(path(output))).base.width()==8,"CLI confirmation false saves unchanged page");
+    const Bytes sentinel{1,3,9};for(const test_cli::Arguments flags:std::vector<test_cli::Arguments>{{"--layer","0"},{"--geometry-confirm","2"},{"--image-width","8","0","144"}}){write_file_atomic(path(output),sentinel);run(exe,test_cli::Arguments{input,output,"fit-camera-frame"}+flags,false);check(read_file(path(output))==sentinel&&read_file(path(input))==bytes,"invalid Fit arguments preserve complete files");}
     auto bad=source();bad.layers.back().planes[0].specific={1};write_file_atomic(path(input),encode_cel(bad));write_file_atomic(path(output),sentinel);run(exe,{input,output,"CEL_FITCAMERAFRAME"},false);check(read_file(path(output))==sentinel,"invalid frame payload preserves output");}
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{check(argc==2,"receive actual CLI");query();noops();pixels_and_metadata();families();vector_families();failures();indications_and_limits();cli(QString::fromUtf8(argv[1]));std::cout<<checks<<" Fit Camera Frame checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Fit Camera Frame failed after "<<checks<<": "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"receive actual CLI");query();noops();pixels_and_metadata();families();vector_families();failures();indications_and_limits();cli(test_cli::executable(argv[1]));std::cout<<checks<<" Fit Camera Frame checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"Fit Camera Frame failed after "<<checks<<": "<<e.what()<<'\n';return 1;}}

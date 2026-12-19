@@ -4,15 +4,11 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/canvas/paint_owner_render.hpp"
-#include <QCoreApplication>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -61,11 +57,8 @@ void failures_and_backing(){
     for(auto root:{0x21200000u,0x20800000u})for(double value:{0.0,-144.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){auto d=sample(root);dpi(d,value);rejects([&]{print(d);},"Paint/Select DPI admission remains finite-positive before complete cache context admission");}
 }
 void adapter(){
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:{0x21200000u,0x20800000u})for(int depth:{32,64})for(int scale:{2,4,8}){auto d=sample(root,depth,scale,0x21120001);d.layers[0].common.opacity_mode=2;d.layers.insert(d.layers.begin(),lower());const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==32&&image.height()==24,"actual QImage adapter admits high-DPI Paint/Select cache graphs");for(int y=0;y<24;++y)for(int x=0;x<32;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage preserves exact scaled color-cache skip and lower content");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed Paint/Select print scales completed opaque paper");}
-#endif
 }
 }
 void* operator new(std::size_t n){if(n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{literals_and_metadata();stack_and_frame();materials_and_costs();failures_and_backing();adapter();std::cout<<checks<<" CEL Paint/Select DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{literals_and_metadata();stack_and_frame();materials_and_costs();failures_and_backing();adapter();std::cout<<checks<<" CEL Paint/Select DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

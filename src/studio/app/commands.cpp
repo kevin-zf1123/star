@@ -120,7 +120,9 @@ void App::seek(std::size_t f) {
     for (auto& [id, v] : panels.layout.panels)
         if (v.kind == Panel::Filmstrip)
             v.manual_page = false;
-    if (!visible) {
+    if (!visible && project.unlinked(bank,track,frame)) {
+        message(tr("files.relink_hint"));
+    } else if (!visible) {
         message(held_label(project.sheet()->data(), bank, track, frame, project.encoding())
                     ? tr("commands.drawing_number_not_found_check_the_candidates")
                     : tr("commands.blank_exposure"));
@@ -256,14 +258,9 @@ void App::select_tool(Tool next) {
         return;
     }
     if(!choice->empty())keys.select(*choice,options);
-    // A tool switch finishes the current light-table placement. Esc and
-    // the Cancel button still discard it without touching any reference.
-    if (free_transform && free_transform->lighting() && transform_current()) {
-        if (keys.target(next) == Tool::LightMove) return;
-        accept_transform();
-        if (free_transform) return;
-    } else
-        cancel_transform();
+    if (free_transform && free_transform->lighting() && transform_current() &&
+        (keys.target(next)==Tool::LightMove || free_transform->drag)) return;
+    cancel_transform();
     cancel();
     if (next == Tool::Pen || next == Tool::Ink || next == Tool::Pencil || next == Tool::Brush)
         options.erase_ink = next == Tool::Ink;

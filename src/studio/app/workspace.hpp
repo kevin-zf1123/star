@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <filesystem>
+#include <tuple>
 
 namespace retas::studio {
 namespace ui = spiderui;
@@ -88,7 +89,7 @@ struct PanelView {
     std::size_t subview_index{};
     ui::Point pan{};
 };
-enum class OrbRole { Panel, TrackPager, LightPager, ColorPick, Playback, Modifiers };
+enum class OrbRole { Panel, TrackPager, LightPager, ColorPick, Playback, Modifiers, Draft };
 enum class PageReturn { Sequential, Direct, Stay };
 struct OrbPlacement {
     ui::Point relative{.08f, .82f};
@@ -105,10 +106,13 @@ struct OrbPlacement {
 enum class TouchPolicy { PenOnly, Draw, Off };
 enum class FingerTaps { UndoRedo, PreviousNext, Disabled };
 enum class PencilTap { PenEraser, Cycle, Disabled };
+enum class DraftAction { Switch, Layer, Track };
 struct LiquidSettings {
     bool subtools{};
     TouchPolicy touch{TouchPolicy::PenOnly};
     FingerTaps taps{FingerTaps::UndoRedo};
+    DraftAction draft{DraftAction::Switch};
+    bool draft_swipe{true};
     PencilTap pencil{PencilTap::PenEraser};
     bool rotate{true}, quick_fit{true}, clipboard{true}, rapid{}, reduce_motion{};
     PageReturn page_return{PageReturn::Sequential};
@@ -118,6 +122,8 @@ struct LiquidSettings {
     std::vector<std::string> group_order;
     std::map<std::string,std::vector<std::string>> child_order;
     std::vector<std::string> tools{"PEN ", "ERAS"}, presets;
+    auto groups() { return std::tie(subtools, group_order, child_order, tools, presets); }
+    auto groups() const { return std::tie(subtools, group_order, child_order, tools, presets); }
 };
 struct StudioLayout {
     ui::DockLayout dock;

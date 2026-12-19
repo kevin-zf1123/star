@@ -1,3 +1,4 @@
+#include "command_support.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/preview.hpp"
@@ -5,10 +6,7 @@
 #include "retas/layer_plane.hpp"
 #include "retas/png.hpp"
 #include "../src/platform/text_font_backend_internal.hpp"
-#include <QFont>
-#include <QFontMetrics>
-#include <QProcess>
-#include <QTemporaryDir>
+#include <spiderui/text.hpp>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -25,7 +23,8 @@ DocumentData fixture(double child=288,int density=50){
 Plane& plane(DocumentData& data){return data.layers[0].planes[0];}
 bool ink(const text_font_detail::Mask& mask,int x,int y){const auto sx=std::int64_t(x)-mask.origin[0],sy=std::int64_t(y)-mask.origin[1];return sx>=0&&sy>=0&&sx<mask.raster.width&&sy<mask.raster.height&&mask.raster.pixel(int(sx),int(sy)).a;}
 void geometry(TextFontBackend& fonts){
-    QFont font("Arial");font.setPixelSize(16);font.setStyleStrategy(QFont::NoAntialias);const QFontMetrics metrics(font);const int width=metrics.horizontalAdvance("Hg"),height=metrics.height();
+    const auto glyphs=spiderui::rasterize_text("Hg",16,"Arial");
+    const int width=int(glyphs->width),height=int(glyphs->height);
     for(auto family:{0x40000800u,0x48040800u})for(double dpi:{72.0,288.0,432.0,100.5}){
         auto data=fixture(dpi);auto& owner=data.layers[0];owner.family=family;owner.common.resolution=72;const auto specific=plane(data).specific;
         rejects([&]{fonts.prepare(data);},"ordinary view preparation retains its child-at-document-DPI boundary");
@@ -65,7 +64,7 @@ void boundaries(TextFontBackend& fonts){
     data=fixture(1e-20);rejects([&]{fonts.prepare_image(data);},"unbounded projection refuses before cache publication");check(!plane(data).runtime_text_cache,"oversized projection leaves no fabricated cache");
     auto empty=fixture();auto p=decode_text_parameters(plane(empty).specific);p.text.clear();plane(empty).specific=encode_text_parameters(p);fonts.prepare_image(empty);check(!empty.has_unrendered_content()&&empty.composite().tiles.empty()&&!plane(empty).runtime_text_cache->masks->leader,"empty mixed-DPI display text suppresses enabled leader");
     auto conversion=fixture();conversion.layers[0].common.x=conversion.layers[0].common.y=0;fonts.prepare_image(conversion);const auto original=encode_cel(conversion);rejects([&]{convert_layer(conversion,{0x10000100,{},false,32});},"image caches cannot bypass explicit native mode0 Text materialization");check(encode_cel(conversion)==original,"rejected default conversion preserves the source");
-    ElementConvertOptions options{0x10000100,{},false,32,ElementConvertTextFonts::Qt};check(convert_layer(conversion,options)&&conversion.layers[0].family==0x10000100,"explicit independent Qt mode0 conversion remains available after image preparation");
+    ElementConvertOptions options{0x10000100,{},false,32,ElementConvertTextFonts::Platform};check(convert_layer(conversion,options)&&conversion.layers[0].family==0x10000100,"explicit independent platform mode0 conversion remains available after image preparation");
     auto unsupported=fixture(288,100);fonts.prepare_image(unsupported);Layer guide;guide.family=0x40001000;unsupported.layers.push_back(guide);check(unsupported.has_unrendered_content(),"mixed image cache requires an admitted whole-document graph even at owner density100");rejects([&]{unsupported.composite();},"unsupported mixed graph cannot silently omit image-only Text");
     auto atomic=fixture();auto ordinary=fixture(144).layers[0];atomic.layers.push_back(ordinary);fonts.prepare_image(atomic);const auto mixed_before=plane(atomic).runtime_text_cache,ordinary_before=atomic.layers[1].planes[0].runtime_text_cache;
     atomic.layers[0].common.x+=1;auto malformed=decode_text_parameters(atomic.layers[1].planes[0].specific);malformed.font_size=0;atomic.layers[1].planes[0].specific=encode_text_parameters(malformed);
@@ -73,12 +72,12 @@ void boundaries(TextFontBackend& fonts){
     auto cancelled=fixture();fonts.prepare_image(cancelled);const auto prior=plane(cancelled).runtime_text_cache;std::stop_source stop;stop.request_stop();rejects([&]{fonts.prepare_image(cancelled,stop.get_token());},"cancelled image preparation rejects before publication");check(plane(cancelled).runtime_text_cache==prior,"cancelled image preparation retains its prior cache");
     auto valid=fixture();fonts.prepare_image(valid);const auto resources=prepare_retas_image_resources(valid);check(resources.can_write_compatible()&&resources.updates.size()==2,"mixed image profile reaches real resource thumbnails");const auto saved=decode_cel(encode_cel(valid));check(!saved.preview.empty()&&!saved.layers[0].planes[0].runtime_text_cache&&saved.layers[0].planes[0].specific==plane(valid).specific,"CEL native thumbnail placement shares the image profile without persisting cache state");
 }
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start mixed-child-DPI CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("mixed child DPI CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal mixed child DPI CLI exit");return process.exitCode();}
-void cli(TextFontBackend& fonts,const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary mixed DPI directory");const auto input=directory.filePath("mixed.cel"),output=directory.filePath("mixed.png");
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+void cli(TextFontBackend& fonts,const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file("mixed.cel"),output=directory.file("mixed.png");
     for(double dpi:{72.0,288.0}){auto data=fixture(dpi);const auto wire=encode_cel(data);write_file_atomic(path(input),wire);fonts.prepare_image(data);
-        check(run(program,{input,output,"render","--text-font-backend","qt"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data)),"actual CEL to PNG32 CLI selects the mixed image producer");
-        check(run(program,{input,output,"render","--text-font-backend","qt","--png16"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data,64),{PngFilter::None,true}),"actual PNG16 CLI preserves mixed geometry and WORD terminal");check(read_file(path(input))==wire,"CLI preserves raw input child DPI and Text payload");}
+        check(run(program,{input,output,"render","--text-font-backend","system"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data)),"actual CEL to PNG32 CLI selects the mixed image producer");
+        check(run(program,{input,output,"render","--text-font-backend","system","--png16"})==0&&read_file(path(output))==encode_png(render_retas_image_base(data,64),{PngFilter::None,true}),"actual PNG16 CLI preserves mixed geometry and WORD terminal");check(read_file(path(input))==wire,"CLI preserves raw input child DPI and Text payload");}
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");TextFontBackend fonts;geometry(fonts);boundaries(fonts);cli(fonts,QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" Text image DPI checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");TextFontBackend fonts;geometry(fonts);boundaries(fonts);cli(fonts,test_cli::executable(argv[1]));std::cout<<checks<<" Text image DPI checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

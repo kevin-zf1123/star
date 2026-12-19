@@ -9,6 +9,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__FreeBSD__)
+#include <fcntl.h>
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -16,6 +18,25 @@
 #endif
 
 namespace retas::studio::cut_io {
+// A checked destination must stay unoccupied through the rename, even for
+// directories. Plain filesystem::rename can silently replace an empty one.
+inline void move_new(const fs::path& source,const fs::path& target) {
+#ifdef __APPLE__
+    if (renamex_np(source.c_str(), target.c_str(), RENAME_EXCL))
+        throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
+#elif defined(_WIN32)
+    if (!MoveFileW(source.c_str(), target.c_str()))
+        throw std::system_error(GetLastError(), std::system_category(), "Cannot publish cut");
+#elif defined(__FreeBSD__) && defined(AT_RENAME_NOREPLACE)
+    if (renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(), AT_RENAME_NOREPLACE))
+        throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
+#elif defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE))
+        throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
+#else
+    throw std::runtime_error("Exclusive directory publication unavailable on this system");
+#endif
+}
 class DirectoryStage {
     fs::path root_;
 
@@ -39,20 +60,7 @@ public:
     const fs::path& root() const { return root_; }
     void retain() noexcept {root_.clear();}
     void commit(const fs::path& target) {
-        // The existence check in the chooser is advisory. Publish exclusively
-        // even when another editor creates an empty destination during export.
-#ifdef __APPLE__
-        if (renamex_np(root_.c_str(), target.c_str(), RENAME_EXCL))
-            throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
-#elif defined(_WIN32)
-        if (!MoveFileW(root_.c_str(), target.c_str()))
-            throw std::system_error(GetLastError(), std::system_category(), "Cannot publish cut");
-#elif defined(__linux__) && defined(SYS_renameat2)
-        if (syscall(SYS_renameat2, AT_FDCWD, root_.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE))
-            throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
-#else
-        throw std::runtime_error("Exclusive directory publication unavailable on this system");
-#endif
+        move_new(root_,target);
         root_.clear();
     }
 };

@@ -34,11 +34,11 @@ python3 tools/ci/build.py desktop --test
 
 The executable is in `build/ci-desktop/app/`. To create a distribution from a clean checkout, use `--package` in place of `--test`. It runs the same tests, adds the sources and notices, then extracts and checks the application and its helpers. Find the ZIP in `build/ci-desktop/artifacts/`.
 
-Pushes and pull requests build Linux x64, Windows x64 and macOS arm64 ZIPs. Only a push of a version tag such as `v0.5.48` publishes a GitHub Release. All three builds must pass. The tag supplies the version. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, application files and `sourcecode/`.
+The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows x64 and macOS arm64 jobs cache dependency archives and compiler results. A separate job runs the [FreeBSD build](tools/ci/freebsd.sh) inside a FreeBSD 15.1 amd64 guest with Xvfb. Only a version tag such as `v0.5.49` publishes a GitHub Release, after all four builds pass. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, application files and `sourcecode/`.
 
 ### Use a prebuilt SDK
 
-The Studio preset accepts spiderUI 0.4.0 with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
+The Studio preset uses spiderUI 0.5.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
 
 ```sh
 export STUDIO_SDK_PREFIX=/absolute/path/to/installed/sdk
@@ -51,7 +51,7 @@ On macOS, open `build/studio/STAR.app` for the development launcher. It includes
 
 [PhotoSpider](cmake/PhotoSpider.cmake) is a pinned submodule. The build selects the storage code and the image operators used by the canvas. It needs no separate PhotoSpider installation. The paired [spiderUI headers and binary](docs/architecture.md) must include the same widget layout, floating controls and dropdown input support.
 
-The SDK prefix can be a CMake list of installation directories. No relative location of the spiderUI source tree is required. The Studio preset disables Qt widgets, the Qt text renderer and Qt audio. The renderer draws the source artwork on the CPU. Motion playback can combine and reduce rendered tracks on the GPU.
+The SDK prefix can be a CMake list of installation directories. Studio uses spiderUI for text shaping and SDL3 for score audio. The renderer draws source artwork on the CPU. Motion playback can combine and reduce rendered tracks on the GPU.
 
 | Feature | Build requirements |
 | --- | --- |
@@ -83,7 +83,7 @@ cmake -S . -B build/ipad -G Xcode -DCMAKE_SYSTEM_NAME=iOS \
   -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_PREFIX_PATH="$IPAD_SDK_PREFIX" \
   -DRETAS_BUILD_STUDIO=ON -DPAINTMAN_BUILD_TESTS=OFF \
-  -DPAINTMAN_TEXT_FONT_BACKEND=OFF -DPAINTMAN_QT_AUDIO=OFF \
+  -DSTAR_PLATFORM_TEXT=ON \
   -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -Dnlohmann_json_DIR="$JSON_CMAKE_DIR" \
   -DSTUDIO_PYTHON="$(command -v python3)"
 ```
@@ -111,14 +111,14 @@ Add `--package` to any mobile build command to include the APK or Apple app in a
 
 ## Other entry points
 
-- The [command-line programs](docs/command-line.md) use `retas_core`. A default CMake configuration builds without either desktop. Build `paintman_inspect` and `paintman_process` to inspect files and run the documented commands.
-- The separate Qt **PaintMan** target retains a wider tool and dialog surface for comparison. Use `cmake --preset macos-arm64` and `cmake --build --preset macos-arm64 --target PaintMan` with Homebrew Qt 6.9 or newer, or `windows-msvc-x64` with `PAINTMAN_QT_ROOT` set. Keep this build separate from Studio.
+- The [command-line programs](docs/command-line.md) use `retas_core`. Build `paintman_inspect` and `paintman_process` to inspect files and run the documented commands. To enable offscreen fonts without the workbench, set `STAR_PLATFORM_TEXT=ON` and provide the spiderUI SDK. Select `--text-font-backend system` on commands that accept a font provider.
+- The `macos-arm64`, `windows-msvc-x64` and `studio` presets build the STAR workbench. They read `STUDIO_SDK_PREFIX` at configure time.
 
 ## Change and verify a feature
 
 1. Find the relevant [contract](docs/README.md) and check which original version and entry point it covers. Test the target layer, tool and file operation together.
 2. Keep core declarations in [include/retas](include/retas) and register core implementations in the owning module's `src/<module>/CMakeLists.txt`. [Studio targets](cmake/Studio.cmake) separate project logic, the render worker, the frontend and the SDK.
-3. Register behavioral checks by entry point in [Studio](tests/studio.cmake), [core](tests/core.cmake), [rendering](tests/render.cmake), [CLI](tests/cli.cmake) or [Qt desktop](tests/desktop.cmake). Build the selected targets before running CTest.
+3. Register behavioral checks by entry point in [Studio](tests/studio.cmake), [core](tests/core.cmake), [rendering](tests/render.cmake) or [CLI](tests/cli.cmake). Build the selected targets before running CTest.
 
 ```sh
 cmake --build --preset studio-tests

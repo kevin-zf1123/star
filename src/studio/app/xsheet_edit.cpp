@@ -75,6 +75,8 @@ void App::sheet_history(bool redo) {
             motion_selection = {};
         if (xview.open)
             focus_cell(xview.cursor);
+        else if(draft_row && *draft_row<project.timeline_tracks())
+            seek_timeline(*draft_row,std::min(frame,std::size_t(meta.frame_count-1)));
         else {
             track = std::min(track, std::size_t(meta.layer_count - 1));
             seek(std::min(frame, std::size_t(meta.frame_count - 1)));

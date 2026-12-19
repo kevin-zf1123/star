@@ -1,10 +1,7 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/management_file.hpp"
 #include "retas/document.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -72,24 +69,24 @@ void setters(){
     std::stop_source stop;stop.request_stop();rejects([&]{set_management_string(bytes,4,"X",stop.get_token());},"cancelled setter stops before mutation");check(bytes==before,"cancelled edit preserves source bytes");
     rejects([&]{decode_management_archive({},stop.get_token());},"cancelled empty decoder rejects");rejects([&]{encode_management_archive({},stop.get_token());},"cancelled empty encoder rejects");rejects([&]{management_string({},1,stop.get_token());},"cancelled empty getter rejects");
 }
-void cli(const QString& executable){
-    QTemporaryDir temp;check(temp.isValid(),"temporary CLI directory exists");const auto source=temp.filePath("cut.mng"),copy=temp.filePath("copy.mng");
-    const auto path=[](const QString& s){return std::filesystem::path(s.toStdString());};
-    const auto run=[&](QStringList arguments,bool success=true){QProcess child;child.start(executable,arguments);check(child.waitForFinished(30000)&&child.exitStatus()==QProcess::NormalExit&&(child.exitCode()==0)==success,child.readAllStandardError().constData());return QJsonDocument::fromJson(child.readAllStandardOutput()).object();};
+void cli(const std::string& executable){
+    test_cli::TemporaryDirectory temp;const auto source=temp.file("cut.mng"),copy=temp.file("copy.mng");
+    const auto path=[](const std::string& s){return test_cli::path(s);};
+    const auto run=[&](test_cli::Arguments arguments,bool success=true){const auto child=test_cli::invoke(executable,arguments);check((child.code==0)==success,child.error.c_str());if(!success){check(!child.error.empty(),"rejected command reports a diagnostic");return nlohmann::json{};}return nlohmann::json::parse(child.out);};
     const auto created=run({"-",source,"mng-write","--mng-int","1","125","--mng-int","2","125","--mng-int","3","72","--mng-int","4","24","--mng-string","5","CodexSwf","--mng-string","6","1","--mng-string","7","1","--mng-string","8","1"});
     const auto literal=hex("0000000001000000300100000003000000313235020000000300000031323503000000020000003732040000000200000032340500000008000000436f646578537766060000000100000031070000000100000031080000000100000031");
-    check(created.value("bytes").toInt()==94&&read_file(path(source))==literal,"actual CLI emits native nine-tag management file from ordered metadata");
-    const auto string=run({source,"-","mng-string","--mng-tag","5"});check(string.value("found").toBool()&&string.value("value_hex").toString()=="436f646578537766","CLI native string getter queries management file");
-    const auto integer=run({source,"-","mng-integer","--mng-tag","4"});check(integer.value("found").toBool()&&integer.value("value").toInt()==24,"CLI integer getter reaches decimal field parsing");
-    check(!run({source,"-","mng-string","--mng-tag","99"}).value("found").toBool(),"CLI distinguishes missing string tag");
+    check(created.at("bytes").get<int>()==94&&read_file(path(source))==literal,"actual CLI emits native nine-tag management file from ordered metadata");
+    const auto string=run({source,"-","mng-string","--mng-tag","5"});check(string.at("found").get<bool>()&&string.at("value_hex").get<std::string>()=="436f646578537766","CLI native string getter queries management file");
+    const auto integer=run({source,"-","mng-integer","--mng-tag","4"});check(integer.at("found").get<bool>()&&integer.at("value").get<int>()==24,"CLI integer getter reaches decimal field parsing");
+    check(!run({source,"-","mng-string","--mng-tag","99"}).at("found").get<bool>(),"CLI distinguishes missing string tag");
     run({source,source,"mng-write","--mng-int","4","30"});auto expected=literal;expected[49]='3';expected[50]='0';check(read_file(path(source))==expected,"same-file edit atomically publishes native same-width update");
     auto opaque=expected;opaque.insert(opaque.end(),{0xff,0,0x81});write_file_atomic(path(source),opaque);run({source,copy,"mng-copy"});check(read_file(path(copy))==opaque,"CLI copy retains opaque malformed tails byte for byte");
     const auto current=read_file(path(copy));run({source,copy,"mng-write","--mng-int","4","31","--mng-string","99","fail"},false);check(read_file(path(copy))==current,"late malformed scan leaves existing output intact after prior private edit");
-    run({source,copy,"mng-write","--mng-string","5",QString::fromUtf8("中文")},false);check(read_file(path(copy))==current,"non-ASCII CLI text fails before target write");
+    run({source,copy,"mng-write","--mng-string","5",std::string("中文")},false);check(read_file(path(copy))==current,"non-ASCII CLI text fails before target write");
     run({source,"-","mng-string","--mng-tag","5","--mng-int","4","24"},false);
     run({source,"-","mng-string","--mng-tag","5","--mng-tag","6"},false);
     run({"-",copy,"mng-copy"},false);
     run({"-",copy,"mng-write","--mng-int","0","12","--mng-int","0","34"});check(read_file(path(copy))==hex("00000000020000003334"),"repeated CLI edits retain command order and first-tag overwrite semantics");
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{codec();getters();setters();if(argc>1)cli(QString::fromLocal8Bit(argv[1]));std::cout<<checks<<" management file checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{codec();getters();setters();if(argc>1)cli(test_cli::executable(argv[1]));std::cout<<checks<<" management file checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

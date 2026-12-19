@@ -590,6 +590,7 @@ void App::pager_input(Id view,const ui::Event& e) {
                       strip.box.y+strip.box.h/2+e.position.y-drag.press.y};
         auto next=centered(center,liquid.free,strip.box.w,strip.box.h);
         drag.moving_box=next;
+        compact_pressure(view,next);
         scene().set_bounds(id,next);
         const auto nearby=travel>threshold?pager_snap(view,e.position,next):0;
         show_pager_snap(nearby);
@@ -731,8 +732,14 @@ void App::pager_input(Id view,const ui::Event& e) {
     pager_tick(now);
 }
 ui::Rect App::pager_bounds(Id view) const {
+    auto box=pager_home(view);
+    const auto offset=liquid.windows.displacement(view);
+    box.x+=offset.x;box.y+=offset.y;
+    return box;
+}
+ui::Rect App::pager_home(Id view) const {
     const auto& desk=panels.layout;
-    const auto placement=displayed_orb(view);
+    const auto& placement=desk.orbs.at(view);
     const bool vertical=placement.pager_vertical;
     const float zoom=std::clamp(placement.radius/32,.8f,1.6f);
     const float length=std::min(274*zoom,std::min(liquid.free.w,liquid.free.h));
@@ -924,8 +931,40 @@ void App::pager_settings(Box area) {
     ui::Widget modal{Dlg,0,ui::Kind::Modal,centered({area.x+area.w/2,area.y+area.h/2},area,w,h),45};
     modal.translucent=preferences_.placement!=GlassPlacement::Off;
     modal.radius=18;
-    modal.on_event=[close](auto&,Id,const auto& e){if(e.type==ui::Input::Dismiss)close();};
-    put(std::move(modal));
+    auto finish=[this,close](SettingsChoice choice) {
+        if (choice==SettingsChoice::Discard) {close();return;}
+        std::set<std::string> seen;
+        auto& draft=liquid.pages;
+        for(auto& field:draft.suffix_fields)
+            for(auto& item:split(field))if(item.find_first_of("/\\")!=std::string::npos||!seen.insert(item).second) {
+                draft.notice=tr("pager.bad_suffix");rebuild=true;return;
+            }
+        auto next=preferences_;
+        next.liquid.suffixes=draft.suffix_fields;
+        next.liquid.page_return=draft.policy;
+        next.liquid.show_background=draft.show_background_draft;
+        const bool refresh=draft.background!=draft.background_draft ||
+                           preferences_.liquid.show_background!=draft.show_background_draft;
+        if (choice==SettingsChoice::Session && !temporary_settings.contains(SettingsArea::Pager))
+            temporary_plate=std::pair{project_serial,draft.background};
+        apply_preferences(SettingsArea::Pager,std::move(next),choice);
+        if (choice==SettingsChoice::Save) temporary_plate.reset();
+        draft.background=draft.background_draft;
+        if(refresh){
+            if(auto id=background_plate())request(*id,true);
+            composition.clear();
+            if(scene().contains(Canvas))scene().invalidate(Canvas);
+        }
+        panels.changed=true;
+        close();
+    };
+    settings_modal(std::move(modal), SettingsClose, [this,finish] {
+        const auto& edit=liquid.pages;
+        const auto& p=preferences_.liquid;
+        request_settings_exit(SettingsArea::Pager, edit.suffix_fields!=p.suffixes ||
+            edit.policy!=p.page_return || edit.background!=edit.background_draft ||
+            edit.show_background_draft!=p.show_background, finish);
+    });
     label(25200,Dlg,{20,9,w-38,31},tr("pager.settings"),17);
     label(25201,Dlg,{20,50,145,34},tr("pager.rest"),13);
     dropdown(25202,Dlg,{166,50,w-186,34},{tr("pager.path"),tr("pager.direct"),tr("pager.stay")},
@@ -955,27 +994,9 @@ void App::pager_settings(Box area) {
     });
     if(h>=393)label(25211,Dlg,{18,260,w-36,56},tr("pager.motion_hint"),12);
     label(25212,Dlg,{18,h-107,w-36,48},state.notice.empty()?tr("pager.hint"):state.notice,12);
-    button(25213,Dlg,{w-224,h-51,94,34},tr("dialogs.cancel"),close);
-    button(25214,Dlg,{w-120,h-51,102,34},tr("dialogs.done"),[this,close]{
-        std::set<std::string> seen;
-        auto& draft=liquid.pages;
-        for(auto& field:draft.suffix_fields)
-            for(auto& item:split(field))if(item.find_first_of("/\\")!=std::string::npos||!seen.insert(item).second) {
-                draft.notice=tr("pager.bad_suffix");rebuild=true;return;
-            }
-        if(draft.background!=draft.background_draft || preferences_.liquid.show_background!=draft.show_background_draft) {
-            draft.background=draft.background_draft;
-            if(preferences_.liquid.show_background!=draft.show_background_draft)toggle_background();
-            else {
-                if(auto id=background_plate())request(*id,true);
-                composition.clear();
-                if(scene().contains(Canvas))scene().invalidate(Canvas);
-            }
-        }
-        preferences_.liquid.suffixes=draft.suffix_fields;
-        preferences_.liquid.page_return=draft.policy;
-        panels.changed=true;
-        close();
+    button(25213,Dlg,{w-224,h-51,94,34},tr("settings.close"),[this]{dismiss_settings();});
+    button(25214,Dlg,{w-120,h-51,102,34},tr("dialogs.done"),[this,finish]{
+        finish(!opts.settings.empty() && !settings_error ? SettingsChoice::Save : SettingsChoice::Session);
     },true);
 }
 } // namespace retas::studio

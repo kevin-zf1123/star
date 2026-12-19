@@ -6,23 +6,38 @@ void App::liquid_settings(ui::Rect v) {
     using ui::Id;
     using ui::Kind;
     using ui::Widget;
+    if (!compact_edit) {
+        compact_edit = preferences_;
+        preferences_.protect(SettingsArea::Compact, preferences_);
+    }
     auto& p = preferences_.liquid;
-    const float w = std::min(v.w - 24, 550.f), h = std::min(v.h - 24, 492.f);
-    auto close = [this] {
+    const float w = std::min(v.w - 24, 550.f), h = std::min(v.h - 24, liquid.gesture_tab ? 580.f : 492.f);
+    auto finish = [this](SettingsChoice choice) {
+        if (choice == SettingsChoice::Discard) {
+            preferences_.restore(SettingsArea::Compact, *compact_edit);
+            if (!temporary_settings.contains(SettingsArea::Compact)) preferences_.held.erase(SettingsArea::Compact);
+            touch_policy(preferences_.liquid.touch);
+        } else {
+            apply_preferences(SettingsArea::Compact, preferences_, choice);
+            if (choice == SettingsChoice::Save) remember_layout();
+        }
+        compact_edit.reset();
         liquid.settings = false;
         rebuild = true;
+    };
+    auto exit = [this, finish](bool switch_mode) {
+        request_settings_exit(SettingsArea::Compact, !preferences_.same_compact(*compact_edit),
+                              [this, finish, switch_mode](SettingsChoice choice) {
+            finish(choice);
+            if (switch_mode) set_compact(!panels.layout.liquid);
+        });
     };
     Widget pane{Dlg, 0, Kind::Modal, {(v.w - w) / 2, (v.h - h) / 2, w, h}, 30};
     pane.translucent = preferences_.placement != GlassPlacement::Off;
     pane.radius = 20;
-    pane.on_event = [close](auto&, auto, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(pane);
+    settings_modal(std::move(pane), 14601, [exit] { exit(false); }, {w-49, 10, 33, 33});
     button(14631,Dlg,{w-207,11,146,32},tr("pager.settings"),[this]{open_pager_settings();});
     label(14600, Dlg, {20, 9, w - 70, 38}, tr("liquid.title"), 18);
-    icon(14601, Dlg, {w - 49, 10, 33, 33}, Glyph::Close, tr("dialogs.done"), close);
     const float top = (w - 48) / 3;
     button(
         14611,
@@ -54,15 +69,17 @@ void App::liquid_settings(ui::Rect v) {
     if (liquid.order_tab) {
         order_orbs(w,h);
     } else if (liquid.gesture_tab) {
+        constexpr Id body=14654;
+        put({body,Dlg,Kind::Group,{0,93,w,h-161}});
         const auto row = [&](int i,
                              Id id,
                              std::string caption,
                              std::vector<std::string> choices,
                              std::size_t value,
                              std::function<void(std::size_t)> change) {
-            auto y = 101 + 44.f * i;
-            label(id, Dlg, {19, y, 139, 36}, std::move(caption));
-            dropdown(id + 1, Dlg, {161, y, w - 181, 36}, std::move(choices), value, std::move(change),true);
+            auto y = 4 + 44.f * i;
+            label(id, body, {19, y, 139, 36}, std::move(caption));
+            dropdown(id + 1, body, {161, y, w - 181, 36}, std::move(choices), value, std::move(change),true);
         };
         row(0,
             14613,
@@ -91,12 +108,14 @@ void App::liquid_settings(ui::Rect v) {
                 preferences_.liquid.pencil = PencilTap(i);
                 rebuild = true;
             });
+        row(3,14650,tr("draft.policy"),{tr("draft.activate"),tr("draft.layer"),tr("draft.track")},
+            unsigned(p.draft),[this](auto i){preferences_.liquid.draft=DraftAction(i);rebuild=true;});
         auto toggle = [&](int i, const char* key, bool LiquidSettings::* property) {
             const float pitch = (w - 34) / 2;
             button(
                 14620 + i,
-                Dlg,
-                {18 + (i % 2) * pitch, 237.f + 43 * (i / 2), pitch - 6, 36},
+                body,
+                {18 + (i % 2) * pitch, 178.f + 43 * (i / 2), pitch - 6, 36},
                 tr(key),
                 [this, property] {
                     auto& setting = preferences_.liquid.*property;
@@ -110,15 +129,21 @@ void App::liquid_settings(ui::Rect v) {
         toggle(2, "touch.clipboard", &LiquidSettings::clipboard);
         toggle(3, "touch.repeat", &LiquidSettings::rapid);
         toggle(4, "touch.reduce", &LiquidSettings::reduce_motion);
-        button(14625, Dlg, {18 + (w - 34) / 2, 323, (w - 34) / 2 - 6, 36}, tr("touch.reset"), [this] {
+        button(14625, body, {18 + (w - 34) / 2, 264, (w - 34) / 2 - 6, 36}, tr("touch.reset"), [this] {
             reset_view();
         });
+        label(14652,body,{19,307,w-114,34},tr("draft.swipe"),13);
+        glass_toggle(14653,body,{w-84,307,62,34},"",p.draft_swipe,[this]{
+            preferences_.liquid.draft_swipe=!preferences_.liquid.draft_swipe;
+            rebuild=true;
+        },true,tr("draft.swipe"));
         label(14626,
-              Dlg,
-              {19, h - 121, w - 38, 24},
+              body,
+              {19, 346.f, w - 38, 24},
               tr(p.touch == TouchPolicy::Off ? "touch.recover" : "touch.tip"),
               12);
-        label(14627, Dlg, {19, h - 97, w - 38, 24}, tr("liquid.gesture"), 12);
+        label(14627, body, {19, 370.f, w - 38, 24}, tr("liquid.gesture"), 12);
+        scene().set_vertical_scroll(body,402,liquid.gesture_scroll,42);
     } else {
         label(14602, Dlg, {20, 98, 135, 32}, tr("liquid.mode_select"));
         dropdown(14603,
@@ -177,18 +202,14 @@ void App::liquid_settings(ui::Rect v) {
            Dlg,
            {16 + step, h - 60, step - 6, 40},
            tr(panels.layout.liquid ? "liquid.standard" : "liquid.enter"),
-           [this] { set_compact(!panels.layout.liquid); });
+           [exit] { exit(true); });
     button(
         14610,
         Dlg,
         {16 + 2 * step, h - 60, step - 6, 40},
         tr("dialogs.save_settings"),
-        [this, close] {
-            if (!opts.settings.empty() && !settings_error) {
-                preferences_.save(opts.settings);
-                remember_layout();
-            }
-            close();
+        [this, finish] {
+            finish(!opts.settings.empty() && !settings_error ? SettingsChoice::Save : SettingsChoice::Session);
         },
         true);
 }

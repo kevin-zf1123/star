@@ -138,6 +138,7 @@ void App::tool_manager(Id parent,Box box) {
             if(auto* target=profile.edit_slot(id))
                 if(auto* source=profile.slot(ids.at(n))) {
                     target->bind_material(*source);
+                    key_editor->edited_slots.insert(id);
                     key_editor->dirty=rebuild=true;
                 }
         });
@@ -166,6 +167,7 @@ void App::tool_manager(Id parent,Box box) {
                 return family_of(s.tool)==family_of(tool) && display_title(s.title)==name;
             });++i)name=base+" ("+std::to_string(i)+")";
         auto key=profile.duplicate_tool(source->id,std::move(name));
+        e.edited_slots.insert(key);
         if(profile.slot(key)->owns_tip())e.new_brushes.insert(key);
         select_item(e,tool,key);
         e.applied_search.clear();e.search_text.clear();

@@ -11,6 +11,14 @@ unsigned number(const std::string& text, bool zero = false) {
         throw std::invalid_argument("print.dimensions");
     return n;
 }
+print::Settings page_settings(const auto& editor) {
+    auto page = editor.draft;
+    page.margin_mm = number(editor.margin, true);
+    page.rows = number(editor.rows);
+    page.tracks = number(editor.columns);
+    if (page.margin_mm >= 105) throw std::invalid_argument("print.margin_error");
+    return page;
+}
 } // namespace
 void App::open_print(bool manual) {
     if (gesture || dialog || opening.valid() || printer.prepare.valid())
@@ -32,15 +40,16 @@ void App::print_start(bool pdf) {
     if (!printer.visible || printer.prepare.valid() || dialog)
         return;
     try {
-        auto& draft = printer.draft;
-        draft.margin_mm = number(printer.margin, true);
-        draft.rows = number(printer.rows);
-        draft.tracks = number(printer.columns);
-        if (draft.margin_mm >= 105)
-            throw std::invalid_argument("print.margin_error");
-        preferences_.page = draft;
-        if (!settings_error && !opts.settings.empty())
-            preferences_.save(opts.settings);
+        const auto draft = page_settings(printer);
+        auto prefs = preferences_;
+        prefs.page = draft;
+        if (!printer.preview && !pdf)
+            apply_preferences(SettingsArea::Print, std::move(prefs),
+                              !settings_error && !opts.settings.empty() ? SettingsChoice::Save : SettingsChoice::Session);
+        else {
+            if (!settings_error && !opts.settings.empty()) prefs.save(opts.settings);
+            preferences_.page = draft;
+        }
         if (!printer.preview && !pdf) {
             printer.visible = false;
             rebuild = true;
@@ -150,11 +159,24 @@ void App::print_dialog(ui::Rect canvas) {
     };
     Widget modal{Dlg, 0, Kind::Modal, {canvas.x + (canvas.w - w) / 2, canvas.y + (canvas.h - h) / 2, w, h}, 35};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, auto, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
+    settings_modal(std::move(modal), SettingsClose, [this, close] {
+        bool dirty = true;
+        try { dirty = page_settings(printer) != preferences_.page; }
+        catch (const std::invalid_argument&) { /* Keep invalid fields editable or discardable. */ }
+        request_settings_exit(SettingsArea::Print, dirty, [this, close](SettingsChoice choice) {
+            if (choice != SettingsChoice::Discard) {
+                auto prefs = preferences_;
+                try { prefs.page = page_settings(printer); }
+                catch (const std::invalid_argument& e) {
+                    printer.error = tr(e.what());
+                    rebuild = true;
+                    return;
+                }
+                apply_preferences(SettingsArea::Print, std::move(prefs), choice);
+            }
             close();
-    };
-    put(std::move(modal));
+        });
+    });
     label(
         21800, Dlg, {18, 10, w - 36, 32}, tr(editor.preview ? "key_manager.print" : "key_manager.page_setup"), 18);
     auto col = (w - 44) / 2;
@@ -229,7 +251,7 @@ void App::print_dialog(ui::Rect canvas) {
           editor.error.empty() ? tr(editor.sheet ? "print.split" : "print.clean") : editor.error,
           12);
     button(21812, Dlg, {18, h - 54, 123, 34}, tr("print.export"), [this] { print_start(true); });
-    button(21813, Dlg, {w - 234, h - 54, 92, 34}, tr("dialogs.cancel"), close);
+    button(21813, Dlg, {w - 234, h - 54, 92, 34}, tr("settings.close"), [this]{dismiss_settings();});
     button(
         21814,
         Dlg,

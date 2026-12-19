@@ -57,7 +57,7 @@ void App::glass_toggle(Id id,Id parent,Rect bounds,std::string label,bool value,
         const auto colors=ui::palette(scene().theme());
         const auto optics=scene().glass();
         auto& control=state->control;
-        control.paint(painter,box,colors,preferences_.placement==GlassPlacement::Off?nullptr:&optics,enabled);
+        control.paint(painter,box,colors,preferences_.placement==GlassPlacement::Off?nullptr:&optics,enabled,label.empty() && !mark);
         if(!mark && label.empty())return;
         auto part=control.geometry(box);
         float f=std::clamp(control.position(),0.f,1.f);

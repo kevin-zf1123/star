@@ -267,9 +267,14 @@ template <class S, class F> void fields(S& s, F field) {
     field("correctByView", s.correct_view);
     field("correctBezier", s.correct_bezier);
 }
-std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets) {
+std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets, const Style* material = nullptr) {
     require(config.is_object() && config.contains("size"));
     auto style = std::make_shared<Style>();
+    if (material) {
+        style->tips = material->tips;
+        style->paper = material->paper;
+        style->dual = material->dual;
+    }
     const bool normalized = config.value("normalized", false);
     auto percentage = [&](double x) { return normalized ? x : x / 100.; };
     fields(*style, [&](const char* name, auto& target, bool percent = false) {
@@ -449,6 +454,19 @@ J binding(const NativeStroke& g) {
 }
 } // namespace
 Library read_library(const std::filesystem::path& file) {return read_overrides(file,{});}
+J library_data::parameters(const Style& style) {
+    Assets assets;
+    auto data = encode_style(style, assets);
+    for (const auto* field : {"tips", "paper", "dual", "missingTip"}) data.erase(field);
+    return data;
+}
+std::shared_ptr<const Style> library_data::with_parameters(const Style& material, const J& fields) {
+    require(fields.is_object() && fields.value("normalized", false) && !fields.contains("tips") &&
+            !fields.contains("paper") && !fields.contains("dual"));
+    auto data = fields;
+    data["missingTip"] = material.missing_tip;
+    return decode_style(data, Assets{}, &material);
+}
 Library read_overrides(const std::filesystem::path& file,std::span<const Preset> factory) {
     return library_data::decode(J::from_msgpack(read_file(file)), factory);
 }
@@ -504,7 +522,7 @@ Library library_data::decode(const J& root, std::span<const Preset> factory) {
     }
     return result;
 }
-void save_library(const std::filesystem::path& file, const Library& entries) {
+J library_data::encode(const Library& entries, bool include_cache) {
     J root = {{"version", 1}, {"presets", J::array()}};
     Assets assets;
     std::set<std::string> unique;
@@ -518,8 +536,10 @@ void save_library(const std::filesystem::path& file, const Library& entries) {
     for (auto& p : entries) {
         require(p.style && !p.id.empty() && !p.title.empty() && unique.insert(p.id).second);
         auto settings=encode_style(*p.style,assets);
-        save_tips(*p.style,settings);
-        if(p.style->dual)save_tips(*p.style->dual,settings["dual"]);
+        if (include_cache) {
+            save_tips(*p.style,settings);
+            if(p.style->dual)save_tips(*p.style->dual,settings["dual"]);
+        }
         root["presets"].push_back({{"id", p.id}, {"title", p.title}, {"settings",std::move(settings)}});
         if(p.eraser_tool)root["presets"].back()["eraserTool"]=true;
         if(p.initial_input!=studio::Form::Brush) {
@@ -530,6 +550,10 @@ void save_library(const std::filesystem::path& file, const Library& entries) {
     if (assets.colored())
         root["version"] = 2;
     root["assets"] = assets.encode();
+    return root;
+}
+void save_library(const std::filesystem::path& file, const Library& entries) {
+    auto root = library_data::encode(entries, true);
     if (!file.parent_path().empty())
         std::filesystem::create_directories(file.parent_path());
     write_file_atomic(file, J::to_msgpack(root));

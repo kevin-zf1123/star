@@ -1,11 +1,5 @@
-set(print_adapter_sources
-  src/ui/io/print_workflow.cpp
-  src/ui/io/frame_print.cpp
-  src/ui/preference_settings.cpp
-)
-
 # Compile the public unavailable implementation directly, without the
-# retas_core target's private RETAS_HAS_QT_TEXT capability definition.
+# retas_core target's private RETAS_HAS_PLATFORM_TEXT capability definition.
 add_executable(paintman_score_page_unavailable_contracts tests/score_page_unavailable_contracts.cpp src/workflow/score_page_raster.cpp)
 target_link_libraries(paintman_score_page_unavailable_contracts PRIVATE retas_core)
 add_test(NAME paintman_score_page_unavailable_contracts COMMAND paintman_score_page_unavailable_contracts)
@@ -15,15 +9,37 @@ add_test(NAME paintman_text_font_unavailable_contracts COMMAND paintman_text_fon
 add_executable(paintman_text_light_table_unavailable_contracts tests/text_light_table_unavailable_contracts.cpp src/platform/text_font_backend.cpp)
 target_link_libraries(paintman_text_light_table_unavailable_contracts PRIVATE retas_core)
 add_test(NAME paintman_text_light_table_unavailable_contracts COMMAND paintman_text_light_table_unavailable_contracts)
-if(PAINTMAN_BUILD_UI)
-  # Compile the unavailable producer with the real QImage adapter. This
-  # covers UI builds with the independent optional font backend disabled.
-  add_executable(paintman_cel_text_print_unavailable_contracts tests/cel_text_print_unavailable_contracts.cpp src/platform/text_font_backend.cpp ${print_adapter_sources})
-  target_link_libraries(paintman_cel_text_print_unavailable_contracts PRIVATE retas_core Qt6::Widgets Qt6::PrintSupport)
-  add_test(NAME paintman_cel_text_print_unavailable_contracts COMMAND paintman_cel_text_print_unavailable_contracts)
-endif()
+add_executable(paintman_cel_text_print_unavailable_contracts tests/cel_text_print_unavailable_contracts.cpp src/platform/text_font_backend.cpp)
+target_link_libraries(paintman_cel_text_print_unavailable_contracts PRIVATE retas_core)
+add_test(NAME paintman_cel_text_print_unavailable_contracts COMMAND paintman_cel_text_print_unavailable_contracts)
 
-if(PAINTMAN_HAS_TEXT_FONT_BACKEND)
+if(STAR_PLATFORM_TEXT)
+  # Observe the birth of logical tiles even on platforms where PhotoSpider
+  # maps edge planes directly. The shipped raster object has no callback.
+  add_library(star_observed_tiles OBJECT src/canvas/raster/tile.cpp)
+  target_link_libraries(star_observed_tiles PRIVATE retas_core ZLIB::ZLIB)
+  target_compile_definitions(star_observed_tiles PRIVATE STAR_OBSERVE_RASTER_TILE=1)
+  set(observed_tile_contracts
+    cel_frame_print
+    cel_general_layp_print
+    cel_general_text_print
+    cel_line_layp_print
+    cel_notprint
+    cel_vector_layp_print
+    light_table_quality
+    line_light_table
+    line_reference_dpi
+    paint_light_table
+    paint_reference_dpi
+    paint_reference_material_phase
+    ruler_light_table
+    shape_light_table
+    temp_light_table
+    vector_reference_cache_depth
+    vector_reference_cache_dpi
+    vector_reference_depth
+    vector_reference_opacity
+  )
   set(print_contracts
     cel_adjust_print
     cel_frame_print
@@ -82,13 +98,12 @@ if(PAINTMAN_HAS_TEXT_FONT_BACKEND)
   )
     set(target paintman_${contract}_contracts)
     add_executable(${target} tests/${contract}_contracts.cpp)
-    target_link_libraries(${target} PRIVATE retas_core Qt6::Gui)
-    if(PAINTMAN_BUILD_UI AND contract IN_LIST print_contracts)
-      target_sources(${target} PRIVATE ${print_adapter_sources})
-      target_link_libraries(${target} PRIVATE Qt6::Widgets Qt6::PrintSupport)
-      target_compile_definitions(${target} PRIVATE RETAS_TEST_CEL_PRINT_ADAPTER=1)
+    target_link_libraries(${target} PRIVATE retas_core spiderUI::spiderUI)
+    if(contract IN_LIST observed_tile_contracts)
+      target_sources(${target} PRIVATE $<TARGET_OBJECTS:star_observed_tiles>)
     endif()
     if(contract IN_LIST text_cli_contracts)
+      target_link_libraries(${target} PRIVATE star_command_support)
       add_dependencies(${target} paintman_process)
       add_test(NAME ${target} COMMAND ${target} $<TARGET_FILE:paintman_process>)
     else()

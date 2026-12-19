@@ -20,6 +20,9 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <mach/mach.h>
+#elif defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -97,6 +100,20 @@ std::pair<std::uint64_t,std::uint64_t> physical_memory_status(){
     MEMORYSTATUSEX status{};status.dwLength=sizeof(status);if(!GlobalMemoryStatusEx(&status))throw std::system_error(int(GetLastError()),std::system_category(),"Read physical memory");return {status.ullTotalPhys,status.ullAvailPhys};
 #elif defined(__APPLE__)
     std::uint64_t total{};std::size_t size=sizeof(total);if(sysctlbyname("hw.memsize",&total,&size,nullptr,0)!=0)throw std::system_error(errno,std::generic_category(),"Read physical memory");vm_statistics64_data_t stats{};mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;vm_size_t page{};const auto host=mach_host_self();const auto page_result=host_page_size(host,&page);const auto result=host_statistics64(host,HOST_VM_INFO64,reinterpret_cast<host_info64_t>(&stats),&count);mach_port_deallocate(mach_task_self(),host);if(result!=KERN_SUCCESS||page_result!=KERN_SUCCESS)throw std::runtime_error("Cannot read available memory");return {total,(std::uint64_t(stats.free_count)+stats.inactive_count)*page};
+#elif defined(__FreeBSD__)
+    const auto pages=[](const char* name) -> std::uint64_t {
+        std::uint32_t value{};
+        std::size_t size=sizeof(value);
+        if(sysctlbyname(name,&value,&size,nullptr,0))
+            throw std::system_error(errno,std::generic_category(),name);
+        if(size!=sizeof(value))throw std::runtime_error("Unexpected VM counter width");
+        return value;
+    };
+    const auto page=pages("vm.stats.vm.v_page_size");
+    const auto total=pages("vm.stats.vm.v_page_count");
+    const auto reclaimable=pages("vm.stats.vm.v_free_count")+pages("vm.stats.vm.v_inactive_count");
+    if(!page || !total)throw std::runtime_error("Cannot read physical memory");
+    return {total*page,std::min(total,reclaimable)*page};
 #else
     const auto page=sysconf(_SC_PAGESIZE),total=sysconf(_SC_PHYS_PAGES),available=sysconf(_SC_AVPHYS_PAGES);if(page<=0||total<=0||available<0)throw std::runtime_error("Cannot read physical memory");return {std::uint64_t(total)*page,std::uint64_t(available)*page};
 #endif

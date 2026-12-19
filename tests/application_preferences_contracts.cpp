@@ -67,6 +67,8 @@ void compression(const std::filesystem::path& root){
     check(live.floating_selection()==floating&&live.state_generation()==generation&&live.can_undo()==undo&&live.data.active_plane()->raster->same_pixels(pixels)&&read_file(destination)==Bytes{1,2,3},"failed compression preserves floating state, pixels, history, generation and target");
 }
 void memory_storage(const std::filesystem::path& root){
+    const auto [total,available]=physical_memory_status();
+    check(total>0 && available<=total,"physical memory reporting returns usable byte counts");
     check(native_vm_memory_budget(0,1,1001,900)==500,"automatic VM mode ignores stored manual percent");
     check(native_vm_memory_budget(1,10,1001,900)==200&&native_vm_memory_budget(1,99,1001,900)==800,"manual VM uses floor(total/100) and20..80 percent bounds");
     check(native_vm_memory_budget(0,50,UINT64_MAX,0)==0x7fffffffu&&native_vm_memory_budget(2,50,1000,1000)==0,"VM budget caps at signed32 maximum and unknown mode is zero");

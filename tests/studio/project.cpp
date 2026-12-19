@@ -4,6 +4,7 @@
 #include "support.hpp"
 #include "thumbnail.hpp"
 #include "retas/studio/render.hpp"
+#include "retas/studio/color.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "../../src/io/cel/render_input.hpp"
@@ -162,6 +163,81 @@ void motion_planes(const fs::path& worker) {
             "motion replaced the saved opacity or a hidden boundary");
     data.layers[0].common.flags[1] = 0;
     require(render(true)==off, "motion forced a hidden back-paint layer into view");
+}
+void motion_plane_inks(const fs::path& worker) {
+    CutSpec spec;
+    spec.width = spec.height = 64;
+    spec.frames = 4;
+    spec.drawings = spec.hold = 1;
+    spec.vector = true;
+    auto project = Project::create_cut(spec);
+    auto& data = project.active().document->data;
+    auto current = std::size_t(data.current_layer);
+    draw(project, 12);
+    const auto main = std::size_t(data.layers[current].current_plane);
+    auto& planes = data.layers[current].planes;
+    auto trace = std::size_t(std::ranges::find(planes, 0x21220001u, &Plane::family) - planes.begin());
+    require(trace < planes.size() && trace != main, "missing trace plane");
+    project.select_plane(current, trace);
+    draw(project, 28);
+    auto& owner = data.layers[current];
+    // The archived stroke and the plane that now owns it disagree on both lines.
+    set_vector_layer_line_colors(owner, vector_line_plane_references(owner.planes[main]), pack_ink(0xff0000));
+    set_vector_layer_line_colors(owner, vector_line_plane_references(owner.planes[trace]), pack_ink(0));
+    owner.planes[main].common.color = pack_ink(0);
+    owner.planes[trace].common.color = pack_ink(0x0000ff);
+    const auto wire = owner.specific;
+    const auto page = PreviewScene(data).render_layers({0, 0, 64, 64});
+    auto plan = MotionPlan::capture(project, std::array{MotionTrack{ScoreBank::Derived, 0}}, 0, 0);
+    plan.accelerate = false;
+    std::atomic_size_t ready{};
+    auto result = std::move(plan).render(worker, 2, {64, 64, true}, {}, ready);
+    auto& rgba = result.images.at(0).rgba;
+    Temporary tmp;
+    auto file = tmp.path / "plane.png";
+    project.export_png(project.active_id(), file).get();
+    auto png = default_batch_image_codecs().find("png")->decode("png", read_file(file), {});
+    for (int y : {12, 28}) {
+        auto at = 4 * (64 * y + 12);
+        auto blue = std::uint8_t(y == 12 ? 0 : 255);
+        require(page.pixel(12, y) == PreviewPixel{0, 0, blue, 255}, "wrong canvas reference ink");
+        require(!rgba[at] && !rgba[at + 1] && rgba[at + 2] == blue && rgba[at + 3] == 255,
+                "motion used a stroke's old ink instead of its current plane");
+        require(png.data.active_plane()->raster->pixel(12, y) == Pixel::rgba8(0, 0, blue),
+                "drawing export used a stroke's old ink");
+    }
+    require(owner.specific == wire, "render changed archived line colors");
+    auto save = tmp.path / "preview.dga";
+    project.save(project.active_id(), save);
+    auto reopened = decode_cel(read_file(save));
+    require(reopened.layers[current].specific == wire, "embedding a preview recolored the saved line records");
+    auto match = match_dga_preview(reopened);
+    require(match && match->drawing_plane_inks, "embedded preview did not use the drawing plane inks");
+    auto thumbnail = film_thumbnail(reopened);
+    bool has_blue = false;
+    for (std::size_t i = 0; i < thumbnail.rgba.size(); i += 4) {
+        auto* pixel = thumbnail.rgba.data() + i;
+        require(pixel[0] <= pixel[2], "embedded preview contains stale red strokes");
+        has_blue |= pixel[2] > pixel[0] + 32;
+    }
+    require(has_blue, "embedded thumbnail lost the blue trace");
+
+    // Mixed drawing owners retain vector inks and their 8x detail plane.
+    auto& mixed = project.active().document->data.layers[current];
+    auto detail = make_plane(mixed, 0x11240001, ascii("Detail"), pack_ink(0x00ff00));
+    auto& bits = *detail.raster;
+    auto& block = bits.tiles[{0, 1}];
+    block = std::make_shared<Bytes>(bits.tile_bytes(), 0);
+    for (int y = 0; y < 8; ++y)
+        (*block)[y * 32 + 5] = 255;
+    mixed.planes.push_back(std::move(detail));
+    auto mixed_plan = MotionPlan::capture(project, std::array{MotionTrack{ScoreBank::Derived, 0}}, 0, 0);
+    mixed_plan.accelerate = false;
+    auto clip = std::move(mixed_plan).render(worker, 2, {64, 64, true}, {}, ready);
+    auto& output = clip.images.at(0).rgba;
+    require(output.at(4 * (64 * 28 + 12)) == 0 && output.at(4 * (64 * 28 + 12) + 2) == 255 &&
+                output.at(4 * (64 * 32 + 5)) == 0 && output.at(4 * (64 * 32 + 5) + 1) == 255,
+            "mixed drawing lost vector or bitmap line ink during playback");
 }
 void recurring_motion_sources(const fs::path& worker) {
     struct EvictingCache final : RenderCache {
@@ -715,6 +791,7 @@ int main(int argc, char** argv) {
         pipeline(fs::absolute(argv[1]));
         drawing_sheet_dpi();
         motion_planes(fs::absolute(argv[1]));
+        motion_plane_inks(fs::absolute(argv[1]));
         recurring_motion_sources(fs::absolute(argv[1]));
         closing_during_render(fs::absolute(argv[1]));
         project_tile_transfer(fs::absolute(argv[1]));

@@ -298,9 +298,10 @@ std::optional<NativePreviewOptions> match_dga_preview(const DocumentData& source
         // the original preview to itself.
         d.preview.clear();
         storage_detail::optimize(d);
-        for(bool minimum:{false,true}){
+        for(bool plane_inks:{false,true})for(bool minimum:{false,true}){
             NativePreviewOptions options{full,minimum};
-            auto page=render_native_line_document(d,32,purpose,{},nullptr,minimum,options.platform);
+            options.drawing_plane_inks=plane_inks;
+            auto page=render_native_line_document(d,32,purpose,{},nullptr,minimum,options.platform,plane_inks);
             if(!page)return {};
             const auto generated=preview(d,std::move(*page),6,full,true);
             Reader saved(source.preview),current(generated);
@@ -332,7 +333,7 @@ Bytes encode_cel(const DocumentData& source,SavePolicy policy,bool unchanged,std
     auto d=source;storage_detail::optimize(d);
     Writer w,l;w.raw(ascii(d.dga?"CDGA":"CCEL"));w.u16(0x100);
     std::optional<Raster> native;bool rejected_native{};
-    try{native=vector_render_detail::render_native_line_document(d,32,v5_compatible?vector_render_detail::LineDocumentOutput::QualityPreview:vector_render_detail::LineDocumentOutput::PlainPreview,{},nullptr,options.minimum_line_width,options.platform);}
+    try{native=vector_render_detail::render_native_line_document(d,32,v5_compatible?vector_render_detail::LineDocumentOutput::QualityPreview:vector_render_detail::LineDocumentOutput::PlainPreview,{},nullptr,options.minimum_line_width,options.platform,options.drawing_plane_inks);}
     // Canonical raw saving retains its existing unsupported-geometry policy.
     // Rendering an image still propagates these errors; resource limits here
     // also propagate and can never silently select an old saved preview.

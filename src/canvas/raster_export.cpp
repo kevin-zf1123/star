@@ -262,8 +262,8 @@ void text_plane(Raster& output,const Layer& owner,const Plane& plane,const TextF
 namespace {
 DocumentData prepare_export(const DocumentData& input,const RasterExportOptions& request,std::stop_token stop){
     const auto options=request;Budget budget{0,0,stop};budget.poll();
-    if(options.text_fonts!=RasterExportTextFonts::None&&options.text_fonts!=RasterExportTextFonts::Qt)throw std::invalid_argument("Invalid raster export font provider");
-    std::optional<TextFontBackend> fonts;const bool use_fonts=options.text_fonts==RasterExportTextFonts::Qt;
+    if(options.text_fonts!=RasterExportTextFonts::None&&options.text_fonts!=RasterExportTextFonts::Platform)throw std::invalid_argument("Invalid raster export font provider");
+    std::optional<TextFontBackend> fonts;const bool use_fonts=options.text_fonts==RasterExportTextFonts::Platform;
     if(input.unrestored_external_content||input.layers.size()>retas::capacity::count)throw std::invalid_argument("Raster export requires a bounded restored document");
     DocumentData output;std::array<int,2> offset{},old_size{};output.base=page(input.base,options,offset,budget,&old_size);std::uint64_t mask_pixels{};
     budget.allocate(sizeof(DocumentData));

@@ -226,6 +226,7 @@ void App::set_compact(bool enabled) {
     liquid.modifiers={};
     liquid.wheels.clear();
     liquid.floating.clear();liquid.displaced.clear();liquid.pages={};
+    liquid.windows.clear();liquid.strips.clear();liquid.window_tick={};liquid.resizing=0;
     color_sweep.reset();liquid.picking=false;
     panels.menu_view = 0;
     liquid.ring.reset();
@@ -448,6 +449,7 @@ void App::orb_action(Id view, int direction) {
         }
         return;
     }
+    if(orb.role==OrbRole::Draft){quick_draft(frame);return;}
     if(orb.role==OrbRole::ColorPick){toggle_auto_pick();return;}
     if(orb.role==OrbRole::Playback){if(motion)leave_motion();else motion_toggle();return;}
     if(orb.role==OrbRole::LightPager) {
@@ -482,6 +484,16 @@ void App::update_liquid(Clock::time_point now) {
     advance_modifier_pad(now);
     pager_tick(now);
     if (panels.layout.liquid && !xview.open) {
+        const auto dt=std::max(0.f,std::chrono::duration<float>(now-liquid.window_tick).count());
+        liquid.window_tick=now;
+        for(auto& [view,home]:liquid.panel_homes) {
+            if(view==liquid.resizing || (liquid.pages.drag && liquid.pages.drag->view==view))continue;
+            auto shift=liquid.windows.advance(view,dt,preferences_.liquid.reduce_motion);
+            auto item=liquid.panel_frames.find(view);
+            if(item==liquid.panel_frames.end() || !scene().contains(item->second))continue;
+            auto box=home;box.x+=shift.x;box.y+=shift.y;
+            if(scene().bounds(item->second)!=box)scene().set_bounds(item->second,box);
+        }
         for (auto& [view, widget] : liquid.handles) {
             if (!scene().contains(widget) || !panels.layout.orbs.contains(view))
                 continue;
@@ -489,15 +501,7 @@ void App::update_liquid(Clock::time_point now) {
             if(!liquid.contact || liquid.contact->view!=view) {
                 const auto dt=std::max(0.f,std::chrono::duration<float>(now-pose.last).count());
                 auto shift=liquid.floating.advance(view,dt,preferences_.liquid.reduce_motion);
-                if(shift!=liquid.displaced[view]){
-                    liquid.displaced[view]=shift;
-                    if(auto it=liquid.panel_frames.find(view);it!=liquid.panel_frames.end() &&
-                       scene().contains(it->second)&&liquid.panel_homes.contains(view)){
-                        auto box=liquid.panel_homes.at(view);
-                        box.x+=shift.x;box.y+=shift.y;
-                        scene().set_bounds(it->second,box);
-                    }
-                }
+                liquid.displaced[view]=shift;
             }
             auto o=displayed_orb(view);
             if (!pose.advance(now, liquid.safe, liquid.walls, o, preferences_.liquid.reduce_motion))
@@ -516,7 +520,7 @@ void App::update_liquid(Clock::time_point now) {
         }
         for(auto& [view,widget]:liquid.pages.handles) {
             auto it=panels.layout.orbs.find(view);
-            if(it==panels.layout.orbs.end() || !it->second.attached || !scene().contains(widget) ||
+            if(it==panels.layout.orbs.end() || !scene().contains(widget) ||
                (liquid.pages.drag && liquid.pages.drag->view==view))continue;
             const auto next=pager_bounds(view);
             if(scene().bounds(widget)!=next)scene().set_bounds(widget,next);
@@ -664,6 +668,13 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
                 scene().set_bounds(liquid.satellites[view][i], items[i]);
         }
     }
+    if(c.moved && liquid.panel_homes.contains(view) && !orb.pager()) {
+        auto next=compact_home(view);
+        liquid.panel_homes[view]=next;
+        compact_pressure(view,next);
+        if(auto found=liquid.panel_frames.find(view);found!=liquid.panel_frames.end() && scene().contains(found->second))
+            scene().set_bounds(found->second,next);
+    }
     if(kind==Panel::Timing && c.moved && !c.resize) {
         const auto target=pager_snap(view,c.position,orb_bounds(liquid.free,orb));
         show_pager_snap(target);
@@ -747,7 +758,7 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         panels.changed = rebuild = true;
         return;
     }
-    if(orb.role==OrbRole::Playback||orb.role==OrbRole::ColorPick||orb.role==OrbRole::Modifiers) {
+    if(orb.role==OrbRole::Draft||orb.role==OrbRole::Playback||orb.role==OrbRole::ColorPick||orb.role==OrbRole::Modifiers) {
         liquid.tap.reset();orb_action(view);return;
     }
     if (liquid.tap && liquid.tap->first == view && now - liquid.tap->second < twice) {
@@ -779,6 +790,7 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
     }
     const bool active = ball.role==OrbRole::Modifiers ? liquid.modifiers.held!=0 :
                         ball.role==OrbRole::ColorPick ? liquid.picking :
+                        ball.role==OrbRole::Draft ? draft_row.has_value() :
                         ball.role==OrbRole::Playback ? motion :
                         kind==Panel::Tools ? orb_family(view).tag==tool_family(options.tool).tag
                                           : ball.open || liquid.active==view;
@@ -789,6 +801,9 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
     r = circle(at, rad);
     if(ball.role==OrbRole::Modifiers){
         glyph(p,r,Glyph::Keyboard,active?theme.accent:theme.ink,rad*1.13f);
+    } else if(ball.role==OrbRole::Draft) {
+        glyph(p,r,Glyph::Pencil,active?theme.accent:theme.ink,rad*1.13f);
+        glyph(p,{at.x+rad*.18f,at.y+rad*.14f,rad*.68f,rad*.68f},Glyph::Add,theme.accent,rad*.64f);
     } else if(ball.role==OrbRole::ColorPick || ball.role==OrbRole::Playback){
         glyph(p,r,ball.role==OrbRole::ColorPick?Glyph::Dropper:(motion?Glyph::Close:Glyph::Play),
               active?theme.accent:theme.ink,rad*.99f);
@@ -839,14 +854,22 @@ void App::panel_sizer(Id view, Id root, Box box, Box limits, bool left, bool abo
         auto c=ui::palette(scene().theme());
         for(float n:{7,12,17})p.line({x+(left?n:-n),y},{x,y+(above?n:-n)},c.secondary,1.8f);
     };
-    grip.on_event=[this,view,box,limits,left,above,minimum,vertical,popup,at,
-                   down=std::make_shared<std::optional<P>>()](auto& s,Id id,const auto& e) {
+    using Grab=std::pair<P,Box>;
+    grip.on_event=[this,view,limits,left,above,minimum,vertical,popup,at,
+                   down=std::make_shared<std::optional<Grab>>()](auto& s,Id id,const auto& e) {
         using enum ui::Input;
-        if(e.type==Down){liquid.tap.reset();*down=e.position;return;}
+        if(e.type==Down) {
+            liquid.tap.reset();
+            down->emplace(e.position,s.bounds(s.get(id).parent));
+            liquid.resizing=view;
+            if(!popup)liquid.active=view;
+            return;
+        }
         if(!*down)return;
-        if(e.type==Cancel||e.type==Blur){down->reset();rebuild=true;return;}
+        if(e.type==Cancel||e.type==Blur){liquid.resizing=0;down->reset();rebuild=true;return;}
         if(e.type!=Up && e.type!=Move)return;
-        const float dx=e.position.x-down->value().x,dy=e.position.y-down->value().y;
+        const auto [pressed,box]=**down;
+        const float dx=e.position.x-pressed.x,dy=e.position.y-pressed.y;
         if(!std::isfinite(dx)||!std::isfinite(dy))return;
         auto next=box;
         auto maxw=std::max(box.w,left?box.x+box.w-limits.x:limits.x+limits.w-box.x);
@@ -862,7 +885,9 @@ void App::panel_sizer(Id view, Id root, Box box, Box limits, bool left, bool abo
         s.set_bounds(id,at({0,0,std::min(current.w,next.w),std::min(current.h,next.h)}));
         s.set_bounds(parent,next);
         s.set_bounds(id,at(next));
+        if(panels.layout.liquid)compact_pressure(view,next);
         if(e.type!=Up)return;
+        liquid.resizing=0;
         down->reset();
         if(popup)popup_rect=next;
         else if(auto it=panels.layout.orbs.find(view);it!=panels.layout.orbs.end()) {
@@ -901,13 +926,74 @@ void App::place_compact_view(Id view, Box b, int z) {
     panel_sizer(view,frame,b,liquid.free,left,above);
     panels.building = 0;
 }
+Box App::compact_home(Id id) const {
+    const auto& desk=panels.layout;
+    const auto& o=desk.orbs.at(id);
+    if(o.pager())return pager_home(id);
+    const auto kind=desk.panels.at(id).kind;
+    const auto free=liquid.free;
+    const auto r=orb_bounds(free,o);
+    const auto minimum=desk.minimum(id);
+    const auto desired=o.panel_size.x>0 ? o.panel_size :
+        kind==Panel::Filmstrip?(desk.panels.at(id).vertical?P{138,512}:P{512,138}):kind==Panel::Navigator?P{296,206}:
+        kind==Panel::LightTable?P{330,468}:P{296,326};
+    const auto width=std::min(free.w,std::max(minimum.x,desired.x));
+    const auto height=std::min(free.h,std::max(minimum.y,desired.y));
+    const auto gap=kind==Panel::LightTable ? o.radius+68 : 12.f;
+    const auto x=o.relative.x>.5f?r.x-gap-width:r.x+r.w+gap;
+    const auto y=o.relative.y>.5f?r.y+r.h-height:r.y;
+    return {std::clamp(x,free.x,std::max(free.x,free.x+free.w-width)),
+            std::clamp(y,free.y,std::max(free.y,free.y+free.h-height)),width,height};
+}
+
+void App::compact_pressure(Id held,Box box) {
+    const auto& desk=panels.layout;
+    auto free=liquid.free;
+    if(free.empty())return;
+    std::vector<ui::EdgePanel> windows;
+    // A directly manipulated rectangle stays under the pointer. Compute every
+    // other target from undisturbed anchors, independent of animation time.
+    if(held && !box.empty()) {
+        liquid.windows.forget(held);
+        windows.push_back({held,box});
+    }
+    for(auto& strip:liquid.strips)if(strip.id!=held)windows.push_back(strip);
+    if(liquid.active!=held && liquid.panel_homes.contains(liquid.active))
+        windows.push_back({liquid.active,liquid.panel_homes.at(liquid.active)});
+    for(auto it=liquid.panel_homes.rbegin();it!=liquid.panel_homes.rend();++it)
+        if(it->first!=held && it->first!=liquid.active)windows.push_back({it->first,it->second});
+    const bool instant=preferences_.liquid.reduce_motion || liquid.window_tick==Clock::time_point{};
+    auto pressure=liquid.windows.arrange(free,windows,9,instant);
+    for(const auto& [id,home]:desk.orbs) {
+        if(home.pager() || id==held)continue;
+        auto kind=desk.panels.at(id).kind;
+        auto footprint=orb_bounds(free,home);
+        const auto children=home.role==OrbRole::Modifiers?4u:
+            kind==Panel::Tools?orb_children(id).size():kind==Panel::LightTable?2u:0u;
+        if(children)for(auto child:satellite_bounds(free,home,children,{},&desk))
+            footprint=footprint.united(child);
+        auto attached=std::ranges::find_if(desk.orbs,[id](auto& d) {
+            return d.second.pager() && d.second.open && d.second.attached==id;
+        });
+        const auto ignore=attached==desk.orbs.end()?0:attached->first;
+        auto shift=liquid.floating.avoid(id,footprint,free,pressure,9,ignore,
+                                        instant || !liquid.poses.contains(id));
+        // During resize reduced-motion controls still need one bounds update.
+        if(!held || !liquid.handles.contains(id))liquid.displaced[id]=shift;
+    }
+}
+
 void App::liquid_workspace(Box screen) {
     auto& desk = panels.layout;
     panels.cells.clear();
     panels.host = liquid.safe;
     liquid.handles.clear();
     liquid.pages.handles.clear();
-    liquid.panel_frames.clear();liquid.panel_homes.clear();
+    liquid.panel_frames.clear();
+    for(auto& [view,_]:liquid.panel_homes)if(!desk.orbs.contains(view)||!desk.orbs.at(view).open)
+        liquid.windows.forget(view);
+    liquid.panel_homes.clear();
+    liquid.strips.clear();liquid.resizing=0;
     liquid.satellites.clear();
     liquid.modifiers.controls.clear();
     liquid.modifiers.overlay=0;
@@ -958,7 +1044,7 @@ void App::liquid_workspace(Box screen) {
     const auto drawing=keys.target(options.tool);
     const bool show_arcs = project.active_id() &&
                            (drawing==Tool::Ink || drawing==Tool::Pen || drawing==Tool::Brush);
-    std::vector<ui::EdgePanel> strips;
+    auto& strips=liquid.strips;
     std::erase_if(liquid.displaced,[&](const auto& pair){
         if(desk.orbs.contains(pair.first))return false;
         liquid.floating.forget(pair.first);return true;
@@ -987,17 +1073,18 @@ void App::liquid_workspace(Box screen) {
             place_compact_view(id, slot, z++);
             strips.push_back({id,slot,o.edge});
         }
-    for (auto id : order) {
-        const auto& home=desk.orbs.at(id);
+    for(auto id:order) {
+        const auto& o=desk.orbs.at(id);
+        if(!o.open || (o.attached && desk.orbs.contains(o.attached) && desk.orbs.at(o.attached).open))continue;
         const auto kind=desk.panels.at(id).kind;
-        auto footprint=orb_bounds(free,home);
-        const auto children=home.role==OrbRole::Modifiers?4u:
-            kind==Panel::Tools ? orb_children(id).size():kind==Panel::LightTable?2u:0u;
-        if(children)for(auto box:satellite_bounds(free,home,children,{},&desk))
-            footprint=footprint.united(box);
+        if((o.pager() && !motion) || (kind!=Panel::Timing && kind!=Panel::Tools && kind!=Panel::Commands))
+            liquid.panel_homes[id]=compact_home(id);
+    }
+    compact_pressure();
+    if(liquid.window_tick==Clock::time_point{})liquid.window_tick=now;
+    for (auto id : order) {
+        const auto kind=desk.panels.at(id).kind;
         auto& pose=liquid.poses[id];
-        liquid.displaced[id]=liquid.floating.avoid(id,footprint,free,strips,9,0,
-            preferences_.liquid.reduce_motion||pose.last==Clock::time_point{});
         auto o=displayed_orb(id);
         pose.advance(now,free,liquid.walls,o,preferences_.liquid.reduce_motion);
         if(o.pager()) {
@@ -1009,20 +1096,10 @@ void App::liquid_workspace(Box screen) {
         }
         const auto r = pose.contour.bounds();
         if (o.open && kind != Panel::Timing && kind != Panel::Tools && kind != Panel::Commands) {
-            const auto minimum=desk.minimum(id);
-            const auto desired=o.panel_size.x>0 ? o.panel_size :
-                kind==Panel::Filmstrip?P{512,138}:kind==Panel::Navigator?P{296,206}:
-                kind==Panel::LightTable?P{330,468}:P{296,326};
-            const auto width=std::min(free.w,std::max(minimum.x,desired.x));
-            const auto height=std::min(free.h,std::max(minimum.y,desired.y));
-            const auto gap=kind==Panel::LightTable ? o.radius+68 : 12.f;
-            const auto x=o.relative.x>.5f?r.x-gap-width:r.x+r.w+gap;
-            const auto y=o.relative.y>.5f?r.y+r.h-height:r.y;
-            Box b{std::clamp(x,free.x,std::max(free.x,free.x+free.w-width)),
-                  std::clamp(y,free.y,std::max(free.y,free.y+free.h-height)),width,height};
-            place_compact_view(id, b, z++);
-            const auto shift=liquid.displaced[id];
-            liquid.panel_homes[id]={b.x-shift.x,b.y-shift.y,b.w,b.h};
+            auto b=liquid.panel_homes.at(id);
+            const auto offset=liquid.windows.displacement(id);
+            b.x+=offset.x;b.y+=offset.y;
+            place_compact_view(id,b,z++);
         }
         const Id control=kind==Panel::LightTable && !scene().contains(14508)?14508:
             o.role==OrbRole::Modifiers && !scene().contains(14520)?14520:dynamic_id++;
@@ -1042,6 +1119,10 @@ void App::liquid_workspace(Box screen) {
             w.accessible_name=tr("orb.modifiers");
             w.tip=tr("orb.modifierHint");
             w.selected=liquid.modifiers.held!=0;
+        }
+        if(o.role==OrbRole::Draft) {
+            w.tip=w.accessible_name=tr("draft.quick");
+            w.selected=draft_row.has_value();
         }
         if(o.role==OrbRole::ColorPick)w.selected=liquid.picking;
         if(o.role==OrbRole::Playback)w.selected=bool(motion);

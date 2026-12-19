@@ -217,6 +217,12 @@ std::optional<DrawingId> Project::manual_mapping(ScoreBank bank, std::size_t tra
     }
     return {};
 }
+bool Project::unlinked(ScoreBank bank,std::size_t track,std::size_t frame) const {
+    auto key=binding(bank,track,frame);
+    if(!key)return false;
+    auto entry=mappings_.find(*key);
+    return entry!=mappings_.end() && !entry->second;
+}
 std::vector<DrawingId>
 Project::candidates(ScoreBank bank, std::size_t track, std::size_t frame, bool all_tracks) const {
     std::vector<DrawingId> result;
@@ -308,7 +314,8 @@ bool Project::place_exposure(
         throw std::invalid_argument("film.pinned");
     if (label.empty())
         label = source.number;
-    if (label.empty() || label.find('\0') != label.npos ||
+    if (label.empty() || label.starts_with("SYMBOL_") || label.find_first_not_of(" \t")==label.npos ||
+        std::ranges::any_of(label,[](unsigned char c){return c<32 || c==127;}) ||
         encode_native_preference_text(label, encoding()).size() > 8)
         throw std::invalid_argument("film.need_number");
     const auto& row = layers(sheet_->data(), bank).at(track);
@@ -319,24 +326,26 @@ bool Project::place_exposure(
     auto registered = resolve_binding(key);
     if (registered && *registered != picked)
         throw std::logic_error("film.number_used");
+    if(registered && (row.cells[frame].marker&1) &&
+       held_label(sheet_->data(),bank,track,frame,encoding())==label)return false;
+    if(production_ && bank==ScoreBank::Derived) {
+        auto progress=production_->progress(sheet_->data(),encoding());
+        for(auto f=frame; f<row.cells.size() && (f==frame || !(row.cells[f].marker&9)); ++f)
+            if(auto* work=progress.at(track,f);work && work->locked)
+                throw std::invalid_argument("work.locked_native_number");
+    }
     if (!registered) {
+        // Relinking an explicitly disconnected number restores all its
+        // occurrences in this one column without manufacturing a key in a hold.
+        if(auto it=mappings_.find(key);it!=mappings_.end() && !it->second)
+            return assign_number(key,frame,picked);
         // A drag explicitly selects a file for this one unambiguous number.
         // Do not redirect an existing exposure elsewhere in the column.
         for (std::size_t f = 0; f < row.cells.size(); ++f)
             if (f != frame && (row.cells[f].marker & 1) &&
                 held_label(sheet_->data(), bank, track, f, encoding()) == label)
                 throw std::logic_error("film.number_used");
-        auto [it, inserted] = mappings_.try_emplace(key, picked);
-        if (!inserted)
-            throw std::logic_error("film.number_used");
-        try {
-            set_exposure(*sheet_, bank, track, frame, {Mark::Drawing, label}, encoding());
-        } catch (...) {
-            mappings_.erase(it);
-            throw;
-        }
-        ++mapping_generation_;
-        return true;
+        return assign_number(key,frame,picked);
     }
     return set_exposure(*sheet_, bank, track, frame, {Mark::Drawing, label}, encoding());
 }

@@ -5,13 +5,9 @@
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -28,9 +24,6 @@ void membership(){
     auto d=blue();const std::array<std::uint32_t,1> general{0x10000100},unknown{0x12345678},child{0x10000001};check(print(d,general).pixel(16,16)==Pixel::rgba8(255,255,255),"full owner family excludes General ink");const auto control=print(d);for(auto list:{std::vector<std::uint32_t>{},std::vector<std::uint32_t>{unknown[0]},std::vector<std::uint32_t>{child[0],unknown[0],child[0]}})check(print(d,list).same_pixels(control),"empty, unknown and child-family lists preserve owner output");
     check(render_cel_text_print_image(d)->same_pixels(control)&&render_cel_text_print_image(d,CelPrintTextFonts::None,CelPrintPlaneMode::Color,{})->same_pixels(control),"legacy public overloads keep empty-span behavior");
     for(int mode:{2,4}){auto stack=blue();auto top=make_document(1,1).layers[0];top.common.opacity_mode=mode;stack.layers.push_back(top);check(print(stack,unknown).pixel(16,16)==Pixel::rgba8(0,0,255),"nonmatching NotPrint retains complete print owner traversal beyond a small mode2/4 cache");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-        paintman::CelPrintSettings settings;settings.excluded_families={unknown[0]};check(paintman::cel_print_image(stack,settings).pixel(16,16)==qRgb(0,0,255),"nonempty-list QImage uses print traversal rather than Preview owner-mode stops");
-#endif
     }
     for(auto root:{0x22100000u,0x24400000u,0x20000200u,0x21200000u,0x20800000u,0x40004000u,0x40002000u})for(int depth:{32,64})for(auto mode:{CelPrintPlaneMode::Color,CelPrintPlaneMode::LayerPalette}){auto v=vector(root,depth);const std::array list{root};const auto wire=encode_cel(v);const auto image=print(v,list,mode);check(image.pixel(16,8)==Pixel::rgba8(255,255,255)&&image.pixel(16,16)==Pixel::rgba8(255,255,255)&&image.pixel(image.width-1,image.height-1)==Pixel::rgba8(255,255,255),"excluding each actual32/64 vector owner suppresses its final output in both sessions");check(encode_cel(v)==wire,"NotPrint preserves serialized source and cache metadata");}
     d=vector(0x22100000);d.base=make_document(160,32).base;auto vert=vector(0x24400000).layers[0];vert.common.x=32;vert.planes[0].common.color=0xffff0000ffff0000ull;auto line=d.layers[0];line.common.x=64;d.layers.push_back(vert);d.layers.push_back(line);const std::array line_only{0x22100000u};auto out=print(d,line_only);check(out.pixel(16,8)==Pixel::rgba8(255,255,255)&&out.pixel(48,8)==Pixel::rgba8(0,255,0)&&out.pixel(80,8)==Pixel::rgba8(255,255,255),"same-family owners all exclude while the distinct Vert family sharing a vtable remains");for(auto list:{std::vector<std::uint32_t>{0x22100000,0x12345678,0x22100000},std::vector<std::uint32_t>{0x12345678,0x22100000}})check(print(d,list).same_pixels(out),"safe repaired set lookup ignores order, duplicates and unknown entries");
@@ -45,9 +38,6 @@ void bindings_and_selection(){
 }
 void frames_and_fonts_none(){
     const std::array<std::uint32_t,1> skip_frame{0x40001000};auto d=framed();const auto plan=cel_print_detail::prepare(d,CelPrintTextFonts::None,{},CelPrintPlaneMode::Color,skip_frame,{});check(plan&&plan->frames.empty()&&plan->pixels.pixel(105,250)==Pixel::rgba8(127,127,255,128),"excluded Frame removes plans while preserving unfinished content alpha");check(print(d,skip_frame).pixel(100,100)==Pixel::rgba8(255,255,255)&&print(d,skip_frame).pixel(105,250)==Pixel::rgba8(127,127,255),"excluded Frame leaves ordinary complement paper finish");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    paintman::CelPrintSettings s;s.excluded_families={skip_frame[0]};const auto image=paintman::cel_print_image(d,s);check(image.pixel(100,100)==qRgb(255,255,255)&&image.pixel(105,250)==qRgb(127,127,255),"QImage Frame exclusion uses formal content consumer");check(paintman::cel_print_image(d,s,QSize{73,61})==image.scaled(QSize{73,61},Qt::IgnoreAspectRatio,Qt::FastTransformation),"excluded Frame actually selects opaque-before-scale path");s.excluded_families={0x12345678};check(paintman::cel_print_image(d,s,QSize{300,250})==paintman::cel_print_image(d,{},QSize{300,250}),"unmatched family preserves retained Frame final-size one-pixel path");
-#endif
     for(auto family:{0x40000800u,0x48040800u}){d=blue();d.layers.push_back(text(family));const std::array excluded{family};check(print(d,excluded).pixel(16,16)==Pixel::rgba8(0,0,255),"excluded nonempty Text/Indication validates payload without requiring fonts");const std::array all{family,0x10000100u};check(print(d,all).pixel(16,16)==Pixel::rgba8(255,255,255),"all drawable families excluded returns normal paper with no font producer");d.layers[1].planes[0].specific={0xff};rejects([&]{print(d,excluded);},"excluded visible malformed Text still fails its payload certificate");}
 }
 void resources(){
@@ -67,14 +57,12 @@ void resources(){
     for(auto mode:{CelPrintPlaneMode::Color,CelPrintPlaneMode::LayerPalette}){std::stop_source stopped;stopped.request_stop();rejects([&]{render_cel_text_print_image(d,CelPrintTextFonts::None,mode,skip,stopped.get_token());},"early stop propagates through both filtered sessions");}
     bad=d;bad.layers[0].opaque=true;check(!render_cel_text_print_image(bad,CelPrintTextFonts::None,CelPrintPlaneMode::Color,skip,{}),"filtering does not widen opaque/unknown source certificate");
 }
-void core(){int argc=1;char name[]="cel-notprint";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);membership();bindings_and_selection();frames_and_fonts_none();resources();}
-void real_fonts(){TextFontBackend fonts;for(auto family:{0x40000800u,0x48040800u}){auto d=blue();d.layers.push_back(text(family));const std::array<std::uint32_t,1> unknown{0x40001000};const auto baseline=print(d,{},CelPrintPlaneMode::Color,CelPrintTextFonts::Qt);check(print(d,unknown,CelPrintPlaneMode::Color,CelPrintTextFonts::Qt).same_pixels(baseline),"nonmatching NotPrint retains real zero-placement glyphs without preexisting Text caches");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-        paintman::CelPrintSettings settings;settings.excluded_families={unknown[0]};const auto image=paintman::cel_print_image(d,settings);for(int y=0;y<baseline.height;++y)for(int x=0;x<baseline.width;++x){const auto p=baseline.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"actual nonempty-list QImage retains real font producer and full print terminal");}settings.excluded_families={family};check(paintman::cel_print_image(d,settings).pixel(16,16)==qRgb(0,0,255),"actual QImage omits excluded real Text while retaining General");
-#endif
-        auto indication=d.layers[1];indication.family=family==0x40000800u?0x48040800u:0x40000800u;d.layers.push_back(indication);const std::array skip{family};auto control=d;control.layers.erase(control.layers.begin()+1);check(print(d,skip,CelPrintPlaneMode::Color,CelPrintTextFonts::Qt).same_pixels(print(control,{},CelPrintPlaneMode::Color,CelPrintTextFonts::Qt)),"Text and Indication are distinct full owner families for repaired membership");}
+void core(){membership();bindings_and_selection();frames_and_fonts_none();resources();}
+void real_fonts(){TextFontBackend fonts;for(auto family:{0x40000800u,0x48040800u}){auto d=blue();d.layers.push_back(text(family));const std::array<std::uint32_t,1> unknown{0x40001000};const auto baseline=print(d,{},CelPrintPlaneMode::Color,CelPrintTextFonts::Platform);check(print(d,unknown,CelPrintPlaneMode::Color,CelPrintTextFonts::Platform).same_pixels(baseline),"nonmatching NotPrint retains real zero-placement glyphs without preexisting Text caches");
+        auto indication=d.layers[1];indication.family=family==0x40000800u?0x48040800u:0x40000800u;d.layers.push_back(indication);const std::array skip{family};auto control=d;control.layers.erase(control.layers.begin()+1);check(print(d,skip,CelPrintPlaneMode::Color,CelPrintTextFonts::Platform).same_pixels(print(control,{},CelPrintPlaneMode::Color,CelPrintTextFonts::Platform)),"Text and Indication are distinct full owner families for repaired membership");}
 }
 }
-void* operator new(std::size_t n){if(forbid_tiles&&(n==262144||n==524288)){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_allocation&&n==cancel_size){auto* s=cancel_on_allocation;cancel_on_allocation=nullptr;s->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(forbid_tiles&&(n==262144||n==524288)){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_allocation&&n==cancel_size){auto* s=cancel_on_allocation;cancel_on_allocation=nullptr;s->request_stop();}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(){try{core();real_fonts();std::cout<<checks<<" CEL NotPrint CPU/QImage checks passed\n";return 0;}catch(const std::exception& e){cancel_on_allocation=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(){try{core();real_fonts();std::cout<<checks<<" CEL NotPrint CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_allocation=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

@@ -112,9 +112,9 @@ Raster prepare_light_table_source(const DocumentData& document,LightTableSourceM
 }
 Raster prepare_light_table_source(const DocumentData& document,LightTableSourceMode mode,LightTableTextFonts fonts,LightTableVectorQuality quality,std::stop_token stop){
     modal_detail::poll(stop);
-    if(fonts!=LightTableTextFonts::None&&fonts!=LightTableTextFonts::Qt)throw std::invalid_argument("Invalid LightTable Text font provider");
-    if((quality!=LightTableVectorQuality::Normal1&&quality!=LightTableVectorQuality::AA2)||(quality==LightTableVectorQuality::AA2&&fonts!=LightTableTextFonts::Qt))
-        throw std::invalid_argument("LightTable vector quality requires a valid explicit Qt profile");
+    if(fonts!=LightTableTextFonts::None&&fonts!=LightTableTextFonts::Platform)throw std::invalid_argument("Invalid LightTable Text font provider");
+    if((quality!=LightTableVectorQuality::Normal1&&quality!=LightTableVectorQuality::AA2)||(quality==LightTableVectorQuality::AA2&&fonts!=LightTableTextFonts::Platform))
+        throw std::invalid_argument("LightTable vector quality requires a valid explicit platform profile");
     if(mode!=LightTableSourceMode::All&&mode!=LightTableSourceMode::OnlyLine&&mode!=LightTableSourceMode::OnlyPaint)
         throw std::invalid_argument("Invalid Light Table source mode");
     const Rect page{0,0,document.base.width(),document.base.height()};
@@ -125,9 +125,9 @@ Raster prepare_light_table_source(const DocumentData& document,LightTableSourceM
     if(tiles>storage_limit/(256ull*256*4)||pixels>work_limit||tiles*256*256*4+pixels*4>retas::capacity::bytes)
         throw std::length_error("Light Table source exceeds preparation limits");
     PreviewOptions options;options.reference_source=true;options.reference_stop=stop;
-    options.reference_qt_text_fonts=fonts==LightTableTextFonts::Qt;
+    options.reference_platform_text_fonts=fonts==LightTableTextFonts::Platform;
     options.reference_vector_aa2=quality==LightTableVectorQuality::AA2;
-    if(options.reference_qt_text_fonts){
+    if(options.reference_platform_text_fonts){
         std::uint64_t storage{};modal_detail::data_charge(document,storage);modal_detail::data_charge(document,storage,false);
         modal_detail::charge(storage,tiles*(65536*4+128)+pixels*sizeof(PreviewPixel),storage_limit,"LightTable Text output storage size overflow");
         options.resources={storage,pixels*2};

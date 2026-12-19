@@ -80,11 +80,7 @@ void App::extension_panel(Box v) {
         };
         Widget panel{Dlg, 0, Kind::Modal, bounds, 22};
         panel.translucent = preferences_.placement != GlassPlacement::Off;
-        panel.on_event = [back](auto&, Id, const auto& e) {
-            if (e.type == ui::Input::Dismiss)
-                back();
-        };
-        put(panel);
+        settings_modal(std::move(panel), SettingsClose, back);
         label(322, Dlg, {22, 15, bounds.w - 44, 37}, tr("dialogs.trust_and_run_inside_the_editor"), 19);
         label(323, Dlg, {22, 58, bounds.w - 44, 24}, item.title + "  ·  " + item.id);
         label(324,
@@ -113,14 +109,10 @@ void App::extension_panel(Box v) {
     Widget modal{Dlg, 0, Kind::Modal, bounds, 20};
     modal.radius = 15;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(modal);
     const float w = bounds.w;
+    settings_modal(std::move(modal), SettingsClose, close, {w-44,15,32,32});
     label(310, Dlg, {22, 14, w - 146, 35}, tr("dialogs.extensions"), 19);
-    button(311, Dlg, {w - 110, 15, 87, 32}, tr("dialogs.choose_folder"), [this] { choose_plugins(); });
+    button(311, Dlg, {w - 138, 15, 87, 32}, tr("dialogs.choose_folder"), [this] { choose_plugins(); });
     label(312,
           Dlg,
           {23, 55, w - 46, 22},
@@ -312,26 +304,21 @@ bool App::apply_autosave_interval() {
     return true;
 }
 void App::preferences(Box v) {
-    auto r = center(v, 672, settings_page == 7 ? 602.f : settings_page==0?473.f:425.f);
-    auto close = [this] {
-        interval_edit.reset();
-        performance_editing=false;
-        show_pen_reports = false;
-        modal_settings = false;
-        rebuild = true;
-    };
+    begin_environment();
+    auto r = center(v, 672, settings_page == 7 ? 602.f : settings_page==5?570.f:settings_page==0?473.f:425.f);
     Widget modal{Dlg, 0, Kind::Modal, r, 20};
     modal.radius = 16;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.on_event = [close](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            close();
-    };
-    put(modal);
+    settings_modal(std::move(modal), SettingsClose, [this] { exit_environment(); }, {r.w - 43, 15, 32, 32});
+    icon(config::Open, Dlg, {r.w-79, 15, 32, 32}, Glyph::History, tr("backup.title"),
+         [this] { open_configuration(config::Origin::Preferences); }, false, !background_job.valid());
+    if (!temporary_settings.empty())
+        icon(config::Manage, Dlg, {r.w-115, 15, 32, 32}, Glyph::Sliders, tr("settings.session"),
+             [this] { exit_environment([this] { open_configuration(config::Origin::Session); }); }, true);
     const float gap = 5;
     unsigned tab_index=0;
     const auto tab = [&](ui::Id id, unsigned page, const char* key) {
-        float w = (r.w - 40 + gap) / 7;
+        float w = (r.w - (temporary_settings.empty() ? 104 : 140) + gap) / 7;
         button(
             id,
             Dlg,
@@ -374,7 +361,13 @@ void App::preferences(Box v) {
                  [this](auto i) { scene().set_theme(i ? ui::Theme::Light : ui::Theme::Dark); });
         caption(1, tr("dialogs.timeline"));
         dropdown(334, Dlg, right(1), {tr("dialogs.horizontal"), tr("dialogs.vertical")}, vertical, [this](auto i) {
-            change_timeline(bool(i));
+            if (bool(i) == vertical) return;
+            if (!environment_edit->layout) environment_edit->layout = panels.layout;
+            if (bool(i) == environment_edit->vertical) {
+                panels.layout = *environment_edit->layout;
+                vertical = bool(i);
+                panels.changed = true;
+            } else change_timeline(bool(i));
             rebuild = true;
         });
         caption(2, tr("dialogs.vsync"));
@@ -426,10 +419,11 @@ void App::preferences(Box v) {
         constexpr Id body=24810;
         const auto content=r.w-54;
         put({body,Dlg,Kind::Group,{22,57,r.w-31,r.h-126}});
+        const auto col=std::min(171.f,content*.40f);
         auto heading=[&](float y,const std::string& name) {
-            label(dynamic_id++,body,{0,y,165,32},name,13);
+            label(dynamic_id++,body,{0,y,col-6,32},name,13);
         };
-        auto field=[&](float y){return Box{171,y,content-171,32};};
+        auto field=[&](float y){return Box{col,y,content-col,32};};
         heading(0,tr("display.line_mode"));
         dropdown(3696,body,field(0),{tr("display.native"),tr("display.smooth")},
                  preferences_.canvas_antialias,[this](auto i){set_canvas_antialias(i!=0);});
@@ -441,24 +435,26 @@ void App::preferences(Box v) {
         Widget sample{3780,body,Kind::Canvas,{0,125,content,101}};
         sample.paint=[this](ui::Painter& p,Box box) {
             auto palette=ui::palette(scene().theme());
-            p.box(box,palette.background,9);
+            paint_background(p,box);
             auto it=cache.find(project.active_id());
             if (it==cache.end() || !it->second.picture || project.blank()) {
-                p.text(box,tr("display.empty"),palette.secondary,13,ui::Align::Center);
+                if(!wallpaper.image)p.text(box,tr("display.empty"),palette.secondary,13,ui::Align::Center);
                 return;
             }
             auto image=it->second.picture;
             auto stage=fit(box.inset(5),image->width,image->height);
             p.image(stage,image);
+            if(wallpaper.image)p.box({box.x+5,box.y+5,123,26},palette.background,6);
             p.text({box.x+10,box.y+6,112,24},tr(preferences_.canvas_antialias?"display.smooth":"display.native"),
                    palette.ink,12);
         };
         put(std::move(sample));
-        label(24815,body,{0,235,content-108,30},tr("dialogs.glass"),16);
-        heading(275, tr("dialogs.apply_to"));
+        const float glass_top=workspace_appearance_controls(body,235,content)+5;
+        label(24816,body,{0,glass_top,content-108,30},tr("dialogs.glass"),16);
+        heading(glass_top+40,tr("dialogs.apply_to"));
         dropdown(343,
                  body,
-                 field(275),
+                 field(glass_top+40),
                  {tr("dialogs.tools_properties_and_pop_ups"), tr("dialogs.pop_ups_only"), tr("dialogs.off")},
                  std::size_t(preferences_.placement),
                  [this](auto i) {
@@ -478,8 +474,8 @@ void App::preferences(Box v) {
                     return name + "    " + text +
                            (member == &ui::Glass::frost || member == &ui::Glass::bevel ? " pt" : "");
                 };
-                const auto y=275.f+40*row;
-                label(24810+row,body,{0,y,165,32},describe(scene().glass()));
+                const auto y=glass_top+40+40*row;
+                label(24810+row,body,{0,y,col-6,32},describe(scene().glass()));
                 Widget control{id,body,Kind::Slider,field(y)};
                 control.minimum=low;
                 control.maximum=high;
@@ -499,56 +495,28 @@ void App::preferences(Box v) {
         option(2, 340, tr("dialogs.index_difference"), &ui::Glass::dispersion, 0, .25, .001);
         option(3, 344, tr("dialogs.caustics"), &ui::Glass::caustic, 0, 2, .01);
         option(4, 345, tr("dialogs.edge_radius"), &ui::Glass::bevel, 1, scene().glass().thickness, .1);
-        button(346, body, {content - 104, 235, 104, 31}, tr("dialogs.reset"), [this] {
+        option(5, 28854, tr("glass.tension"), &ui::Glass::tension, 0, 1, .01);
+        heading(glass_top+280, tr("glass.spectrum"));
+        const auto count=scene().glass().wavelengths;
+        dropdown(28855,body,field(glass_top+280),
+                 {tr("glass.fast"),tr("glass.balanced"),tr("glass.realistic")},
+                 count==15?2:count==5?1:0,
+                 [this](std::size_t index) {
+                     auto material=scene().glass();
+                     material.wavelengths=index==2?15:index==1?5:3;
+                     scene().set_glass(material);
+                 });
+        button(346, body, {content - 104, glass_top, 104, 31}, tr("dialogs.reset"), [this] {
             const Preferences defaults;
             scene().set_glass(defaults.glass);
             preferences_.placement = defaults.placement;
             rebuild = true;
         });
-        scene().set_vertical_scroll(body,473,display_scroll,40);
+        scene().set_vertical_scroll(body,glass_top+320,display_scroll,40);
     } else if (settings_page == 6) {
         performance_controls(r);
     } else if (settings_page == 5) {
-        caption(6, tr("onion.limit"));
-        dropdown(3687,Dlg,right(6),{"3","4","5"},preferences_.extra_onions-3,
-                 [this](auto n){ preferences_.extra_onions=unsigned(n)+3; });
-        caption(0,tr("align.pick_four"));
-        dropdown(3688,Dlg,right(0),{tr("dialogs.off"),tr("dialogs.on")},preferences_.four_point,
-                 [this](auto n){preferences_.four_point=n!=0;rebuild=true;});
-        caption(1, tr("align.fast"));
-        dropdown(
-            3681, Dlg, right(1), {tr("align.guides"), tr("align.live")}, preferences_.drag_align, [this](auto n) {
-                preferences_.drag_align = n != 0;
-            });
-        caption(2, tr("align.skip"));
-        dropdown(3682,
-                 Dlg,
-                 right(2),
-                 {tr("dialogs.off"), tr("dialogs.on")},
-                 preferences_.skip_align_preview,
-                 [this](auto n) { preferences_.skip_align_preview = n != 0; });
-        scene().set_enabled(3681,preferences_.four_point);
-        scene().set_enabled(3682,preferences_.four_point);
-        label(3683, Dlg, {22, 179, r.w - 44, 28}, tr(preferences_.four_point?"align.note":"align.manual_note"),12);
-        button(3684, Dlg, {22, 208, r.w - 44, 28}, tr("light.title"), [this, close] {
-            close();
-            show_panel(Panel::LightTable);
-        });
-        button(
-            3685,
-            Dlg,
-            {22, 241, (r.w-50)/2, 32},
-            tr("align.start"),
-            [this, close] {
-                close();
-                start_alignment();
-            },
-            false,
-            bool(alignment_pair()[1]));
-        button(3686, Dlg, {22 + (r.w-38)/2, 241, (r.w-50)/2, 32}, tr("tasks.title"), [this, close] {
-            close();
-            show_panel(Panel::Tasks);
-        });
+        alignment_settings(r);
     } else if (settings_page == 4) {
         auto& c = preferences_.cursors;
         caption(0, tr("cursor.group"));
@@ -622,9 +590,9 @@ void App::preferences(Box v) {
             preferences_.cursors.hide_drawing = i;
         });
     } else if (settings_page == 3) {
-        button(23630,Dlg,{22,310,r.w-44,32},tr("movie.settings"),[this,close] {
-            close();
+        button(23630,Dlg,{22,310,r.w-44,32},tr("movie.settings"),[this] {
             open_movie(true);
+            if (movie_dialog.visible) modal_settings = false;
         });
         caption(0, tr("session.interval"));
         constexpr std::array<unsigned,6> seconds{0,15,30,60,120,300};
@@ -686,10 +654,7 @@ void App::preferences(Box v) {
             Dlg,
             {22, 269, 200, 31},
             tr("session.restore"),
-            [this, close] {
-                close();
-                restore_session();
-            },
+            [this] { exit_environment([this] { restore_session(); }); },
             false,
             parked.empty() && !project.modified() && !project.light_modified() && !writing() && !session_path().empty() && fs::is_regular_file(session_path()));
     } else if (settings_page == 2 && show_pen_reports) {
@@ -767,43 +732,36 @@ void App::preferences(Box v) {
         toggle(2, "pen.rotate", &preferences_.trackpad_rotate);
         toggle(3, "pen.swipe", &preferences_.trackpad_swipe);
     }
-    button(3551, Dlg, {20, r.h - 56, (r.w - 264) * .48f, 34}, tr("liquid.title"), [this, close] {
-        close();
-        liquid.settings = true;
+    button(3551, Dlg, {20, r.h - 56, (r.w - 264) * .48f, 34}, tr("liquid.title"), [this] {
+        exit_environment([this] { liquid.settings = true; });
     });
     button(
-        3550, Dlg, {22 + (r.w - 264) * .49f, r.h - 56, (r.w - 264) * .51f, 34}, tr("icc.settings"), [this, close] {
-            close();
-            open_color_panel();
+        3550, Dlg, {22 + (r.w - 264) * .49f, r.h - 56, (r.w - 264) * .51f, 34}, tr("icc.settings"), [this] {
+            exit_environment([this] { open_color_panel(); });
         });
-    button(347,Dlg,{r.w-224,r.h-56,91,34},tr("dialogs.this_session"),[this,close]{
-        if (apply_autosave_interval() && apply_performance())close();
-    });
+    button(347,Dlg,{r.w-224,r.h-56,91,34},tr("dialogs.this_session"),[this]{
+        finish_environment(SettingsChoice::Session);
+    },false,!background_job.valid());
     button(
         341,
         Dlg,
         {r.w - 126, r.h - 56, 104, 34},
         tr("dialogs.save_settings"),
-        [this, close] {
-            if (!apply_autosave_interval() || !apply_performance())return;
-            preferences_.light = scene().theme() == ui::Theme::Light;
-            preferences_.vertical = vertical;
-            preferences_.vsync = window->vsync();
-            preferences_.glass = scene().glass();
-            preferences_.save(opts.settings);
-            if (!input_error && !opts.settings.empty())
-                write_input_settings(keys,options);
-            settings_error = false;
-            close();
-            message(tr("dialogs.preferences_saved"));
-        },
+        [this] { finish_environment(SettingsChoice::Save); },
         true,
-        !opts.settings.empty() && !settings_error);
+        !opts.settings.empty() && !settings_error && !background_job.valid());
 }
 void App::new_dialog() {
     cut_page(CutPage::Create);
 }
 bool App::close_requested() {
+    if (settings_prompt || configuration || (window && scene().modal() == Dlg &&
+        (shortcuts_open || modal_settings || liquid.settings || liquid.pager_settings || calibration ||
+         light_editor || brush_editor || modal_color || printer.visible || finishing.visible || movie_dialog.visible ||
+         motion_options || timing_options || modal_previews))) {
+        dismiss_settings();
+        return false;
+    }
     if (releasing()) {
         deferred.emplace_back([this] {
             if (close_requested())

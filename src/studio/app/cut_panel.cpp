@@ -249,9 +249,9 @@ void App::publish_cut() {
     const auto& filter=cut.films.selection;
     cut.work_save = !filter && cut.page == Save && project.root().empty() && project.sheet_path().empty();
     if (filter)
-        cut.job=project.export_tracks(path,cut.bank,*filter,preferences_.saved_minimum_width,profile);
+        cut.job=project.export_tracks(path,cut.bank,*filter,preferences_.saved_minimum_width,stored_profile());
     else
-        cut.job=project.publish_cut(path,cut.bank,cut.work_save,preferences_.saved_minimum_width,profile);
+        cut.job=project.publish_cut(path,cut.bank,cut.work_save,preferences_.saved_minimum_width,stored_profile());
     cut.page = None;
     rebuild = true;
     message(tr("cut.writing"));

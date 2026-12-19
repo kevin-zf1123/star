@@ -5,7 +5,6 @@
 #include "retas/layer_plane.hpp"
 #include "retas/vector_ruler_render.hpp"
 #include "retas/vector_shape_render.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
@@ -25,11 +24,11 @@ DocumentData sample(bool shape,int depth=64){
     return decode_cel(encode_cel(d));
 }
 std::array<int,2> ink(bool shape){return shape?std::array<int,2>{16,12}:std::array<int,2>{32,16};}
-Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,q,{});}
+Raster source(const DocumentData& d,LightTableVectorQuality q=LightTableVectorQuality::Normal1){return prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,q,{});}
 Layer text(bool ink=true){Layer l;l.family=0x40000800;l.common.width=64;l.common.height=32;l.common.resolution=72;l.common.opacity=50;Plane p;p.family=0x40000004;p.common.resolution=144;TextParameters t;t.text=ink?ascii("Hg"):Bytes{};t.font_name=ascii("Arial");t.font_size=8;t.text_anchor={3,3};t.text_color=0x00332211;p.specific=encode_text_parameters(t);l.planes.push_back(p);return l;}
 Layer inverse(const BaseInfo& base){LayerCreateOptions o;o.family=0x40000200;auto l=make_layer(base,o);AdjustParameters p;p.kind=FilterKind::Level;LevelSettings s;s.channels[0].output_low=255;s.channels[0].output_high=0;p.settings=s;l.planes[0].specific=encode_adjust_parameters(p);return l;}
 void lazy(){
-    int argc=1;char name[]="reference-cache-depth-core";char* argv[]{name,nullptr};QCoreApplication app(argc,argv);
+
     for(bool shape:{false,true}){
         auto d=sample(shape);const auto at=ink(shape);const VectorRenderContext context{d.layers[0].common.width,d.layers[0].common.height,64,d.base.dpi,16,{},std::nullopt,2};
         const auto cache=shape?render_vector_shape_geometries(decode_vector_shape_geometries(d.layers[0]),context):render_vector_ruler_geometries(decode_vector_ruler_geometries(d.layers[0]),context);
@@ -78,14 +77,15 @@ void materials(){
 }
 void failures(){
     for(bool shape:{false,true}){auto d=sample(shape);const auto wire=encode_cel(d);const auto at=ink(shape);d.layers[0].runtime_vector_cache_present=false;check(source(d).pixel(at[0],at[1])==Pixel{},"null WORD cache skips after complete admission even in opaque mode");d.layers[0].common.opacity_mode=2;check(source(d).pixel(at[0],at[1])==Pixel{},"opaque WORD null cache does not synthesize white pixels");d.layers[0].planes[0].common.flags[1]=0;d.layers[0].planes[0].specific={0xff};rejects([&]{source(d);},"null WORD cache cannot bypass malformed hidden graph admission");
-        d=sample(shape);std::stop_source late;cancel_on_word_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Qt,late.get_token());},"WORD tile allocation cancellation rejects the private source");cancel_on_word_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"WORD cancellation fired on524288-byte cache tile and preserves bytes");
-        PreviewOptions o;o.reference_source=true;o.reference_qt_text_fonts=true;std::array<std::uint64_t,2> charge64{},charge32{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge64);auto narrow=sample(shape,32);PreviewScene(narrow,nullptr,{},o).render_layers({0,0,1,1},charge32);check(charge64[0]>=charge32[0]+262144,"WORD cache cost reserves eight-byte tiles rather than BYTE cache storage");auto two=d;two.layers.push_back(d.layers[0]);
+        d=sample(shape);std::stop_source late;cancel_on_word_tile=&late;rejects([&]{prepare_light_table_source(d,LightTableSourceMode::All,LightTableTextFonts::Platform,late.get_token());},"WORD tile allocation cancellation rejects the private source");cancel_on_word_tile=nullptr;check(late.stop_requested()&&encode_cel(d)==wire,"WORD cancellation fired on524288-byte cache tile and preserves bytes");
+        PreviewOptions o;o.reference_source=true;o.reference_platform_text_fonts=true;std::array<std::uint64_t,2> charge64{},charge32{};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1},charge64);auto narrow=sample(shape,32);PreviewScene(narrow,nullptr,{},o).render_layers({0,0,1,1},charge32);check(charge64[0]>=charge32[0]+262144,"WORD cache cost reserves eight-byte tiles rather than BYTE cache storage");auto two=d;two.layers.push_back(d.layers[0]);
         for(bool storage:{false,true}){o.resources=storage?std::array<std::uint64_t,2>{std::uint64_t(PTRDIFF_MAX)-charge64[0]-1,0}:std::array<std::uint64_t,2>{0,UINT64_MAX-charge64[1]-1};PreviewScene(d,nullptr,{},o).render_layers({0,0,1,1});rejects([&]{PreviewScene scene(two,nullptr,{},o);},"WORD cache admission shares preceding storage/work");}
         d.layers[0].common.resolution=0;rejects([&]{source(d);},"WORD cache retains finite-positive owner DPI admission");
     }
-    auto d=decode_cel(vector_shape_texture_fixture(64,32,true));PreviewOptions o;o.reference_source=true;o.reference_qt_text_fonts=true;o.resources={std::uint64_t(PTRDIFF_MAX)-1,0};forbid_word_tiles=true;attempted_word_tile=false;bool limited{};try{PreviewScene scene(d,nullptr,{},o);}catch(const std::length_error&){limited=true;}forbid_word_tiles=false;check(limited&&!attempted_word_tile,"WORD Shape refuses insufficient aggregate storage before Texture/cache tile allocation");
+    auto d=decode_cel(vector_shape_texture_fixture(64,32,true));PreviewOptions o;o.reference_source=true;o.reference_platform_text_fonts=true;o.resources={std::uint64_t(PTRDIFF_MAX)-1,0};forbid_word_tiles=true;attempted_word_tile=false;bool limited{};try{PreviewScene scene(d,nullptr,{},o);}catch(const std::length_error&){limited=true;}forbid_word_tiles=false;check(limited&&!attempted_word_tile,"WORD Shape refuses insufficient aggregate storage before Texture/cache tile allocation");
 }
 }
-void* operator new(std::size_t n){if(n==524288){if(forbid_word_tiles){attempted_word_tile=true;throw std::bad_alloc();}if(cancel_on_word_tile){auto* s=cancel_on_word_tile;cancel_on_word_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void observe_raster_tile(std::size_t n){if(n==524288){if(forbid_word_tiles){attempted_word_tile=true;throw std::bad_alloc();}if(cancel_on_word_tile){auto* s=cancel_on_word_tile;cancel_on_word_tile=nullptr;s->request_stop();}}}
+void* operator new(std::size_t n){observe_raster_tile(n);if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
 int main(){try{lazy();TextFontBackend fonts;terminals_and_rows();materials();failures();std::cout<<checks<<" vector reference cache depth CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_word_tile=nullptr;forbid_word_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

@@ -141,6 +141,7 @@ Tool App::routing_controls(Tool family,float w,float& y,ui::Id draft_parent) {
         }
         if(draft) {
             key_editor->editing_subtool=slot->id;
+            key_editor->edited_slots.insert(slot->id);
             key_editor->dirty=true;
         } else {
             cancel_helpers();
@@ -237,6 +238,7 @@ Tool App::routing_controls(Tool family,float w,float& y,ui::Id draft_parent) {
             selected->options.process.point_input=!enabled;
             if(draft) {
                 key_editor->editing_subtool=selected->id;
+                key_editor->edited_slots.insert(selected->id);
                 key_editor->dirty=true;
             } else {
                 cancel_helpers();

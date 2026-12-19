@@ -212,6 +212,21 @@ std::size_t plane_position(const Layer& layer, std::uint32_t type) {
     return std::min(layer.planes.size(), std::size_t(layer.current_plane) + 1);
 }
 } // namespace
+void App::insert_draft_layer() {
+    if(!project.editable())throw std::invalid_argument("draft.notEditable");
+    auto& doc=*project.active().document;
+    const auto current=doc.data.current_layer;
+    if(current<0 || doc.data.unrestored_external_content || doc.has_floating_selection() ||
+       doc.has_floating_transform() || doc.has_text_preview())throw std::invalid_argument("draft.notEditable");
+    const auto family=doc.data.dga?0x22100000u:0x10000100u;
+    auto next=create_drawing_layer(doc.data,family,
+        encode_native_preference_text(tr("layers.draft")+" "+std::to_string(doc.data.layers.size()+1),project.encoding()));
+    const bool on_paper=doc.data.layers.at(current).family==0x40001000;
+    doc.insert_layer(current+(on_paper?0:1),std::move(next),tr("draft.layer"));
+    reset_art_checks();
+    resolve_tool();
+    refresh();
+}
 bool App::can_add_plane(const Document& doc) {
     const auto& d = doc.data;
     if (d.current_layer < 0 || std::size_t(d.current_layer) >= d.layers.size() || d.unrestored_external_content ||

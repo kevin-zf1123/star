@@ -79,6 +79,8 @@ void App::finger_tap(unsigned contacts) {
 }
 bool App::touch_gesture(const ui::TouchGesture& event) {
     using enum ui::Input;
+    if (touch_finish(event))
+        return true;
     if (touch_reference_image(event))
         return true;
     if (touch_timeline(event))
@@ -179,6 +181,9 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
                 set_view_angle(pose.angle);
             }
         }
+    } else if(n==3 && prefs.draft_swipe && finishing && !nav->rapid && nav->changed &&
+              shift.y < -48 && -shift.y>std::abs(shift.x) && !motion && project.sheet()) {
+        quick_draft(frame);
     } else if (n == 3 && prefs.clipboard && finishing && !nav->rapid && nav->changed && shift.y > 48 &&
                shift.y > std::abs(shift.x) && !motion && !xview.open) {
         show_ring(0, current, RingKind::Clipboard);

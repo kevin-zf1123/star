@@ -10,6 +10,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace retas {
@@ -159,7 +162,7 @@ struct EmptyStageGuard{HANDLE directory;~EmptyStageGuard(){if(directory!=INVALID
 #else
 void cleanup_admission(const Path& root,const BatchSetArchive& archive){for(const auto& e:archive.source_entries){const auto path=root/e.relative_path;struct stat st{};if(::lstat(path.c_str(),&st)!=0)throw std::system_error(errno,std::generic_category(),"Check BatchSet cleanup admission");
         if(e.directory&&::access(path.c_str(),W_OK|X_OK)!=0)throw std::runtime_error("Existing BatchSet directory is not writable for safe stage cleanup");
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__FreeBSD__)
         if(st.st_flags&(UF_IMMUTABLE|SF_IMMUTABLE|UF_APPEND|SF_APPEND))throw std::runtime_error("Existing BatchSet immutable/append-only member is unsupported for replacement");
 #endif
     }}
@@ -208,6 +211,9 @@ void save_batch_set_directory(const Path& input,const BatchSetArchive& archive,S
     const auto stage_id=batch_windows::state(stage_handle.value);
 #else
     std::string name=(root.parent_path()/(root.filename().string()+".pmb-XXXXXX")).string();std::vector<char> temporary(name.begin(),name.end());temporary.push_back(0);if(!::mkdtemp(temporary.data()))throw std::system_error(errno,std::generic_category(),"Create BatchSet stage");EmptyStageGuard empty_stage{temporary.data()};const Path stage=temporary.data();
+#if defined(__FreeBSD__) && defined(AT_RENAME_NOREPLACE)
+    const Path displaced=stage.string()+".original";
+#endif
 #endif
     bool published{};
     try{for(const auto& d:directories)if(!d.empty()){poll(stop);std::filesystem::create_directories(stage/d);}for(const auto& [p,b]:files){poll(stop);
@@ -230,15 +236,39 @@ void save_batch_set_directory(const Path& input,const BatchSetArchive& archive,S
                 if(!batch_windows::rename(old_tree.value,to_root))throw rollback_error;
                 batch_windows::error("Publish BatchSet candidate; original restored",failed);}
 #elif defined(__APPLE__)
+            poll(stop);
             if(::renameatx_np(AT_FDCWD,stage.c_str(),AT_FDCWD,root.c_str(),RENAME_SWAP)!=0)throw std::system_error(errno,std::generic_category(),"Exchange BatchSet tree");
+#elif defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_EXCHANGE)
+            poll(stop);
+            if(::syscall(SYS_renameat2,AT_FDCWD,stage.c_str(),AT_FDCWD,root.c_str(),RENAME_EXCHANGE))
+                throw std::system_error(errno,std::generic_category(),"Exchange BatchSet tree");
+#elif defined(__FreeBSD__) && defined(AT_RENAME_NOREPLACE)
+            // Prepare all paths and the recovery message before moving the
+            // original. Neither publication nor rollback may replace a newcomer.
+            const std::runtime_error rollback_error("BatchSet rollback failed. Original retained at "+displaced.string());
+            poll(stop);
+            if(::renameat2(AT_FDCWD,root.c_str(),AT_FDCWD,displaced.c_str(),AT_RENAME_NOREPLACE))
+                throw std::system_error(errno,std::generic_category(),"Move original BatchSet tree");
+            if(::renameat2(AT_FDCWD,stage.c_str(),AT_FDCWD,root.c_str(),AT_RENAME_NOREPLACE)) {
+                const int error=errno;
+                if(::renameat2(AT_FDCWD,displaced.c_str(),AT_FDCWD,root.c_str(),AT_RENAME_NOREPLACE))
+                    throw rollback_error;
+                throw std::system_error(error,std::generic_category(),"Publish BatchSet candidate. Original restored");
+            }
 #else
-            throw std::runtime_error("Existing BatchSet tree exchange requires macOS");
+            throw std::runtime_error("BatchSet directory replacement is unavailable on this system");
 #endif
         }else {if(std::filesystem::exists(std::filesystem::symlink_status(root)))throw std::runtime_error("BatchSet destination appeared during save");
 #ifdef _WIN32
             if(!batch_windows::same_identity(stage_id,batch_windows::state(stage)))throw std::runtime_error("BatchSet stage identity changed before publication");auto destination=batch_windows::rename_record(root);
             if(!batch_windows::same_identity(parent_id,batch_windows::state(root.parent_path())))throw std::runtime_error("BatchSet parent directory changed before publication");
             poll(stop);if(!batch_windows::rename(stage_handle.value,destination))batch_windows::error("Publish new BatchSet directory");
+#elif defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+            if(::syscall(SYS_renameat2,AT_FDCWD,stage.c_str(),AT_FDCWD,root.c_str(),RENAME_NOREPLACE))
+                throw std::system_error(errno,std::generic_category(),"Publish new BatchSet directory");
+#elif defined(__FreeBSD__) && defined(AT_RENAME_NOREPLACE)
+            if(::renameat2(AT_FDCWD,stage.c_str(),AT_FDCWD,root.c_str(),AT_RENAME_NOREPLACE))
+                throw std::system_error(errno,std::generic_category(),"Publish new BatchSet directory");
 #else
             std::filesystem::rename(stage,root);
 #endif
@@ -246,6 +276,8 @@ void save_batch_set_directory(const Path& input,const BatchSetArchive& archive,S
         published=true;empty_stage.release();std::error_code cleanup;
 #ifdef _WIN32
         std::filesystem::remove_all(exists?backup:stage,cleanup);
+#elif defined(__FreeBSD__) && defined(AT_RENAME_NOREPLACE)
+        if(exists)std::filesystem::remove_all(displaced,cleanup);
 #else
         std::filesystem::remove_all(stage,cleanup);
 #endif

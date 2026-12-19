@@ -1,3 +1,5 @@
+$ErrorActionPreference='Stop'
+if (-not $project) { $project=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path }
 $deps=Join-Path $project '.deps'
 $env:PYTHONIOENCODING='utf-8'
 New-Item -ItemType Directory -Force -Path $deps | Out-Null
@@ -12,13 +14,6 @@ if (!(Test-Path $python)) {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Python environment creation failed.' }
 }
-& $python -m pip install --disable-pip-version-check 'aqtinstall==3.3.0'
-if ($LASTEXITCODE -ne 0) { throw 'aqtinstall setup failed.' }
-$qtRoot='C:/Users/Public/retas_codex_ascii/rebuild/Qt'
-$qt=Join-Path $qtRoot '6.9.1/msvc2022_64'
-if (!(Test-Path (Join-Path $qt 'plugins/imageformats/qtiff.dll')) -or
-    !(Test-Path (Join-Path $qt 'translations/qtbase_zh_CN.qm'))) {
-    & $python -m aqt install-qt windows desktop 6.9.1 win64_msvc2022_64 --archives qtbase qtsvg qttranslations --modules qtimageformats --outputdir $qtRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Qt installation failed.' }
-}
-Write-Output ('QT_READY '+$qt)
+& $python -m pip install --disable-pip-version-check 'cmake==4.1.3' 'ninja==1.13.0' 'msgpack==1.2.2'
+if ($LASTEXITCODE -ne 0) { throw 'STAR build environment setup failed.' }
+Write-Output ('STAR_PYTHON '+$python)

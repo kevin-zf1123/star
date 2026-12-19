@@ -1,10 +1,9 @@
+#include "command_support.hpp"
 #include "retas/text_font_backend.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/preview.hpp"
 #include "retas/png.hpp"
 #include "retas/retas_resources.hpp"
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 #include <limits>
 
@@ -45,13 +44,13 @@ void boundaries(TextFontBackend& fonts){
     auto legacy=fixture();legacy.layers[0].common.resolution=72;Raster old(64,48,32,144);old.set_pixel(1,1,Pixel::rgba8(0,0,0));auto& p=plane(legacy);p.runtime_text_cache=std::make_shared<const TextRasterCache>(TextRasterCache{p.specific,p.common.width,p.common.height,p.common.resolution,std::move(old)});
     rejects([&]{PreviewScene scene(legacy);},"legacy dynamic/UI caches do not inherit static Text owner-DPI normalization");
 }
-int run(const QString& program,const QStringList& args){QProcess process;process.start(program,args);check(process.waitForStarted(10000),"start owner-DPI CLI");if(!process.waitForFinished(30000)){process.kill();process.waitForFinished();throw std::runtime_error("owner-DPI CLI timeout");}diagnostics=process.readAllStandardError().toStdString();check(process.exitStatus()==QProcess::NormalExit,"normal owner-DPI CLI exit");return process.exitCode();}
-std::filesystem::path path(const QString& text){return std::filesystem::path(text.toStdU16String());}
-void cli(TextFontBackend& fonts,const QString& program){QTemporaryDir directory;check(directory.isValid(),"temporary owner-DPI directory");const auto input=directory.filePath("mixed.cel"),output=directory.filePath("mixed.png");auto baseline=fixture();fonts.prepare(baseline);const auto expected=encode_png(render_retas_image_base(baseline)),expected16=encode_png(render_retas_image_base(baseline,64),{PngFilter::None,true});
+int run(const std::string& program,const test_cli::Arguments& args){const auto process=test_cli::invoke(program,args);diagnostics=process.error;return process.code;}
+std::filesystem::path path(const std::string& text){return test_cli::path(text);}
+void cli(TextFontBackend& fonts,const std::string& program){test_cli::TemporaryDirectory directory;const auto input=directory.file("mixed.cel"),output=directory.file("mixed.png");auto baseline=fixture();fonts.prepare(baseline);const auto expected=encode_png(render_retas_image_base(baseline)),expected16=encode_png(render_retas_image_base(baseline,64),{PngFilter::None,true});
     for(double dpi:{72.0,288.0}){auto data=fixture();data.layers[0].common.resolution=dpi;const auto wire=encode_cel(data);write_file_atomic(path(input),wire);
-        check(run(program,{input,output,"render","--text-font-backend","qt"})==0&&read_file(path(output))==expected,"actual CLI32-bit PNG is independent of persisted owner DPI");
-        check(run(program,{input,output,"render","--text-font-backend","qt","--png16"})==0&&read_file(path(output))==expected16,"actual CLI16-bit PNG is independent of persisted owner DPI");
+        check(run(program,{input,output,"render","--text-font-backend","system"})==0&&read_file(path(output))==expected,"actual CLI32-bit PNG is independent of persisted owner DPI");
+        check(run(program,{input,output,"render","--text-font-backend","system","--png16"})==0&&read_file(path(output))==expected16,"actual CLI16-bit PNG is independent of persisted owner DPI");
         check(read_file(path(input))==wire,"real CLI preserves mixed-owner-DPI input CEL bytes");}
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=QString::fromLocal8Bit(argv[1]);TextFontBackend fonts;geometry(fonts);boundaries(fonts);cli(fonts,executable);std::cout<<checks<<" Text owner DPI checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"CLI executable argument");const auto executable=test_cli::executable(argv[1]);TextFontBackend fonts;geometry(fonts);boundaries(fonts);cli(fonts,executable);std::cout<<checks<<" Text owner DPI checks passed\n";return 0;}catch(const std::exception& error){std::cerr<<"after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

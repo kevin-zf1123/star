@@ -709,17 +709,18 @@ Json slot_data(const Subtool& s) {
 }
 } // namespace
 InputProfile InputProfile::read(const std::filesystem::path& file, StrokeOptions& options) {
+    if (file.empty()) return decode(std::string(default_input_json), options, false);
+    const auto bytes = read_file(file);
+    return decode({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, options);
+}
+InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bool personal) {
     InputProfile p;
     auto opts = options;
     const auto defaults = exchange::parse(default_input_json);
-    if (!file.empty()) {
-        auto bytes = read_file(file);
-        p.original.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    } else
-        p.original = default_input_json;
+    p.original = std::move(source);
     const auto j = exchange::parse(p.original);
     const bool complete = j.value("editableBindings", false);
-    p.imported = j.value("personal", !file.empty());
+    p.imported = j.value("personal", personal);
     p.command_alt = j.value("commandIsAlt", false);
     p.command_control = j.value("commandIsControl", false);
     p.ordinary_digits = j.value("ordinaryDigits", false);
@@ -775,7 +776,7 @@ InputProfile InputProfile::read(const std::filesystem::path& file, StrokeOptions
         extra("pagingChord", "STUDIO_TOGGLE_PAGING", p.menu);
         extra("modifierPanelChord", "STUDIO_MODIFIERS", p.menu);
         extra("lineSelectionChord", "LSEL", p.tools);
-        if (!file.empty()) {
+        if (personal) {
             for (auto& b : p.menu)
                 if (b.name == "STUDIO_INSPECT") {
                     p.tools.push_back({"INSP", b.key, b.modifiers});
@@ -802,7 +803,7 @@ InputProfile InputProfile::read(const std::filesystem::path& file, StrokeOptions
                 Binding command{name};
                 if (entry.size() > 3)
                     command.scope = entry.at(3).get<std::string>();
-                if(name=="POPUP/HOVER_PICKER"||name=="STUDIO_REF_PREV"||name=="STUDIO_REF_NEXT"){
+                if(name=="POPUP/HOVER_PICKER"||name=="STUDIO_REF_PREV"||name=="STUDIO_REF_NEXT"||name=="STUDIO_QUICK_DRAFT"){
                     const unsigned key=value(entry.at(1)),mods=value(entry.at(2));
                     auto taken=[&](auto& b){return b.key==key&&b.modifiers==mods&&b.scope.empty();};
                     if(!std::ranges::any_of(p.tools,taken)&&!std::ranges::any_of(p.menu,taken)){
@@ -832,6 +833,22 @@ InputProfile InputProfile::read(const std::filesystem::path& file, StrokeOptions
             if(!std::ranges::any_of(p.menu,taken) && !std::ranges::any_of(p.tools,taken)) {
                 dest->key=key;dest->modifiers=mods;
             }
+        }
+    }
+    // Old profiles may have only the Command equivalents or an empty
+    // target-paste placeholder. Leave custom chords and conflicts alone.
+    if (complete && !j.value("planePasteBinding", false)) {
+        for (unsigned mask : {1u,3u}) {
+            const std::string name = mask==1 ? "EDIT_PASTE" : "EDIT_SELECTPASTE";
+            auto dest=std::ranges::find(p.menu,name,&Binding::name);
+            auto taken=[&](const Binding& b){return b.key==86 && b.modifiers==mask && b.scope.empty();};
+            if (dest==p.menu.end() || std::ranges::any_of(p.menu,taken) || std::ranges::any_of(p.tools,taken))
+                continue;
+            const auto command_mask=p.modifiers(ui::Command) | (mask & p.modifiers(ui::Shift));
+            if (dest->key==86 && dest->modifiers==command_mask && dest->scope.empty())
+                p.menu.push_back({name,86,mask});
+            else if (mask==3 && !std::ranges::any_of(p.menu,[&](const Binding& b){return b.name==name && b.key;}))
+                *dest=Binding{name,86,mask};
         }
     }
     // Imported CrossOver maps Command to Alt. Add separately editable macOS
@@ -966,7 +983,8 @@ InputProfile InputProfile::read(const std::filesystem::path& file, StrokeOptions
     options = std::move(opts);
     return p;
 }
-ShortcutImport InputProfile::import_stylos(std::span<const std::uint8_t> data,bool command_for_control) {
+ShortcutImport InputProfile::import_stylos(std::span<const std::uint8_t> data,bool command_for_control,
+                                           bool preview_conflicts) {
     Reader header(data,Endian::Little);
     if(header.u32()!=0x43524143||(header.u16()>>8)>1||header.section().u32()!=0x53544c53)
         throw std::invalid_argument("keys.bad_rac");
@@ -1021,7 +1039,7 @@ ShortcutImport InputProfile::import_stylos(std::span<const std::uint8_t> data,bo
                 auto owns=[&](const auto& b){return old.name==b.name;};
                 return std::ranges::none_of(commands,owns)&&std::ranges::none_of(groups,owns);
             };
-            if(std::ranges::any_of(next.menu,conflict)||std::ranges::any_of(next.tools,conflict)){
+            if(!preview_conflicts && (std::ranges::any_of(next.menu,conflict)||std::ranges::any_of(next.tools,conflict))){
                 ++result.conflicts;
                 continue;
             }
@@ -1037,13 +1055,12 @@ ShortcutImport InputProfile::import_stylos(std::span<const std::uint8_t> data,bo
     *this=std::move(next);
     return result;
 }
-void InputProfile::save(const std::filesystem::path& file, const StrokeOptions& options) const {
-    if (file.empty())
-        throw std::invalid_argument(tr("input.no_input_settings_directory"));
+std::string InputProfile::encoded(const StrokeOptions& options) const {
     auto p = *this;
     p.store_tools(options);
     auto j = exchange::parse(original);
     j["compactViewBindings"] = true;
+    j["planePasteBinding"] = true;
     j["scopedPlayback"] = true;
     j["independentDeletionKeys"] = true;
     j["nativeMenuBindings"] = true;
@@ -1126,7 +1143,12 @@ void InputProfile::save(const std::filesystem::path& file, const StrokeOptions& 
             for(const auto& [name,settings]:s.stored)routing["profiles"][name]=process_settings(settings);
         }
     }
-    auto bytes = j.dump(2) + "\n";
+    return j.dump(2) + "\n";
+}
+void InputProfile::save(const std::filesystem::path& file, const StrokeOptions& options) const {
+    if (file.empty())
+        throw std::invalid_argument(tr("input.no_input_settings_directory"));
+    auto bytes = encoded(options);
     if (file.has_parent_path())
         std::filesystem::create_directories(file.parent_path());
     write_file_atomic(file, {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});

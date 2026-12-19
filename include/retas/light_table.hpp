@@ -9,9 +9,9 @@ enum class LightTableSourceMode {All,OnlyLine,OnlyPaint};
 // stack, no background fill, then profile-dependent straight-RGB conversion.
 // Only filters retain All when the source has no material owner.
 Raster prepare_light_table_source(const DocumentData&,LightTableSourceMode mode=LightTableSourceMode::All);
-enum class LightTableTextFonts { None, Qt };
+enum class LightTableTextFonts { None, Platform };
 // Explicit independent positive-placement Text/Indication source generation.
-// Qt runs on the application main thread. Hidden/filtered/empty Text does not
+// Hidden, filtered and empty Text does not
 // initialize fonts; external display caches are ignored by this provider.
 // Also admits Ruler/Shape owner32/64 caches at bounded actual owner DPI;
 // nonmatching cache DPI retains preparation and omits transfer.
@@ -21,7 +21,7 @@ enum class LightTableTextFonts { None, Qt };
 Raster prepare_light_table_source(const DocumentData&,LightTableSourceMode,
     LightTableTextFonts,std::stop_token={});
 enum class LightTableVectorQuality {Normal1,AA2};
-//Explicit Qt reference quality for direct Line/Temp/Paint/Select redraws.
+//Explicit platform reference quality for direct Line/Temp/Paint/Select redraws.
 //Existing overloads retain Normal1; Ruler/Shape cache sampling is separate.
 Raster prepare_light_table_source(const DocumentData&,LightTableSourceMode,
     LightTableTextFonts,LightTableVectorQuality,std::stop_token);

@@ -67,7 +67,8 @@ DocumentPosition App::live_position() const {
             file_view.scroll,
             file_view.from_sheet,
             xview.display,
-            xview.readers.contains(0) ? xview.readers.at(0) : SheetReader{}};
+            xview.readers.contains(0) ? xview.readers.at(0) : SheetReader{},
+            file_view.second,file_view.split,file_view.right,file_view.second_opened};
 }
 void App::remember_document() {
     if (project_serial)
@@ -80,11 +81,16 @@ void App::apply_document(DocumentPosition pos) {
     frame = pos.frame;
     file_view.open=pos.files && file_mode_available();
     if (file_view.open) {
-        browse_folder(pos.folder);
+        browse_pane(false,pos.folder);
         file_view.rows = pos.file_rows;
         file_view.selected = pos.file_selection;
         file_view.scroll = pos.file_scroll;
         file_view.from_sheet = pos.from_sheet;
+        static_cast<FilePosition&>(file_view.second)=std::move(pos.other_files);
+        file_view.second.dirty=true;
+        file_view.split=pos.split_files;
+        file_view.right=pos.right_files && pos.split_files;
+        file_view.second_opened=pos.other_visited;
     }
     xview.display = pos.display;
     xview.readers[0] = pos.reader;
@@ -157,6 +163,7 @@ void App::reset_document_ui() {
     selection_owner = 0;
     edit_draft.reset();
     candidate.reset();
+    film_assignment.reset();
     modal_mapping = false;
     draft.reset();
     modal_assignment = false;
@@ -271,8 +278,7 @@ void App::focus_document(Id target) {
     const auto pos = it->second;
     if (!session(pos.serial))
         return;
-    if (file_view.open && scene().contains(FileList))
-        file_view.scroll = scene().scroll_y(FileList);
+    capture_file_scrolls();
     reset_document_ui();
     remember_document();
     active_view = target;
@@ -479,7 +485,7 @@ void App::passive_document(Id view, Box area) {
     ui::Widget pane{host, 0, Kind::Canvas, area};
     pane.accessible_name = title;
     pane.tip = tr("views.focus");
-    pane.paint = [this, pos, sheet, title = std::move(title)](ui::Painter& paint, Box r) {
+    pane.paint = [this, host, pos, sheet, title = std::move(title)](ui::Painter& paint, Box r) {
         auto* ctx = session(pos.serial);
         if (!ctx)
             return;
@@ -494,28 +500,15 @@ void App::passive_document(Id view, Box area) {
             return;
         auto clipped = paint.clipped(r);
         if (pos.files) {
-            auto caption=tr("files.root");
-            if(!pos.folder.empty()) caption+="  /  "+utf8(pos.folder);
-            clipped.text({r.x+10,r.y+43,r.w-20,27},caption,colors.ink,13);
-            clipped.text({r.x+14,r.y+74,r.w-27,23},tr("files.name"),colors.secondary,12);
-            if (!pos.file_rows || r.h <= 100)
-                return;
-            auto files = clipped.clipped({r.x+6,r.y+100,r.w-12,r.h-100});
-            for (std::size_t n=std::size_t(std::max(0.f,pos.file_scroll)/37); n<pos.file_rows->size(); ++n) {
-                const auto& file=pos.file_rows->at(n);
-                const float y=r.y+100+37*n-pos.file_scroll;
-                if(y>=r.y+r.h) break;
-                if(pos.file_selection==file.name || (n&1))
-                    files.box({r.x+6,y+1,r.w-25,35},pos.file_selection==file.name?colors.hover:colors.panel,6);
-                glyph(files,{r.x+9,y+4,26,29},file.folder?Glyph::Folder:Glyph::File,
-                      file.folder?colors.accent:colors.secondary,18);
-                files.text({r.x+41,y,r.w-61,37},utf8(file.name),colors.ink,13);
-            }
+            const FilePosition left{pos.folder,pos.file_selection,pos.file_scroll,pos.file_rows};
+            paint_file_preview(clipped,r,colors,p,left,pos.split_files?&pos.other_files:nullptr,pos.right_files);
             return;
         }
         if (sheet && p.sheet()) {
             r.y+=42;
             r.h-=42;
+            colors=sheet_colors();
+            clipped.box(r,colors.background,5);
             const auto& data = p.sheet()->data();
             const auto& rows = layers(data, pos.bank);
             constexpr float col = 70, line = 25;
@@ -546,6 +539,10 @@ void App::passive_document(Id view, Box area) {
                 }
             }
             return;
+        }
+        if(wallpaper.image) {
+            const bool shared=!panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
+            paint_background(clipped,shared?panels.host:r);
         }
         if (!has_drawing(p, pos.drawing) || pos.hidden) {
             clipped.text(r, tr("commands.blank_exposure"), colors.secondary, 13, ui::Align::Center);

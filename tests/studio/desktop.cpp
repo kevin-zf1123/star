@@ -1,4 +1,6 @@
 #include "support.hpp"
+#include <algorithm>
+#include <cmath>
 #include <thread>
 #include "app.hpp"
 #include "retas/vector_color_metadata.hpp"
@@ -95,8 +97,19 @@ struct Exercise {
         require(app.inspection->stroke == 1, "inspect next line");
         ui::Event point{ui::Input::Down, ui::Device::Eraser, 9};
         point.position = {app.paper.x + app.paper.w * .41f, app.paper.y + app.paper.h * .32f};
+        point.button = 1;
+        point.pressure = .7f;
         s.dispatch(point);
-        require(!app.gesture, "tablet eraser mutated inspection target");
+        require(app.gesture && app.effective_tool==Tool::Eraser, "tablet eraser did not take the contact");
+        point.type = ui::Input::Cancel;
+        s.dispatch(point);
+        require(!app.gesture && !s.captured() && app.options.tool==Tool::Inspect &&
+                    app.project.current(generation) && ids()==strokes,
+                "cancelled eraser contact changed the inspection target");
+        point.type = ui::Input::Down;
+        point.device = ui::Device::Pen;
+        s.dispatch(point);
+        require(!app.gesture,"inspection pen tap started a drawing stroke");
         point.type = ui::Input::Up;
         s.dispatch(point);
         app.layout();
@@ -399,6 +412,7 @@ struct Exercise {
             wheel.wheel.y = -20;
             s.dispatch(wheel);
             const auto scrolled = s.scroll_y(InspectorBody);
+            const auto content_height = scrolled + s.bounds(InspectorBody).h;
             require(scrolled > 0 && s.bounds(120) == title &&
                         s.bounds(168).y + 30 <= s.bounds(Inspector).y + s.bounds(Inspector).h,
                     "scrolling the drawing panel should expose export and retain tab headers");
@@ -410,7 +424,11 @@ struct Exercise {
             require(s.scroll_y(InspectorBody) == scrolled, "return to drawing inspector offset");
             s.resize(prior.w, prior.h * 2);
             app.layout();
-            require(s.scroll_y(InspectorBody) == 0, "expanded inspector clamps its scroll offset");
+            // Expanding the window can leave the docked inspector shorter
+            // than its controls. Its own viewport determines the last offset.
+            const auto bottom = std::max(0.f,content_height-s.bounds(InspectorBody).h);
+            require(bottom<scrolled && std::abs(s.scroll_y(InspectorBody)-bottom)<.01f,
+                    "expanded inspector did not clamp its scroll offset to its own viewport");
             s.resize(prior.w, prior.h);
             app.layout();
             std::cout << "Desktop pen, inspect, blur, switch, undo, async save, DGA reopen, blank, report, plugin, "

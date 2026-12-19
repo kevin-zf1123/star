@@ -167,6 +167,17 @@ void App::choose_icc(bool proof) {
         }
     });
 }
+void ProjectSession::save_color_settings(const ColorProfile& value) {
+    auto dest = project.metadata().path();
+    if (dest.empty()) {
+        dest = project.sheet_path();
+        if (dest.empty() && project.active_id()) dest = project.active().document->path;
+        if (dest.empty()) throw std::invalid_argument("icc.save_first");
+        dest += ".retas.msgpack";
+    }
+    if (writing() || cut.job.valid()) throw std::invalid_argument("cut.writing");
+    project.save_profile(dest, value);
+}
 void App::color_panel(Box screen) {
     auto w = std::min(584.f, screen.w - 20), h = std::min(525.f, screen.h - 20);
     const auto cancel = [this] {
@@ -177,13 +188,32 @@ void App::color_panel(Box screen) {
     Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 35};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     modal.radius = 16;
-    modal.on_event = [cancel](auto&, Id, const auto& e) {
-        if (e.type == ui::Input::Dismiss)
-            cancel();
+    auto finish = [this, cancel](SettingsChoice choice) {
+        if (choice == SettingsChoice::Discard) { cancel(); return; }
+        if (choice == SettingsChoice::Save) {
+            try {
+                save_color_settings(profile);
+            } catch (const std::exception& ex) {
+                profile_notice = tr("icc.error") + tr(ex.what());
+                rebuild = true;
+                return;
+            }
+            temporary_color.reset();
+            if (std::ranges::none_of(parked, [](auto& item) { return item.second.temporary_color.has_value(); }))
+                temporary_settings.erase(SettingsArea::Color);
+            message(tr("icc.saved") + utf8(project.metadata().path().filename()));
+        } else if (profile != previous_profile) {
+            if (!temporary_color) temporary_color = previous_profile;
+            temporary_settings.insert(SettingsArea::Color);
+            message(tr("settings.session_hint"));
+        }
+        modal_color = false;
+        rebuild = true;
     };
-    put(modal);
+    settings_modal(std::move(modal), 13002, [this, finish] {
+        request_settings_exit(SettingsArea::Color, profile != previous_profile, finish);
+    }, {w-47, 12, 30, 30});
     label(13001, Dlg, {19, 9, w - 71, 36}, tr("icc.settings"), 18);
-    icon(13002, Dlg, {w - 47, 12, 30, 30}, Glyph::Close, tr("dialogs.cancel"), cancel);
     const auto width = w - 49;
     constexpr Id body = 13003;
     put({body, Dlg, Kind::Group, {16, 50, w - 25, h - 110}});
@@ -340,42 +370,16 @@ void App::color_panel(Box screen) {
     label(13026, body, {2, 355, width, 22}, tr("icc.metadata"), 12);
     label(13027, body, {2, 380, width, 22}, profile_notice, 12);
     scene().set_vertical_scroll(body, 406, 0);
-    button(13028, Dlg, {w - 409, h - 49, 90, 32}, tr("dialogs.cancel"), cancel);
-    button(13029, Dlg, {w - 310, h - 49, 148, 32}, tr("icc.session"), [this] {
-        modal_color = false;
-        rebuild = true;
+    button(13028, Dlg, {w - 409, h - 49, 90, 32}, tr("settings.close"), [this]{dismiss_settings();});
+    button(13029, Dlg, {w - 310, h - 49, 148, 32}, tr("icc.session"), [finish] {
+        finish(SettingsChoice::Session);
     });
     button(
         13030,
         Dlg,
         {w - 153, h - 49, 135, 32},
         tr("icc.file"),
-        [this] {
-            auto dest = project.metadata().path();
-            if (dest.empty()) {
-                dest = project.sheet_path();
-                if (dest.empty() && project.active_id())
-                    dest = project.active().document->path;
-                if (dest.empty()) {
-                    scene().set_text(13027, tr("icc.save_first"));
-                    return;
-                }
-                dest += ".retas.msgpack";
-            }
-            try {
-                if(project.packed()) {
-                    modal_color=false;rebuild=true;
-                    save_all();
-                    return;
-                }
-                project.save_profile(dest, profile);
-                modal_color = false;
-                rebuild = true;
-                message(tr("icc.saved") + utf8(dest.filename()));
-            } catch (const std::exception& e) {
-                scene().set_text(13027, tr("icc.error") + tr(e.what()));
-            }
-        },
+        [finish] { finish(SettingsChoice::Save); },
         true);
 }
 } // namespace retas::studio

@@ -1,13 +1,9 @@
 #include "vector_document_geometry_fixture.hpp"
 #include "retas/cel_text_print.hpp"
 #include "retas/layer_plane.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -46,11 +42,8 @@ void failure_and_transport(){
     check(layered.pixel(0,0)==Pixel::rgba8(255,255,255)&&layered.pixel(4095,4095)==Pixel::rgba8(255,255,255),
           "empty blocks at both page corners survive repeated Temp transfer");
     for(bool dga:{false,true}){d=empty(0x24400000u);d.dga=dga;d.layers.push_back(inverse(d.base));check(print(decode_cel(encode_cel(d))).pixel(256,0)==Pixel::rgba8(0,255,255),"CEL/DGA actual reload retains fresh empty edge-block print semantics");}
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    d=empty(0x20000200u,257,2);d.layers.push_back(inverse(d.base));const auto image=paintman::cel_print_image(d,{});for(int y=0;y<2;++y)for(int x=0;x<257;++x){const auto p=image.pixel(x,y);check(qRed(p)==0&&qGreen(p)==255&&qBlue(p)==255&&qAlpha(p)==255,"actual QImage consumer receives fresh opaque cache with Adjust at every empty logical sample");}
-#endif
 }
 }
 void* operator new(std::size_t n){if(cancel_on_blank&&n==262144){auto* stop=cancel_on_blank;cancel_on_blank=nullptr;stop->request_stop();}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{blanks();ink_and_crop();failure_and_transport();std::cout<<checks<<" CEL fresh Line cache topology checks passed\n";return 0;}catch(const std::exception& e){cancel_on_blank=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{blanks();ink_and_crop();failure_and_transport();std::cout<<checks<<" CEL fresh Line cache topology checks passed\n";return 0;}catch(const std::exception& e){cancel_on_blank=nullptr;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

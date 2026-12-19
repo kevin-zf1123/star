@@ -3,13 +3,9 @@
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
 #include "../src/vector/render/vector_stored_line.hpp"
-#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -41,9 +37,6 @@ void literals(){
 void stack_and_adapter(){
     for(auto root:{0x22100000u,0x24400000u})for(int mode:{1,2,3,4,5}){auto d=single(root);auto lower=make_document(32,24).layers[0];lower.planes[0].raster->set_pixel(16,8,Pixel::rgba8(0,255,0));d.layers[0].common.opacity_mode=mode;d.layers.insert(d.layers.begin(),lower);check(print(d).pixel(16,8)==(mode==2?Pixel::rgba8(255,255,255):Pixel::rgba8(0,255,0)),"WORD normal and mode4 preserve lower colored General; mode2 seals the actual blank cache");d.layers[1].runtime_vector_cache_present=false;check(print(d).pixel(16,8)==Pixel::rgba8(0,255,0),"null WORD Line cache skips even opaque transfer");}
     auto d=single();d.layers[0].common.opacity_mode=2;d.layers[0].common.opacity=0;d.layers[0].common.width=d.layers[0].common.height=1;d.layers[0].common.x=2;d.layers[0].common.y=3;d.layers[0].common.position={Length{999,3,72},Length{-999,2,288}};d.layers.push_back(adjust(d.base,true));check(print(d).pixel(2,3)==Pixel::rgba8(0,0,0)&&print(d).pixel(3,3)==Pixel::rgba8(255,255,255),"opaque mapped WORD blank applies raw owner XY and logical clipping once");d.layers[0].common.width=d.layers[0].common.height=2;d.layers[0].common.x=d.layers[0].common.y=-1;check(print(d).pixel(0,0)==Pixel::rgba8(0,0,0)&&print(d).pixel(1,0)==Pixel::rgba8(255,255,255),"negative WORD blank extent clips after typed transfer");
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(bool inverse:{false,true}){d=overlap();d.layers[0].common.opacity_mode=2;if(inverse)d.layers.push_back(adjust(d.base,true));const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==64&&image.height()==32,"QImage selects the owner64 Line print consumer");for(int y=0;y<32;++y)for(int x=0;x<64;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"actual QImage consumer retains native source8-to64 skip and mapped present blank");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed WORD Line scaling consumes the opaque paper image");}
-#endif
 }
 void failures(){
     using namespace vector_render_detail;
@@ -59,4 +52,4 @@ void failures(){
 }
 void* operator new(std::size_t n){if(n==65536||n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{regression();literals();stack_and_adapter();failures();std::cout<<checks<<" CEL Line WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{regression();literals();stack_and_adapter();failures();std::cout<<checks<<" CEL Line WORD cache print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

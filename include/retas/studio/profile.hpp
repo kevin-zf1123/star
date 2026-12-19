@@ -23,6 +23,9 @@ struct ExposureBinding {
     bool primary{};
     std::size_t track{};
     std::string name, label, relative_file;
+    // An explicitly unlinked label keeps the native sheet number and must
+    // not fall back to a same-number registration on the next open.
+    bool unlinked{};
     bool operator==(const ExposureBinding&) const = default;
 };
 struct LightSnapshot;

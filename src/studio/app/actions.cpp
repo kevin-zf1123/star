@@ -76,9 +76,14 @@ void App::popup_panel(Box screen) {
             close_popup_panel();
     };
     put(modal);
-    label(965, Dlg, {15, 6, w - 64, 26}, panel_type(type).title(), 14);
+    const bool rotate=type==Panel::Timing || type==Panel::Filmstrip;
+    label(965, Dlg, {15, 6, w - (rotate?92.f:64.f), 26}, panel_type(type).title(), 14);
     icon(966, Dlg, {w - 39, 5, 28, 27}, Glyph::Close, tr("actions.close_pop_up"), [this] { close_popup_panel(); });
     panels.building = popup_view;
+    if(rotate)
+        icon(PanelOrientation,Dlg,{w-71,5,28,27},Glyph::Orientation,
+             tr(panels.layout.panels.at(popup_view).vertical?"panel_menu.horizontal":"panel_menu.vertical"),
+             [this,view=popup_view]{rotate_floating_panel(view);});
     auto id = type == Panel::Tools                                  ? ToolsBody
               : type == Panel::Properties                           ? PropertyBody
               : (type == Panel::Exposure || type == Panel::Drawing) ? InspectorBody
@@ -202,9 +207,8 @@ void App::execute_action(std::string_view id) {
             throw std::invalid_argument(tr("actions.this_command_cannot_be_added_to_an_action"));
     }
     if (shortcuts_open) {
-        shortcuts_open = false;
-        key_editor.reset();
-        rebuild = true;
+        exit_bindings([this, name = std::string(id)] { execute_action(name); });
+        return;
     }
     for (const auto& step : sequence.steps) {
         if (step.starts_with("TOOL/"))

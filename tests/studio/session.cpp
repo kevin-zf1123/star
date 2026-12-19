@@ -200,6 +200,24 @@ void project_lights(const fs::path& dir) {
         second.id=lookup(q,p.drawing(b).name);
         require(q.light_display()==expected && q.table_opacity()==67 && rows==std::vector<Reference>{first,second} &&
                 !q.light_modified(),"saved light registration changed after reopening on a new set of IDs");
+        const auto durable = q.light_display();
+        q.light_display().show_all = !durable.show_all;
+        q.light_display().earlier ^= 0xffffff;
+        q.light_display().steps = {-8, 6};
+        q.preview_light_display(durable);
+        require(!q.light_modified() && q.light_version().display == durable && q.light_display() != durable,
+                "a temporary onion or paging choice dirtied the project");
+        q.light_display().hidden = !durable.hidden;
+        auto view_change = durable;
+        view_change.hidden = !durable.hidden;
+        const auto preview_record = dir / "display.session";
+        auto preview = SessionArchive::save(q, {}, preview_record, true).get();
+        require(preview.error.empty() && SessionArchive::finish(q, preview) &&
+                Project::open(dir / leaf).light_display() == view_change &&
+                SessionArchive::read(preview_record).project.light_display() == view_change,
+                "session-only settings leaked into a file save or hid a separate light-table edit");
+        q.light_display() = durable;
+        q.preview_light_display(durable);
         q.activate(first.id);
         require(q.references().size()==1 && q.references()[0].id==second.id,"local reference leaked to another drawing");
         q.activate(lookup(q,name));

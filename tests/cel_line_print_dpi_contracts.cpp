@@ -2,15 +2,11 @@
 #include "retas/cel_text_print.hpp"
 #include "retas/layer_plane.hpp"
 #include "../src/canvas/cel_print_image_internal.hpp"
-#include <QCoreApplication>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <new>
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-#include "../src/ui/io/print_workflow.hpp"
-#endif
 using namespace retas;
 using namespace retas_test;
 namespace {
@@ -55,11 +51,8 @@ void resources_and_failures(){
     for(auto family:{0x21200000u,0x40004000u,0x40002000u}){auto d=decode_cel(family==0x21200000u?vector_paint_fixture():family==0x40004000u?vector_ruler_render_fixture():vector_shape_render_fixture());d.layers[0].common.resolution=0;rejects([&]{print(d);},"zero Paint/Ruler/Shape owner DPI remains invalid");}
 }
 void adapter(){
-#ifdef RETAS_TEST_CEL_PRINT_ADAPTER
-    for(auto root:{0x22100000u,0x24400000u})for(int depth:{32,64})for(int scale:{2,4,8}){auto d=sample(depth,scale,root);d.layers[0].common.opacity_mode=2;d.layers.insert(d.layers.begin(),lower());const auto out=print(d);const auto image=paintman::cel_print_image(d,{});check(image.width()==out.width&&image.height()==out.height,"actual QImage adapter admits exact high-DPI Line/Vert cache graph");for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const auto p=out.pixel(x,y);check(image.pixel(x,y)==qRgba(p.r/257,p.g/257,p.b/257,255),"QImage preserves scaled RGBA skip and lower colors without opaque blank fill");}check(paintman::cel_print_image(d,{},QSize{17,13})==image.scaled(QSize{17,13},Qt::IgnoreAspectRatio,Qt::FastTransformation),"unframed high-DPI Line/Vert scaling uses completed opaque paper pixels");}
-#endif
 }
 }
 void* operator new(std::size_t n){if(n==65536||n==262144||n==524288){if(forbid_tiles){attempted_tile=true;throw std::bad_alloc();}if(cancel_on_tile&&n==cancel_size){auto* s=cancel_on_tile;cancel_on_tile=nullptr;s->request_stop();}}if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}void operator delete(void* p,std::size_t)noexcept{std::free(p);}
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{regression();literals();lower_and_sampling();resources_and_failures();adapter();std::cout<<checks<<" CEL Line/Vert DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{regression();literals();lower_and_sampling();resources_and_failures();adapter();std::cout<<checks<<" CEL Line/Vert DPI print CPU checks passed\n";return 0;}catch(const std::exception& e){cancel_on_tile=nullptr;forbid_tiles=false;std::cerr<<"after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

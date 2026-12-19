@@ -1,10 +1,7 @@
+#include <nlohmann/json.hpp>
+#include "command_support.hpp"
 #include "retas/score_motion_check.hpp"
 #include "retas/png.hpp"
-#include <QCoreApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
 #include <iostream>
 
 using namespace retas;
@@ -50,27 +47,27 @@ void ownership(const std::filesystem::path& parent){
     check(read_file(cf)==before,"workflow destruction does not publish pending CF06");
     auto retry=ScoreWorkflow::open(made.score_path);std::filesystem::remove(cf);std::filesystem::create_directory(cf);rejects([&]{retry.close();},"failed final release reports publication error");check(retry.cut_folder()!=nullptr,"failed release retains context for retry");std::filesystem::remove(cf);write_file_atomic(cf,before);retry.close();check(load_native_cel_folder_index(read_file(cf)).entries.size()==4,"retry Close publishes retained four-entry index");
 }
-QJsonObject run(const QString& exe,const QStringList& args,bool success=true){
-    QProcess process;process.start(exe,args);check(process.waitForFinished(30000)&&process.exitStatus()==QProcess::NormalExit,"production CLI exits");
-    if((process.exitCode()==0)!=success)throw std::runtime_error(process.readAllStandardError().toStdString());check(true,"production CLI status");const auto output=process.readAllStandardOutput();if(!success)return {};QJsonParseError error;auto doc=QJsonDocument::fromJson(output,&error);check(error.error==QJsonParseError::NoError&&doc.isObject(),"production CLI returns JSON");return doc.object();
+nlohmann::json run(const std::string& exe,const test_cli::Arguments& args,bool success=true){
+    const auto process=test_cli::invoke(exe,args);
+    if((process.code==0)!=success)throw std::runtime_error(process.error);check(true,"production CLI status");const auto output=process.out;if(!success)return {};auto doc=nlohmann::json::parse(output);check(doc.is_object(),"production CLI returns JSON");return doc;
 }
-void cli(const QString& exe,const std::filesystem::path& parent){
-    const auto p=QString::fromStdString(parent.string());QStringList create{"-",p,"score-cut-create","--root-name","CLI","--root-layers","1","--frames","4"};for(int i=0;i<9;++i)create<<"--mn6-label-hex"<<"41";
-    auto result=run(exe,create);check(result["created"].toBool()&&result["score_created"].toBool(),"production New Cut creates SXF by default");
+void cli(const std::string& exe,const std::filesystem::path& parent){
+    const auto p=std::string(parent.string());test_cli::Arguments create{"-",p,"score-cut-create","--root-name","CLI","--root-layers","1","--frames","4"};for(int i=0;i<9;++i)create<<"--mn6-label-hex"<<"41";
+    auto result=run(exe,create);check(result["created"].get<bool>()&&result["score_created"].get<bool>(),"production New Cut creates SXF by default");
     const auto scorepath=parent/"CLI/CLI.sxf",a=parent/"CLI/Key Animation/A";auto doc=ScoreDocument::open(scorepath);doc.set_exposure(ScoreBank::Primary,0,0,1,ascii("1"));doc.set_exposure(ScoreBank::Derived,0,0,1,ascii("1"));doc.save(scorepath);cel(a/"A1.cel",Pixel::rgba8(20,40,60));
-    const auto s=QString::fromStdString(scorepath.string());result=run(exe,{s,"-","score-context"});check(result["associated"].toBool(),"production Score context resolves CutFolder");
-    result=run(exe,{s,QString::fromStdString((parent/"context.tsf").string()),"score-context"});check(result["associated"].toBool()&&std::filesystem::exists(parent/"context.tsf"),"production TSF Save As retains original Score context");
+    const auto s=std::string(scorepath.string());result=run(exe,{s,"-","score-context"});check(result["associated"].get<bool>(),"production Score context resolves CutFolder");
+    result=run(exe,{s,std::string((parent/"context.tsf").string()),"score-context"});check(result["associated"].get<bool>()&&std::filesystem::exists(parent/"context.tsf"),"production TSF Save As retains original Score context");
     MotionCheckSettings prefs;prefs.show_score_layer=1;prefs.show_all=1;prefs.scale=100;prefs.fps_index=99;const auto prefpath=parent/"motion.pff";const auto prefbytes=encode_preference_archive(store_motion_check_preferences(prefs));write_file_atomic(prefpath,prefbytes);const auto sourcebytes=read_file(scorepath);
-    const auto png=parent/"frame.png";result=run(exe,{s,QString::fromStdString(png.string()),"score-motion-check","--prefs",QString::fromStdString(prefpath.string()),"--steps","2","--tick-ms","41"});
-    check(result["frame"].toInt()==1&&result["cached_frames"].toInt()==1&&result["fps"].toInt()==24,"production Score clock and exposure cache use Score FPS");
+    const auto png=parent/"frame.png";result=run(exe,{s,std::string(png.string()),"score-motion-check","--prefs",std::string(prefpath.string()),"--steps","2","--tick-ms","41"});
+    check(result["frame"].get<int>()==1&&result["cached_frames"].get<int>()==1&&result["fps"].get<int>()==24,"production Score clock and exposure cache use Score FPS");
     check(read_file(scorepath)==sourcebytes&&read_file(prefpath)==prefbytes,"production playback does not rewrite SXF or preferences");
     const auto decoded=default_batch_image_codecs().find("png")->decode("png",read_file(png),{});check(decoded.data.active_plane()->raster->pixel(0,0)==Pixel::rgba8(20,40,60),"production Score playback publishes expected PNG pixel");
-    result=run(exe,{s,"-","score-motion-check","--selected","3","1","--steps","1"});check(result["frame"].toInt()==1,"selected range normalizes boundaries and includes end");
+    result=run(exe,{s,"-","score-motion-check","--selected","3","1","--steps","1"});check(result["frame"].get<int>()==1,"selected range normalizes boundaries and includes end");
     run(exe,{s,"-","score-motion-check","--selected","2","2"},false);
-    const auto outpref=parent/"saved.pff";write_file_atomic(outpref,ascii("keep"));result=run(exe,{s,QString::fromStdString(outpref.string()),"score-motion-settings","--prefs",QString::fromStdString(prefpath.string()),"--result","2"});check(!result["preferences_saved"].toBool()&&read_file(outpref)==ascii("keep"),"settings Cancel leaves destination byte-identical");
-    result=run(exe,{s,QString::fromStdString(outpref.string()),"score-motion-settings","--prefs",QString::fromStdString(prefpath.string()),"--result","1219"});check(result["preferences_saved"].toBool()&&result["play_requested"].toBool()&&result["cached_frames"].toInt()==1,"settings1219 saves and actually starts whole playback");
-    std::filesystem::create_directory(parent/"Outside");const auto outside=parent/"Outside/moved.sxf";result=run(exe,{s,QString::fromStdString(outside.string()),"score-context"});check(!result["associated"].toBool()&&std::filesystem::exists(outside),"production Save As publishes SXF then drops unavailable association");
+    const auto outpref=parent/"saved.pff";write_file_atomic(outpref,ascii("keep"));result=run(exe,{s,std::string(outpref.string()),"score-motion-settings","--prefs",std::string(prefpath.string()),"--result","2"});check(!result["preferences_saved"].get<bool>()&&read_file(outpref)==ascii("keep"),"settings Cancel leaves destination byte-identical");
+    result=run(exe,{s,std::string(outpref.string()),"score-motion-settings","--prefs",std::string(prefpath.string()),"--result","1219"});check(result["preferences_saved"].get<bool>()&&result["play_requested"].get<bool>()&&result["cached_frames"].get<int>()==1,"settings1219 saves and actually starts whole playback");
+    std::filesystem::create_directory(parent/"Outside");const auto outside=parent/"Outside/moved.sxf";result=run(exe,{s,std::string(outside.string()),"score-context"});check(!result["associated"].get<bool>()&&std::filesystem::exists(outside),"production Save As publishes SXF then drops unavailable association");
     run(exe,{s,"-","score-motion-check","--steps","0"},false);run(exe,{s,"-","score-motion-check","--refresh"},false);
 }
 }
-int main(int argc,char** argv){QCoreApplication app(argc,argv);try{QTemporaryDir temp;check(temp.isValid(),"temporary folder");const std::filesystem::path parent(temp.path().toStdString());ownership(parent);if(argc>1)cli(QString::fromLocal8Bit(argv[1]),parent);std::cout<<checks<<" Score workflow/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"After "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{test_cli::TemporaryDirectory temp;const std::filesystem::path parent(temp.path());ownership(parent);if(argc>1)cli(test_cli::executable(argv[1]),parent);std::cout<<checks<<" Score workflow/CLI checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<"After "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
