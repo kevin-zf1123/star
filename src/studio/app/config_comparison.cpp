@@ -263,6 +263,7 @@ std::string option_title(const std::string& key) {
         {"quick", "backup.quick"},
         {"material", "toolIO.tip"},
         {"brushSize", "brush.size"},
+        {"shelfGroup", "shelf.box"},
         {"toolbox", "backup.tool_group"}};
     if (auto it = names.find(key); it != names.end())
         return tr(it->second);

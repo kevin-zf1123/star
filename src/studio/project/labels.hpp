@@ -85,4 +85,4 @@ inline bool portable_label(std::string_view value) {
     }
     return true;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

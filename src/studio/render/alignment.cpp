@@ -18,13 +18,14 @@ ReferencePose ReferencePose::inverse() const {
     return {inverse.real(), inverse.imag(), offset.real(), offset.imag()};
 }
 Reference Reference::transformed(const Homography& delta) const {
-    if (delta == Homography{}) return *this;
+    if (delta == Homography{})
+        return *this;
     Reference next = *this;
     const auto& m = delta.m;
     if (m[6] == 0 && m[7] == 0 && m[8] > 0 && m[0] == m[4] && m[1] == -m[3]) {
         // A similarity keeps the existing numeric controls and residual map exact.
         const auto p = delta.map({pose.x, pose.y});
-        next.pose = {(m[0]*pose.a-m[3]*pose.b)/m[8], (m[3]*pose.a+m[0]*pose.b)/m[8], p.x,p.y};
+        next.pose = {(m[0] * pose.a - m[3] * pose.b) / m[8], (m[3] * pose.a + m[0] * pose.b) / m[8], p.x, p.y};
     } else {
         next.warp = pose.inverse().matrix() * delta * matrix();
     }
@@ -34,8 +35,8 @@ Reference Reference::transformed(const Homography& delta) const {
 namespace {
 using Complex = std::complex<double>;
 std::array<ReferencePose, 2> split(Complex q, Complex shift, double t) {
-    if (!(t >= 0 && t <= 1) || !std::isfinite(q.real()) || !std::isfinite(q.imag()) ||
-        !std::isfinite(shift.real()) || !std::isfinite(shift.imag()) || q == Complex{})
+    if (!(t >= 0 && t <= 1) || !std::isfinite(q.real()) || !std::isfinite(q.imag()) || !std::isfinite(shift.real()) ||
+        !std::isfinite(shift.imag()) || q == Complex{})
         throw std::invalid_argument("Invalid reference transform");
     auto pose = [&](double exponent) {
         if (exponent == 0)
@@ -56,7 +57,7 @@ std::array<ReferencePose, 2> split(Complex q, Complex shift, double t) {
     };
     return {pose(t), pose(t - 1)};
 }
-} // namespace
+}  // namespace
 std::array<ReferencePose, 2> inbetween_poses(ReferencePose first, ReferencePose last, double fraction) {
     (void)first.inverse();
     (void)last.inverse();
@@ -77,4 +78,4 @@ std::array<ReferencePose, 2> align_references(std::array<ContinuousViewPoint, 4>
     auto shift = (c + d) * .5 - q * ((a + b) * .5);
     return split(q, shift, t);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

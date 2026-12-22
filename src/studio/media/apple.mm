@@ -102,8 +102,8 @@ public:
                 transform = image.preferredTransform;
                 auto size = CGRectApplyAffineTransform({{}, image.naturalSize}, transform).size;
                 check(size.width >= 1 && size.height >= 1 && size.width <= INT_MAX && size.height <= INT_MAX);
-                description.width = std::lround(size.width);
-                description.height = std::lround(size.height);
+                description.width = unsigned(std::lround(size.width));
+                description.height = unsigned(std::lround(size.height));
             }
             description.audio = bool(sound);
             check((image || sound) && std::isfinite(description.seconds) && description.seconds > 0);
@@ -114,33 +114,45 @@ public:
         @autoreleasepool {
             if (!image || !(t >= 0 && t < description.seconds))
                 return {};
-            if (current && t >= begin && t < end)
+            // Start before the requested presentation time. Seeking directly
+            // to a fractional frame can trim away the sample that straddles it,
+            // returning a different picture from a sequential read.
+            constexpr auto epsilon = 1e-8;
+            if (current && t + epsilon >= begin && t + epsilon < end)
                 return current;
-            if (!video_.reader || t < begin || t > end + std::max(0., end - begin)) {
+            if (!video_.reader || t + epsilon < begin || t > end + std::max(.18, end - begin)) {
                 video_.seek(
-                    asset,
-                    image,
+                    asset, image,
                     @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)},
-                    CMTimeMakeWithSeconds(t, 600000));
+                    CMTimeMakeWithSeconds(std::max(0., t - .125), 600000));
                 current.reset();
             }
             for (;;) {
                 Sample b{video_.read()};
-                if (!b.buffer)
+                if (!b.buffer) {
+                    current.reset();
+                    video_.reader = nil;
+                    video_.output = nil;
                     return {};
+                }
                 if (!CMSampleBufferGetNumSamples(b.buffer))
                     continue;
                 auto point = CMSampleBufferGetPresentationTimeStamp(b.buffer);
                 auto duration = CMSampleBufferGetDuration(b.buffer);
                 if (!CMTIME_IS_NUMERIC(duration) || duration.value <= 0)
                     duration = image.minFrameDuration;
-                begin = CMTimeGetSeconds(point);
-                end = CMTimeGetSeconds(CMTimeAdd(point, duration));
-                if (!std::isfinite(end) || end <= begin)
-                    end = std::nextafter(begin, INFINITY);
-                if (t >= end)
+                const auto start = CMTimeGetSeconds(point);
+                auto finish = CMTimeGetSeconds(CMTimeAdd(point, duration));
+                if (!std::isfinite(start))
                     continue;
+                if (!std::isfinite(finish) || finish <= start)
+                    finish = start + 1. / std::max(1., double(image.nominalFrameRate));
+                if (t + epsilon >= finish)
+                    continue;
+                // A rejected packet must not retag an older displayed image.
                 current = pixels(CMSampleBufferGetImageBuffer(b.buffer), transform);
+                begin = start;
+                end = finish;
                 return current;
             }
         }
@@ -193,8 +205,8 @@ public:
         }
     }
 };
-} // namespace
+}  // namespace
 std::unique_ptr<Decoder> open(const std::filesystem::path& file) {
     return std::make_unique<AppleSource>(file);
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

@@ -90,9 +90,8 @@ void Taper::widths(NativeSpan& span, double start, double finish) const {
         return;
     const auto a = std::bit_cast<float>(span.width.front().scale_bits);
     const auto b = std::bit_cast<float>(span.width.back().scale_bits);
-    const csp504::Quadratic curve{{span.x0 / 16., span.y0 / 16.},
-                                  {span.control_x / 16., span.control_y / 16.},
-                                  {span.x1 / 16., span.y1 / 16.}};
+    const csp504::Quadratic curve{
+        {span.x0 / 16., span.y0 / 16.}, {span.control_x / 16., span.control_y / 16.}, {span.x1 / 16., span.y1 / 16.}};
     // Bake the width envelope once into editable native nodes, including
     // interior extrema on a long span. Other channels remain material data.
     auto width = [&](double t, double pos) {
@@ -121,4 +120,4 @@ void Taper::widths(NativeSpan& span, double start, double finish) const {
             add(length - out * i / 4);
     }
 }
-} // namespace retas::brush
+}  // namespace retas::brush

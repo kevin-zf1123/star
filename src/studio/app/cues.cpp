@@ -14,14 +14,10 @@ using ui::Kind;
 using ui::Widget;
 constexpr const char* groups[]{"cue.dialogue", "cue.camera", "cue.direction", "cue.audio"};
 constexpr const char* names[]{"cue.text", "cue.arrow", "cue.fade_in", "cue.fade_out", "cue.overlap"};
-constexpr ScoreMotionKind kinds[]{ScoreMotionKind::Text,
-                                  ScoreMotionKind::Arrow,
-                                  ScoreMotionKind::FadeIn,
-                                  ScoreMotionKind::FadeOut,
-                                  ScoreMotionKind::Overlap};
+constexpr ScoreMotionKind kinds[]{ScoreMotionKind::Text, ScoreMotionKind::Arrow, ScoreMotionKind::FadeIn,
+                                  ScoreMotionKind::FadeOut, ScoreMotionKind::Overlap};
 constexpr unsigned lanes[]{16, 1, 2, 4};
-constexpr ScoreLane visibility[]{
-    ScoreLane::Camera, ScoreLane::KeyAnimation, ScoreLane::Inbetween, ScoreLane::Voice};
+constexpr ScoreLane visibility[]{ScoreLane::Camera, ScoreLane::KeyAnimation, ScoreLane::Inbetween, ScoreLane::Voice};
 std::string native(const Bytes& data, NativePreferenceEncoding enc, bool voice = false) {
     auto end = data.end();
     if (voice) {
@@ -91,7 +87,7 @@ int position(const std::string& value, int count) {
         throw std::invalid_argument("xsheet.outside");
     return f - 1;
 }
-} // namespace
+}  // namespace
 void App::show_cue(CuePage page, std::optional<std::size_t> item, bool create) {
     if (!project.sheet() || !xview.open || gesture || opening.valid() || motion)
         return;
@@ -266,7 +262,7 @@ void App::cue_columns(ui::Painter& p, ui::Rect b, float step, std::size_t from, 
         objects = &score.typed_objects();
     } catch (const std::exception&) {
     }
-    const auto fps = data.general.fps;
+    const auto fps = project.frame_rate();
     const auto sound = native_audio();
     std::vector<const ScoreMotionObject*> active(count);
     std::vector<unsigned> extras(count);
@@ -327,9 +323,8 @@ void App::cue_columns(ui::Painter& p, ui::Rect b, float step, std::size_t from, 
             const float x = b.x + b.w - audio + 11;
             auto tint = playing ? palette.accent : palette.secondary;
             p.box({x, y, 3, step}, tint, 1);
-            if (playing + muted > 1 || !i || f == xview.cursor.frame || f % fps == 0)
-                p.text(
-                    {x + 4, y, audio - 16, step}, playing ? std::to_string(playing) : "–", tint, 11, Align::Center);
+            if (playing + muted > 1 || !i || f == xview.cursor.frame || f % data.general.fps == 0)
+                p.text({x + 4, y, audio - 16, step}, playing ? std::to_string(playing) : "–", tint, 11, Align::Center);
         }
     }
 }
@@ -397,10 +392,7 @@ void App::cue_dialog(ui::Rect screen) {
     put(std::move(dialog));
     label(15400, Dlg, {19, 9, w - 200, 32}, tr("cue.title"), 18);
     button(
-        15401,
-        Dlg,
-        {w - 189, 11, 137, 30},
-        tr("cue.show"),
+        15401, Dlg, {w - 189, 11, 137, 30}, tr("cue.show"),
         [this] {
             xview.show_cues = !xview.show_cues;
             rebuild = true;
@@ -410,11 +402,7 @@ void App::cue_dialog(ui::Rect screen) {
     auto segment = (w - 34) / 4;
     for (int i = 0; i < 4; ++i)
         button(
-            15403 + i,
-            Dlg,
-            {17 + i * segment, 51, segment - 4, 35},
-            tr(groups[i]),
-            [this, i] { show_cue(CuePage(i)); },
+            15403 + i, Dlg, {17 + i * segment, 51, segment - 4, 35}, tr(groups[i]), [this, i] { show_cue(CuePage(i)); },
             draft.page == CuePage(i));
     constexpr Id group = 15407;
     put({group, Dlg, Kind::Group, {18, 97, w - 23, h - 185}});
@@ -445,15 +433,10 @@ void App::cue_dialog(ui::Rect screen) {
             for (auto& m : sheet.typed_objects().motion) {
                 auto& c = m.common;
                 entries.push_back(std::to_string(std::int64_t(c.frame0) + 1) + "–" +
-                                  std::to_string(std::int64_t(c.frame1) + 1) + "   " +
-                                  describe(m, project.encoding()));
+                                  std::to_string(std::int64_t(c.frame1) + 1) + "   " + describe(m, project.encoding()));
             }
-        dropdown(15408,
-                 group,
-                 {0, y, full, 34},
-                 std::move(entries),
-                 draft.index && !draft.read_only ? *draft.index + 1 : 0,
-                 [this](auto n) {
+        dropdown(15408, group, {0, y, full, 34}, std::move(entries),
+                 draft.index && !draft.read_only ? *draft.index + 1 : 0, [this](auto n) {
                      if (n)
                          show_cue(CuePage::Camera, n - 1);
                      else
@@ -467,12 +450,9 @@ void App::cue_dialog(ui::Rect screen) {
             xview.cue->kind = unsigned(i);
             rebuild = true;
         });
-        dropdown(15410,
-                 group,
-                 {full * .5f, y, full * .5f, 32},
+        dropdown(15410, group, {full * .5f, y, full * .5f, 32},
                  {tr("cue.camera"), tr("inspector.key_animation"), tr("inspector.inbetween"), tr("cue.dialogue")},
-                 draft.lane,
-                 [this](auto i) { xview.cue->lane = unsigned(i); });
+                 draft.lane, [this](auto i) { xview.cue->lane = unsigned(i); });
         y += 42;
     }
     if (draft.page == CuePage::Camera || draft.page == CuePage::Dialogue) {
@@ -527,12 +507,7 @@ void App::cue_dialog(ui::Rect screen) {
         }
     } else if (draft.kind == 1) {
         label(15416, group, {0, y, full * .37f, 30}, tr("cue.width") + "   " + std::to_string(draft.width));
-        slider(15417,
-               group,
-               {full * .4f, y, full * .6f, 32},
-               1,
-               std::max(12u, draft.width),
-               draft.width,
+        slider(15417, group, {full * .4f, y, full * .6f, 32}, 1, std::max(12u, draft.width), draft.width,
                [this](auto v) {
                    xview.cue->width = unsigned(std::lround(v));
                    scene().set_text(15416, tr("cue.width") + "   " + std::to_string(xview.cue->width));
@@ -544,25 +519,13 @@ void App::cue_dialog(ui::Rect screen) {
     if (draft.page != CuePage::Audio) {
         if (draft.page != CuePage::Camera || draft.index)
             button(
-                15420,
-                Dlg,
-                {17, h - 49, std::min(w * .28f, 115.f), 34},
-                tr(draft.page == CuePage::Camera ? "cue.remove" : "cue.clear"),
-                [this] { edit_cue(true); },
-                false,
+                15420, Dlg, {17, h - 49, std::min(w * .28f, 115.f), 34},
+                tr(draft.page == CuePage::Camera ? "cue.remove" : "cue.clear"), [this] { edit_cue(true); }, false,
                 !draft.read_only);
-        button(15422,
-               Dlg,
-               {w - 122, h - 49, 105, 34},
-               tr(draft.overwrite ? "cue.replace" : "cue.apply"),
-               apply,
-               true,
+        button(15422, Dlg, {w - 122, h - 49, 105, 34}, tr(draft.overwrite ? "cue.replace" : "cue.apply"), apply, true,
                !draft.read_only);
     }
-    button(15421,
-           Dlg,
-           {w - (draft.page == CuePage::Audio ? 122 : 236), h - 49, 105, 34},
-           tr(draft.page == CuePage::Audio ? "cue.close" : "dialogs.cancel"),
-           close);
+    button(15421, Dlg, {w - (draft.page == CuePage::Audio ? 122 : 236), h - 49, 105, 34},
+           tr(draft.page == CuePage::Audio ? "cue.close" : "dialogs.cancel"), close);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

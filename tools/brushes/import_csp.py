@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Convert selected CSP subtools into a private Studio brush library.
 
-Requires Python 3 and msgpack. Reads the active NodeVariantID, never the reset
-variant. Material files are read in memory. No database or source file is edited.
+Requires Python 3 and msgpack. Keeps the active and reset variants distinct
+and packages the material files in memory. Never edits the source database.
 """
 import argparse
 import io
@@ -13,7 +13,6 @@ import re
 import sqlite3
 import struct
 import tarfile
-import unicodedata
 import zlib
 import msgpack
 
@@ -231,11 +230,11 @@ def dynamics(blob):
     if not blob:
         return {}
     head = BE.unpack_from(blob)[0]
-    if head not in (44, 48) or len(blob) < head:
+    if head not in (40, 44, 48) or len(blob) < head:
         raise ValueError("Unknown effector header")
-    h = struct.unpack_from(">11i", blob)
+    h = struct.unpack_from(">10i", blob)
     result = {"flags": h[1] & h[2], "minimum": h[3], "tiltMin": h[4], "speedMin": h[5],
-              "randomMin": h[6], "tiltMax": h[10]}
+              "randomMin": h[6], "tiltMax": struct.unpack_from(">i", blob, 40)[0] if head >= 44 else 100}
     pos = head
     for name, length in zip(("pressure", "tilt", "speed"), h[8:10] + ((BE.unpack_from(blob, 44)[0] if head == 48 else 0),)):
         if not length:
@@ -269,21 +268,70 @@ def paths(blob):
     return result
 
 
+class MissingMaterial(ValueError):
+    pass
+
+
 def material(path, db, embedded):
+    """Read a named material and keep its original package for re-export."""
+    parts = Path(path).parts
+    if len(parts) < 3 or parts[-2] != "data" or not re.fullmatch(r"material(?:_\d+)?\.layer", parts[-1]):
+        raise ValueError("Unexpected material path")
+    member = "/".join(parts[-2:])
     if embedded:
-        tail = "/".join(path.split("/")[-3:])
-        for name, archive in db.execute("SELECT OriginalPath, FileData FROM MaterialFile"):
-            if not name.replace(":", "/").endswith(tail):
+        # An external .sut may never cause a lookup in the local catalog.
+        key = tuple(parts[-3:])
+        source = None
+        if not db.execute("PRAGMA table_info(MaterialFile)").fetchone():
+            raise MissingMaterial("No embedded material table")
+        for entry in db.execute("SELECT * FROM MaterialFile"):
+            row = dict(entry)
+            name = row["OriginalPath"]
+            if tuple(name.replace(":", "/").split("/")[-3:]) != key:
                 continue
-            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-                for member in tar:
-                    if member.isfile() and member.name == "/".join(path.split("/")[-2:]):
-                        return tar.extractfile(member).read()
+            if source is not None and source["FileData"] != row["FileData"]:
+                raise ValueError("Ambiguous material member")
+            if source is None:
+                source = row
+        if source is None:
+            raise MissingMaterial("Missing material " + path)
+        archive = source["FileData"]
+        name = source["OriginalPath"]
+        package = {"path": name, "catalog": source.get("CatalogPath") or name.rsplit(":data:", 1)[0],
+                   "uuid": source.get("MaterialUuid") or "", "folder": source.get("InstallFolder") or 0,
+                   "legacy": source.get("OldMaterial") or 0, "data": archive}
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+            for item in tar:
+                if item.isfile() and item.name == member and 0 < item.size <= len(archive):
+                    return tar.extractfile(item).read(), package
+        raise MissingMaterial("Missing layer in " + path)
+    if len(parts) != 5 or not re.fullmatch(r"[a-fA-F0-9-]{16,}", parts[-3]):
+        raise ValueError("Invalid catalog reference")
     for root in ROOTS:
-        file = (root / path).resolve()
-        if file.is_relative_to(root.resolve()) and file.is_file():
-            return file.read_bytes()
-    raise ValueError("Missing material " + path)
+        base = root.joinpath(*parts[:-2])
+        if not (base / member).is_file():
+            continue
+        if base.resolve() != root.resolve().joinpath(*parts[:-2]):
+            raise ValueError("Unexpected catalog directory")
+        stream = io.BytesIO()
+        image = None
+        with tarfile.open(fileobj=stream, mode="w:", format=tarfile.USTAR_FORMAT) as tar:
+            for rel in ("catalog.zip", "info.zip", member, "thumbnail/thumbnail.png", "icedata/layerData.xml"):
+                file = base / rel
+                if not file.exists():
+                    continue
+                if not file.is_file() or file.resolve() != base.resolve() / rel:
+                    raise ValueError("Unexpected catalog member")
+                data = file.read_bytes()
+                if rel == member:
+                    image = data
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        if image is not None:
+            return image, {"path": ".:" + ":".join(parts), "catalog": ".:" + ":".join(parts[:-2]),
+                           "uuid": "", "folder": 0, "legacy": 0, "data": stream.getvalue()}
+    raise MissingMaterial("Missing material " + path)
 
 
 FIELDS = json.loads((Path(__file__).resolve().parents[2] / "resources/studio/brush-import.json").read_text(encoding="utf-8"))
@@ -318,58 +366,102 @@ def style_settings(db, row, library, assets, normal, embedded, name):
     for key, field in (("BrushPatternImageArray","tips"), ("TextureImage","paper")):
         config[field] = []
         for path in paths(row.get(key)):
-            identity = (path, field)
+            identity = (tuple(path.split("/")[-3:]), field)
             if identity not in assets:
-                result = layer(material(path, db, embedded), field == "tips")
+                data, package = material(path, db, embedded)
+                result = layer(data, field == "tips")
+                result["material"] = package
                 assets[identity] = len(library["assets"])
                 if "tones" in result:
                     library["version"] = 2
                 library["assets"].append(result)
             config[field].append(assets[identity])
+    if row.get("BrushUsePatternImage") == 0 and config["tips"]:
+        config["roundTip"] = True
     if row.get("BrushUsePatternImage") and not config["tips"]:
         config["missingTip"] = True
         print(f"{name}: no image in the active variant, using its procedural tip")
     return config
 
 
-def convert(db, row, library, assets, normal, embedded):
-    name = unicodedata.normalize("NFC", row["NodeName"].strip())
-    config = style_settings(db,row,library,assets,normal,embedded,name)
-    if config.get("dualEnabled"):
+def read_settings(db, row, library, assets, normal, embedded, name):
+    config = style_settings(db, row, library, assets, normal, embedded, name)
+    dual_taper = {}
+    if "taper" in config:
+        dual_taper = {str(int(k) - 50000): v for k, v in config["taper"].items() if int(k) >= 50000}
+        config["taper"] = {k: v for k, v in config["taper"].items() if int(k) < 50000}
+    if config.get("dualEnabled") or (row.get("DualSize") or 0) > 0:
         second = {}
-        for field in [*PARAMS,*DYNAMIC,"BrushPatternImageArray","TextureImage","BrushUsePatternImage",
+        for field in [*PARAMS, *DYNAMIC, "BrushPatternImageArray", "TextureImage", "BrushUsePatternImage",
                       "BrushSprayFixedPointArray"]:
             if field.startswith(("Dual", "UseDual", "ChangeRGB", "SyncDual")):
                 continue
-            suffix = field.removeprefix("Brush")
-            key = "Dual"+suffix
-            if key not in row and key in ("DualPatternOrderType2","DualTextureScale2"):
+            key = "Dual" + field.removeprefix("Brush")
+            if key not in row and key in ("DualPatternOrderType2", "DualTextureScale2"):
                 key = key[:-1]
-            if key in row and row[key] is not None:
+            if row.get(key) is not None:
                 second[field] = row[key]
-        config["dual"] = style_settings(db,second,library,assets,normal,embedded,name)
-        config["dual"]["taper"]={str(int(k)-50000):v for k,v in config.get("taper",{}).items() if int(k)>=50000}
-        for k in ("start","end","startLength","endLength","startUnit","endUnit","taperType","taperSpeed","startRatio","endRatio"):
-            if k in config:
-                config["dual"][k]=config[k]
+        try:
+            dual = style_settings(db, second, library, assets, (), embedded, name)
+        except MissingMaterial:
+            if config.get("dualEnabled"):
+                raise
+            return config
+        dual["taper"] = dual_taper
+        if row.get("DualBlendPatternByDarken2") is not None:
+            dual["darkenOverlap"] = row["DualBlendPatternByDarken2"]
+        for key in ("start", "end", "startLength", "endLength", "startUnit", "endUnit", "taperType",
+                    "taperSpeed", "startRatio", "endRatio"):
+            if key in config:
+                dual[key] = config[key]
+        config["dual"] = dual
+    return config
+
+
+def variant(values):
+    return {k: value for k, value in sorted(values.items())
+            if k not in ("_PW_ID", "VariantID") and not k.startswith(("Node", "Star")) and value is not None}
+
+
+def convert(db, row, library, assets, normal, embedded):
+    name = row["NodeName"].strip(" \r\n\t")
+    if not name or row.get("NodeOutputOp") not in (0, 10, 11, 12, None):
+        raise ValueError("Expected a drawing or eraser subtool")
+    config = read_settings(db, row, library, assets, normal, embedded, name)
+    initial = {}
+    reset_id = row.get("NodeInitVariantID")
+    if reset_id and reset_id > 0:
+        original = db.execute("SELECT * FROM Variant WHERE VariantID=?", (reset_id,)).fetchone()
+        if original is not None:
+            initial = dict(original)
+    attributes = {"NodeInputOp": "Input", "NodeOutputOp": "Output", "NodeRangeOp": "Range",
+                  "NodeIcon": "Icon", "NodeIconColor": "IconColor", "NodeCustomIcon": "CustomIcon",
+                  "NodeLock": "Lock", "NodeInstalledVersion": "InstalledVersion"}
+    node = dict(sorted((dest, row[name]) for name, dest in attributes.items() if row.get(name) is not None))
     uuid = row["NodeUuid"]
     ident = uuid.hex() if isinstance(uuid, bytes) else str(uuid)
     item = {"id": "csp-"+ident,"title":name,"settings":config}
+    item["nativeSource"] = {"node": node, "current": variant(row), "initial": variant(initial)}
+    if initial.get("BrushSize") is not None:
+        try:
+            item["initial"] = read_settings(db, initial, library, assets, normal, embedded, name)
+        except MissingMaterial:
+            # Keep the reset row even when only the active material was bundled.
+            pass
     if row.get("NodeOutputOp")==12:
         item["eraserTool"]=True
         if row.get("CompositeMode") is None:
             config["blend"]=27
-    if row.get("NodeOutputOp") in (0,10,11,12,None):
-        kind=row.get("NodeInputOp") or 0
-        gestures={0:"Brush",10:"Brush",11:"Brush",12:"Brush",31:"Lasso",
-                  32:"Curve" if row.get("LineCurveKind") else "Line",
-                  33:"Cubic" if row.get("PolylineCurveKind")==3 else "Curve" if row.get("PolylineCurveKind") else "Polyline"}
-        form=({0:"Box",1:"Ellipse",2:"Polygon"}.get(row.get("FixedShapeKind") or 0)
-              if kind==30 else gestures.get(kind))
-        if not form:
-            raise ValueError("Unsupported brush input")
-        if form!="Brush":
-            item["gesture"]="studioTools.input."+form
+    kind = row.get("NodeInputOp") or 0
+    gestures = {0: "Brush", 10: "Brush", 11: "Brush", 12: "Brush", 31: "Lasso",
+                32: "Curve" if row.get("LineCurveKind") else "Line",
+                33: "Cubic" if row.get("PolylineCurveKind") == 3 else "Curve" if row.get("PolylineCurveKind") else "Polyline"}
+    form = ({0: "Box", 1: "Ellipse", 2: "Polygon"}.get(row.get("FixedShapeKind") or 0)
+            if kind == 30 else gestures.get(kind))
+    if not form:
+        raise ValueError("Unsupported brush input")
+    if form != "Brush":
+        item["gesture"] = "studioTools.input." + form
     if any(p["id"] == item["id"] for p in library["presets"]):
         raise ValueError("Duplicate subtool")
     library["presets"].append(item)
@@ -396,9 +488,7 @@ def main():
         try:
             db.execute("pragma query_only=on")
             db.execute("pragma trusted_schema=off")
-            names={v[1] for v in db.execute("PRAGMA table_info(Node)")}
-            extra="n.NodeInputOp,n.NodeOutputOp," if {"NodeInputOp","NodeOutputOp"} <= names else ""
-            query = (f"SELECT n.NodeUuid,n.NodeName,{extra}v.* FROM Node n JOIN Variant v "
+            query = ("SELECT n.*,v.* FROM Node n JOIN Variant v "
                      "ON v.VariantID=n.NodeVariantID ")
             def read(where, values):
                 rows=db.execute(query+where,values).fetchall()

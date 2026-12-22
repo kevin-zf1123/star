@@ -11,14 +11,8 @@ std::array<int, 2> reduced_size(int width, int height, ThumbnailRequest limit) {
     return {int(std::max<std::size_t>(1, std::min({w, std::size_t(limit.width), w * limit.height / h}))),
             int(std::max<std::size_t>(1, std::min({h, std::size_t(limit.height), h * limit.width / w})))};
 }
-Thumbnail reduce(std::span<const std::uint8_t> pixels,
-                 int width,
-                 int height,
-                 std::optional<PreviewPixel> bg,
-                 ThumbnailRequest limit) {
-    if (width <= 0 || height <= 0 || limit.width <= 0 || limit.height <= 0 ||
-        std::size_t(width) * height * sizeof(PreviewPixel) != pixels.size())
-        throw std::invalid_argument("Invalid thumbnail input");
+static Thumbnail part(std::span<const std::uint8_t> pixels, int stride, int width, int height,
+                      std::optional<PreviewPixel> bg, ThumbnailRequest limit) {
     // Integer aspect fit. Products of two positive int32 extents fit int64.
     const std::size_t w = width, h = height;
     const auto dimensions = reduced_size(width, height, limit);
@@ -35,7 +29,7 @@ Thumbnail reduce(std::span<const std::uint8_t> pixels,
         const std::size_t top = y * h / th, bottom = (y + 1) * h / th;
         std::fill(sums.begin(), sums.end(), std::array<std::uint64_t, 4>{});
         for (auto sy = top; sy < bottom; ++sy) {
-            std::memcpy(row.data(), pixels.data() + sy * w * sizeof(PreviewPixel), w * sizeof(PreviewPixel));
+            std::memcpy(row.data(), pixels.data() + sy * stride * sizeof(PreviewPixel), w * sizeof(PreviewPixel));
             display_rgba(row, rgba, bg);
             for (std::size_t x = 0; x < tw; ++x) {
                 const auto right = (x + 1) * w / tw;
@@ -68,7 +62,43 @@ Thumbnail reduce(std::span<const std::uint8_t> pixels,
     }
     return out;
 }
-} // namespace retas::studio::ipc
+Thumbnail reduce(std::span<const std::uint8_t> pixels, int width, int height, std::optional<PreviewPixel> bg,
+                 ThumbnailRequest limit) {
+    if (width <= 0 || height <= 0 || limit.width <= 0 || limit.height <= 0 ||
+        std::size_t(width) * height * sizeof(PreviewPixel) != pixels.size())
+        throw std::invalid_argument("Invalid thumbnail input");
+    auto whole = part(pixels, width, width, height, bg, limit);
+    if (!limit.content)
+        return whole;
+    // Measure coverage before compositing the paper or reducing the source.
+    int left = width, top = height, right = 0, bottom = 0;
+    for (int y = 0; y < height; ++y) {
+        const auto* row = pixels.data() + std::size_t(y) * width * 4;
+        int first = 0, last = width;
+        while (first < last && !row[4 * first + 3])
+            ++first;
+        if (first == width)
+            continue;
+        while (last > first && !row[4 * (last - 1) + 3])
+            --last;
+        left = std::min(first, left);
+        right = std::max(last, right);
+        top = std::min(top, y);
+        bottom = y + 1;
+    }
+    if (!right)
+        return whole;
+    const auto pad = std::max(1, std::max(right - left, bottom - top) / 16);
+    left = std::max(0, left - pad);
+    top = std::max(0, top - pad);
+    right = std::min(width, right + pad);
+    bottom = std::min(height, bottom + pad);
+    if (left || top || right != width || bottom != height)
+        whole.detail = std::make_shared<Thumbnail>(
+            part(pixels.subspan((std::size_t(top) * width + left) * 4), width, right - left, bottom - top, bg, limit));
+    return whole;
+}
+}  // namespace retas::studio::ipc
 
 namespace retas::studio {
 std::optional<SparsePreview> SparsePreview::pack(std::span<const std::uint8_t> raw, PreviewPixel fill) {
@@ -213,4 +243,4 @@ Thumbnail film_thumbnail(const DocumentData& data) {
     }
     return {};
 }
-} // namespace retas::studio
+}  // namespace retas::studio

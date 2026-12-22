@@ -16,7 +16,6 @@ namespace retas {
 // The returned raster owns its backing; source backing is never modified.
 // Caller must serialize calls with external mutation of source.tiles and its
 // backing aliases.
-Raster resolution_raster(const Raster& source, Rect source_rectangle,
-                         int width, int height, double dpi,
+Raster resolution_raster(const Raster& source, Rect source_rectangle, int width, int height, double dpi,
                          std::stop_token stop = {});
-}
+}  // namespace retas

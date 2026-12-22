@@ -14,4 +14,4 @@ double strength(const Style&, double zoom);
 bool corner(VectorPoint a, VectorPoint b, VectorPoint c, double height, double scale);
 csp504::Spline spline(std::span<const Sample> nodes, std::size_t i, bool sharpen, double height, double scale);
 std::optional<Path> apply(std::span<const Sample>, const Style&, double zoom, double diameter);
-} // namespace retas::brush::revision
+}  // namespace retas::brush::revision

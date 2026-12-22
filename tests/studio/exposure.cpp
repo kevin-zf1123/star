@@ -107,14 +107,11 @@ void independent_sources() {
     auto* doc = project.sheet();
     auto spoken = [&](ScoreBank bank, const char* path) {
         project.export_sheet(output.path / path, bank);
-        return content(read_file(output.path / path))
-            .at("timeTables")[0]["fields"][1]["speaker"]
-            .get<std::string>();
+        return content(read_file(output.path / path)).at("timeTables")[0]["fields"][1]["speaker"].get<std::string>();
     };
     auto updated = base;
     updated["timeTables"][0]["fields"][1]["speaker"] = "other";
-    require(!project.import_sheet(file(updated.dump()), ScoreBank::Derived) && !doc->can_undo(),
-            "unchanged import");
+    require(!project.import_sheet(file(updated.dump()), ScoreBank::Derived) && !doc->can_undo(), "unchanged import");
     require(spoken(ScoreBank::Derived, "same.xdts") == "original", "no-op import keeps original source");
     updated["timeTables"][0]["fields"][0]["tracks"][0]["frames"][0]["data"][0]["values"][0] = "2";
     require(project.import_sheet(file(updated.dump()), ScoreBank::Derived), "new bank import");
@@ -128,8 +125,7 @@ void independent_sources() {
     const auto keep = doc->data();
     auto shortened = updated;
     shortened["timeTables"][0]["duration"] = 1;
-    refused([&] { project.import_sheet(file(shortened.dump()), ScoreBank::Primary); },
-            "truncated bank was accepted");
+    refused([&] { project.import_sheet(file(shortened.dump()), ScoreBank::Primary); }, "truncated bank was accepted");
     auto absent = base;
     absent["timeTables"][0].erase("fields");
     refused([&] { project.import_sheet(file(absent.dump()), ScoreBank::Primary); },
@@ -143,10 +139,9 @@ void independent_sources() {
     empty.primary_layers[0].name.clear();
     refused([&] { export_xdts(ScoreDocument(empty), ScoreBank::Primary, project.encoding()); },
             "blank native track name");
-    require(content(read_file(output.path / "kept.xdts"))["header"] == base["header"],
-            "non-numeric source identity");
+    require(content(read_file(output.path / "kept.xdts"))["header"] == base["header"], "non-numeric source identity");
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         numbering();
@@ -171,9 +166,7 @@ int main() {
         for (auto token : {"-9223372036854775809", "18446744073709551616"}) {
             refused([&] { import_xdts(with_identifier(token), enc); }, "foreign integer silently rounded");
         }
-        for (auto token : {"-9223372036854775808",
-                           "18446744073709551615",
-                           R"("A\"18446744073709551616")",
+        for (auto token : {"-9223372036854775808", "18446744073709551615", R"("A\"18446744073709551616")",
                            "1.000000000000000000000004e-3"}) {
             auto wrapped = with_identifier(token);
             auto parsed = import_xdts(wrapped, enc);

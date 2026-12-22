@@ -1,5 +1,8 @@
 #include "app.hpp"
 #include "../project/labels.hpp"
+#include "../project/local_files.hpp"
+#include <SDL3/SDL_filesystem.h>
+#include <cstdlib>
 #include <SDL3/SDL_clipboard.h>
 #include <algorithm>
 #include <cmath>
@@ -7,7 +10,81 @@
 #include <sstream>
 
 namespace retas::studio {
+std::set<fs::path> FilePosition::selection() const {
+    if (!marked.empty())
+        return marked;
+    if (selected.empty())
+        return {};
+    return {selected};
+}
+void FilePosition::choose(const fs::path& name, unsigned modifiers) {
+    const bool add = modifiers & (ui::Command | ui::Control);
+    const bool extend = modifiers & ui::Shift;
+    if (name.empty() || !rows || (!add && !extend)) {
+        anchor = selected = name;
+        marked.clear();
+        return;
+    }
+    auto current = add ? selection() : std::set<fs::path>{};
+    if (extend) {
+        if (anchor.empty())
+            anchor = selected.empty() ? name : selected;
+        auto a = std::ranges::find(*rows, anchor, &ProjectFiles::Entry::name);
+        auto b = std::ranges::find(*rows, name, &ProjectFiles::Entry::name);
+        if (a == rows->end() || b == rows->end()) {
+            choose(name);
+            return;
+        }
+        if (b < a)
+            std::swap(a, b);
+        for (; a <= b; ++a)
+            current.insert(a->name);
+        selected = name;
+    } else {
+        anchor = name;
+        if (!current.erase(name)) {
+            current.insert(name);
+            selected = name;
+        } else if (selected == name) {
+            selected.clear();
+            for (const auto& item : *rows)
+                if (current.contains(item.name))
+                    selected = item.name;
+        }
+    }
+    marked = std::move(current);
+    if (marked.size() < 2)
+        marked.clear();
+}
+void FilePosition::select_all() {
+    if (!rows || rows->empty())
+        return;
+    marked.clear();
+    for (const auto& entry : *rows)
+        marked.insert(entry.name);
+    if (!marked.contains(selected))
+        selected = rows->front().name;
+    anchor = selected;
+}
+void FilePosition::reconcile() {
+    if (!rows) {
+        choose({});
+        return;
+    }
+    std::set<fs::path> present;
+    for (const auto& row : *rows)
+        present.insert(row.name);
+    std::erase_if(marked, [&](const auto& item) { return !present.contains(item); });
+    if (!present.contains(selected))
+        selected = marked.empty() ? fs::path{} : *marked.begin();
+    if (!present.contains(anchor))
+        anchor = selected;
+    if (marked.size() < 2)
+        marked.clear();
+}
 std::string file_location(const Project& project, const fs::path& folder) {
+    if (folder.is_absolute())
+        return utf8(folder);
     const auto& root = project.packed() ? project.source_path() : project.root();
     return utf8(folder.empty() ? root : root / folder);
 }
@@ -20,6 +97,8 @@ using Edit = FileView::Editor;
 using Choice = ProjectFiles::Choice;
 constexpr float line = 37;
 std::string folder_name(const fs::path& folder) {
+    if (folder.is_absolute())
+        return utf8(folder);
     return folder.empty() ? tr("files.root") : tr("files.root") + " / " + utf8(folder);
 }
 std::string size_label(std::uintmax_t bytes) {
@@ -31,11 +110,19 @@ std::string size_label(std::uintmax_t bytes) {
     return s.str();
 }
 DrawingId file_drawing(const Project& p, const fs::path& relative) {
+    if (relative.is_absolute())
+        return 0;
     const auto path = p.root() / relative;
     for (auto& d : p.drawings())
         if (!d.pinned && d.document->path == path)
             return d.id;
     return 0;
+}
+bool openable(const fs::path& file) {
+    const auto ext = ascii_lower(utf8(file.extension()));
+    return ext == ".star" || ext == ".zip" || ext == ".clip" || ext == ".cel" || ext == ".dga" || ext == ".sxf" ||
+           ext == ".xdts" || ext == ".mn6" || ext == ".sut" || ascii_lower(utf8(file)).ends_with(".ats.json") ||
+           media::image_extension(file);
 }
 bool displayable(const fs::path& file) {
     const auto ext = ascii_lower(utf8(file.extension()));
@@ -98,14 +185,21 @@ std::vector<std::string> wrap_path(std::string_view path, float width) {
     return lines;
 }
 bool under(const fs::path& file, const fs::path& source) {
+    if (file.is_absolute() != source.is_absolute())
+        return false;
     auto rest = file.lexically_relative(source);
     return !rest.empty() && *rest.begin() != "..";
 }
 void set_target(FileView& view, std::optional<FileTarget> dest) {
     auto& drag = *view.drag;
     const auto& source = view.pane(drag.right);
-    if (dest && (dest->folder == source.directory ||
-                 (drag.source.folder && under(dest->folder, source.directory / drag.source.name))))
+    if (dest && source.external() != dest->folder.is_absolute())
+        drag.copy = true;
+    if (dest && ((!drag.copy && dest->folder == source.directory) ||
+                 (source.rows && std::ranges::any_of(*source.rows, [&](const auto& row) {
+                      return row.folder && source.contains(row.name) &&
+                             under(dest->folder, source.directory / row.name);
+                  }))))
         dest.reset();
     drag.target = std::move(dest);
 }
@@ -118,8 +212,8 @@ struct FileGeometry {
     bool footer;
     float top, width, height, nav, path_height;
     FileGeometry(Rect area, const Project& project, const FilePosition& left, const FilePosition* other)
-        : footer(area.h >= 240), top(area.w < 335 ? 75 : 41), width(other ? (area.w - 6) * .5f : area.w),
-          height(area.h - (footer ? 65 : 4) - top), nav(width < 185 ? 0 : 66) {
+        : footer(area.h >= 240), top(area.w < 465 ? 75 : 41), width(other ? (area.w - 6) * .5f : area.w),
+          height(area.h - (footer ? 65 : 4) - top), nav(width < 215 ? 0 : 99) {
         const auto lines = [&](const FilePosition& pane) {
             return wrap_path(file_location(project, pane.directory), std::max(20.f, width - nav - 37)).size();
         };
@@ -159,7 +253,7 @@ void paint_file_preview(ui::Painter& p, Rect area, const ui::Palette& colors, co
             const auto row = view.y + line * i - state.scroll;
             if (row >= view.y + view.h)
                 break;
-            const bool selected = state.selected == item.name;
+            const bool selected = state.contains(item.name);
             if (selected || (i & 1))
                 files.box({view.x + 1, row + 1, view.w - 15, line - 2}, selected ? colors.hover : colors.panel, 5);
             glyph(files, {view.x + 5, row, 27, line}, file_icon(item), item.folder ? colors.accent : colors.secondary,
@@ -173,12 +267,119 @@ void paint_file_preview(ui::Painter& p, Rect area, const ui::Palette& colors, co
         pane(*other, true);
 }
 bool App::file_mode_available() const {
-    return project_serial && !opening.valid() && ProjectFiles::available(project);
+    return (home.visible || project_serial) && !opening.valid();
+}
+fs::path App::browser_root() const {
+    if (!file_view.standalone && ProjectFiles::available(project))
+        return {};
+    if (!file_view.standalone && !project.source_path().empty())
+        return project.source_path().parent_path();
+#ifdef RETAS_MOBILE
+    if (const auto* home = std::getenv("HOME"); home && *home) {
+        std::error_code ec;
+        auto docs = fs::canonical(path_of(home) / "Documents", ec);
+        if (!ec)
+            return docs;
+    }
+#endif
+    if (const auto* folder = SDL_GetUserFolder(SDL_FOLDER_HOME); folder && *folder) {
+        std::error_code ec;
+        auto dir = fs::canonical(path_of(folder), ec);
+        if (!ec)
+            return dir;
+    }
+    return fs::current_path();
+}
+void App::choose_browser_folder(bool side) {
+    if (dialog || !file_view.open || !file_view.pending.empty())
+        return;
+    dialog = true;
+    window->open_folder([this, side, serial = project_serial](auto text) {
+        dialog = false;
+        if (text.empty() || !file_view.open || serial != project_serial)
+            return;
+        try {
+            auto path = path_of(text);
+            auto resolved = media::resolve(path, media::bookmark(path));
+            auto folder = fs::canonical(resolved.file);
+            if (!fs::is_directory(folder))
+                throw std::runtime_error("files.folder_error");
+            browse_pane(side, std::move(folder));
+            file_view.pane(side).access = std::move(resolved.scope);
+        } catch (const std::exception& ex) {
+            file_view.status = tr(ex.what());
+            rebuild = true;
+        }
+    });
+}
+void App::open_from_browser(fs::path file) {
+    if (opening.valid() || dialog || !file_view.pending.empty())
+        return;
+    const bool standalone = file_view.standalone;
+    if (standalone)
+        show_files(false);
+    open(std::move(file));
+    return_to_browser = standalone && opening.valid();
+}
+std::vector<fs::path> App::protected_files() const {
+    std::vector<fs::path> result;
+    auto add = [&](const Project& p) {
+        if (ProjectFiles::available(p))
+            result.push_back(p.root());
+        else
+            for (const auto& d : p.drawings())
+                if (!d.document->path.empty())
+                    result.push_back(d.document->path);
+        if (!p.source_path().empty())
+            result.push_back(p.source_path());
+        if (!p.import_origin().empty())
+            result.push_back(p.import_origin());
+    };
+    add(project);
+    for (const auto& [_, session] : parked)
+        add(session.project);
+    return result;
+}
+void App::update_local_panes(std::span<const ProjectFiles::Item> items) {
+    auto update = [&](fs::path& dir, auto& rows) {
+        if (!dir.is_absolute())
+            return;
+        for (const auto& item : items) {
+            if (item.from.empty() || !under(dir, item.from))
+                continue;
+            if (item.to.empty())
+                dir = item.from.parent_path();
+            else
+                moved_path(dir, item.from, item.to);
+            break;
+        }
+        rows.reset();
+    };
+    auto refresh = [&](FileView& v) {
+        for (bool side : {false, true}) {
+            auto& pane = v.pane(side);
+            if (!pane.external())
+                continue;
+            update(pane.directory, pane.rows);
+            pane.dirty = true;
+        }
+    };
+    refresh(file_view);
+    refresh(home_files);
+    for (auto& [_, session] : parked)
+        refresh(session.file_view);
+    for (auto& [_, pos] : documents) {
+        update(pos.folder, pos.file_rows);
+        update(pos.other_files.directory, pos.other_files.rows);
+    }
+    rebuild = true;
 }
 DrawingId App::number_target() const {
-    if (motion || opening.valid())
+    if (motion || opening.valid() || file_view.standalone)
         return 0;
     const auto& pane = file_view.current();
+    if (file_view.open && pane.count() != 1)
+        return 0;
     const auto id = file_view.open    ? file_drawing(project, pane.directory / pane.selected)
                     : project.blank() ? 0
                                       : project.active_id();
@@ -190,6 +391,22 @@ void App::show_files(bool open) {
     auto& v = file_view;
     if (v.organizing())
         return;
+    if (home.visible) {
+        if (open == v.standalone || !v.pending.empty() || dialog)
+            return;
+        std::swap(v, home_files);
+        if (open) {
+            v.standalone = v.open = true;
+            if (!v.external())
+                browse_pane(false, browser_root());
+            v.dirty = v.second.dirty = true;
+        } else {
+            home_files.standalone = home_files.open = false;
+            home_files.drag.reset();
+        }
+        rebuild = true;
+        return;
+    }
     if (open == v.open)
         return;
     if (open && !file_mode_available()) {
@@ -207,6 +424,8 @@ void App::show_files(bool open) {
     film_assignment.reset();
     candidate.reset();
     if (open) {
+        if (!v.external() && !ProjectFiles::available(project))
+            browse_pane(false, browser_root());
         v.from_sheet = xview.open;
         xview.open = false;
         v.dirty = true;
@@ -226,10 +445,19 @@ void App::browse_folder(fs::path folder) {
 void App::browse_pane(bool side, fs::path folder) {
     file_view.right = side;
     auto& v = file_view.pane(side);
+    if (folder.empty())
+        folder = browser_root();
+    // A picker may return a real location inside the active cut. Route
+    // changes there through the project's catalog and in-memory path update.
+    if (!file_view.standalone && !project.packed() && ProjectFiles::available(project) && folder.is_absolute() &&
+        under(folder, project.root()))
+        folder = folder == project.root() ? fs::path{} : folder.lexically_relative(project.root());
+    if (!folder.is_absolute())
+        v.access.reset();
     v.directory = std::move(folder);
     v.rows.reset();
     v.scroll = 0;
-    v.selected.clear();
+    v.choose({});
     v.dirty = true;
     file_view.status.clear();
     rebuild = true;
@@ -251,7 +479,7 @@ void App::split_files(bool split) {
     capture_file_scrolls();
     if (split && !v.second_opened) {
         static_cast<FilePosition&>(v.second) = static_cast<const FilePosition&>(v);
-        v.second.selected.clear();
+        v.second.choose({});
         v.second_opened = true;
     }
     if (split)
@@ -274,7 +502,14 @@ void App::confirm_file_item(ProjectFiles::Action action) {
     request.action = action;
     request.item = pane.directory / item->name;
     request.expected = *item;
+    auto paths = pane.selection();
+    if (action == ProjectFiles::Action::Rename) {
+        rename_files();
+        return;
+    }
     if (action == ProjectFiles::Action::Unlink) {
+        if (pane.external())
+            return;
         try {
             request.links = ProjectFiles::sheet_links(project, request.item);
             if (request.links->numbers.empty())
@@ -288,21 +523,51 @@ void App::confirm_file_item(ProjectFiles::Action action) {
         v.editor = Edit::Unlink;
     } else {
         request.recycle = opts.recycle;
+        for (const auto& entry : *pane.rows)
+            if (paths.contains(entry.name))
+                request.items.push_back({pane.directory / entry.name, {}, entry});
         v.editor = Edit::Delete;
     }
     v.confirmation = std::move(request);
     rebuild = true;
 }
-void App::move_file_item(bool side, const ProjectFiles::Entry& entry, FileTarget dest) {
+void App::move_file_item(bool side, const ProjectFiles::Entry& entry, FileTarget dest, bool copy) {
     auto& v = file_view;
     auto& source = v.pane(side);
-    if (!v.open || v.modal() || !v.pending.empty() || source.dirty || dest.folder == source.directory)
+    if (!v.open || v.modal() || !v.pending.empty() || source.dirty || !source.rows ||
+        (!copy && dest.folder == source.directory))
         return;
-    auto& request = v.pending.emplace_back();
-    request.action = ProjectFiles::Action::Move;
+    if (!source.contains(entry.name))
+        source.choose(entry.name);
+    const bool cross = source.external() != dest.folder.is_absolute();
+    if (cross && source.external()) {
+        if (std::ranges::any_of(*source.rows,
+                                [&](const auto& row) { return row.folder && source.contains(row.name); })) {
+            v.status = tr("files.import_files_only");
+            rebuild = true;
+            return;
+        }
+        for (const auto& row : *source.rows)
+            if (source.contains(row.name))
+                import_file_item(dest.folder, source.directory / row.name, source.access);
+        v.right = dest.right;
+        return;
+    }
+    ProjectFiles::Change request;
+    request.action = copy || cross ? ProjectFiles::Action::Copy : ProjectFiles::Action::Move;
     request.directory = std::move(dest.folder);
-    request.item = source.directory / entry.name;
-    request.expected = entry;
+    for (const auto& row : *source.rows)
+        if (source.contains(row.name) && (source.external() || !ProjectFiles::protected_name(row.name))) {
+            auto from = source.directory / row.name;
+            request.items.push_back({cross ? project.root() / from : from, {}, row});
+        }
+    if (request.items.empty()) {
+        message(tr("files.protected"));
+        return;
+    }
+    request.item = request.items.front().from;
+    request.expected = request.items.front().expected;
+    v.pending.push_back(std::move(request));
     v.right = dest.right;
     v.status = tr("files.in_progress");
     rebuild = true;
@@ -328,7 +593,7 @@ std::optional<FileTarget> App::file_target(ui::Point at, Id surface) {
         FileTarget result{side, pane.directory, scene().bounds(controls.list)};
         if (target == controls.path || target == controls.root || target == controls.parent) {
             if (target == controls.root)
-                result.folder.clear();
+                result.folder = browser_root();
             if (target == controls.parent)
                 result.folder = result.folder.parent_path();
             result.highlight = scene().bounds(target);
@@ -348,7 +613,7 @@ std::optional<FileTarget> App::file_target(ui::Point at, Id surface) {
     return {};
 }
 bool App::accept_file_drop(const ui::DroppedFile& drop) {
-    if (!file_view.open || home.visible || !scene().contains(FileArea))
+    if (!file_view.open || (home.visible && !file_view.standalone) || !scene().contains(FileArea))
         return false;
     if (file_view.modal() || file_view.organizing())
         return true;
@@ -376,6 +641,11 @@ void App::open_file_item(const fs::path& name) {
             browse_folder(relative);
             return;
         }
+    }
+    if (relative.is_absolute()) {
+        if (openable(name))
+            open_from_browser(relative);
+        return;
     }
     if (auto id = file_drawing(project, relative)) {
         file_view.from_sheet = false;
@@ -435,7 +705,17 @@ void App::confirm_file_edit(DrawingId next) {
     }
     if (v.editor == Edit::None)
         return;
-    if (v.editor == Edit::Delete || v.editor==Edit::Unlink) {
+    if (v.editor == Edit::Rename) {
+        if (!v.rename || !v.pending.empty() || !v.rename->preview.ready())
+            return;
+        v.pending.push_back(v.rename->preview.request(v.rename->folder));
+        v.rename.reset();
+        v.editor = Edit::None;
+        v.status = tr("files.in_progress");
+        rebuild = true;
+        return;
+    }
+    if (v.editor == Edit::Delete || v.editor == Edit::Unlink) {
         if (v.confirmation && v.pending.empty())
             v.pending.push_back(std::move(*v.confirmation));
         v.confirmation.reset();
@@ -525,21 +805,72 @@ void App::poll_file_views() {
                 }
                 const auto file = result.relative;
                 const auto source = result.previous;
-                const bool moved = result.action == ProjectFiles::Action::Move;
+                const bool renamed = result.action == ProjectFiles::Action::Rename;
+                const bool copied = result.action == ProjectFiles::Action::Copy;
+                const bool moved = result.action == ProjectFiles::Action::Move || renamed;
+                const auto changes = result.items;
                 const bool removed = result.action == ProjectFiles::Action::Trash;
                 const bool unlinked = result.action == ProjectFiles::Action::Unlink;
+                const bool local = LocalFiles::handles(v.pending.front());
                 const auto recovery = result.recovery;
                 const bool label = result.relabel != 0;
                 const bool draw = bool(result.added) || !result.discovered.empty() || !result.relinked.empty();
                 const bool replaced = result.replaced;
-                const auto text = label ? result.number : utf8((removed ? source : file).filename());
+                const auto text = label                ? result.number
+                                  : changes.size() > 1 ? std::to_string(changes.size()) + tr("files.items")
+                                                       : utf8((removed ? source : file).filename());
                 const auto folder = result.folder;
                 std::set<DrawingId> retired;
-                if (removed)
+                if (removed && !local)
                     for (const auto& item : p.drawings())
-                        if (under(item.document->path, p.root() / source))
+                        if (std::ranges::any_of(changes, [&](const auto& change) {
+                                return under(item.document->path, p.root() / change.from);
+                            }))
                             retired.insert(item.id);
-                ProjectFiles::finish(p, std::move(result));
+                const auto media_revision = p.media().revision();
+                auto history = v.pending.front().history;
+                if (local) {
+                    if (auto entry = result.local_history; entry && edits.accepts(EditKind::Files)) {
+                        edits.add(EditKind::Files, {}, [entry](App& app, bool) {
+                            if (app.busy() || !app.file_view.pending.empty())
+                                throw std::runtime_error("app.wait_for_background_saves_to_finish");
+                            auto moves = LocalFiles::replay(*entry, app.protected_files());
+                            app.update_local_panes(moves);
+                            app.file_view.status.clear();
+                        });
+                    }
+                } else {
+                    ProjectFiles::finish(p, std::move(result));
+                }
+                if (history && edits.accepts(EditKind::Files)) {
+                    ProjectFiles::seal_history(*history, p);
+                    edits.add(EditKind::Files, {session.project_serial}, [history](App& app, bool) {
+                        if (app.writing() || app.file_view.writing.valid() || app.cut.job.valid() ||
+                            !app.file_view.pending.empty())
+                            throw std::runtime_error("app.wait_for_background_saves_to_finish");
+                        ProjectFiles::replay(*history, app.project);
+                        for (bool side : {false, true}) {
+                            auto& pane = app.file_view.pane(side);
+                            while (!pane.external() && !pane.directory.empty() &&
+                                   !fs::is_directory(app.project.root() / pane.directory))
+                                pane.directory = pane.directory.parent_path();
+                            pane.rows.reset();
+                            pane.dirty = true;
+                        }
+                        app.strokes.discard_prepared();
+                        app.clear_exposures();
+                        if (app.frames)
+                            app.frames->register_project(app.project);
+                        app.file_view.status.clear();
+                        app.visible_previews_dirty = true;
+                        app.video_frame.reset();
+                        app.pending_video.reset();
+                        app.composition.clear();
+                        app.refresh();
+                    });
+                    if (live)
+                        reset_history_observers();
+                }
                 v.pending.pop_front();
                 if (unlinked) {
                     session.progress = {};
@@ -556,7 +887,7 @@ void App::poll_file_views() {
                         redraw(TimeStart);
                         redraw(ThumbStart);
                     }
-                    notice(tr("files.unlinked")+" · "+text);
+                    notice(tr("files.unlinked") + " · " + text);
                     return;
                 }
                 for (auto id : retired) {
@@ -569,29 +900,57 @@ void App::poll_file_views() {
                     if (session.subview == id)
                         session.subview.reset();
                 }
-                auto update = [&](fs::path& dir, fs::path& selection, auto& rows, float& offset) {
+                auto update = [&](fs::path& dir, fs::path& selection, auto& rows, float& offset, auto& marks,
+                                  fs::path& anchor) {
                     if (label)
-                        return false;
-                    if ((moved || removed) && under(dir, source)) {
-                        if (removed) {
-                            dir = source.parent_path();
-                            offset = 0;
-                            selection.clear();
-                        } else
-                            moved_path(dir, source, file);
-                    } else if ((moved || removed) && dir == source.parent_path()) {
-                        if (selection == source.filename())
-                            selection.clear();
-                    } else if (removed || dir != file.parent_path())
-                        return false;
-                    if (!removed && dir == file.parent_path())
-                        selection = file.filename();
-                    rows.reset();
-                    return true;
+                        return;
+                    if (moved || removed) {
+                        for (const auto& item : changes)
+                            if (under(dir, item.from)) {
+                                if (removed) {
+                                    if (!local)
+                                        dir = item.from.parent_path();
+                                    offset = 0;
+                                    selection.clear();
+                                    marks.clear();
+                                    anchor.clear();
+                                } else if (!local)
+                                    moved_path(dir, item.from, item.to);
+                                rows.reset();
+                                return;
+                            }
+                        if (dir == source.parent_path()) {
+                            std::map<fs::path, fs::path> replacements;
+                            for (const auto& item : changes)
+                                replacements[item.from.filename()] = renamed ? item.to.filename() : fs::path{};
+                            auto replace = [&](fs::path name) {
+                                auto it = replacements.find(name);
+                                return it == replacements.end() ? name : it->second;
+                            };
+                            selection = replace(selection);
+                            anchor = replace(anchor);
+                            std::set<fs::path> updated;
+                            for (auto& name : marks)
+                                if (auto next = replace(name); !next.empty())
+                                    updated.insert(next);
+                            marks = std::move(updated);
+                            if (selection.empty() && !marks.empty())
+                                selection = *marks.begin();
+                            rows.reset();
+                        }
+                    }
+                    if (!removed && !renamed && dir == file.parent_path()) {
+                        anchor = selection = file.filename();
+                        marks.clear();
+                        if (changes.size() > 1)
+                            for (const auto& item : changes)
+                                marks.insert(item.to.filename());
+                        rows.reset();
+                    }
                 };
                 for (bool side : {false, true}) {
                     auto& pane = v.pane(side);
-                    update(pane.directory, pane.selected, pane.rows, pane.scroll);
+                    update(pane.directory, pane.selected, pane.rows, pane.scroll, pane.marked, pane.anchor);
                     // A write inside a child changes its directory timestamp.
                     // Refresh both lists so a later delete can use the new stamp.
                     if (!label)
@@ -603,11 +962,20 @@ void App::poll_file_views() {
                             pos.drawing = p.active_id();
                         if (!pos.files)
                             continue;
-                        update(pos.folder, pos.file_selection, pos.file_rows, pos.file_scroll);
+                        update(pos.folder, pos.file_selection, pos.file_rows, pos.file_scroll, pos.file_marks,
+                               pos.file_anchor);
                         auto& other = pos.other_files;
-                        update(other.directory, other.selected, other.rows, other.scroll);
+                        update(other.directory, other.selected, other.rows, other.scroll, other.marked, other.anchor);
                     }
-                if (label || draw || removed || moved) {
+                if (local) {
+                    if (moved || removed)
+                        update_local_panes(changes);
+                    else
+                        update_local_panes({});
+                }
+                if (!local && (label || draw || removed || moved)) {
+                    session.autosave.check_edit = true;
+                    session.preloaded_at.reset();
                     session.progress = {};
                     if (session.warming.valid())
                         session.motion_cancel.request_stop();
@@ -616,18 +984,32 @@ void App::poll_file_views() {
                     if ((draw || moved || removed) && frames)
                         frames->register_project(p);
                     if (!session.unbound && p.active_id() && !p.blank() && p.sheet() &&
-                        p.resolve(session.bank, session.track, session.frame) != p.active_id())
+                        p.displayed(session.bank, session.timeline_row(), session.frame) != p.active_id())
                         session.unbound = true;
                 }
-                if (moved || removed)
+                if (!local && (moved || removed))
                     for (auto& [_, browser] : session.browsers) {
-                        const auto from = p.root() / source, to = removed ? fs::path{} : p.root() / file;
-                        moved_path(browser.file, from, to);
-                        moved_path(browser.layer_source, from, to);
+                        auto relocate = [&](fs::path& path) {
+                            for (const auto& item : changes) {
+                                auto from = p.root() / item.from;
+                                if (!path.empty() && under(path, from)) {
+                                    moved_path(path, from, removed ? fs::path{} : p.root() / item.to);
+                                    return;
+                                }
+                            }
+                        };
+                        relocate(browser.file);
+                        relocate(browser.layer_source);
                         if (retired.contains(browser.drawing))
                             browser.drawing = 0;
                     }
                 if (live) {
+                    if (media_revision != p.media().revision())
+                        media_change();
+                    if (!local && (moved || removed)) {
+                        clear_exposures();
+                        composition.clear();
+                    }
                     if (replaced || !label) {
                         browser_images.loaded.clear();
                         page_images.cache.clear();
@@ -638,12 +1020,14 @@ void App::poll_file_views() {
                         edit_film_number(v.next_number);
                 }
                 v.next_number = 0;
-                auto message = tr(removed  ? "files.deleted"
-                                  : moved  ? "files.moved"
-                                  : label  ? "files.renumbered"
-                                  : folder ? "files.created"
-                                  : draw   ? "files.registered"
-                                           : "files.added") +
+                auto message = tr(removed   ? "files.deleted"
+                                  : copied  ? "files.copied"
+                                  : renamed ? "files.renamed"
+                                  : moved   ? "files.moved"
+                                  : label   ? "files.renumbered"
+                                  : folder  ? "files.created"
+                                  : draw    ? "files.registered"
+                                            : "files.added") +
                                " · " + text;
                 if (removed && !recovery.empty())
                     message += "  ·  " + utf8(recovery);
@@ -661,7 +1045,17 @@ void App::poll_file_views() {
         }
         if (!v.pending.empty() && !v.conflict() && !session.busy() && !session.autosave.quit) {
             try {
-                v.writing = ProjectFiles::write(p, v.pending.front());
+                auto& next = v.pending.front();
+                if (LocalFiles::handles(next)) {
+                    auto request = next;
+                    request.lease = std::make_shared<std::array<std::shared_ptr<void>, 3>>(
+                        std::array{next.lease, v.access, v.second.access});
+                    v.writing =
+                        LocalFiles::write(std::move(request), protected_files(), edits.accepts(EditKind::Files));
+                } else {
+                    next.history = edits.accepts(EditKind::Files) ? ProjectFiles::start_history(p) : nullptr;
+                    v.writing = ProjectFiles::write(p, next);
+                }
                 if (live)
                     rebuild = true;
             } catch (const std::exception& e) {
@@ -678,9 +1072,8 @@ void App::poll_file_views() {
                 try {
                     auto rows = pane.scan.get();
                     if (pane.loading == pane.directory && !pane.dirty) {
-                        if (std::ranges::find(rows, pane.selected, &ProjectFiles::Entry::name) == rows.end())
-                            pane.selected.clear();
                         pane.rows = std::make_shared<FileView::Entries>(std::move(rows));
+                        pane.reconcile();
                         pane.listed = pane.directory;
                         if (live)
                             rebuild = true;
@@ -695,7 +1088,8 @@ void App::poll_file_views() {
             if (live && v.open && (!side || v.split) && pane.dirty && !pane.scan.valid() && !v.writing.valid()) {
                 pane.loading = pane.directory;
                 pane.dirty = false;
-                pane.scan = ProjectFiles::list(p, pane.directory);
+                pane.scan = pane.external() ? LocalFiles::list(pane.directory, pane.access)
+                                            : ProjectFiles::list(p, pane.directory);
             }
         }
     };
@@ -705,23 +1099,42 @@ void App::poll_file_views() {
 }
 
 bool App::file_keys(const ui::Event& e) {
-    if (e.type != ui::Input::KeyDown || file_view.modal())
+    if (file_view.modal())
         return false;
     using enum ui::Key;
+    if (auto& drag = file_view.drag; drag && drag->moving && e.key == Alt) {
+        drag->copy = e.type == ui::Input::KeyDown;
+        set_target(file_view, file_target(drag->pointer, scene().surface_of(FileDragHint)));
+        scene().invalidate(FileDragHint);
+        return true;
+    }
+    if (e.type != ui::Input::KeyDown)
+        return false;
     if (file_view.organizing())
         return true;
     if ((e.key == Delete && !e.modifiers) || (e.key == Backspace && e.modifiers == ui::Command)) {
         confirm_file_item(ProjectFiles::Action::Trash);
         return true;
     }
-    if (e.modifiers)
+    auto& v = file_view.current();
+    if ((e.key == ui::Key('a') || e.key == ui::Key('A')) &&
+        (e.modifiers == ui::Command || e.modifiers == ui::Control)) {
+        v.select_all();
+        file_view.status.clear();
+        rebuild = true;
+        return true;
+    }
+    if (!e.modifiers && (e.key == F2 || (e.key == Return && v.count() > 1))) {
+        rename_files();
+        return true;
+    }
+    if (e.modifiers && !((e.key == Down || e.key == Up) && (e.modifiers & ui::Shift)))
         return false;
     if (e.key == Tab && file_view.split) {
         file_view.right = !file_view.right;
         rebuild = true;
         return true;
     }
-    auto& v = file_view.current();
     if (e.key == Escape) {
         if (file_view.drag)
             return request_cancel();
@@ -742,7 +1155,8 @@ bool App::file_keys(const ui::Event& e) {
     auto current = std::ranges::find(*v.rows, v.selected, &ProjectFiles::Entry::name);
     std::ptrdiff_t index = current == v.rows->end() ? 0 : (current - v.rows->begin()) + (e.key == Up ? -1 : 1);
     index = std::clamp(index, std::ptrdiff_t{}, std::ptrdiff_t(v.rows->size() - 1));
-    v.selected = v.rows->at(index).name;
+    v.choose(v.rows->at(index).name, e.modifiers);
+    file_view.status.clear();
     const auto list = PaneControls(file_view.right).list;
     if (scene().contains(list)) {
         auto visible = scene().bounds(list).h;
@@ -783,7 +1197,12 @@ void App::file_workspace(Rect b) {
                                      {},
                                      project.has_sheet_view()},
                                     {FileMode, tr("files.tab"), [] {}}};
-    switch_row(20821, FileArea, {6, 4, slot * 3 + 6, 33}, std::move(modes), 2, active_view);
+    if (v.standalone) {
+        icon(FileDone, FileArea, {6, 4, 34, 32}, Glyph::Back, tr("home.return"), [this] { show_files(false); });
+        label(FileMode, FileArea, {45, 4, slot * 3 - 36, 32}, tr("files.browser"), 15);
+    } else {
+        switch_row(20821, FileArea, {6, 4, slot * 3 + 6, 33}, std::move(modes), 2, active_view);
+    }
     auto split = [this] { split_files(!file_view.split); };
     const auto split_tip = tr(v.split ? "files.single" : "files.split");
     const float toolbar = grid.top - 37;
@@ -808,7 +1227,7 @@ void App::file_workspace(Rect b) {
                 import_file_item(dir, path_of(path));
         });
     };
-    const auto add = w >= 576 ? 102.f : 32.f;
+    const auto add = w >= 635 ? 102.f : 32.f;
     if (add > 32)
         button(FileChoose, FileArea, {edge - add - 36, toolbar, add, 32}, tr("files.import"), pick);
     else
@@ -821,7 +1240,17 @@ void App::file_workspace(Rect b) {
     });
     icon(
         FileDelete, FileArea, {edge - add - 108, toolbar, 32, 32}, Glyph::Remove, tr("files.delete"),
-        [this] { confirm_file_item(ProjectFiles::Action::Trash); }, false, !v.current().selected.empty() && v.pending.empty());
+        [this] { confirm_file_item(ProjectFiles::Action::Trash); }, false,
+        !v.current().selected.empty() && v.pending.empty());
+    const bool canRename = !v.current().selected.empty() && v.pending.empty();
+    if (w >= 635)
+        button(
+            FileRename, FileArea, {edge - add - 202, toolbar, 90, 32}, tr("files.rename"), [this] { rename_files(); },
+            false, canRename);
+    else
+        icon(
+            FileRename, FileArea, {edge - add - 144, toolbar, 32, 32}, Glyph::Pencil, tr("files.rename"),
+            [this] { rename_files(); }, false, canRename);
     if (v.split) {
         Widget divider{dynamic_id++, FileArea, Kind::Group, {grid.width + 2, grid.top, 1, grid.height}};
         divider.paint = [this](auto& p, auto r) { p.box(r, palette(scene().theme()).edge); };
@@ -836,7 +1265,9 @@ void App::file_workspace(Rect b) {
         const auto y = b.h - 63;
         const auto summary = !v.pending.empty()  ? tr("files.in_progress") + " · " + std::to_string(v.pending.size())
                              : !v.status.empty() ? v.status
-                                                 : tr("files.tip");
+                             : pane.count() > 1
+                                 ? tr("files.selected") + std::to_string(pane.count()) + "  ·  " + tr("files.tip")
+                                 : tr("files.tip");
         Widget status{FileLabel, FileArea, Kind::Label, {10, y, w - 20, 22}, 0, summary};
         status.font_size = 11;
         status.tip = summary;
@@ -846,23 +1277,34 @@ void App::file_workspace(Rect b) {
                   std::to_string(pane.rows ? pane.rows->size() : 0) + tr("files.items"), 12);
         const auto unlink_width = w < 308 ? 34.f : std::min(133.f, w * .36f);
         const auto half = std::min(113.f, (w - 21 - unlink_width) / 2);
-        button(
-            FileChange, FileArea, {w - half * 2 - 10, y + 24, half - 3, 30}, tr("files.edit_number"),
-            [this] { edit_film_number(number_target()); }, false, drawing != 0);
-        const bool folder = pane.rows && std::ranges::any_of(*pane.rows, [&](const auto& item) {
+        const bool folder = pane.count() == 1 && pane.rows && std::ranges::any_of(*pane.rows, [&](const auto& item) {
                                 return item.name == pane.selected && item.folder;
                             });
         const Rect link{w - half * 2 - 15 - unlink_width, y + 24, unlink_width, 30};
         const bool enabled = project.sheet() && (folder || drawing) && v.pending.empty() && !project.sheet_locked();
         auto unlink = [this] { confirm_file_item(ProjectFiles::Action::Unlink); };
-        if (unlink_width > 40)
-            button(FileUnlink, FileArea, link, tr("files.unlink"), unlink, false, enabled, tr("files.unlink_hint"));
-        else
-            icon(FileUnlink, FileArea, link, Glyph::Link, tr("files.unlink"), unlink, false, enabled);
+        if (pane.external()) {
+            button(
+                FileProject, FileArea, {link.x, y + 24, w - half - 14 - link.x, 30}, tr("files.open_project_folder"),
+                [this] {
+                    const auto& pane = file_view.current();
+                    open_from_browser(pane.selected.empty() ? pane.directory : pane.directory / pane.selected);
+                },
+                false, (folder || !pane.count()) && v.pending.empty(), tr("files.open_project_hint"));
+        } else {
+            button(
+                FileChange, FileArea, {w - half * 2 - 10, y + 24, half - 3, 30}, tr("files.edit_number"),
+                [this] { edit_film_number(number_target()); }, false, drawing != 0);
+            if (unlink_width > 40)
+                button(FileUnlink, FileArea, link, tr("files.unlink"), unlink, false, enabled, tr("files.unlink_hint"));
+            else
+                icon(FileUnlink, FileArea, link, Glyph::Link, tr("files.unlink"), unlink, false, enabled);
+        }
         button(
             FileOpen, FileArea, {w - half - 6, y + 24, half, 30}, tr(folder ? "files.enter" : "files.view"),
             [this] { open_file_item(file_view.current().selected); }, true,
-            folder || drawing || displayable(pane.selected));
+            pane.count() == 1 &&
+                (folder || drawing || (pane.external() ? openable(pane.selected) : displayable(pane.selected))));
     }
     Widget hint{FileDragHint, FileArea, Kind::Canvas, {0, 0, w, b.h}, 5};
     hint.hit_test = [](auto, auto) { return false; };
@@ -880,8 +1322,12 @@ void App::file_workspace(Rect b) {
         Rect badge{std::clamp(drag.pointer.x + 12, area.x + 4, area.x + area.w - width - 4),
                    std::clamp(drag.pointer.y + 12, area.y + 4, area.y + area.h - 37), width, 32};
         p.box(badge, c.elevated, 7, drag.target ? c.accent : c.edge, 1);
-        glyph(p, {badge.x + 5, badge.y, 24, badge.h}, file_icon(drag.source), c.accent, 17);
-        p.text({badge.x + 32, badge.y, badge.w - 38, badge.h}, utf8(drag.source.name), c.ink, 12);
+        auto n = file_view.pane(drag.right).count();
+        glyph(p, {badge.x + 5, badge.y, 24, badge.h}, drag.copy ? Glyph::Duplicate : file_icon(drag.source), c.accent,
+              17);
+        auto summary = n > 1 ? std::to_string(n) + tr("files.items") : utf8(drag.source.name);
+        p.text({badge.x + 32, badge.y, badge.w - 38, badge.h},
+               tr(drag.copy ? "files.copy" : "files.move") + "  " + summary, c.ink, 12);
     };
     put(std::move(hint));
 }
@@ -891,15 +1337,17 @@ void App::file_pane(Rect b, bool side, float path_height) {
     const auto& pane = file_view.pane(side);
     const bool active = file_view.right == side;
     const float w = b.w;
-    const float nav = w < 185 ? 0 : 66;
+    const float nav = w < 215 ? 0 : 99;
+    const auto root_tip =
+        tr(file_view.standalone || !ProjectFiles::available(project) ? "files.home" : "files.drop_root");
+    const auto can_up = !pane.directory.empty() && pane.directory != pane.directory.parent_path();
     if (nav) {
         icon(
-            controls.root, FileArea, {b.x + 4, b.y, 30, 32}, Glyph::Home, tr("files.drop_root"),
+            controls.root, FileArea, {b.x + 4, b.y, 30, 32}, Glyph::Home, root_tip,
             [this, side] { browse_pane(side, {}); }, pane.directory.empty(), true, 16);
         icon(
             controls.parent, FileArea, {b.x + 35, b.y, 30, 32}, Glyph::Up, tr("files.parent"),
-            [this, side] { browse_pane(side, file_view.pane(side).directory.parent_path()); }, false,
-            !pane.directory.empty(), 16);
+            [this, side] { browse_pane(side, file_view.pane(side).directory.parent_path()); }, false, can_up, 16);
     }
     const auto path = file_location(project, pane.directory);
     const auto path_box = Rect{b.x + nav + 4, b.y, w - nav - 8, path_height};
@@ -926,15 +1374,22 @@ void App::file_pane(Rect b, bool side, float path_height) {
     };
     location.on_event = [this, side, path](auto& s, Id id, const auto& e) {
         if (e.type == Input::Context) {
-            s.context_menu(id, e.position,
-                           {{tr("files.copy_path"), "copy"}, {tr("files.root"), "root"}, {tr("files.parent"), "up"}},
-                           [this, side, path](auto command) {
-                               if (command == "copy")
-                                   SDL_SetClipboardText(path.c_str());
-                               else
-                                   browse_pane(side, command == "root" ? fs::path{}
-                                                                       : file_view.pane(side).directory.parent_path());
-                           });
+            std::vector<MenuItem> commands{{tr("files.copy_path"), "copy"},
+                                           {tr("files.external"), "external"},
+                                           {tr("files.root"), "root"},
+                                           {tr("files.parent"), "up"}};
+            if (file_view.pane(side).external())
+                commands.push_back({tr("files.open_project_folder"), "project"});
+            s.context_menu(id, e.position, std::move(commands), [this, side, path](auto command) {
+                if (command == "copy")
+                    SDL_SetClipboardText(path.c_str());
+                else if (command == "external")
+                    choose_browser_folder(side);
+                else if (command == "project")
+                    open_from_browser(file_view.pane(side).directory);
+                else
+                    browse_pane(side, command == "root" ? fs::path{} : file_view.pane(side).directory.parent_path());
+            });
         } else if (e.type == Input::Up && s.bounds(id).contains(e.position)) {
             file_view.right = side;
             if (SDL_SetClipboardText(path.c_str()))
@@ -947,7 +1402,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
     auto ids = std::make_shared<std::map<fs::path, DrawingId>>();
     const auto parent = pane.directory.empty() ? project.root() : project.root() / pane.directory;
     for (const auto& d : project.drawings())
-        if (!d.pinned && d.document->path.parent_path() == parent)
+        if (!pane.external() && !d.pinned && d.document->path.parent_path() == parent)
             ids->emplace(d.document->path.filename(), d.id);
     const float size = w > 430 ? 87.f : 0.f;
     const float available = w - 25;
@@ -958,13 +1413,16 @@ void App::file_pane(Rect b, bool side, float path_height) {
         label(dynamic_id++, FileArea, {b.x + 12, names, number_x - 8, 22}, tr("files.name"), 11);
     else {
         icon(
-            controls.root, FileArea, {b.x + 5, names, 32, 22}, Glyph::Home, tr("files.drop_root"),
+            controls.root, FileArea, {b.x + 5, names, 32, 22}, Glyph::Home, root_tip,
             [this, side] { browse_pane(side, {}); }, pane.directory.empty(), true, 15);
         icon(
             controls.parent, FileArea, {b.x + 39, names, 32, 22}, Glyph::Up, tr("files.parent"),
-            [this, side] { browse_pane(side, file_view.pane(side).directory.parent_path()); }, false,
-            !pane.directory.empty(), 15);
+            [this, side] { browse_pane(side, file_view.pane(side).directory.parent_path()); }, false, can_up, 15);
     }
+    icon(
+        side ? FileExternalRight : FileExternal, FileArea,
+        {b.x + (nav ? 67 : 72), nav ? b.y : names, 30, nav ? 32.f : 22.f}, Glyph::Folder, tr("files.external"),
+        [this, side] { choose_browser_folder(side); }, pane.external(), file_view.pending.empty(), 16);
     if (number)
         label(dynamic_id++, FileArea, {b.x + 6 + number_x, names, number, 22}, tr("files.number"), 11, Align::Center);
     if (size)
@@ -990,7 +1448,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             if (y >= viewport.y + viewport.h)
                 break;
             const auto& row = rows->at(i);
-            const bool selected = file_view.pane(side).selected == row.name;
+            const bool selected = file_view.pane(side).contains(row.name);
             Rect r{box.x + 1, y + 1, box.w - 2, line - 2};
             if (selected)
                 p.box(r, c.hover, 6, c.accent, 1);
@@ -998,6 +1456,8 @@ void App::file_pane(Rect b, bool side, float path_height) {
                 p.box(r, c.panel, 4);
             glyph(p, {r.x + 4, r.y, 27, r.h}, file_icon(row), row.folder ? c.accent : c.secondary, 18);
             const auto drawing = ids->find(row.name);
+            if (drawing != ids->end())
+                paint_version_marks(p, r, project, drawing->second, true);
             const bool has_number = number && drawing != ids->end();
             auto caption = drawing == ids->end() ? utf8(row.name) : project.drawing(drawing->second).name;
             const float end = row.folder ? box.w - 22 : has_number ? number_x : box.w - size;
@@ -1022,6 +1482,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
         auto& pane = v.pane(side);
         auto cancel = [&] {
             if (v.drag && v.drag->right == side) {
+                close_deck();
                 v.drag.reset();
                 if (s.contains(FileDragHint))
                     s.invalidate(FileDragHint);
@@ -1040,7 +1501,11 @@ void App::file_pane(Rect b, bool side, float path_height) {
             v.right = side;
             v.drag.reset();
             if (i) {
-                v.drag = FileView::Drag{.right = side, .start = e.position, .source = rows->at(*i)};
+                v.drag = FileView::Drag{.right = side,
+                                        .copy = bool(e.modifiers & ui::Alt),
+                                        .modifiers = e.modifiers,
+                                        .start = e.position,
+                                        .source = rows->at(*i)};
                 // The leading icon also works as a finger drag grip. A
                 // vertical swipe over the name remains ordinary scrolling.
                 if (e.device != Device::Touch || x < 34)
@@ -1052,7 +1517,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             if (!v.drag || v.drag->right != side) {
                 if (e.type == Up && !i) {
                     v.right = side;
-                    pane.selected.clear();
+                    pane.choose({});
                     rebuild = true;
                 }
                 return;
@@ -1063,17 +1528,37 @@ void App::file_pane(Rect b, bool side, float path_height) {
                 drag.moving = true;
                 drag.scrolled = Clock::now();
                 s.claim_drag();
-                pane.selected = drag.source.name;
+                if (!pane.contains(drag.source.name))
+                    pane.choose(drag.source.name, drag.modifiers);
+                else
+                    pane.selected = drag.source.name;
                 s.invalidate(id);
             }
             if (drag.moving) {
                 drag.pointer = e.position;
+                drag.copy = bool(e.modifiers & ui::Alt);
+                if (!drag.source.folder && media::image_extension(drag.source.name) && !home.visible) {
+                    auto file = (pane.external() ? pane.directory : project.root() / pane.directory) / drag.source.name;
+                    auto match = std::ranges::find_if(project.drawings(),
+                                                      [&](const auto& d) { return d.document->path == file; });
+                    BrowserItem source{
+                        utf8(drag.source.name), {}, file, 0, match == project.drawings().end() ? 0 : match->id};
+                    if (drag_reference(e, e.type == Up, source.drawing, &source, {}, {}, pane.access)) {
+                        set_target(v, {});
+                        if (e.type == Up) {
+                            v.drag.reset();
+                            rebuild = true;
+                        }
+                        s.invalidate(FileDragHint);
+                        return;
+                    }
+                }
                 set_target(v, file_target(e.position, e.surface));
                 s.invalidate(FileDragHint);
                 if (e.type == Up) {
                     auto drop = std::exchange(v.drag, {});
                     if (drop->target)
-                        move_file_item(side, drop->source, *drop->target);
+                        move_file_item(side, drop->source, *drop->target, drop->copy);
                     rebuild = true;
                 }
                 return;
@@ -1088,52 +1573,98 @@ void App::file_pane(Rect b, bool side, float path_height) {
             return;
         v.right = side;
         const auto& row = rows->at(*i);
-        pane.selected = row.name;
+        v.status.clear();
+        if (e.type == Context && pane.contains(row.name))
+            pane.selected = row.name;
+        else
+            pane.choose(row.name, e.type == Context ? 0 : e.modifiers);
+        if (e.type != Context && (e.modifiers & (ui::Command | ui::Control | ui::Shift))) {
+            rebuild = true;
+            return;
+        }
         const auto item = ids->find(row.name);
         if (e.type == Context) {
             cancel();
-            std::vector<MenuItem> menu{{tr(row.folder ? "files.enter" : "files.view"),
-                                        "open",
-                                        {},
-                                        row.folder || item != ids->end() || displayable(row.name)}};
+            std::vector<MenuItem> menu{
+                {tr(row.folder ? "files.enter" : "files.view"),
+                 "open",
+                 {},
+                 row.folder || item != ids->end() || (pane.external() ? openable(row.name) : displayable(row.name))}};
+            if (row.folder && pane.count() == 1 && (pane.external() || !project.packed()))
+                menu.push_back({tr("files.open_project_folder"), "project", {}, v.pending.empty()});
             if (row.folder)
                 menu.push_back({tr("files.open_other"), "other"});
             if (item != ids->end())
                 menu.push_back({tr("files.edit_number"), "number"});
-            if(project.sheet() && (row.folder || item!=ids->end()))
-                menu.push_back({tr("files.unlink"),"unlink",{},v.pending.empty() && !project.sheet_locked()});
-            if (v.split)
+            if (!pane.external() && project.sheet() && pane.count() == 1 && (row.folder || item != ids->end()))
+                menu.push_back({tr("files.unlink"), "unlink", {}, v.pending.empty() && !project.sheet_locked()});
+            if (!v.standalone && !row.folder && pane.count() == 1 &&
+                (item != ids->end() || media::image_extension(row.name)))
+                menu.push_back(
+                    {tr("versions.useAs"),
+                     "version",
+                     {},
+                     v.pending.empty() && !motion && !revisions.inserting.valid() && !project.drawings().empty()});
+            std::optional<FilmTrack> source;
+            if (!pane.external() && pane.count() == 1) {
+                const auto location = project.root() / pane.directory / row.name;
+                for (const auto& d : project.drawings()) {
+                    if (d.pinned || d.track.empty() || d.document->path.empty())
+                        continue;
+                    if ((row.folder ? d.document->path.parent_path() : d.document->path) == location) {
+                        source = FilmTrack{d.bank, d.track};
+                        break;
+                    }
+                }
+            }
+            if (source)
+                menu.push_back(
+                    {tr("roles.assign") + "  ·  " + source->name, "trackRole", {}, v.pending.empty() && !motion});
+            if (v.split && pane.external() == v.pane(!side).external())
                 menu.push_back({tr(side ? "files.move_left" : "files.move_right"),
                                 "move",
                                 {},
                                 v.pending.empty() && v.pane(!side).directory != pane.directory});
+            if (v.split)
+                menu.push_back({tr(side ? "files.copy_left" : "files.copy_right"), "copy", {}, v.pending.empty()});
+            menu.push_back({tr("files.rename"), "rename", {}, v.pending.empty()});
             menu.push_back({tr("files.delete"), "delete", {}, v.pending.empty()});
-            s.context_menu(id, e.position, std::move(menu),
-                           [this, side, row, serial = project_serial, dir = pane.directory](auto action) {
-                               auto& v = file_view;
-                               if (serial != project_serial || dir != v.pane(side).directory)
-                                   return;
-                               v.right = side;
-                               if (action == "open")
-                                   open_file_item(row.name);
-                               else if (action == "number")
-                                   edit_film_number(file_drawing(project, dir / row.name));
-                               else if (action == "other") {
-                                   if (!v.split)
-                                       split_files(true);
-                                   browse_pane(!side, dir / row.name);
-                               } else if (action == "delete")
-                                   confirm_file_item(ProjectFiles::Action::Trash);
-                               else if(action=="unlink")
-                                   confirm_file_item(ProjectFiles::Action::Unlink);
-                               else if (action == "move")
-                                   move_file_item(side, row, {!side, v.pane(!side).directory, {}});
-                               rebuild = true;
-                           });
+            s.context_menu(
+                id, e.position, std::move(menu),
+                [this, side, row, source, serial = project_serial, dir = pane.directory](auto action) {
+                    auto& v = file_view;
+                    if (serial != project_serial || dir != v.pane(side).directory)
+                        return;
+                    v.right = side;
+                    if (action == "open")
+                        open_file_item(row.name);
+                    else if (action == "project")
+                        open_from_browser(dir.is_absolute() ? dir / row.name : project.root() / dir / row.name);
+                    else if (action == "number")
+                        edit_film_number(file_drawing(project, dir / row.name));
+                    else if (action == "version")
+                        assign_version_from(file_drawing(project, dir / row.name), project.root() / dir / row.name);
+                    else if (action == "trackRole" && source)
+                        assign_track_role(*source);
+                    else if (action == "other") {
+                        if (!v.split)
+                            split_files(true);
+                        browse_pane(!side, dir / row.name);
+                        v.pane(!side).access = v.pane(side).access;
+                    } else if (action == "delete")
+                        confirm_file_item(ProjectFiles::Action::Trash);
+                    else if (action == "unlink")
+                        confirm_file_item(ProjectFiles::Action::Unlink);
+                    else if (action == "move" || action == "copy")
+                        move_file_item(side, row, {!side, v.pane(!side).directory, {}}, action == "copy");
+                    else if (action == "rename")
+                        rename_files();
+                    rebuild = true;
+                });
             s.invalidate(id);
             return;
         }
-        if (row.folder && (x >= 34 || e.clicks >= 2))
+        if (row.folder && (e.clicks >= 2 || (x >= 34 && (!pane.external() || e.device == Device::Touch))))
             browse_pane(side, pane.directory / row.name);
         else if (item != ids->end() && x >= number_x && x < number_x + number)
             edit_film_number(item->second);
@@ -1146,7 +1677,11 @@ void App::file_pane(Rect b, bool side, float path_height) {
 
 void App::file_editor(Rect screen) {
     auto& v = file_view;
-    if (v.organizing()) {
+    if (v.editor == Edit::Rename && v.rename) {
+        rename_editor(screen);
+        return;
+    }
+    if (v.organizing() && !v.conflict()) {
         const float w = std::min(312.f, screen.w - 20);
         Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) * .5f, (screen.h - 70) * .5f, w, 70}, 32};
         modal.radius = 14;
@@ -1185,17 +1720,24 @@ void App::file_editor(Rect screen) {
     };
     put(std::move(modal));
     label(dynamic_id++, Dlg, {20, 11, w - 72, 32},
-          tr(v.editor == Edit::Unlink ? "files.confirm_unlink"
+          tr(v.editor == Edit::Unlink   ? "files.confirm_unlink"
              : v.editor == Edit::Delete ? "files.confirm_delete"
-             : collision              ? "files.duplicate"
-             : number                 ? "files.edit_number"
-                                      : "files.new_folder"),
+             : collision                ? "files.duplicate"
+             : number                   ? "files.edit_number"
+                                        : "files.new_folder"),
           18);
     icon(FileCancel, Dlg, {w - 46, 10, 31, 31}, Glyph::Close, tr("dialogs.cancel"), close);
     if (v.confirmation) {
         const auto& target = *v.confirmation;
         const auto path = file_location(project, target.item);
-        Widget item{dynamic_id++, Dlg, Kind::Label, {20, 50, w - 40, 31}, 0, utf8(target.item.filename())};
+        Widget item{dynamic_id++,
+                    Dlg,
+                    Kind::Label,
+                    {20, 50, w - 40, 31},
+                    0,
+                    target.items.size() > 1 ? std::to_string(target.items.size()) + tr("files.items") + "  ·  " +
+                                                  utf8(target.item.filename()) + " …"
+                                            : utf8(target.item.filename())};
         item.tip = path;
         put(std::move(item));
         if (target.links) {
@@ -1207,9 +1749,15 @@ void App::file_editor(Rect screen) {
             label(dynamic_id++, Dlg, {20, 109, w - 40, 25}, tr("files.unlink_hint"), 12);
         } else {
             label(dynamic_id++, Dlg, {20, 81, w - 40, 25},
-                  tr(target.expected->folder ? "files.delete_tree" : "files.delete_item"), 13);
+                  tr(target.items.size() > 1   ? "files.delete_many"
+                     : target.expected->folder ? "files.delete_tree"
+                                               : "files.delete_item"),
+                  13);
             label(dynamic_id++, Dlg, {20, 109, w - 40, 25},
-                  tr(opts.recycle ? "files.native_trash" : "files.local_trash"), 12);
+                  tr(edits.accepts(EditKind::Files) ? "files.undo_trash"
+                     : opts.recycle                 ? "files.native_trash"
+                                                    : "files.local_trash"),
+                  12);
         }
         const auto half = (w - 50) / 2;
         button(FileConfirm, Dlg, {20, h - 54, half, 34}, tr(target.links ? "files.unlink" : "files.delete"),

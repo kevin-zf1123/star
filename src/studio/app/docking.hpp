@@ -14,10 +14,11 @@ struct WorkspaceArea {
     ui::Rect dock;
 };
 inline WorkspaceArea workspace_area(ui::Rect viewport, ui::Rect insets, float menu_height) {
-    auto safe=insets.clipped(viewport);
-    if(safe.empty())safe=viewport;
-    ui::Rect content{safe.x,safe.y+menu_height,safe.w,safe.h-menu_height};
-    return {safe,content,{content.x+4,content.y+4,content.w-8,content.h-37}};
+    auto safe = insets.clipped(viewport);
+    if (safe.empty())
+        safe = viewport;
+    ui::Rect content{safe.x, safe.y + menu_height, safe.w, safe.h - menu_height};
+    return {safe, content, {content.x + 4, content.y + 4, content.w - 8, content.h - 37}};
 }
 
 struct DockDrag {
@@ -45,7 +46,7 @@ struct DockUI {
     std::optional<DockDrag> drag;
     ui::Id building{}, floating{}, menu_view{};
     ui::Desktop desktop;
-    std::map<ui::Id,ui::Rect> detached; // relative to the main window
+    std::map<ui::Id, ui::Rect> detached;  // relative to the main window
     ui::Rect host{};
     std::set<ui::Id> expanded;
     bool manager{}, confirm_delete{}, changed{}, replaced{};
@@ -58,4 +59,4 @@ struct DockUI {
     std::vector<ui::Id> all(ui::Id local) const;
     const ui::DockCell* cell(ui::Id node) const;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

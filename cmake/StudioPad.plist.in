@@ -57,7 +57,7 @@
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     <key>UTTypeTagSpecification</key>
     <dict><key>public.filename-extension</key><array>
-      <string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string>
+      <string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string><string>clip</string>
     </array></dict>
   </dict></array>
   <key>UIFileSharingEnabled</key><true/>

@@ -18,7 +18,7 @@ Bytes drawing(int y) {
     }
     return encode_cel(p.active().document->data);
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         auto working = Project::create(96, 72, 144, 1);

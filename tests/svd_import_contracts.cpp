@@ -4,18 +4,18 @@
 
 namespace {
 using namespace retas;
-void check(bool condition, const char *message) {
+void check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
-int count(const Raster &raster, Pixel color) {
+int count(const Raster& raster, Pixel color) {
     int n = 0;
     for (int y = 0; y < raster.height; ++y)
         for (int x = 0; x < raster.width; ++x)
             n += raster.pixel(x, y) == color;
     return n;
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         using namespace wcel_fixture;
@@ -42,11 +42,10 @@ int main() {
         s.antialias = 1;
         const auto aa = decode_svd(drawing, s);
         check(count(aa, red) == 131 && count(aa, Pixel{}) == 76 * 76 - 228 &&
-                  aa.pixel(12, 13) == Pixel::rgba8(255, 0, 0, 14) &&
-                  aa.pixel(11, 14) == Pixel::rgba8(255, 0, 0, 158),
+                  aa.pixel(12, 13) == Pixel::rgba8(255, 0, 0, 14) && aa.pixel(11, 14) == Pixel::rgba8(255, 0, 0, 158),
               "4x ink coverage and straight RGB");
         auto codecs = default_batch_image_codecs(s);
-        const auto *codec = codecs.find("SVD");
+        const auto* codec = codecs.find("SVD");
         check(codec && codec->decode && !codec->encode, "read-only SVD codec");
         const auto batch = codec->decode("svd", directions, {});
         check(batch.data.active_plane()->raster->pixel(12, 13) == Pixel::rgba8(0, 0, 255, 14),
@@ -75,10 +74,9 @@ int main() {
                                             {3300, 2000, 4000, 2900, red, {}, 300}}),
                                       s);
         check(count(curve, red) == 398 && count(curve, Pixel{}) == 5260, "connected smooth stroke coverage");
-        const auto acute = decode_svd(
-            file({{960, 1200, 2000, 3200, red, {}, 300}, {2000, 3200, 2200, 1250, red, {}, 300}}), s);
-        check(count(acute, red) == 427 && count(acute, Pixel{}) == 5247,
-              "sharp turn outline and join coverage");
+        const auto acute =
+            decode_svd(file({{960, 1200, 2000, 3200, red, {}, 300}, {2000, 3200, 2200, 1250, red, {}, 300}}), s);
+        check(count(acute, red) == 427 && count(acute, Pixel{}) == 5247, "sharp turn outline and join coverage");
         const std::array<std::pair<int, int>, 8> points{{{2750, 900},
                                                          {3650, 1250},
                                                          {4000, 2150},
@@ -110,7 +108,7 @@ int main() {
         bool oversized = false;
         try {
             (void)decode_svd(blank, oversized_settings);
-        } catch (const std::length_error &) {
+        } catch (const std::length_error&) {
             oversized = true;
         }
         check(oversized, "padded image and temporary plane checked before allocation");
@@ -119,12 +117,12 @@ int main() {
         bool failed = false;
         try {
             (void)decode_svd(truncated, s);
-        } catch (const FormatError &) {
+        } catch (const FormatError&) {
             failed = true;
         }
         check(failed, "truncated view rejected before publication");
         std::cout << "WCEL import contracts passed\n";
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

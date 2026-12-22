@@ -176,8 +176,8 @@ void offsets(File& file, Track& t, Box stbl, std::span<const Range> payloads) {
         }
         std::uint64_t offset = r.integer(size);
         require(per <= t.samples.size() - i);
-        auto region = std::upper_bound(
-            payloads.begin(), payloads.end(), offset, [](auto x, auto& span) { return x < span.offset; });
+        auto region = std::upper_bound(payloads.begin(), payloads.end(), offset,
+                                       [](auto x, auto& span) { return x < span.offset; });
         require(region != payloads.begin());
         auto bound = *std::prev(region);
         for (unsigned j = 0; j < per; ++j) {
@@ -225,8 +225,8 @@ void timestamps(File& file, Track& t, Box table) {
     }
     t.order.resize(t.samples.size());
     std::iota(t.order.begin(), t.order.end(), std::size_t{});
-    std::stable_sort(
-        t.order.begin(), t.order.end(), [&](auto a, auto b) { return t.samples[a].pts < t.samples[b].pts; });
+    std::stable_sort(t.order.begin(), t.order.end(),
+                     [&](auto a, auto b) { return t.samples[a].pts < t.samples[b].pts; });
     auto sync = file.find(table, "stss", false);
     if (!sync.size) {
         for (std::size_t i = 0; i < t.samples.size(); ++i)
@@ -250,12 +250,11 @@ void timestamps(File& file, Track& t, Box table) {
             t.samples[i].key = last;
     }
 }
-} // namespace
+}  // namespace
 std::size_t Track::locate(double time) const {
     const auto marker = std::round((time - begin) * timescale) + double(skip);
-    auto it = std::upper_bound(order.begin(), order.end(), marker, [&](double key, std::size_t index) {
-        return key < double(samples[index].pts);
-    });
+    auto it = std::upper_bound(order.begin(), order.end(), marker,
+                               [&](double key, std::size_t index) { return key < double(samples[index].pts); });
     return it == order.begin() ? order.front() : *std::prev(it);
 }
 Movie::Movie(File& file) {
@@ -308,4 +307,4 @@ Movie::Movie(File& file) {
         duration = video.begin + video.seconds;
     supported(duration > 0);
 }
-} // namespace retas::studio::media::iso
+}  // namespace retas::studio::media::iso

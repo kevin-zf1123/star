@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <span>
+#include <map>
 #include <filesystem>
 
 namespace retas::studio {
@@ -29,12 +30,18 @@ struct ExposureBinding {
     bool operator==(const ExposureBinding&) const = default;
 };
 struct LightSnapshot;
+struct FilmTrack;
 class ProjectMetadata {
     friend class Project;
+    friend struct ProjectFiles;
+    bool remap_files(const std::map<std::string, std::string>&, std::span<const ExposureBinding>,
+                     const std::map<FilmTrack, FilmTrack>&);
+    friend class SessionArchive;
     std::filesystem::path path_;
     std::vector<std::uint8_t> original_;
     ColorProfile color_;
     std::vector<ExposureBinding> bindings_;
+    std::vector<std::uint8_t> timelines_;
     std::string error_;
 
 public:
@@ -48,4 +55,4 @@ public:
     const ColorProfile& color() const { return color_; }
     const std::string& error() const { return error_; }
 };
-} // namespace retas::studio
+}  // namespace retas::studio

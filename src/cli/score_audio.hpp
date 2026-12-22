@@ -4,6 +4,6 @@
 #include <vector>
 namespace retas::cli_detail {
 bool score_audio_operation(const std::string&);
-int score_audio(const std::filesystem::path&,const std::filesystem::path&,
-    const std::string&,const std::vector<std::string>&);
-}
+int score_audio(const std::filesystem::path&, const std::filesystem::path&, const std::string&,
+                const std::vector<std::string>&);
+}  // namespace retas::cli_detail

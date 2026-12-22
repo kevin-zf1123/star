@@ -8,5 +8,16 @@ PointerAlignment: Left
 DerivePointerAlignment: false
 NamespaceIndentation: None
 AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+SpaceBeforeParens: ControlStatements
+ReferenceAlignment: Left
+BreakStringLiterals: false
+ReflowComments: IndentOnly
+SpacesInLineCommentPrefix:
+  Minimum: 1
+  Maximum: -1
 SortIncludes: Never
+SortUsingDeclarations: Never
+IncludeBlocks: Preserve
 SpacesBeforeTrailingComments: 2

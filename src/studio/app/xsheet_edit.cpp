@@ -25,8 +25,8 @@ std::size_t integer(const std::string& s, bool zero = false) {
     return n;
 }
 std::string operation_name(FillMode mode) {
-    constexpr const char* keys[]{
-        "xsheet.batch", "xsheet.between", "xsheet.repeat", "xsheet.transfer", "xsheet.format", "xsheet.make"};
+    constexpr const char* keys[]{"xsheet.batch",    "xsheet.between", "xsheet.repeat",
+                                 "xsheet.transfer", "xsheet.format",  "xsheet.make"};
     return tr(keys[unsigned(mode)]);
 }
 ExposureBlock block(const Project& project, ScoreBank bank, Range r) {
@@ -52,17 +52,21 @@ std::string cell_title(const ScoreData& s, ScoreBank bank, const Range& range, N
         label += " – " + name(range.track + range.tracks - 1);
     return label + "   /   " + std::to_string(range.frame + 1) + " – " + std::to_string(range.end()) + " f";
 }
-} // namespace
+}  // namespace
 void App::sheet_history(bool redo) {
     if (!project.sheet() || motion)
+        return;
+    if (edits.accepts(EditKind::Timeline) && replay_edit(redo))
         return;
     auto& s = *project.sheet();
     if (redo ? s.can_redo() : s.can_undo()) {
         bool full_end = range_end == std::size_t(s.data().general.frame_count - 1);
-        if(project.pending_relocations() && writing_files()) {
-            message(tr("app.wait_for_this_save_to_finish_before_using"));return;
+        if (project.pending_relocations() && writing_files()) {
+            message(tr("app.wait_for_this_save_to_finish_before_using"));
+            return;
         }
-        if(!project.replay_timing(redo))return;
+        if (!project.replay_timing(redo))
+            return;
         timeline_selection.clear();
         timeline_anchor.reset();
         auto& meta = s.data().general;
@@ -75,13 +79,15 @@ void App::sheet_history(bool redo) {
             motion_selection = {};
         if (xview.open)
             focus_cell(xview.cursor);
-        else if(draft_row && *draft_row<project.timeline_tracks())
-            seek_timeline(*draft_row,std::min(frame,std::size_t(meta.frame_count-1)));
+        else if (draft_row && *draft_row < project.timeline_tracks())
+            seek_timeline(*draft_row, std::min(frame, std::size_t(meta.frame_count - 1)));
         else {
             track = std::min(track, std::size_t(meta.layer_count - 1));
             seek(std::min(frame, std::size_t(meta.frame_count - 1)));
         }
         xview.error = tr(redo ? "xsheet.redid" : "xsheet.undid");
+        if (!edits.replaying())
+            reset_history_observers();
         rebuild = true;
     }
 }
@@ -127,10 +133,8 @@ void App::sheet_clipboard(std::string_view name) {
     Range r(x);
     if (name == "EDIT_SELECTALL") {
         x.anchor = {bank, 0, 0};
-        focus_cell(
-            {bank, std::size_t(s.data().general.layer_count - 1), std::size_t(s.data().general.frame_count - 1)},
-            true,
-            false);
+        focus_cell({bank, std::size_t(s.data().general.layer_count - 1), std::size_t(s.data().general.frame_count - 1)},
+                   true, false);
         return;
     }
     if (name == "EDIT_PASTE") {
@@ -280,8 +284,8 @@ void App::apply_fill() {
             warn();
             return;
         }
-        transcribe_exposures(
-            s, r.track, r.frame, r.tracks, r.frames, project.encoding(), x.numbering, project.production());
+        transcribe_exposures(s, r.track, r.frame, r.tracks, r.frames, project.encoding(), x.numbering,
+                             project.production());
         if (preferences_.numbering != x.numbering) {
             preferences_.numbering = x.numbering;
             if (!opts.settings.empty() && !settings_error)
@@ -447,17 +451,10 @@ void App::sheet_fill_dialog(Box screen) {
     for (int i = 0; i <= int(FillMode::Drawings); ++i)
         modes.push_back(operation_name(FillMode(i)));
     dropdown(15303, body, {0, 1, half, 35}, modes, unsigned(op), [this](auto i) { sheet_fill(FillMode(i)); });
-    label(15304,
-          body,
-          {half + 9, 1, half, 35},
-          cell_title(project.sheet()->data(), bank, Range(x), project.encoding()),
+    label(15304, body, {half + 9, 1, half, 35}, cell_title(project.sheet()->data(), bank, Range(x), project.encoding()),
           12);
-    const char* hints[]{"xsheet.sequence_tip",
-                        "xsheet.between_tip",
-                        "xsheet.repeat_tip",
-                        "xsheet.transfer_tip",
-                        "xsheet.format_tip",
-                        "xsheet.make_tip"};
+    const char* hints[]{"xsheet.sequence_tip", "xsheet.between_tip", "xsheet.repeat_tip",
+                        "xsheet.transfer_tip", "xsheet.format_tip",  "xsheet.make_tip"};
     label(15305, body, {0, 39, full, 23}, tr(hints[unsigned(op)]), 12);
     if (op == FillMode::Sequence) {
         item(0, 0, 0, "cut.start");
@@ -476,20 +473,16 @@ void App::sheet_fill_dialog(Box screen) {
     } else if (op == FillMode::Repeat)
         item(5, 0, 0, "xsheet.more_cycles");
     else if (op == FillMode::Transfer) {
-        dropdown(
-            15308, body, {0, 71, full, 37}, {tr("xsheet.selection"), tr("xsheet.entire")}, x.loop, [this](auto n) {
-                xview.loop = n != 0;
-                xview.overwrite = false;
-                xview.error.clear();
-                rebuild = true;
-            });
+        dropdown(15308, body, {0, 71, full, 37}, {tr("xsheet.selection"), tr("xsheet.entire")}, x.loop, [this](auto n) {
+            xview.loop = n != 0;
+            xview.overwrite = false;
+            xview.error.clear();
+            rebuild = true;
+        });
         for (unsigned i = 0; i < 2; ++i) {
             auto mode = i ? NumberingOrder::KeyNumber : NumberingOrder::Appearance;
             button(
-                15311 + i,
-                body,
-                {i * (half + 8), 116, half, 34},
-                tr(i ? "xsheet.key_order" : "xsheet.film_order"),
+                15311 + i, body, {i * (half + 8), 116, half, 34}, tr(i ? "xsheet.key_order" : "xsheet.film_order"),
                 [this, mode] {
                     xview.numbering = mode;
                     xview.overwrite = false;
@@ -530,21 +523,14 @@ void App::sheet_fill_dialog(Box screen) {
             x.error = tr(ex.what());
         }
     } else if (op == FillMode::Drawings) {
-        dropdown(15308,
-                 body,
-                 {0, 71, half, 37},
-                 {tr("xsheet.selection"), tr("xsheet.current_bank")},
-                 x.loop,
+        dropdown(15308, body, {0, 71, half, 37}, {tr("xsheet.selection"), tr("xsheet.current_bank")}, x.loop,
                  [this](auto n) {
                      xview.loop = n != 0;
                      xview.missing = project.missing_in(drawing_area(xview, project.sheet()->data())).size();
                      rebuild = true;
                  });
-        dropdown(15309,
-                 body,
-                 {half + 8, 71, half, 37},
-                 {tr("dialogs.stylos_vector_dga"), tr("dialogs.paintman_raster_cel")},
-                 !x.vector,
+        dropdown(15309, body, {half + 8, 71, half, 37},
+                 {tr("dialogs.stylos_vector_dga"), tr("dialogs.paintman_raster_cel")}, !x.vector,
                  [this](auto n) { xview.vector = n == 0; });
         label(15314, body, {0, 115, full, 33}, tr("xsheet.will_create") + std::to_string(x.missing), 14);
         if (!project.active_id()) {
@@ -553,9 +539,7 @@ void App::sheet_fill_dialog(Box screen) {
             item(2, 3, 0, "dialogs.resolution_dpi");
         } else {
             auto& base = project.active().document->data.base;
-            label(15315,
-                  body,
-                  {0, 156, full, 29},
+            label(15315, body, {0, 156, full, 29},
                   std::to_string(base.width()) + " × " + std::to_string(base.height()) + " px   " +
                       std::to_string(int(base.dpi)) + " dpi",
                   14);
@@ -568,13 +552,8 @@ void App::sheet_fill_dialog(Box screen) {
     scene().set_vertical_scroll(body, tall ? 255 : 169, 0);
     label(15306, Dlg, {18, height - 87, width - 36, 27}, x.error, 12);
     button(15310, Dlg, {width - 252, height - 51, 103, 37}, tr("dialogs.cancel"), close);
-    button(15307,
-           Dlg,
-           {width - 142, height - 51, 124, 37},
-           tr(x.overwrite ? "xsheet.overwrite" : "xsheet.apply"),
-           run,
-           true,
-           op != FillMode::Drawings || x.missing > 0);
+    button(15307, Dlg, {width - 142, height - 51, 124, 37}, tr(x.overwrite ? "xsheet.overwrite" : "xsheet.apply"), run,
+           true, op != FillMode::Drawings || x.missing > 0);
 }
 bool App::sheet_key(const ui::Event& e) {
     if (e.type != ui::Input::KeyDown || xview.drag || !project.has_sheet_view())
@@ -597,7 +576,8 @@ bool App::sheet_key(const ui::Event& e) {
             (e.key >= ui::Key('0') && e.key <= ui::Key('9') && !e.modifiers))
             return true;
     }
-    if(!project.sheet())return false;
+    if (!project.sheet())
+        return false;
     auto& g = project.sheet()->data().general;
     if (name == "EDIT_UNDO" || name == "EDIT_REDO" || name == "STUDIO_SHEET_UNDO" || name == "STUDIO_SHEET_REDO") {
         sheet_history(name == "EDIT_REDO" || name == "STUDIO_SHEET_REDO");
@@ -678,8 +658,7 @@ bool App::sheet_key(const ui::Event& e) {
         return true;
     }
     const auto ch = int(e.key);
-    if (!keys.modifiers(e.modifiers) &&
-        ((ch >= '0' && ch <= '9') || (!x.entry.empty() && ch >= 'A' && ch <= 'Z'))) {
+    if (!keys.modifiers(e.modifiers) && ((ch >= '0' && ch <= '9') || (!x.entry.empty() && ch >= 'A' && ch <= 'Z'))) {
         if (!x.number_keys)
             x.entry.clear();
         x.number_keys = true;
@@ -691,4 +670,4 @@ bool App::sheet_key(const ui::Event& e) {
     }
     return false;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -1,4 +1,5 @@
 #include "ipc.hpp"
+#include "exposure_groups.hpp"
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -118,9 +119,8 @@ void RenderService::cache(std::shared_ptr<RenderCache> next) {
 void RenderService::submit(const RenderKey& key, const Document& doc, bool foreground) {
     if (key.thumbnail && (key.thumbnail->width <= 0 || key.thumbnail->height <= 0))
         throw std::invalid_argument("Invalid thumbnail size");
-    if (key.drawing.generation != doc.state_generation() || doc.has_floating_selection() ||
-        doc.has_text_preview() || doc.has_floating_transform() || doc.has_frame_move() ||
-        doc.has_vanishing_point_move())
+    if (key.drawing.generation != doc.state_generation() || doc.has_floating_selection() || doc.has_text_preview() ||
+        doc.has_floating_transform() || doc.has_frame_move() || doc.has_vanishing_point_move())
         throw std::logic_error("Render requires a current, settled document");
     // DocumentData owns layer bytes and shares immutable tile backing via
     // Raster copy-on-write. Do not borrow raw writable aliases across submit.
@@ -229,7 +229,7 @@ PreviewPixel compose_reference(PreviewPixel front, PreviewPixel sample, const Re
             return std::uint8_t(255 - ((255 - channel) * opacity + 50) / 100);
         };
         const auto alpha = std::uint8_t((sample.a * opacity + 50) / 100);
-        return preview_cache_behind(front, {fade(sample.r),fade(sample.g),fade(sample.b),alpha});
+        return preview_cache_behind(front, {fade(sample.r), fade(sample.g), fade(sample.b), alpha});
     }
     const auto shade = 255u - std::min({sample.r, sample.g, sample.b});
     if (!shade)
@@ -237,30 +237,35 @@ PreviewPixel compose_reference(PreviewPixel front, PreviewPixel sample, const Re
     const auto multiply = [&](unsigned ink, unsigned paper) {
         return std::uint8_t(((front.a ? ink : 255) * (25500 - (255 - paper) * opacity) + 12750) / 25500);
     };
-    return {multiply(front.r,sample.r), multiply(front.g,sample.g), multiply(front.b,sample.b),
+    return {multiply(front.r, sample.r), multiply(front.g, sample.g), multiply(front.b, sample.b),
             std::uint8_t(front.a + ((255 - front.a) * shade * opacity + 12750) / 25500)};
 }
-} // namespace
+}  // namespace
 void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<const ReferenceView> refs) {
     if (region.x < 0 || region.y < 0 || region.width < 0 || region.height < 0 ||
         std::size_t(region.width) * region.height != pixels.size())
         throw std::invalid_argument("Invalid reference target");
+    if (!refs.empty() && refs.front().track) {
+        const auto end = std::ranges::find_if(refs, [](const ReferenceView& v) { return !v.track; });
+        exposure_groups::mix(pixels, region, refs.first(std::size_t(end - refs.begin())));
+        refs = refs.subspan(std::size_t(end - refs.begin()));
+    }
     for (auto& ref : refs) {
         if (ref.width <= 0 || ref.height <= 0 || std::size_t(ref.width) * ref.height != ref.pixels.size())
             throw std::invalid_argument("Invalid reference surface");
-        auto source_pixel=[&](int x,int y){
-            if(ref.flip_x)x=ref.width-1-x;
-            if(ref.flip_y)y=ref.height-1-y;
-            return ref.pixels[std::size_t(y)*ref.width+x];
+        auto source_pixel = [&](int x, int y) {
+            if (ref.flip_x)
+                x = ref.width - 1 - x;
+            if (ref.flip_y)
+                y = ref.height - 1 - y;
+            return ref.pixels[std::size_t(y) * ref.width + x];
         };
         if (ref.pose != ReferencePose{} || ref.warp != Homography{}) {
             const auto inverse = ref.pose.inverse();
             const bool warped = ref.warp != Homography{};
             const auto projection = warped ? (ref.pose.matrix() * ref.warp).inverse() : Homography{};
             const auto sample = [&](int x, int y) {
-                return x < 0 || x >= ref.width || y < 0 || y >= ref.height
-                           ? PreviewPixel{}
-                           : source_pixel(x,y);
+                return x < 0 || x >= ref.width || y < 0 || y >= ref.height ? PreviewPixel{} : source_pixel(x, y);
             };
             for (int y = 0; y < region.height; ++y) {
                 const auto row =
@@ -271,17 +276,19 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
                         continue;
                     double u = row.x + x * inverse.a - .5, v = row.y + x * inverse.b - .5;
                     if (warped) {
-                        const auto point = projection.project({double(region.x) + x + .5 - ref.offset_x,
-                                                               double(region.y) + y + .5 - ref.offset_y});
-                        if (!point) continue;
-                        u=point->x-.5;
-                        v=point->y-.5;
+                        const auto point = projection.project(
+                            {double(region.x) + x + .5 - ref.offset_x, double(region.y) + y + .5 - ref.offset_y});
+                        if (!point)
+                            continue;
+                        u = point->x - .5;
+                        v = point->y - .5;
                     }
                     if (!(u > -1 && v > -1 && u < ref.width && v < ref.height))
                         continue;
-                    if(!ref.high_quality) {
-                        auto incoming=sample(int(std::floor(u+.5)),int(std::floor(v+.5)));
-                        if(incoming.a)pixel=compose_reference(pixel,incoming,ref);
+                    if (!ref.high_quality) {
+                        auto incoming = sample(int(std::floor(u + .5)), int(std::floor(v + .5)));
+                        if (incoming.a)
+                            pixel = compose_reference(pixel, incoming, ref);
                         continue;
                     }
                     const int x0 = int(std::floor(u)), y0 = int(std::floor(v));
@@ -294,10 +301,8 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
                         auto b = std::lerp(double(bl.*member), double(br.*member), u - x0);
                         return std::uint8_t(std::lround(std::lerp(a, b, v - y0)));
                     };
-                    const PreviewPixel incoming{channel(&PreviewPixel::r),
-                                                channel(&PreviewPixel::g),
-                                                channel(&PreviewPixel::b),
-                                                channel(&PreviewPixel::a)};
+                    const PreviewPixel incoming{channel(&PreviewPixel::r), channel(&PreviewPixel::g),
+                                                channel(&PreviewPixel::b), channel(&PreviewPixel::a)};
                     if (incoming.a)
                         pixel = compose_reference(pixel, incoming, ref);
                 }
@@ -310,15 +315,14 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
                    h = std::min<std::int64_t>(region.height, ref.height - oy);
         for (auto y = y0; y < h; ++y)
             for (auto x = x0; x < w; ++x) {
-                const auto incoming = source_pixel(int(x+ox),int(y+oy));
+                const auto incoming = source_pixel(int(x + ox), int(y + oy));
                 auto& pixel = pixels[std::size_t(y) * region.width + x];
                 if (incoming.a && (pixel.a != 255 || ref.blend == ReferenceBlend::Multiply))
                     pixel = compose_reference(pixel, incoming, ref);
             }
     }
 }
-void display_rgba(std::span<const PreviewPixel> src,
-                  std::span<std::uint8_t> out,
+void display_rgba(std::span<const PreviewPixel> src, std::span<std::uint8_t> out,
                   std::optional<PreviewPixel> background) {
     if (out.size() != src.size_bytes())
         throw std::invalid_argument("Wrong RGBA buffer size");
@@ -361,4 +365,4 @@ void display_rgba(std::span<const PreviewPixel> src,
         out[4 * i + 3] = 255;
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -7,7 +7,7 @@ class SlideFill {
     FillSettings settings_;
     Pixel paint_, match_;
     bool over_{}, erase_{}, changed_{};
-    Rect dirty_{},pending_{};
+    Rect dirty_{}, pending_{};
     std::stop_token stop_;
     Point previous_;
     std::optional<Raster> light_;
@@ -20,8 +20,12 @@ public:
     bool sweep(Point);
     const DocumentData& data() const { return data_; }
     Rect dirty() const { return dirty_; }
-    Rect take_damage() { auto next=pending_;pending_={};return next; }
+    Rect take_damage() {
+        auto next = pending_;
+        pending_ = {};
+        return next;
+    }
     bool changed() const { return changed_; }
     bool commit(Document&);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

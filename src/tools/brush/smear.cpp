@@ -78,7 +78,7 @@ void pass(const Field& src, Field& dst, int radius, bool horizontal, bool weight
         }
     }
 }
-} // namespace
+}  // namespace
 void Smear::Field::resize(int width, int height) {
     w = width;
     h = height;
@@ -104,4 +104,4 @@ void Smear::filter(Field& area, int radius, bool quality) {
     for (int i = 0; i < 3; ++i)
         run(even / 2 - int(i < narrow), false);
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

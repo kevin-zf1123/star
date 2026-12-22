@@ -27,4 +27,4 @@ inline FilterToolSettings default_filter_tool_settings(FilterToolKind kind) {
     }
     return settings;
 }
-} // namespace retas
+}  // namespace retas

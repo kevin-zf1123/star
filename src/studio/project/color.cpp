@@ -44,19 +44,19 @@ unsigned rgb_bytes(double r, double g, double b, bool* clipped) {
     };
     return (byte(r) << 16) | (byte(g) << 8) | byte(b);
 }
-} // namespace
+}  // namespace
 Channels color_coordinates(ColorModel model, unsigned rgb, double last) {
     double r = ((rgb >> 16) & 255) / 255., g = ((rgb >> 8) & 255) / 255., b = (rgb & 255) / 255.;
     if (model == ColorModel::RGB)
         return {r * 255, g * 255, b * 255};
     const auto hi = std::max({r, g, b}), lo = std::min({r, g, b}), d = hi - lo;
     if (model == ColorModel::Lab) {
-        const auto& linear=lab::linear_bytes();
-        r=linear[(rgb>>16)&255];
-        g=linear[(rgb>>8)&255];
-        b=linear[rgb&255];
+        const auto& linear = lab::linear_bytes();
+        r = linear[(rgb >> 16) & 255];
+        g = linear[(rgb >> 8) & 255];
+        b = linear[rgb & 255];
         const double x = lab::f((.4360657468742695 * r + .3851515095901597 * g + .1430784199651387 * b) / white_x);
-        const double y = lab::f(lab::y(r,g,b));
+        const double y = lab::f(lab::y(r, g, b));
         const double z = lab::f((.0139239214631694 * r + .0970813242314102 * g + .7140993568158808 * b) / white_z);
         return {116 * y - 16, 500 * (x - y), 200 * (y - z)};
     }
@@ -92,8 +92,7 @@ unsigned color_rgb(ColorModel model, Channels v, bool* clipped) {
         auto x = white_x * inv_f(f + v[1] / 500), y = inv_f(f), z = white_z * inv_f(f - v[2] / 200);
         return rgb_bytes(gamma(3.1341358529001173 * x - 1.6173859980180425 * y - .4906622179110975 * z),
                          gamma(-.9787954765557781 * x + 1.9162543773959888 * y + .033442873390367 * z),
-                         gamma(.0719553925579474 * x - .2289767598151821 * y + 1.405386035113118 * z),
-                         clipped);
+                         gamma(.0719553925579474 * x - .2289767598151821 * y + 1.405386035113118 * z), clipped);
     }
     if (model == ColorModel::CMYK) {
         const auto k = 1 - v[3] / 100;
@@ -107,4 +106,4 @@ unsigned color_rgb(ColorModel model, Channels v, bool* clipped) {
     };
     return rgb_bytes(channel(0), channel(4), channel(2), clipped);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

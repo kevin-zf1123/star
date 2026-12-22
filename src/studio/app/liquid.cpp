@@ -58,10 +58,10 @@ void glass(App& app, ui::Painter& p, Box area, float corner, bool solid = false)
         p.box(area, tint, corner, colors.edge, 1);
     p.box(area, Color::rgb(0, 0), corner, Color::rgb(light ? 0xffffff : 0xa5b8d7, .56f), 1);
 }
-} // namespace
+}  // namespace
 P orb_point(Box safe, const OrbPlacement& orb) {
-    return keep_inside(
-        {safe.x + orb.relative.x * safe.w, safe.y + orb.relative.y * safe.h}, safe, radius(safe, orb.radius));
+    return keep_inside({safe.x + orb.relative.x * safe.w, safe.y + orb.relative.y * safe.h}, safe,
+                       radius(safe, orb.radius));
 }
 Box orb_bounds(Box safe, const OrbPlacement& orb) {
     return circle(orb_point(safe, orb), radius(safe, orb.radius));
@@ -75,34 +75,48 @@ Edge snap_edge(Box safe, P p) {
 }
 Box orb_timeline_bounds(Box safe, const OrbPlacement& o) {
     auto r = radius(safe, o.radius);
-    const auto depth=o.panel_size.y;
+    const auto depth = o.panel_size.y;
     if (side(o.edge)) {
-        const float w = depth>0?std::min(safe.w,depth):std::min(safe.w * .65f, std::max(190.f, 6.6f * r));
+        const float w = depth > 0 ? std::min(safe.w, depth) : std::min(safe.w * .65f, std::max(190.f, 6.6f * r));
         return {o.edge == Edge::Left ? safe.x : safe.x + safe.w - w, safe.y, w, safe.h};
     }
-    const float h = depth>0?std::min(safe.h,depth):std::min(safe.h * .65f, std::max(145.f, 5.f * r));
+    const float h = depth > 0 ? std::min(safe.h, depth) : std::min(safe.h * .65f, std::max(145.f, 5.f * r));
     return {safe.x, o.edge == Edge::Above ? safe.y : safe.y + safe.h - h, safe.w, h};
 }
 namespace {
 // Keep the timeline on its edge. Only orthogonal strips shorten a
 // later one. The floating layout handles the other views independently.
-Box dock_strip(Box safe,const OrbPlacement& orb,std::span<const ui::EdgePanel> placed) {
-    auto b=orb_timeline_bounds(safe,orb);
-    for(const auto& item:placed) {
-        auto avoid=item.bounds.inset(-6);
-        if(b.clipped(avoid).empty())continue;
-        if(side(item.edge)==side(orb.edge)) {
-            if(item.edge!=orb.edge)continue;
-            if(orb.edge==Edge::Left)b.x=avoid.x+avoid.w;
-            if(orb.edge==Edge::Right)b.x=avoid.x-b.w;
-            if(orb.edge==Edge::Above)b.y=avoid.y+avoid.h;
-            if(orb.edge==Edge::Below)b.y=avoid.y-b.h;
-        } else if(side(item.edge)) {
-            if(item.edge==Edge::Left){auto shift=avoid.x+avoid.w-b.x;b.x+=shift;b.w-=shift;}
-            else b.w=avoid.x-b.x;
+Box dock_strip(Box safe, const OrbPlacement& orb, std::span<const ui::EdgePanel> placed) {
+    auto b = orb_timeline_bounds(safe, orb);
+    for (const auto& item : placed) {
+        auto avoid = item.bounds.inset(-6);
+        if (b.clipped(avoid).empty())
+            continue;
+        if (side(item.edge) == side(orb.edge)) {
+            if (item.edge != orb.edge)
+                continue;
+            if (orb.edge == Edge::Left)
+                b.x = avoid.x + avoid.w;
+            if (orb.edge == Edge::Right)
+                b.x = avoid.x - b.w;
+            if (orb.edge == Edge::Above)
+                b.y = avoid.y + avoid.h;
+            if (orb.edge == Edge::Below)
+                b.y = avoid.y - b.h;
+        } else if (side(item.edge)) {
+            if (item.edge == Edge::Left) {
+                auto shift = avoid.x + avoid.w - b.x;
+                b.x += shift;
+                b.w -= shift;
+            } else
+                b.w = avoid.x - b.x;
         } else {
-            if(item.edge==Edge::Above){auto shift=avoid.y+avoid.h-b.y;b.y+=shift;b.h-=shift;}
-            else b.h=avoid.y-b.y;
+            if (item.edge == Edge::Above) {
+                auto shift = avoid.y + avoid.h - b.y;
+                b.y += shift;
+                b.h -= shift;
+            } else
+                b.h = avoid.y - b.y;
         }
     }
     return b.clipped(safe);
@@ -138,7 +152,7 @@ void spring(float& position, float& velocity, float goal, float dt, float decay,
         velocity = 0;
     }
 }
-} // namespace
+}  // namespace
 bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlacement& orb, bool immediate) {
     const auto at = orb_point(safe, orb);
     const float r = std::clamp(orb.radius, 22.f, std::max(22.f, std::min(safe.w, safe.h) / 5));
@@ -174,10 +188,7 @@ bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlac
     contour = ui::droplet(at, r, walls, adhesion, std::min(r * .32f, wet * .63f));
     return true;
 }
-std::vector<Box> satellite_bounds(Box safe,
-                                  const OrbPlacement& o,
-                                  std::size_t count,
-                                  std::optional<float> direction,
+std::vector<Box> satellite_bounds(Box safe, const OrbPlacement& o, std::size_t count, std::optional<float> direction,
                                   const StudioLayout* workspace) {
     std::vector<Box> result;
     if (!count)
@@ -217,22 +228,69 @@ std::vector<Box> satellite_bounds(Box safe,
     }
     return result;
 }
-void App::set_compact(bool enabled) {
+void App::set_compact(bool enabled, bool animate) {
+    liquid.reveal.reset();
+    if (enabled != panels.layout.liquid && animate && !preferences_.liquid.reduce_motion && window && !home.visible &&
+        !scene().modal() && !scene().popup() && !gesture) {
+        // Retain only drawing commands and their shared textures. Reading the
+        // rendered screen back from the GPU would stall the first swipe frame.
+        scene().invalidate_surface(0);
+        liquid.reveal.emplace().previous = scene().paint(window->scale());
+    }
     cancel();
     panels.layout.liquid = enabled;
     if (enabled)
         panels.layout.seed_orbs();
     panels.manager = hide_panels = liquid.menu = liquid.settings = false;
-    liquid.modifiers={};
+    liquid.modifiers = {};
     liquid.wheels.clear();
-    liquid.floating.clear();liquid.displaced.clear();liquid.pages={};
-    liquid.windows.clear();liquid.strips.clear();liquid.window_tick={};liquid.resizing=0;
-    color_sweep.reset();liquid.picking=false;
+    liquid.floating.clear();
+    liquid.displaced.clear();
+    liquid.pages = {};
+    liquid.windows.clear();
+    liquid.strips.clear();
+    liquid.window_tick = {};
+    liquid.resizing = 0;
+    color_sweep.reset();
+    liquid.picking = false;
     panels.menu_view = 0;
     liquid.ring.reset();
     liquid.tap.reset();
     liquid.contact.reset();
     panels.changed = rebuild = true;
+}
+void App::reveal_workspace(ui::Frame& frame) {
+    if (!liquid.reveal)
+        return;
+    auto& motion = *liquid.reveal;
+    const auto area = frame.viewport;
+    if (area != motion.previous.viewport || frame.scale != motion.previous.scale || home.visible || scene().modal() ||
+        preferences_.liquid.reduce_motion) {
+        liquid.reveal.reset();
+        return;
+    }
+    if (motion.start == Clock::time_point{})
+        motion.start = Clock::now();
+    // Reveal the new workspace in the direction of the swipe. Draw the two
+    // disjoint viewport sections at native resolution, including glass panels.
+    const float height = std::round(area.h * motion.progress * frame.scale) / frame.scale;
+    const bool down = panels.layout.liquid;
+    const Box current{area.x, down ? area.y : area.y + area.h - height, area.w, height};
+    const Box old{area.x, down ? area.y + height : area.y, area.w, area.h - height};
+    for (auto& draw : frame.draws)
+        draw.clip = draw.clip.clipped(current);
+    std::erase_if(frame.draws, [](const auto& draw) { return draw.clip.empty(); });
+    for (const auto& draw : motion.previous.draws) {
+        auto clip = draw.clip.clipped(old);
+        if (!clip.empty()) {
+            frame.draws.push_back(draw);
+            frame.draws.back().clip = clip;
+        }
+    }
+    const float edge = down ? old.y : current.y;
+    ui::Painter shade(frame, old);
+    for (int i = 0; i < 8; ++i)
+        shade.box({area.x, edge + (down ? i : -1 - i), area.w, 1}, Color::rgb(0, .025f * (8 - i)));
 }
 void App::toggle_top_menu() {
     if (!panels.layout.liquid) {
@@ -256,146 +314,171 @@ void App::place_orb(Panel type, P point, Id source) {
     panels.changed = rebuild = true;
 }
 OrbPlacement App::displayed_orb(Id view) const {
-    auto result=panels.layout.orbs.at(view);
-    if(auto it=liquid.displaced.find(view);it!=liquid.displaced.end() && it->second!=P{}) {
-        auto p=orb_point(liquid.free,result);
-        result.relative=relative(liquid.free,{p.x+it->second.x,p.y+it->second.y});
+    auto result = panels.layout.orbs.at(view);
+    if (auto it = liquid.displaced.find(view); it != liquid.displaced.end() && it->second != P{}) {
+        auto p = orb_point(liquid.free, result);
+        result.relative = relative(liquid.free, {p.x + it->second.x, p.y + it->second.y});
     }
     return result;
 }
-Id App::add_quick_orb(OrbRole role,P at,Id parent) {
-    if((role==OrbRole::LightPager || role==OrbRole::TrackPager) && parent) {
-        auto& orbs=panels.layout.orbs;
-        orbs.at(parent).open=false;
-        for(auto& [id,orb]:orbs)if(orb.attached==parent && orb.role==role) {
-            orb.open=true;
-            liquid.active=id;
-            panels.changed=rebuild=true;
-            return id;
-        }
+Id App::add_quick_orb(OrbRole role, P at, Id parent) {
+    if ((role == OrbRole::LightPager || role == OrbRole::TrackPager) && parent) {
+        auto& orbs = panels.layout.orbs;
+        orbs.at(parent).open = false;
+        for (auto& [id, orb] : orbs)
+            if (orb.attached == parent && orb.role == role) {
+                if (!orb.open)
+                    orb.panel_size = panels.layout.compact_pager_size;
+                orb.open = true;
+                liquid.active = id;
+                panels.changed = rebuild = true;
+                return id;
+            }
     }
-    const bool pages=role==OrbRole::TrackPager||role==OrbRole::LightPager;
-    place_orb(pages?Panel::Timing:Panel::Commands,at);
-    auto id=liquid.active;
-    auto& item=panels.layout.orbs.at(id);
-    item.role=role;
-    item.radius=pages?32.f:role==OrbRole::Modifiers?30.f:26.f;
-    item.open=pages;
-    item.attached=parent;
-    if(parent)liquid.floating.reparent(id,parent);
+    const bool pages = role == OrbRole::TrackPager || role == OrbRole::LightPager;
+    place_orb(pages ? Panel::Timing : Panel::Commands, at);
+    auto id = liquid.active;
+    auto& item = panels.layout.orbs.at(id);
+    item.role = role;
+    item.radius = pages ? 32.f : role == OrbRole::Modifiers ? 30.f : 26.f;
+    item.open = pages;
+    if (pages)
+        item.panel_size = panels.layout.compact_pager_size;
+    item.attached = parent;
+    if (role == OrbRole::TrackPager && parent)
+        item.pager_vertical = panels.layout.panels.at(parent).vertical;
+    if (parent)
+        liquid.floating.reparent(id, parent);
     return id;
 }
 // Hit the orb where it is actually displayed. A finger holding the left
 // end of a wide grip can be well over 100 points from the strip centre.
-Id App::pager_snap(Id source,P pointer,Box body) {
-    float best=std::numeric_limits<float>::max();
+Id App::pager_snap(Id source, P pointer, Box body) {
+    float best = std::numeric_limits<float>::max();
     Id nearest{};
-    for(const auto& [id,control]:liquid.handles) {
-        if(id==source || !scene().contains(control))continue;
-        auto& desk=panels.layout;
-        auto found=desk.orbs.find(id);
-        if(found==desk.orbs.end() || found->second.pager())continue;
-        const auto kind=desk.panels.at(id).kind;
-        if(kind!=Panel::Timing && kind!=Panel::LightTable)continue;
-        const auto bounds=scene().bounds(control);
-        if(bounds.empty())continue;
-        const auto at=center(bounds);
-        const auto radius=std::min(bounds.w,bounds.h)*.5f;
-        const float keep=id==liquid.pages.snap_target?16.f:0.f;
-        const auto tip=distance(at,pointer);
-        const auto direct=tip<=radius+24+keep;
-        float score=tip;
-        if(!direct) {
-            if(body.empty())continue;
+    for (const auto& [id, control] : liquid.handles) {
+        if (id == source || !scene().contains(control))
+            continue;
+        auto& desk = panels.layout;
+        auto found = desk.orbs.find(id);
+        if (found == desk.orbs.end() || found->second.pager())
+            continue;
+        const auto kind = desk.panels.at(id).kind;
+        if (kind != Panel::Timing && kind != Panel::LightTable)
+            continue;
+        const auto bounds = scene().bounds(control);
+        if (bounds.empty())
+            continue;
+        const auto at = center(bounds);
+        const auto radius = std::min(bounds.w, bounds.h) * .5f;
+        const float keep = id == liquid.pages.snap_target ? 16.f : 0.f;
+        const auto tip = distance(at, pointer);
+        const auto direct = tip <= radius + 24 + keep;
+        float score = tip;
+        if (!direct) {
+            if (body.empty())
+                continue;
             // Distance to a rounded rectangle, including the corner arcs.
-            const float r=std::min({18.f,body.w*.5f,body.h*.5f});
-            const auto gap=distance(at,{std::clamp(at.x,body.x+r,body.x+body.w-r),
-                                        std::clamp(at.y,body.y+r,body.y+body.h-r)})-r-radius;
-            if(gap>10+keep)continue;
-            score=1000+gap+tip*.06f;
+            const float r = std::min({18.f, body.w * .5f, body.h * .5f});
+            const auto gap = distance(at, {std::clamp(at.x, body.x + r, body.x + body.w - r),
+                                           std::clamp(at.y, body.y + r, body.y + body.h - r)}) -
+                             r - radius;
+            if (gap > 10 + keep)
+                continue;
+            score = 1000 + gap + tip * .06f;
         }
-        score-=keep*.5f;
-        if(score<best){best=score;nearest=id;}
+        score -= keep * .5f;
+        if (score < best) {
+            best = score;
+            nearest = id;
+        }
     }
     return nearest;
 }
 void App::show_pager_snap(Id target) {
-    auto& active=liquid.pages.snap_target;
-    if(target==active)return;
-    auto redraw=[this](Id view) {
-        auto it=liquid.handles.find(view);
-        if(it!=liquid.handles.end() && scene().contains(it->second))scene().invalidate(it->second);
+    auto& active = liquid.pages.snap_target;
+    if (target == active)
+        return;
+    auto redraw = [this](Id view) {
+        auto it = liquid.handles.find(view);
+        if (it != liquid.handles.end() && scene().contains(it->second))
+            scene().invalidate(it->second);
     };
     redraw(active);
-    active=target;
+    active = target;
     redraw(active);
 }
-Id App::finish_timing_drag(Id view,P at,bool vertical,std::optional<Id> chosen) {
-    auto& desk=panels.layout;
-    auto& o=desk.orbs.at(view);
-    auto parent=chosen?*chosen:pager_snap(view,at,{});
+Id App::finish_timing_drag(Id view, P at, bool vertical, std::optional<Id> chosen) {
+    auto& desk = panels.layout;
+    auto& o = desk.orbs.at(view);
+    auto parent = chosen ? *chosen : pager_snap(view, at, {});
     show_pager_snap(0);
-    if(!desk.orbs.contains(parent) || parent==view || desk.orbs.at(parent).pager())parent=0;
-    auto safe=liquid.free;
-    const float gap=std::min({at.x-safe.x,at.y-safe.y,safe.x+safe.w-at.x,safe.y+safe.h-at.y});
-    const auto role=parent?(desk.panels.at(parent).kind==Panel::LightTable?OrbRole::LightPager:OrbRole::TrackPager):
-        (o.pager()?o.role:OrbRole::TrackPager);
-    if(!o.pager()) {
-        if(!parent && gap<=2*o.radius) {
-            o.relative=relative(safe,keep_inside(at,safe,o.radius));
-            o.edge=snap_edge(safe,at);
-            desk.panels.at(view).vertical=side(o.edge);
-            o.open=true;
-            liquid.active=view;
-            panels.changed=rebuild=true;
+    if (!desk.orbs.contains(parent) || parent == view || desk.orbs.at(parent).pager())
+        parent = 0;
+    auto safe = liquid.free;
+    const float gap = std::min({at.x - safe.x, at.y - safe.y, safe.x + safe.w - at.x, safe.y + safe.h - at.y});
+    const auto role =
+        parent ? (desk.panels.at(parent).kind == Panel::LightTable ? OrbRole::LightPager : OrbRole::TrackPager)
+               : (o.pager() ? o.role : OrbRole::TrackPager);
+    if (!o.pager()) {
+        if (!parent && gap <= 2 * o.radius) {
+            o.relative = relative(safe, keep_inside(at, safe, o.radius));
+            o.edge = snap_edge(safe, at);
+            desk.panels.at(view).vertical = side(o.edge);
+            o.open = true;
+            liquid.active = view;
+            panels.changed = rebuild = true;
             return view;
         }
         // Pull a separate flipper out of the timeline. Preserve the timeline
         // button as an attachment site and leave its own panel settings intact.
-        o.open=false;
-        const auto child=add_quick_orb(role,at,parent);
-        desk.orbs.at(child).pager_vertical=vertical;
-        if(parent)message(tr(role==OrbRole::LightPager?"pager.attach":"pager.attach_track"));
+        o.open = false;
+        const auto child = add_quick_orb(role, at, parent);
+        desk.orbs.at(child).pager_vertical = vertical;
+        if (parent)
+            message(tr(role == OrbRole::LightPager ? "pager.attach" : "pager.attach_track"));
         return child;
     }
-    if(parent) {
+    if (parent) {
         // A parent has one parking place. Reuse it without stacking two
         // identical controls or creating another orb on collapse.
         std::vector<Id> previous;
-        for(const auto& [other,item]:desk.orbs)
-            if(other!=view && item.attached==parent)previous.push_back(other);
-        for(auto other:previous) {
+        for (const auto& [other, item] : desk.orbs)
+            if (other != view && item.attached == parent)
+                previous.push_back(other);
+        for (auto other : previous) {
             liquid.floating.forget(other);
             desk.close(other);
         }
-        desk.orbs.at(parent).open=false;
+        desk.orbs.at(parent).open = false;
     }
-    liquid.floating.reparent(view,parent);
-    if(parent && parent!=o.attached)
-        message(tr(role==OrbRole::LightPager?"pager.attach":"pager.attach_track"));
-    o.attached=parent;
-    o.role=role;
-    o.relative=relative(safe,keep_inside(at,safe,o.radius));
-    o.edge=snap_edge(safe,at);
-    o.pager_vertical=vertical;
-    o.open=true;
-    liquid.active=view;
-    panels.changed=rebuild=true;
+    liquid.floating.reparent(view, parent);
+    if (parent && parent != o.attached)
+        message(tr(role == OrbRole::LightPager ? "pager.attach" : "pager.attach_track"));
+    o.attached = parent;
+    o.role = role;
+    o.relative = relative(safe, keep_inside(at, safe, o.radius));
+    o.edge = snap_edge(safe, at);
+    o.pager_vertical = vertical;
+    o.open = true;
+    liquid.active = view;
+    panels.changed = rebuild = true;
     return view;
 }
 void App::switch_pager(Id view) {
-    auto& desk=panels.layout;
-    if(!desk.orbs.contains(view) || !desk.orbs.at(view).pager() || liquid.pages.drag)return;
-    auto& orb=desk.orbs.at(view);
-    auto at=center(pager_bounds(view));
-    orb.relative=relative(liquid.free,at);
-    orb.attached=0;
-    orb.role=orb.role==OrbRole::LightPager?OrbRole::TrackPager:OrbRole::LightPager;
+    auto& desk = panels.layout;
+    if (!desk.orbs.contains(view) || !desk.orbs.at(view).pager() || liquid.pages.drag)
+        return;
+    auto& orb = desk.orbs.at(view);
+    auto at = center(pager_bounds(view));
+    orb.relative = relative(liquid.free, at);
+    orb.attached = 0;
+    orb.role = orb.role == OrbRole::LightPager ? OrbRole::TrackPager : OrbRole::LightPager;
     liquid.floating.forget(view);
-    liquid.displaced[view]={};
+    liquid.displaced[view] = {};
     liquid.pages.slides.erase(view);
-    liquid.active=view;
-    panels.changed=rebuild=true;
+    liquid.active = view;
+    panels.changed = rebuild = true;
 }
 void App::toggle_tool(int direction) {
     const auto& set = preferences_.liquid;
@@ -413,14 +496,17 @@ void App::toggle_tool(int direction) {
                 if (auto* slot = keys.slot(id))
                     append(*slot);
     } else {
-        const bool has_ink = std::ranges::find(set.tools,tool_code(Tool::Ink))!=set.tools.end();
+        const bool has_ink = std::ranges::find(set.tools, tool_code(Tool::Ink)) != set.tools.end();
         for (const auto& name : set.tools) {
             auto tool = native_tool(name);
-            if (!tool) continue;
+            if (!tool)
+                continue;
             // The default Pen entry means the last brush of the unified
             // group. Explicit Ink and subtool bindings remain exact.
-            if (*tool==Tool::Pen && !has_ink) tool=last_brush();
-            if (tool_choice(*tool)) choices.emplace_back(*tool,"");
+            if (*tool == Tool::Pen && !has_ink)
+                tool = last_brush();
+            if (tool_choice(*tool))
+                choices.emplace_back(*tool, "");
         }
     }
     if (choices.empty()) {
@@ -442,27 +528,40 @@ void App::orb_action(Id view, int direction) {
         return;
     auto& orb = desk.orbs.at(view);
     auto type = desk.panels.at(view).kind;
-    if(orb.role==OrbRole::Modifiers) {
-        if(!gesture && !helper_drag && !opening.valid()) {
+    if (orb.role == OrbRole::Modifiers) {
+        if (!gesture && !helper_drag && !opening.valid()) {
             refresh_modifier_pad(true);
             open_shortcuts(true);
         }
         return;
     }
-    if(orb.role==OrbRole::Draft){quick_draft(frame);return;}
-    if(orb.role==OrbRole::ColorPick){toggle_auto_pick();return;}
-    if(orb.role==OrbRole::Playback){if(motion)leave_motion();else motion_toggle();return;}
-    if(orb.role==OrbRole::LightPager) {
-        orb.open=true;
-        liquid.active=view;
-        panels.changed=rebuild=true;
+    if (orb.role == OrbRole::Draft) {
+        quick_draft(frame);
+        return;
+    }
+    if (orb.role == OrbRole::ColorPick) {
+        toggle_auto_pick();
+        return;
+    }
+    if (orb.role == OrbRole::Playback) {
+        if (motion)
+            leave_motion();
+        else
+            motion_toggle();
+        return;
+    }
+    if (orb.role == OrbRole::LightPager) {
+        orb.open = true;
+        liquid.active = view;
+        panels.changed = rebuild = true;
         return;
     }
     if (type == Panel::Tools) {
-        if (orb.tool_group.empty() && orb_family(view).tag==tool_family(options.tool).tag) toggle_tool(direction);
-        else choose_orb_member(view,orb_member(orb_family(view)));
-    }
-    else if (type == Panel::Timing) {
+        if (orb.tool_group.empty() && orb_family(view).tag == tool_family(options.tool).tag)
+            toggle_tool(direction);
+        else
+            choose_orb_member(view, orb_member(orb_family(view)));
+    } else if (type == Panel::Timing) {
         if (!orb.open)
             orb.edge = snap_edge(liquid.safe, orb_point(liquid.safe, orb));
         orb.open = !orb.open;
@@ -479,37 +578,49 @@ void App::orb_action(Id view, int direction) {
     panels.changed = rebuild = true;
 }
 void App::update_liquid(Clock::time_point now) {
+    if (auto& reveal = liquid.reveal; reveal && reveal->start != Clock::time_point{}) {
+        auto seconds = std::chrono::duration<float>(now - reveal->start).count();
+        reveal->progress = ease(seconds / .225f);
+        if (reveal->progress >= 1 || preferences_.liquid.reduce_motion)
+            reveal.reset();
+        scene().invalidate_surface(0);
+    }
     advance_switches(now);
     advance_satellites(now);
     advance_modifier_pad(now);
     pager_tick(now);
     if (panels.layout.liquid && !xview.open) {
-        const auto dt=std::max(0.f,std::chrono::duration<float>(now-liquid.window_tick).count());
-        liquid.window_tick=now;
-        for(auto& [view,home]:liquid.panel_homes) {
-            if(view==liquid.resizing || (liquid.pages.drag && liquid.pages.drag->view==view))continue;
-            auto shift=liquid.windows.advance(view,dt,preferences_.liquid.reduce_motion);
-            auto item=liquid.panel_frames.find(view);
-            if(item==liquid.panel_frames.end() || !scene().contains(item->second))continue;
-            auto box=home;box.x+=shift.x;box.y+=shift.y;
-            if(scene().bounds(item->second)!=box)scene().set_bounds(item->second,box);
+        const auto dt = std::max(0.f, std::chrono::duration<float>(now - liquid.window_tick).count());
+        liquid.window_tick = now;
+        for (auto& [view, home] : liquid.panel_homes) {
+            if (view == liquid.resizing || (liquid.pages.drag && liquid.pages.drag->view == view))
+                continue;
+            auto shift = liquid.windows.advance(view, dt, preferences_.liquid.reduce_motion);
+            auto item = liquid.panel_frames.find(view);
+            if (item == liquid.panel_frames.end() || !scene().contains(item->second))
+                continue;
+            auto box = home;
+            box.x += shift.x;
+            box.y += shift.y;
+            if (scene().bounds(item->second) != box)
+                scene().set_bounds(item->second, box);
         }
         for (auto& [view, widget] : liquid.handles) {
             if (!scene().contains(widget) || !panels.layout.orbs.contains(view))
                 continue;
             auto& pose = liquid.poses[view];
-            if(!liquid.contact || liquid.contact->view!=view) {
-                const auto dt=std::max(0.f,std::chrono::duration<float>(now-pose.last).count());
-                auto shift=liquid.floating.advance(view,dt,preferences_.liquid.reduce_motion);
-                liquid.displaced[view]=shift;
+            if (!liquid.contact || liquid.contact->view != view) {
+                const auto dt = std::max(0.f, std::chrono::duration<float>(now - pose.last).count());
+                auto shift = liquid.floating.advance(view, dt, preferences_.liquid.reduce_motion);
+                liquid.displaced[view] = shift;
             }
-            auto o=displayed_orb(view);
+            auto o = displayed_orb(view);
             if (!pose.advance(now, liquid.safe, liquid.walls, o, preferences_.liquid.reduce_motion))
                 continue;
             scene().set_bounds(widget, pose.contour.bounds());
             scene().invalidate(widget);
-            if(auto it=liquid.arcs.find(view);it!=liquid.arcs.end()&&scene().contains(it->second)){
-                scene().set_bounds(it->second,arc_bounds(view));
+            if (auto it = liquid.arcs.find(view); it != liquid.arcs.end() && scene().contains(it->second)) {
+                scene().set_bounds(it->second, arc_bounds(view));
                 scene().invalidate(it->second);
             }
             if (auto it = liquid.satellites.find(view); it != liquid.satellites.end()) {
@@ -518,12 +629,14 @@ void App::update_liquid(Clock::time_point now) {
                     scene().set_bounds(it->second[i], items[i]);
             }
         }
-        for(auto& [view,widget]:liquid.pages.handles) {
-            auto it=panels.layout.orbs.find(view);
-            if(it==panels.layout.orbs.end() || !scene().contains(widget) ||
-               (liquid.pages.drag && liquid.pages.drag->view==view))continue;
-            const auto next=pager_bounds(view);
-            if(scene().bounds(widget)!=next)scene().set_bounds(widget,next);
+        for (auto& [view, widget] : liquid.pages.handles) {
+            auto it = panels.layout.orbs.find(view);
+            if (it == panels.layout.orbs.end() || !scene().contains(widget) ||
+                (liquid.pages.drag && liquid.pages.drag->view == view))
+                continue;
+            const auto next = pager_bounds(view);
+            if (scene().bounds(widget) != next)
+                scene().set_bounds(widget, next);
         }
     }
     update_hands(now);
@@ -537,15 +650,13 @@ void App::update_liquid(Clock::time_point now) {
             drag_hint();
     }
     if (!liquid.ring && !scene().modal()) {
-        if (panels.drag && panels.drag->kind == Grip::Tab && !panels.drag->moved &&
-            now - panels.drag->since >= hold) {
+        if (panels.drag && panels.drag->kind == Grip::Tab && !panels.drag->moved && now - panels.drag->since >= hold) {
             show_ring(panels.drag->view, panels.drag->down, RingKind::Panel);
         } else if (liquid.contact && !liquid.contact->resize && !liquid.contact->moved &&
                    now - liquid.contact->since >= hold) {
             auto view = liquid.contact->view;
             const auto kind = panels.layout.panels.at(view).kind;
-            show_ring(view, liquid.contact->down, kind != Panel::Tools ? RingKind::Orb :
-                      RingKind::Tool);
+            show_ring(view, liquid.contact->down, kind != Panel::Tools ? RingKind::Orb : RingKind::Tool);
         }
     }
     if (liquid.tap && !liquid.ring && !liquid.contact && now - liquid.tap->second >= twice) {
@@ -561,37 +672,44 @@ namespace {
 // touched rim follows the pointer in both directions, including at corners.
 void size_orb(const OrbContact& drag, OrbPlacement& orb, Box safe, Box walls) {
     const auto before = drag.initial_cap;
-    auto anchor = orb_point(safe,drag.original);
+    auto anchor = orb_point(safe, drag.original);
     auto axis = [](float a, float low, float span, float r, float old) {
-        if (a<=low+r) return 0.f;
-        if (a>=low+span-r) return 1.f;
+        if (a <= low + r)
+            return 0.f;
+        if (a >= low + span - r)
+            return 1.f;
         return old;
     };
-    const auto initial = radius(safe,drag.original.radius);
-    orb.relative = {axis(anchor.x,safe.x,safe.w,initial,drag.original.relative.x),
-                    axis(anchor.y,safe.y,safe.h,initial,drag.original.relative.y)};
-    const auto inset = before.radius-distance(before.center,drag.down);
+    const auto initial = radius(safe, drag.original.radius);
+    orb.relative = {axis(anchor.x, safe.x, safe.w, initial, drag.original.relative.x),
+                    axis(anchor.y, safe.y, safe.h, initial, drag.original.relative.y)};
+    const auto inset = before.radius - distance(before.center, drag.down);
     const auto miss = [&](float r) {
-        auto candidate=orb;
-        candidate.radius=r;
+        auto candidate = orb;
+        candidate.radius = r;
         DropPose pose;
-        pose.advance({},safe,walls,candidate,true);
-        const auto& cap=pose.contour.circles.front();
-        return distance(drag.position,cap.center) - cap.radius + inset;
+        pose.advance({}, safe, walls, candidate, true);
+        const auto& cap = pose.contour.circles.front();
+        return distance(drag.position, cap.center) - cap.radius + inset;
     };
-    auto min=radius(safe,0.f);
-    auto max=radius(safe,std::max(safe.w,safe.h));
-    if (miss(initial)>0) min=initial;
-    else max=initial;
-    for (int i=0; i<std::numeric_limits<float>::digits; ++i) {
-        auto t=(min+max)*.5f;
-        if (t==min || t==max) break;
-        if (miss(t)>0) min=t;
-        else max=t;
+    auto min = radius(safe, 0.f);
+    auto max = radius(safe, std::max(safe.w, safe.h));
+    if (miss(initial) > 0)
+        min = initial;
+    else
+        max = initial;
+    for (int i = 0; i < std::numeric_limits<float>::digits; ++i) {
+        auto t = (min + max) * .5f;
+        if (t == min || t == max)
+            break;
+        if (miss(t) > 0)
+            min = t;
+        else
+            max = t;
     }
-    orb.radius=(min+max)*.5f;
+    orb.radius = (min + max) * .5f;
 }
-} // namespace
+}  // namespace
 void App::orb_input(Id view, Id id, const ui::Event& e) {
     using enum ui::Input;
     auto& desk = panels.layout;
@@ -603,8 +721,9 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
     if (e.type == Cancel || e.type == Blur) {
         if (contact && contact->view == view) {
             orb = contact->original;
-            orb.relative=contact->home;
-            if(kind==Panel::Timing)show_pager_snap(0);
+            orb.relative = contact->home;
+            if (kind == Panel::Timing)
+                show_pager_snap(0);
             contact.reset();
             liquid.ring.reset();
             liquid.tap.reset();
@@ -618,12 +737,12 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         c.view = view;
         c.widget = id;
         c.down = c.position = e.position;
-        c.home=orb.relative;
+        c.home = orb.relative;
         c.original = displayed_orb(view);
         c.since = Clock::now();
-        const auto& contour=liquid.poses.at(view).contour;
-        c.initial_cap=contour.circles.front();
-        c.resize = contour.depth(e.position)<=std::min(b.w,b.h)*.135f;
+        const auto& contour = liquid.poses.at(view).contour;
+        c.initial_cap = contour.circles.front();
+        c.resize = contour.depth(e.position) <= std::min(b.w, b.h) * .135f;
         liquid.active = view;
         if (liquid.tap && liquid.tap->first != view)
             liquid.tap.reset();
@@ -644,23 +763,23 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
     auto vec = P{e.position.x - c.down.x, e.position.y - c.down.y};
     if (c.moved) {
         liquid.tap.reset();
-        liquid.displaced[view]={};
+        liquid.displaced[view] = {};
         liquid.floating.forget(view);
-        if(c.resize)orb.relative=c.original.relative;
+        if (c.resize)
+            orb.relative = c.original.relative;
         if (c.resize) {
-            size_orb(c,orb,liquid.free,liquid.walls);
+            size_orb(c, orb, liquid.free, liquid.walls);
         } else {
             auto at = orb_point(liquid.free, c.original);
-            orb.relative =
-                relative(liquid.free, keep_inside({at.x + vec.x, at.y + vec.y}, liquid.free, orb.radius));
+            orb.relative = relative(liquid.free, keep_inside({at.x + vec.x, at.y + vec.y}, liquid.free, orb.radius));
         }
         if (e.type == Move || c.resize) {
             auto& pose = liquid.poses[view];
             pose.advance(Clock::now(), liquid.free, liquid.walls, orb, c.resize || preferences_.liquid.reduce_motion);
             scene().set_bounds(id, pose.contour.bounds());
             scene().invalidate(id);
-            if(auto it=liquid.arcs.find(view);it!=liquid.arcs.end()&&scene().contains(it->second)){
-                scene().set_bounds(it->second,arc_bounds(view));
+            if (auto it = liquid.arcs.find(view); it != liquid.arcs.end() && scene().contains(it->second)) {
+                scene().set_bounds(it->second, arc_bounds(view));
                 scene().invalidate(it->second);
             }
             auto items = satellite_bounds(liquid.free, orb, liquid.satellites[view].size(), pose.direction, &desk);
@@ -668,15 +787,16 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
                 scene().set_bounds(liquid.satellites[view][i], items[i]);
         }
     }
-    if(c.moved && liquid.panel_homes.contains(view) && !orb.pager()) {
-        auto next=compact_home(view);
-        liquid.panel_homes[view]=next;
-        compact_pressure(view,next);
-        if(auto found=liquid.panel_frames.find(view);found!=liquid.panel_frames.end() && scene().contains(found->second))
-            scene().set_bounds(found->second,next);
+    if (c.moved && liquid.panel_homes.contains(view) && !orb.pager()) {
+        auto next = compact_home(view);
+        liquid.panel_homes[view] = next;
+        compact_pressure(view, next);
+        if (auto found = liquid.panel_frames.find(view);
+            found != liquid.panel_frames.end() && scene().contains(found->second))
+            scene().set_bounds(found->second, next);
     }
-    if(kind==Panel::Timing && c.moved && !c.resize) {
-        const auto target=pager_snap(view,c.position,orb_bounds(liquid.free,orb));
+    if (kind == Panel::Timing && c.moved && !c.resize) {
+        const auto target = pager_snap(view, c.position, orb_bounds(liquid.free, orb));
         show_pager_snap(target);
     }
     if (e.type != Up)
@@ -708,7 +828,7 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
                            distance(finish.down, finish.position) > finish.original.radius * .65f &&
                            distance(finish.down, finish.position) < finish.original.radius * 4;
         if (kind == Panel::Timing && !finish.resize) {
-            const auto target=liquid.pages.snap_target;
+            const auto target = liquid.pages.snap_target;
             if (flick && !target) {
                 orb = finish.original;
                 auto p = orb_point(liquid.free, orb), mid = center(liquid.free);
@@ -717,16 +837,16 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
                 orb.open = true;
                 desk.panels.at(view).vertical = side(orb.edge);
             } else {
-                orb=finish.original;
-                orb.relative=finish.home;
-                finish_timing_drag(view,finish.position,desk.panels.at(view).vertical,target);
+                orb = finish.original;
+                orb.relative = finish.home;
+                finish_timing_drag(view, finish.position, desk.panels.at(view).vertical, target);
             }
         } else if (flick && kind == Panel::LightTable) {
-            orb=finish.original;
-            const auto areas=satellite_bounds(liquid.free,orb,2,liquid.poses[view].direction,&desk);
-            for(std::size_t i=0;i<areas.size();++i)
-                if(hit(finish.position,areas[i])) {
-                    light_quick_action(view,i);
+            orb = finish.original;
+            const auto areas = satellite_bounds(liquid.free, orb, 2, liquid.poses[view].direction, &desk);
+            for (std::size_t i = 0; i < areas.size(); ++i)
+                if (hit(finish.position, areas[i])) {
+                    light_quick_action(view, i);
                     return;
                 }
             orb_action(view);
@@ -736,19 +856,19 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
             auto areas = satellite_bounds(liquid.free, orb, slots.size(), liquid.poses[view].direction, &desk);
             for (std::size_t i = 0; i < areas.size(); ++i)
                 if (hit(finish.position, areas[i])) {
-                    choose_orb_member(view,slots[i]);
+                    choose_orb_member(view, slots[i]);
                     return;
                 }
-            const auto direction=(std::abs(vec.x)>std::abs(vec.y)?-vec.x:-vec.y)>=0 ? 1 : -1;
-            auto choices=orb_choices(orb_family(view));
+            const auto direction = (std::abs(vec.x) > std::abs(vec.y) ? -vec.x : -vec.y) >= 0 ? 1 : -1;
+            auto choices = orb_choices(orb_family(view));
             if (!choices.empty()) {
-                auto current=orb_member(orb_family(view)).key();
-                auto selected=std::ranges::find(choices,current,&OrbTool::key);
-                auto i=selected==choices.end()?0:std::size_t(selected-choices.begin());
-                i=direction>0?(i+1)%choices.size():(i+choices.size()-1)%choices.size();
-                choose_orb_member(view,choices[i]);
+                auto current = orb_member(orb_family(view)).key();
+                auto selected = std::ranges::find(choices, current, &OrbTool::key);
+                auto i = selected == choices.end() ? 0 : std::size_t(selected - choices.begin());
+                i = direction > 0 ? (i + 1) % choices.size() : (i + choices.size() - 1) % choices.size();
+                choose_orb_member(view, choices[i]);
             }
-        } else if (flick && orb.role!=OrbRole::Modifiers) {
+        } else if (flick && orb.role != OrbRole::Modifiers) {
             orb = finish.original;
             if (kind == Panel::Filmstrip || kind == Panel::Drawing || kind == Panel::Subview)
                 step(vec.x >= 0 ? 1 : -1);
@@ -758,20 +878,21 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         panels.changed = rebuild = true;
         return;
     }
-    if(orb.role==OrbRole::Draft||orb.role==OrbRole::Playback||orb.role==OrbRole::ColorPick||orb.role==OrbRole::Modifiers) {
-        liquid.tap.reset();orb_action(view);return;
+    if (orb.role == OrbRole::Draft || orb.role == OrbRole::Playback || orb.role == OrbRole::ColorPick ||
+        orb.role == OrbRole::Modifiers) {
+        liquid.tap.reset();
+        orb_action(view);
+        return;
     }
     if (liquid.tap && liquid.tap->first == view && now - liquid.tap->second < twice) {
         liquid.tap.reset();
-        show_ring(view, center(scene().bounds(id)), kind != Panel::Tools ? RingKind::Orb :
-                  RingKind::Tool);
+        show_ring(view, center(scene().bounds(id)), kind != Panel::Tools ? RingKind::Orb : RingKind::Tool);
     } else
         liquid.tap = std::pair{view, now};
 }
 void App::draw_orb(ui::Painter& p, Box r, Id view) {
     auto& u = panels.layout;
-    if (!u.orbs.contains(view) ||
-        (liquid.ring && liquid.ring->view == view && liquid.ring->kind != RingKind::Color))
+    if (!u.orbs.contains(view) || (liquid.ring && liquid.ring->view == view && liquid.ring->kind != RingKind::Color))
         return;
     auto& ball = u.orbs.at(view);
     auto kind = u.panels.at(view).kind;
@@ -788,38 +909,36 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
         p.glass_shape(pose.contour, base, g);
         base.a = 0;
     }
-    const bool active = ball.role==OrbRole::Modifiers ? liquid.modifiers.held!=0 :
-                        ball.role==OrbRole::ColorPick ? liquid.picking :
-                        ball.role==OrbRole::Draft ? draft_row.has_value() :
-                        ball.role==OrbRole::Playback ? motion :
-                        kind==Panel::Tools ? orb_family(view).tag==tool_family(options.tool).tag
-                                          : ball.open || liquid.active==view;
-    const bool target=liquid.pages.snap_target==view;
-    const auto hint=kind==Panel::LightTable?Color::rgb(0xff966e):theme.accent;
-    if(target)base=Color{hint.r,hint.g,hint.b,.38f};
-    p.shape(pose.contour, base,target?hint:active?theme.accent:edge,target?3.5f:active?1.5f:1.f);
+    const bool active = ball.role == OrbRole::Modifiers   ? liquid.modifiers.held != 0
+                        : ball.role == OrbRole::ColorPick ? liquid.picking
+                        : ball.role == OrbRole::Draft     ? draft_row.has_value()
+                        : ball.role == OrbRole::Playback  ? motion
+                        : kind == Panel::Tools            ? orb_family(view).tag == tool_family(options.tool).tag
+                                                          : ball.open || liquid.active == view;
+    const bool target = liquid.pages.snap_target == view;
+    const auto hint = kind == Panel::LightTable ? Color::rgb(0xff966e) : theme.accent;
+    if (target)
+        base = Color{hint.r, hint.g, hint.b, .38f};
+    p.shape(pose.contour, base, target ? hint : active ? theme.accent : edge, target ? 3.5f : active ? 1.5f : 1.f);
     r = circle(at, rad);
-    if(ball.role==OrbRole::Modifiers){
-        glyph(p,r,Glyph::Keyboard,active?theme.accent:theme.ink,rad*1.13f);
-    } else if(ball.role==OrbRole::Draft) {
-        glyph(p,r,Glyph::Pencil,active?theme.accent:theme.ink,rad*1.13f);
-        glyph(p,{at.x+rad*.18f,at.y+rad*.14f,rad*.68f,rad*.68f},Glyph::Add,theme.accent,rad*.64f);
-    } else if(ball.role==OrbRole::ColorPick || ball.role==OrbRole::Playback){
-        glyph(p,r,ball.role==OrbRole::ColorPick?Glyph::Dropper:(motion?Glyph::Close:Glyph::Play),
-              active?theme.accent:theme.ink,rad*.99f);
+    if (ball.role == OrbRole::Modifiers) {
+        glyph(p, r, Glyph::Keyboard, active ? theme.accent : theme.ink, rad * 1.13f);
+    } else if (ball.role == OrbRole::Draft) {
+        glyph(p, r, Glyph::Pencil, active ? theme.accent : theme.ink, rad * 1.13f);
+        glyph(p, {at.x + rad * .18f, at.y + rad * .14f, rad * .68f, rad * .68f}, Glyph::Add, theme.accent, rad * .64f);
+    } else if (ball.role == OrbRole::ColorPick || ball.role == OrbRole::Playback) {
+        glyph(p, r, ball.role == OrbRole::ColorPick ? Glyph::Dropper : (motion ? Glyph::Close : Glyph::Play),
+              active ? theme.accent : theme.ink, rad * .99f);
     } else if (kind == Panel::Wheel) {
         const auto c = Color::rgb(unsigned(((options.color >> 8) & 255) << 16 | ((options.color >> 24) & 255) << 8 |
                                            ((options.color >> 40) & 255)));
         p.box(r.inset(rad * .24f), c, rad, theme.edge, 1, 1);
-    } else if (ball.role==OrbRole::LightPager) {
-        glyph(p,r,Glyph::Light,theme.ink,rad*.94f);
+    } else if (ball.role == OrbRole::LightPager) {
+        glyph(p, r, Glyph::Light, theme.ink, rad * .94f);
     } else if (kind == Panel::Timing) {
         glyph(p, {r.x, r.y + rad * .27f, r.w, rad * .84f}, Glyph::Timeline, theme.ink, rad * .79f);
-        p.text({r.x, r.y + rad, r.w, rad * .71f},
-               std::to_string((motion ? motion_frame : frame) + 1),
-               theme.ink,
-               rad * .43f,
-               ui::Align::Center);
+        p.text({r.x, r.y + rad, r.w, rad * .71f}, std::to_string((motion ? motion_frame : frame) + 1), theme.ink,
+               rad * .43f, ui::Align::Center);
     } else {
         const auto icon = kind == Panel::Tools     ? orb_family(view).icon
                           : kind == Panel::Drawing ? Glyph::Info
@@ -837,64 +956,76 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
 void App::panel_sizer(Id view, Id root, Box box, Box limits, bool left, bool above) {
     // Keep the opposite corner fixed. The resize hit target stays larger
     // than the drawn grip, including on the inside edge of a docked strip.
-    const auto at=[left,above](Box b) {
-        return Box{left?0:b.w-36,above?0:b.h-36,36,36};
+    const auto at = [left, above](Box b) { return Box{left ? 0 : b.w - 36, above ? 0 : b.h - 36, 36, 36}; };
+    const bool popup = view == popup_view;
+    const auto minimum = panels.layout.minimum(view);
+    const bool vertical = panels.layout.panels.at(view).kind == Panel::Timing && panels.layout.panels.at(view).vertical;
+    Widget grip{PanelSizer, root, Kind::Canvas, at(box), 8};
+    grip.tip = grip.accessible_name = tr("liquid.resize_panel");
+    grip.hit_test = [left, above](P p, Box b) {
+        return (left ? p.x - b.x : b.x + b.w - p.x) + (above ? p.y - b.y : b.y + b.h - p.y) <= 38;
     };
-    const bool popup=view==popup_view;
-    const auto minimum=panels.layout.minimum(view);
-    const bool vertical=panels.layout.panels.at(view).kind==Panel::Timing &&
-                        panels.layout.panels.at(view).vertical;
-    Widget grip{PanelSizer,root,Kind::Canvas,at(box),8};
-    grip.tip=grip.accessible_name=tr("liquid.resize_panel");
-    grip.hit_test=[left,above](P p,Box b) {
-        return (left?p.x-b.x:b.x+b.w-p.x)+(above?p.y-b.y:b.y+b.h-p.y)<=38;
+    grip.paint = [this, left, above](auto& p, Box b) {
+        const float x = left ? b.x + 5 : b.x + b.w - 5, y = above ? b.y + 5 : b.y + b.h - 5;
+        auto c = ui::palette(scene().theme());
+        for (float n : {7, 12, 17})
+            p.line({x + (left ? n : -n), y}, {x, y + (above ? n : -n)}, c.secondary, 1.8f);
     };
-    grip.paint=[this,left,above](auto& p,Box b) {
-        const float x=left?b.x+5:b.x+b.w-5, y=above?b.y+5:b.y+b.h-5;
-        auto c=ui::palette(scene().theme());
-        for(float n:{7,12,17})p.line({x+(left?n:-n),y},{x,y+(above?n:-n)},c.secondary,1.8f);
-    };
-    using Grab=std::pair<P,Box>;
-    grip.on_event=[this,view,limits,left,above,minimum,vertical,popup,at,
-                   down=std::make_shared<std::optional<Grab>>()](auto& s,Id id,const auto& e) {
+    using Grab = std::pair<P, Box>;
+    grip.on_event = [this, view, limits, left, above, minimum, vertical, popup, at,
+                     down = std::make_shared<std::optional<Grab>>()](auto& s, Id id, const auto& e) {
         using enum ui::Input;
-        if(e.type==Down) {
+        if (e.type == Down) {
             liquid.tap.reset();
-            down->emplace(e.position,s.bounds(s.get(id).parent));
-            liquid.resizing=view;
-            if(!popup)liquid.active=view;
+            down->emplace(e.position, s.bounds(s.get(id).parent));
+            liquid.resizing = view;
+            if (!popup)
+                liquid.active = view;
             return;
         }
-        if(!*down)return;
-        if(e.type==Cancel||e.type==Blur){liquid.resizing=0;down->reset();rebuild=true;return;}
-        if(e.type!=Up && e.type!=Move)return;
-        const auto [pressed,box]=**down;
-        const float dx=e.position.x-pressed.x,dy=e.position.y-pressed.y;
-        if(!std::isfinite(dx)||!std::isfinite(dy))return;
-        auto next=box;
-        auto maxw=std::max(box.w,left?box.x+box.w-limits.x:limits.x+limits.w-box.x);
-        auto maxh=std::max(box.h,above?box.y+box.h-limits.y:limits.y+limits.h-box.y);
-        next.w=std::clamp(box.w+(left?-dx:dx),std::min(maxw,minimum.x),maxw);
-        next.h=std::clamp(box.h+(above?-dy:dy),std::min(maxh,minimum.y),maxh);
-        if(left)next.x+=box.w-next.w;
-        if(above)next.y+=box.h-next.h;
+        if (!*down)
+            return;
+        if (e.type == Cancel || e.type == Blur) {
+            liquid.resizing = 0;
+            down->reset();
+            rebuild = true;
+            return;
+        }
+        if (e.type != Up && e.type != Move)
+            return;
+        const auto [pressed, box] = **down;
+        const float dx = e.position.x - pressed.x, dy = e.position.y - pressed.y;
+        if (!std::isfinite(dx) || !std::isfinite(dy))
+            return;
+        auto next = box;
+        auto maxw = std::max(box.w, left ? box.x + box.w - limits.x : limits.x + limits.w - box.x);
+        auto maxh = std::max(box.h, above ? box.y + box.h - limits.y : limits.y + limits.h - box.y);
+        next.w = std::clamp(box.w + (left ? -dx : dx), std::min(maxw, minimum.x), maxw);
+        next.h = std::clamp(box.h + (above ? -dy : dy), std::min(maxh, minimum.y), maxh);
+        if (left)
+            next.x += box.w - next.w;
+        if (above)
+            next.y += box.h - next.h;
         // Scene reconciles capture after each bounds change. Keep the
         // handle inside both rectangles even when a drag crosses a full grip.
-        const auto parent=s.get(id).parent;
-        const auto current=s.bounds(parent);
-        s.set_bounds(id,at({0,0,std::min(current.w,next.w),std::min(current.h,next.h)}));
-        s.set_bounds(parent,next);
-        s.set_bounds(id,at(next));
-        if(panels.layout.liquid)compact_pressure(view,next);
-        if(e.type!=Up)return;
-        liquid.resizing=0;
+        const auto parent = s.get(id).parent;
+        const auto current = s.bounds(parent);
+        s.set_bounds(id, at({0, 0, std::min(current.w, next.w), std::min(current.h, next.h)}));
+        s.set_bounds(parent, next);
+        s.set_bounds(id, at(next));
+        if (panels.layout.liquid)
+            compact_pressure(view, next);
+        if (e.type != Up)
+            return;
+        liquid.resizing = 0;
         down->reset();
-        if(popup)popup_rect=next;
-        else if(auto it=panels.layout.orbs.find(view);it!=panels.layout.orbs.end()) {
-            it->second.panel_size=vertical?P{next.h,next.w}:P{next.w,next.h};
-            panels.changed=true;
+        if (popup)
+            popup_rect = next;
+        else if (auto it = panels.layout.orbs.find(view); it != panels.layout.orbs.end()) {
+            it->second.panel_size = vertical ? P{next.h, next.w} : P{next.w, next.h};
+            panels.changed = true;
         }
-        rebuild=true;
+        rebuild = true;
     };
     put(std::move(grip));
 }
@@ -909,80 +1040,130 @@ void App::place_compact_view(Id view, Box b, int z) {
     back.radius = type == Panel::Timing ? 10 : 18;
     back.translucent = preferences_.placement != GlassPlacement::Off;
     put(back);
-    liquid.panel_frames[view]=panels.control(view,frame).value();
-    auto body = type == Panel::Properties                           ? PropertyBody
+    liquid.panel_frames[view] = panels.control(view, frame).value();
+    auto body = property_panel(type)                                ? PropertyBody
                 : type == Panel::Drawing || type == Panel::Exposure ? InspectorBody
                 : type == Panel::Tools                              ? ToolsBody
                                                                     : PanelScroll;
     const float pad = type == Panel::Timing ? 4 : 9;
     put({body, frame, Kind::Group, {pad, pad, b.w - 2 * pad, b.h - 2 * pad}});
     panel_contents(type, {0, 0, b.w - 2 * pad, b.h - 2 * pad});
-    const auto& orb=panels.layout.orbs.at(view);
-    bool left=orb.relative.x>.5f,above=orb.relative.y>.5f;
-    if(type==Panel::Timing) {
-        if(v.vertical)left=orb.edge==Edge::Right;
-        else above=orb.edge==Edge::Below;
+    const auto& orb = panels.layout.orbs.at(view);
+    bool left = orb.relative.x > .5f, above = orb.relative.y > .5f;
+    if (type == Panel::Timing) {
+        if (v.vertical)
+            left = orb.edge == Edge::Right;
+        else
+            above = orb.edge == Edge::Below;
     }
-    panel_sizer(view,frame,b,liquid.free,left,above);
+    panel_sizer(view, frame, b, liquid.free, left, above);
     panels.building = 0;
 }
 Box App::compact_home(Id id) const {
-    const auto& desk=panels.layout;
-    const auto& o=desk.orbs.at(id);
-    if(o.pager())return pager_home(id);
-    const auto kind=desk.panels.at(id).kind;
-    const auto free=liquid.free;
-    const auto r=orb_bounds(free,o);
-    const auto minimum=desk.minimum(id);
-    const auto desired=o.panel_size.x>0 ? o.panel_size :
-        kind==Panel::Filmstrip?(desk.panels.at(id).vertical?P{138,512}:P{512,138}):kind==Panel::Navigator?P{296,206}:
-        kind==Panel::LightTable?P{330,468}:P{296,326};
-    const auto width=std::min(free.w,std::max(minimum.x,desired.x));
-    const auto height=std::min(free.h,std::max(minimum.y,desired.y));
-    const auto gap=kind==Panel::LightTable ? o.radius+68 : 12.f;
-    const auto x=o.relative.x>.5f?r.x-gap-width:r.x+r.w+gap;
-    const auto y=o.relative.y>.5f?r.y+r.h-height:r.y;
-    return {std::clamp(x,free.x,std::max(free.x,free.x+free.w-width)),
-            std::clamp(y,free.y,std::max(free.y,free.y+free.h-height)),width,height};
+    const auto& desk = panels.layout;
+    const auto& o = desk.orbs.at(id);
+    if (o.pager())
+        return pager_home(id);
+    const auto kind = desk.panels.at(id).kind;
+    const auto free = liquid.free;
+    const auto r = orb_bounds(free, o);
+    const auto minimum = desk.minimum(id);
+    const auto desired = o.panel_size.x > 0          ? o.panel_size
+                         : kind == Panel::Filmstrip  ? (desk.panels.at(id).vertical ? P{138, 512} : P{512, 138})
+                         : kind == Panel::Navigator  ? P{296, 206}
+                         : kind == Panel::LightTable ? P{330, 468}
+                         : kind == Panel::ToolDetail ? P{532, 632}
+                                                     : P{296, 326};
+    const auto width = std::min(free.w, std::max(minimum.x, desired.x));
+    const auto height = std::min(free.h, std::max(minimum.y, desired.y));
+    const auto gap = kind == Panel::LightTable ? o.radius + 68 : 12.f;
+    const auto x = o.relative.x > .5f ? r.x - gap - width : r.x + r.w + gap;
+    const auto y = o.relative.y > .5f ? r.y + r.h - height : r.y;
+    return {std::clamp(x, free.x, std::max(free.x, free.x + free.w - width)),
+            std::clamp(y, free.y, std::max(free.y, free.y + free.h - height)), width, height};
 }
 
-void App::compact_pressure(Id held,Box box) {
-    const auto& desk=panels.layout;
-    auto free=liquid.free;
-    if(free.empty())return;
+void App::compact_pressure(Id held, Box box) {
+    const auto& desk = panels.layout;
+    auto free = liquid.free;
+    if (free.empty())
+        return;
     std::vector<ui::EdgePanel> windows;
     // A directly manipulated rectangle stays under the pointer. Compute every
     // other target from undisturbed anchors, independent of animation time.
-    if(held && !box.empty()) {
+    if (held && !box.empty()) {
         liquid.windows.forget(held);
-        windows.push_back({held,box});
+        windows.push_back({held, box});
     }
-    for(auto& strip:liquid.strips)if(strip.id!=held)windows.push_back(strip);
-    if(liquid.active!=held && liquid.panel_homes.contains(liquid.active))
-        windows.push_back({liquid.active,liquid.panel_homes.at(liquid.active)});
-    for(auto it=liquid.panel_homes.rbegin();it!=liquid.panel_homes.rend();++it)
-        if(it->first!=held && it->first!=liquid.active)windows.push_back({it->first,it->second});
-    const bool instant=preferences_.liquid.reduce_motion || liquid.window_tick==Clock::time_point{};
-    auto pressure=liquid.windows.arrange(free,windows,9,instant);
-    for(const auto& [id,home]:desk.orbs) {
-        if(home.pager() || id==held)continue;
-        auto kind=desk.panels.at(id).kind;
-        auto footprint=orb_bounds(free,home);
-        const auto children=home.role==OrbRole::Modifiers?4u:
-            kind==Panel::Tools?orb_children(id).size():kind==Panel::LightTable?2u:0u;
-        if(children)for(auto child:satellite_bounds(free,home,children,{},&desk))
-            footprint=footprint.united(child);
-        auto attached=std::ranges::find_if(desk.orbs,[id](auto& d) {
-            return d.second.pager() && d.second.open && d.second.attached==id;
-        });
-        const auto ignore=attached==desk.orbs.end()?0:attached->first;
-        auto shift=liquid.floating.avoid(id,footprint,free,pressure,9,ignore,
-                                        instant || !liquid.poses.contains(id));
+    for (auto& strip : liquid.strips)
+        if (strip.id != held)
+            windows.push_back(strip);
+    if (liquid.active != held && liquid.panel_homes.contains(liquid.active))
+        windows.push_back({liquid.active, liquid.panel_homes.at(liquid.active)});
+    for (auto it = liquid.panel_homes.rbegin(); it != liquid.panel_homes.rend(); ++it)
+        if (it->first != held && it->first != liquid.active)
+            windows.push_back({it->first, it->second});
+    const bool instant = preferences_.liquid.reduce_motion || liquid.window_tick == Clock::time_point{};
+    auto pressure = liquid.windows.arrange(free, windows, 9, instant);
+    for (const auto& [id, home] : desk.orbs) {
+        if (home.pager() || id == held)
+            continue;
+        auto kind = desk.panels.at(id).kind;
+        auto footprint = orb_bounds(free, home);
+        const auto children = home.role == OrbRole::Modifiers ? 4u
+                              : kind == Panel::Tools          ? orb_children(id).size()
+                              : kind == Panel::LightTable     ? 2u
+                                                              : 0u;
+        if (children)
+            for (auto child : satellite_bounds(free, home, children, {}, &desk))
+                footprint = footprint.united(child);
+        auto attached = std::ranges::find_if(
+            desk.orbs, [id](auto& d) { return d.second.pager() && d.second.open && d.second.attached == id; });
+        // A pager dragged slowly across the screen must not push its
+        // attachment target out from under the approaching finger.
+        const auto& drag = liquid.pages.drag;
+        const bool landing =
+            drag && drag->axis == PageDrag::Move && (kind == Panel::LightTable || kind == Panel::Timing);
+        const auto ignore = landing ? drag->view : attached == desk.orbs.end() ? 0 : attached->first;
+        auto shift =
+            liquid.floating.avoid(id, footprint, free, pressure, 9, ignore, instant || !liquid.poses.contains(id));
         // During resize reduced-motion controls still need one bounds update.
-        if(!held || !liquid.handles.contains(id))liquid.displaced[id]=shift;
+        if (!held || !liquid.handles.contains(id))
+            liquid.displaced[id] = shift;
     }
 }
 
+void App::compact_exit() {
+    const auto safe = liquid.safe;
+    Box box{safe.x + safe.w - 43, safe.y + 2, 42, 42};
+    auto occupied = [&] {
+        for (auto& [_, handle] : liquid.handles)
+            if (scene().contains(handle) && !scene().bounds(handle).clipped(box).empty())
+                return true;
+        return false;
+    };
+    while (box.x > safe.x + 48 && occupied())
+        box.x -= 48;
+    Widget exit{CompactHomeOrb, 0, Kind::Button, box, 18};
+    exit.plain = true;
+    exit.radius = 21;
+    exit.tip = exit.accessible_name = tr("liquid.toFull");
+    exit.hit_test = [](P p, Box b) { return hit(p, b); };
+    exit.paint = [this](auto& p, Box b) {
+        auto c = ui::palette(scene().theme());
+        auto drop = ui::droplet(center(b), b.w / 2, liquid.walls, {0, -1}, .86f);
+        if (preferences_.placement == GlassPlacement::Off)
+            p.shape(drop, c.panel, c.edge, 1);
+        else
+            p.glass_shape(drop, appearance.glass_tint(scene().theme()), scene().glass());
+        glyph(p, b, Glyph::Layout, c.ink, 19);
+    };
+    exit.on_event = [this](auto&, Id, const auto& e) {
+        if (e.type == ui::Input::Action)
+            set_compact(false);
+    };
+    put(std::move(exit));
+}
 void App::liquid_workspace(Box screen) {
     auto& desk = panels.layout;
     panels.cells.clear();
@@ -990,28 +1171,35 @@ void App::liquid_workspace(Box screen) {
     liquid.handles.clear();
     liquid.pages.handles.clear();
     liquid.panel_frames.clear();
-    for(auto& [view,_]:liquid.panel_homes)if(!desk.orbs.contains(view)||!desk.orbs.at(view).open)
-        liquid.windows.forget(view);
+    for (auto& [view, _] : liquid.panel_homes)
+        if (!desk.orbs.contains(view) || !desk.orbs.at(view).open)
+            liquid.windows.forget(view);
     liquid.panel_homes.clear();
-    liquid.strips.clear();liquid.resizing=0;
+    liquid.strips.clear();
+    liquid.resizing = 0;
     liquid.satellites.clear();
     liquid.modifiers.controls.clear();
-    liquid.modifiers.overlay=0;
-    if(!liquid.modifiers.contacts.empty() || !liquid.modifiers.flights.empty()) {
-        std::erase_if(liquid.modifiers.contacts,[&](const auto& entry){
-            auto it=desk.orbs.find(entry.second.view);
-            return it==desk.orbs.end() || it->second.role!=OrbRole::Modifiers;
+    liquid.modifiers.overlay = 0;
+    if (!liquid.modifiers.contacts.empty() || !liquid.modifiers.flights.empty()) {
+        std::erase_if(liquid.modifiers.contacts, [&](const auto& entry) {
+            auto it = desk.orbs.find(entry.second.view);
+            return it == desk.orbs.end() || it->second.role != OrbRole::Modifiers;
         });
         refresh_modifier_pad(file_view.open || xview.open || bool(liquid.ring));
     }
-    for(auto& [_,wheel]:liquid.wheels)wheel.overlay=0;
+    for (auto& [_, wheel] : liquid.wheels)
+        wheel.overlay = 0;
     liquid.arcs.clear();
-    if(file_view.open && !motion) {
-        liquid.free=liquid.safe;
-        auto area=liquid.safe;
-        if(liquid.menu){area.y+=65;area.h-=65;}
+    if (file_view.open && !motion) {
+        liquid.free = liquid.safe;
+        auto area = liquid.safe;
+        if (liquid.menu) {
+            area.y += 65;
+            area.h -= 65;
+        }
         file_workspace(area);
-        if(liquid.menu && !file_view.modal() && !cut.visible() && !modal_settings && !movie_dialog.visible)top_menu();
+        if (liquid.menu && !file_view.modal() && !cut.visible() && !modal_settings && !movie_dialog.visible)
+            top_menu();
         return;
     }
     if (xview.open && project.has_sheet_view() && !motion) {
@@ -1024,8 +1212,8 @@ void App::liquid_workspace(Box screen) {
         sheet_workspace(area);
         status_toast(area, true);
         if (liquid.menu && !alignment && !cut.visible() && !xview.dialog && !modal_settings && !liquid.settings &&
-            !popup_view && !movie_dialog.visible && !motion_options && !modal_color && !modal_plugins && !modal_references &&
-            !shortcuts_open && !panels.manager)
+            !popup_view && !movie_dialog.visible && !motion_options && !modal_color && !modal_plugins &&
+            !modal_references && !shortcuts_open && !panels.manager)
             top_menu();
         return;
     }
@@ -1033,26 +1221,28 @@ void App::liquid_workspace(Box screen) {
     Box free = liquid.safe;
     std::vector<Id> order;
     for (auto& [id, orb] : desk.orbs)
-        if (id != liquid.active)
+        if (id != liquid.active && id != desk.standard_pager)
             order.push_back(id);
-    if (desk.orbs.contains(liquid.active))
+    if (desk.orbs.contains(liquid.active) && liquid.active != desk.standard_pager)
         order.push_back(liquid.active);
     int z = 2;
     std::erase_if(liquid.poses, [&](const auto& item) { return !desk.orbs.contains(item.first); });
     liquid.free = free;
     const auto now = Clock::now();
-    const auto drawing=keys.target(options.tool);
-    const bool show_arcs = project.active_id() &&
-                           (drawing==Tool::Ink || drawing==Tool::Pen || drawing==Tool::Brush);
-    auto& strips=liquid.strips;
-    std::erase_if(liquid.displaced,[&](const auto& pair){
-        if(desk.orbs.contains(pair.first))return false;
-        liquid.floating.forget(pair.first);return true;
+    const auto drawing = keys.target(options.tool);
+    const bool show_arcs =
+        project.active_id() && (drawing == Tool::Ink || drawing == Tool::Pen || drawing == Tool::Brush);
+    auto& strips = liquid.strips;
+    std::erase_if(liquid.displaced, [&](const auto& pair) {
+        if (desk.orbs.contains(pair.first))
+            return false;
+        liquid.floating.forget(pair.first);
+        return true;
     });
     if (project.production() && project.sheet() && !motion && !liquid.ring) {
-        const float width=std::min(196.f,free.w-16);
-        Box tag{free.x+(free.w-width)*.5f,free.y+(liquid.menu?69.f:0.f),width,37};
-        canvas_completion(0,tag);
+        const float width = std::min(196.f, free.w - 16);
+        Box tag{free.x + (free.w - width) * .5f, free.y + (liquid.menu ? 69.f : 0.f), width, 37};
+        canvas_completion(0, tag);
     }
     if (!motion || motion_timeline)
         for (auto id : order) {
@@ -1061,328 +1251,394 @@ void App::liquid_workspace(Box screen) {
             if (panel.kind != Panel::Timing || !o.open || o.pager())
                 continue;
             auto slot = dock_strip(free, o, strips);
-            if(slot.empty())continue;
+            if (slot.empty())
+                continue;
             panel.vertical = side(o.edge);
-            if (o.panel_size.x>0) {
-                auto& length=panel.vertical?slot.h:slot.w;
-                auto& start=panel.vertical?slot.y:slot.x;
-                const auto wanted=std::min(length,o.panel_size.x);
-                if((panel.vertical?o.relative.y:o.relative.x)>.5f)start+=length-wanted;
-                length=wanted;
+            if (o.panel_size.x > 0) {
+                auto& length = panel.vertical ? slot.h : slot.w;
+                auto& start = panel.vertical ? slot.y : slot.x;
+                const auto wanted = std::min(length, o.panel_size.x);
+                if ((panel.vertical ? o.relative.y : o.relative.x) > .5f)
+                    start += length - wanted;
+                length = wanted;
             }
             place_compact_view(id, slot, z++);
-            strips.push_back({id,slot,o.edge});
+            strips.push_back({id, slot, o.edge});
         }
-    for(auto id:order) {
-        const auto& o=desk.orbs.at(id);
-        if(!o.open || (o.attached && desk.orbs.contains(o.attached) && desk.orbs.at(o.attached).open))continue;
-        const auto kind=desk.panels.at(id).kind;
-        if((o.pager() && !motion) || (kind!=Panel::Timing && kind!=Panel::Tools && kind!=Panel::Commands))
-            liquid.panel_homes[id]=compact_home(id);
+    for (auto id : order) {
+        const auto& o = desk.orbs.at(id);
+        if (!o.open || (o.attached && desk.orbs.contains(o.attached) && desk.orbs.at(o.attached).open))
+            continue;
+        const auto kind = desk.panels.at(id).kind;
+        if ((o.pager() && !motion) || (kind != Panel::Timing && kind != Panel::Tools && kind != Panel::Commands))
+            liquid.panel_homes[id] = compact_home(id);
     }
     compact_pressure();
-    if(liquid.window_tick==Clock::time_point{})liquid.window_tick=now;
+    if (liquid.window_tick == Clock::time_point{})
+        liquid.window_tick = now;
     for (auto id : order) {
-        const auto kind=desk.panels.at(id).kind;
-        auto& pose=liquid.poses[id];
-        auto o=displayed_orb(id);
-        pose.advance(now,free,liquid.walls,o,preferences_.liquid.reduce_motion);
-        if(o.pager()) {
-            if(!o.open || (o.attached && desk.orbs.at(o.attached).open))continue;
-            if(o.open) {
-                if(!motion)pager_control(id,z);
+        const auto kind = desk.panels.at(id).kind;
+        auto& pose = liquid.poses[id];
+        auto o = displayed_orb(id);
+        pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion);
+        if (o.pager()) {
+            if (!o.open || (o.attached && desk.orbs.at(o.attached).open))
+                continue;
+            if (o.open) {
+                if (!motion)
+                    pager_control(id, z);
                 continue;
             }
         }
         const auto r = pose.contour.bounds();
         if (o.open && kind != Panel::Timing && kind != Panel::Tools && kind != Panel::Commands) {
-            auto b=liquid.panel_homes.at(id);
-            const auto offset=liquid.windows.displacement(id);
-            b.x+=offset.x;b.y+=offset.y;
-            place_compact_view(id,b,z++);
+            auto b = liquid.panel_homes.at(id);
+            const auto offset = liquid.windows.displacement(id);
+            b.x += offset.x;
+            b.y += offset.y;
+            place_compact_view(id, b, z++);
         }
-        const Id control=kind==Panel::LightTable && !scene().contains(14508)?14508:
-            o.role==OrbRole::Modifiers && !scene().contains(14520)?14520:dynamic_id++;
+        const Id control = kind == Panel::LightTable && !scene().contains(14508)      ? 14508
+                           : o.role == OrbRole::Modifiers && !scene().contains(14520) ? 14520
+                                                                                      : dynamic_id++;
         Widget w{control, 0, Kind::Canvas, r, z++};
-        if(kind==Panel::LightTable)w.accessible_name=panel_type(kind).title();
+        if (kind == Panel::LightTable)
+            w.accessible_name = panel_type(kind).title();
         w.hit_test = [this, id](P at, Box) {
             auto it = liquid.poses.find(id);
             return it != liquid.poses.end() && it->second.contour.contains(at);
         };
-        w.tip =
-            kind == Panel::Timing ? tr("liquid.timing") : panel_type(kind).title() + "  ·  " + tr("liquid.size");
-        if (kind==Panel::Tools) w.tip=tr(orb_family(id).title)+" · "+tr("liquid.size");
-        if(o.role==OrbRole::LightPager)w.tip=w.accessible_name=tr("pager.light");
-        if(o.role==OrbRole::Playback || o.role==OrbRole::ColorPick)
-            w.tip=w.accessible_name=tr(o.role==OrbRole::Playback?"pager.play":"pager.pick");
-        if(o.role==OrbRole::Modifiers) {
-            w.accessible_name=tr("orb.modifiers");
-            w.tip=tr("orb.modifierHint");
-            w.selected=liquid.modifiers.held!=0;
+        w.tip = kind == Panel::Timing ? tr("liquid.timing") : panel_type(kind).title() + "  ·  " + tr("liquid.size");
+        if (kind == Panel::Tools)
+            w.tip = tr(orb_family(id).title) + " · " + tr("liquid.size");
+        if (o.role == OrbRole::LightPager)
+            w.tip = w.accessible_name = tr("pager.light");
+        if (o.role == OrbRole::Playback || o.role == OrbRole::ColorPick)
+            w.tip = w.accessible_name = tr(o.role == OrbRole::Playback ? "pager.play" : "pager.pick");
+        if (o.role == OrbRole::Modifiers) {
+            w.accessible_name = tr("orb.modifiers");
+            w.tip = tr("orb.modifierHint");
+            w.selected = liquid.modifiers.held != 0;
         }
-        if(o.role==OrbRole::Draft) {
-            w.tip=w.accessible_name=tr("draft.quick");
-            w.selected=draft_row.has_value();
+        if (o.role == OrbRole::Draft) {
+            w.tip = w.accessible_name = tr("draft.quick");
+            w.selected = draft_row.has_value();
         }
-        if(o.role==OrbRole::ColorPick)w.selected=liquid.picking;
-        if(o.role==OrbRole::Playback)w.selected=bool(motion);
+        if (o.role == OrbRole::ColorPick)
+            w.selected = liquid.picking;
+        if (o.role == OrbRole::Playback)
+            w.selected = bool(motion);
         w.paint = [this, id](auto& p, auto r) { draw_orb(p, r, id); };
         w.on_event = [this, id](auto&, auto widget, const auto& e) { orb_input(id, widget, e); };
         liquid.handles[id] = w.id;
         put(std::move(w));
-        if(o.role==OrbRole::Modifiers) {
-            modifier_satellites(id,z);
+        if (o.role == OrbRole::Modifiers) {
+            modifier_satellites(id, z);
         } else if (kind == Panel::Tools) {
-            orbit_satellites(id,z);
-            if (show_arcs && orb_family(id).tag==tool_family(options.tool).tag)
-                pen_arcs(id,z);
-        } else if (kind==Panel::LightTable) {
-            light_drop_targets[liquid.handles.at(id)]={id,ReferenceScope::Drawing};
-            light_satellites(id,z);
+            orbit_satellites(id, z);
+            if (show_arcs && orb_family(id).tag == tool_family(options.tool).tag)
+                pen_arcs(id, z);
+        } else if (kind == Panel::LightTable) {
+            light_drop_targets[liquid.handles.at(id)] = {id, ReferenceScope::Drawing};
+            light_satellites(id, z);
         }
     }
-    if(!liquid.modifiers.controls.empty())modifier_overlay(z);
+    if (!liquid.modifiers.controls.empty())
+        modifier_overlay(z);
     if (liquid.menu && !alignment && !modal_references && !modal_assignment && !modal_previews && !cut.visible() &&
         !xview.dialog && !liquid.ring && !liquid.settings && !modal_settings && !modal_mapping && !modal_color &&
-        !movie_dialog.visible && !motion_options && !popup_view && !panels.manager && !shortcuts_open && !modal_report && !modal_plugins)
+        !movie_dialog.visible && !motion_options && !popup_view && !panels.manager && !shortcuts_open &&
+        !modal_report && !modal_plugins)
         top_menu();
     status_toast(free, false);
 }
 void App::light_quick_action(Id view, std::size_t which) {
     liquid.tap.reset();
-    if (!project.active_id() || project.blank() || motion || gesture) return;
-    const bool needs_reference=which && reference_group().empty();
-    if (auto it=panels.layout.orbs.find(view);it!=panels.layout.orbs.end())
-        it->second.open=needs_reference;
-    liquid.active=view;
-    panels.changed=rebuild=true;
+    if (!project.active_id() || (!which && project.blank()) || motion || gesture)
+        return;
+    const bool needs_reference = which && !can_move_reference();
+    if (auto it = panels.layout.orbs.find(view); it != panels.layout.orbs.end())
+        it->second.open = needs_reference;
+    liquid.active = view;
+    panels.changed = rebuild = true;
     if (needs_reference) {
         message(tr("light.add_ref_first"));
         return;
     }
-    if (which) select_tool(Tool::LightMove);
-    else start_alignment();
+    if (which)
+        select_tool(Tool::LightMove);
+    else
+        start_alignment();
 }
-void App::modifier_satellites(Id view,int& z) {
-    const auto areas=satellite_bounds(liquid.free,displayed_orb(view),4,liquid.poses.at(view).direction,
-                                      &panels.layout);
-    static constexpr unsigned bits[]{ModifierPad::primary,ui::Alt,ui::Shift,ModifierPad::space};
+void App::modifier_satellites(Id view, int& z) {
+    const auto areas =
+        satellite_bounds(liquid.free, displayed_orb(view), 4, liquid.poses.at(view).direction, &panels.layout);
+    static constexpr unsigned bits[]{ModifierPad::primary, ui::Alt, ui::Shift, ModifierPad::space};
 #ifdef __APPLE__
-    constexpr const char* labels[]{"input.command","input.option","input.shift","input.space_2"};
+    constexpr const char* labels[]{"input.command", "input.option", "input.shift", "input.space_2"};
 #else
-    constexpr const char* labels[]{"input.ctrl","input.alt","input.shift","input.space_2"};
+    constexpr const char* labels[]{"input.ctrl", "input.alt", "input.shift", "input.space_2"};
 #endif
-    auto& pad=liquid.modifiers;
-    for(unsigned i=0;i<areas.size();++i) {
-        const auto bit=bits[i];
-        const Id action=14521+i;
-        Widget key{scene().contains(action)?dynamic_id++:action,0,Kind::Canvas,areas[i],z++};
+    auto& pad = liquid.modifiers;
+    for (unsigned i = 0; i < areas.size(); ++i) {
+        const auto bit = bits[i];
+        const Id action = 14521 + i;
+        Widget key{scene().contains(action) ? dynamic_id++ : action, 0, Kind::Canvas, areas[i], z++};
         liquid.satellites[view].push_back(key.id);
-        pad.controls.emplace(key.id,ModifierPad::Key{view,bit});
-        key.hit_test=hit;
-        key.radius=areas[i].w/2;
-        key.enabled=bit!=ModifierPad::space || (keys.flags&16);
-        key.selected=(pad.held&bit)!=0;
-        key.accessible_name=tr(labels[i]);
-        key.tip=key.enabled?tr("orb.holdModifier")+" "+key.accessible_name:tr("orb.enableSpace");
-        key.paint=[this,view,bit,name=key.accessible_name,enabled=key.enabled](auto& p,Box box) {
-            if(liquid.ring && liquid.ring->view==view)return;
-            const auto colors=ui::palette(scene().theme());
-            const bool on=liquid.modifiers.held&bit;
-            const auto& pad=liquid.modifiers;
-            const bool away=std::ranges::any_of(pad.contacts,[&](auto& item){
-                const auto& press=item.second;
-                return press.view==view && press.dragging && (press.mask&bit);
-            }) || std::ranges::any_of(pad.flights,[&](const auto& flight){
-                return flight.view==view && flight.bit==bit;
-            });
-            if(!on)box=box.inset(1.6f);
-            if(away) {
-                auto rim=colors.accent;rim.a=.7f;
-                p.box(box.inset(3),ui::Color::rgb(0x182238,.42f),box.w/2,rim,1.2f);
-            }else{
-                glass(*this,p,box,box.w/2);
-                if(on)p.box(box.inset(1),colors.accent,box.w/2);
+        pad.controls.emplace(key.id, ModifierPad::Key{view, bit});
+        key.hit_test = hit;
+        key.radius = areas[i].w / 2;
+        key.enabled = bit != ModifierPad::space || (keys.flags & 16);
+        key.selected = (pad.held & bit) != 0;
+        key.accessible_name = tr(labels[i]);
+        key.tip = key.enabled ? tr("orb.holdModifier") + " " + key.accessible_name : tr("orb.enableSpace");
+        key.paint = [this, view, bit, name = key.accessible_name, enabled = key.enabled](auto& p, Box box) {
+            if (liquid.ring && liquid.ring->view == view)
+                return;
+            const auto colors = ui::palette(scene().theme());
+            const bool on = liquid.modifiers.held & bit;
+            const auto& pad = liquid.modifiers;
+            const bool away = std::ranges::any_of(pad.contacts,
+                                                  [&](auto& item) {
+                                                      const auto& press = item.second;
+                                                      return press.view == view && press.dragging && (press.mask & bit);
+                                                  }) ||
+                              std::ranges::any_of(pad.flights, [&](const auto& flight) {
+                                  return flight.view == view && flight.bit == bit;
+                              });
+            if (!on)
+                box = box.inset(1.6f);
+            if (away) {
+                auto rim = colors.accent;
+                rim.a = .7f;
+                p.box(box.inset(3), ui::Color::rgb(0x182238, .42f), box.w / 2, rim, 1.2f);
+            } else {
+                glass(*this, p, box, box.w / 2);
+                if (on)
+                    p.box(box.inset(1), colors.accent, box.w / 2);
             }
-            auto ink=away?colors.accent:on?colors.on_accent:colors.ink;
-            if(!enabled)ink.a=.45f;
-            const float size=box.w*(name.size()<=3?.44f:name.size()<=6?.29f:.22f);
-            p.text(box,name,ink,size,ui::Align::Center);
+            auto ink = away ? colors.accent : on ? colors.on_accent : colors.ink;
+            if (!enabled)
+                ink.a = .45f;
+            const float size = box.w * (name.size() <= 3 ? .44f : name.size() <= 6 ? .29f : .22f);
+            p.text(box, name, ink, size, ui::Align::Center);
         };
         put(std::move(key));
     }
 }
-void App::light_satellites(Id view,int& z) {
-    auto& desk=panels.layout;
-    const auto areas=satellite_bounds(liquid.free,displayed_orb(view),2,liquid.poses.at(view).direction,&desk);
-    for(std::size_t i=0;i<areas.size();++i) {
-        const Id action=14506+i;
-        Widget w{scene().contains(action)?dynamic_id++:action,0,Kind::Button,areas[i],z++};
+void App::light_satellites(Id view, int& z) {
+    auto& desk = panels.layout;
+    const auto areas = satellite_bounds(liquid.free, displayed_orb(view), 2, liquid.poses.at(view).direction, &desk);
+    for (std::size_t i = 0; i < areas.size(); ++i) {
+        const Id action = 14506 + i;
+        Widget w{scene().contains(action) ? dynamic_id++ : action, 0, Kind::Button, areas[i], z++};
         liquid.satellites[view].push_back(w.id);
-        w.hit_test=hit;
-        w.enabled=project.active_id() && !project.blank() && !motion;
-        w.radius=areas[i].w/2;
-        w.plain=true;
-        w.accessible_name=w.tip=tr(i?"light.pose_action":"light.align_action");
-        w.paint=[this,view,i,enabled=w.enabled](auto& p,Box box){
-            if (liquid.ring && liquid.ring->view==view) return;
-            auto c=ui::palette(scene().theme());
-            const bool on=i ? free_transform && free_transform->lighting() : bool(alignment);
-            glass(*this,p,box,box.w/2);
-            if (on) p.box(box.inset(2),c.accent,box.w/2);
-            auto ink=on?c.on_accent:c.ink;
-            if(!enabled)ink.a=.45f;
-            glyph(p,box,i?Glyph::LightMove:Glyph::Onion,ink,box.w*.56f);
+        w.hit_test = hit;
+        w.enabled = project.active_id() && (!project.blank() || (i && can_move_reference())) && !motion;
+        w.radius = areas[i].w / 2;
+        w.plain = true;
+        w.accessible_name = w.tip = tr(i ? "light.pose_action" : "light.align_action");
+        w.paint = [this, view, i, enabled = w.enabled](auto& p, Box box) {
+            if (liquid.ring && liquid.ring->view == view)
+                return;
+            auto c = ui::palette(scene().theme());
+            const bool on = i ? free_transform && free_transform->lighting() : bool(alignment);
+            glass(*this, p, box, box.w / 2);
+            if (on)
+                p.box(box.inset(2), c.accent, box.w / 2);
+            auto ink = on ? c.on_accent : c.ink;
+            if (!enabled)
+                ink.a = .45f;
+            glyph(p, box, i ? Glyph::LightMove : Glyph::Onion, ink, box.w * .56f);
         };
-        w.on_event=[this,view,i](auto&,Id,const auto& e){
-            if(e.type==ui::Input::Action) light_quick_action(view,i);
+        w.on_event = [this, view, i](auto&, Id, const auto& e) {
+            if (e.type == ui::Input::Action)
+                light_quick_action(view, i);
         };
         put(std::move(w));
     }
 }
 void App::advance_satellites(Clock::time_point now) {
-    std::erase_if(liquid.wheels,[this,now](auto& pair){
-        auto& m=pair.second;
-        if(!m.overlay || !scene().contains(m.overlay))return true;
-        if(m.released==Clock::time_point{})return false;
-        const auto t=std::clamp(std::chrono::duration<float>(now-m.released).count()/.185f,0.f,1.f);
-        const auto u=1-t;
-        m.shift=std::lerp(m.from,m.target,1-u*u*u);
-        if(t>=1 || preferences_.liquid.reduce_motion) {
-            m.shift=m.target;
-            m.released={};
+    std::erase_if(liquid.wheels, [this, now](auto& pair) {
+        auto& m = pair.second;
+        if (!m.overlay || !scene().contains(m.overlay))
+            return true;
+        if (m.released == Clock::time_point{})
+            return false;
+        const auto t = std::clamp(std::chrono::duration<float>(now - m.released).count() / .185f, 0.f, 1.f);
+        const auto u = 1 - t;
+        m.shift = std::lerp(m.from, m.target, 1 - u * u * u);
+        if (t >= 1 || preferences_.liquid.reduce_motion) {
+            m.shift = m.target;
+            m.released = {};
         }
         scene().invalidate(m.overlay);
         return false;
     });
 }
 void App::orbit_satellites(Id view, int& z) {
-    auto& desk=panels.layout;
-    auto orb=displayed_orb(view);
-    auto visible=orb_children(view);
-    if(visible.empty())return;
-    const auto& family=orb_family(view);
-    auto areas=satellite_bounds(liquid.free,orb,visible.size(),liquid.poses.at(view).direction,&desk);
-    auto choices=std::make_shared<std::vector<OrbTool>>(orb_choices(family));
-    const auto n=choices->size();
-    auto& turn=liquid.wheels[view];
-    const float first=float(visible.front().ordinal-1);
-    if(turn.group!=family.tag || turn.count!=n || preferences_.liquid.reduce_motion) {
-        turn={};
-        turn.count=n;turn.group=family.tag;
-        turn.shift=turn.target=first;
-    } else if(!turn.capture && turn.target!=first) {
-        turn.from=first+std::remainder(turn.shift-first,float(n));
-        turn.shift=turn.from;
-        turn.target=first;
-        turn.released=Clock::now();
+    auto& desk = panels.layout;
+    auto orb = displayed_orb(view);
+    auto visible = orb_children(view);
+    if (visible.empty())
+        return;
+    const auto& family = orb_family(view);
+    auto areas = satellite_bounds(liquid.free, orb, visible.size(), liquid.poses.at(view).direction, &desk);
+    auto choices = std::make_shared<std::vector<OrbTool>>(orb_choices(family));
+    const auto n = choices->size();
+    auto& turn = liquid.wheels[view];
+    const float first = float(visible.front().ordinal - 1);
+    if (turn.group != family.tag || turn.count != n || preferences_.liquid.reduce_motion) {
+        turn = {};
+        turn.count = n;
+        turn.group = family.tag;
+        turn.shift = turn.target = first;
+    } else if (!turn.capture && turn.target != first) {
+        turn.from = first + std::remainder(turn.shift - first, float(n));
+        turn.shift = turn.from;
+        turn.target = first;
+        turn.released = Clock::now();
     }
-    const auto draw=[this](ui::Painter& p,Box b,const OrbTool& member,float alpha) {
-        const auto c=ui::palette(scene().theme());
-        const bool on=options.tool==member.tool && (member.slot.empty() || keys.current(member.tool)==member.slot);
-        if(alpha>.98f)glass(*this,p,b,b.w/2);
+    const auto draw = [this](ui::Painter& p, Box b, const OrbTool& member, float alpha) {
+        const auto c = ui::palette(scene().theme());
+        const bool on =
+            options.tool == member.tool && (member.slot.empty() || keys.current(member.tool) == member.slot);
+        if (alpha > .98f)
+            glass(*this, p, b, b.w / 2);
         else {
-            auto fill=c.panel,edge=c.edge;
-            fill.a*=alpha;edge.a*=alpha;
-            p.box(b,fill,b.w/2,edge,1);
+            auto fill = c.panel, edge = c.edge;
+            fill.a *= alpha;
+            edge.a *= alpha;
+            p.box(b, fill, b.w / 2, edge, 1);
         }
-        if(on){auto fill=c.accent;fill.a*=alpha;p.box(b.inset(2),fill,b.w/2);}
-        auto ink=on?c.on_accent:c.ink;ink.a*=alpha;
-        if(member.slot.empty())glyph(p,b,symbol(member.tool),ink,b.w*.49f);
+        if (on) {
+            auto fill = c.accent;
+            fill.a *= alpha;
+            p.box(b.inset(2), fill, b.w / 2);
+        }
+        auto ink = on ? c.on_accent : c.ink;
+        ink.a *= alpha;
+        if (member.slot.empty())
+            glyph(p, b, symbol(member.tool), ink, b.w * .49f);
         else {
-            auto icon=b;icon.h*=.55f;icon.y+=b.w*.07f;
-            glyph(p,icon,symbol(member.tool),ink,b.w*.38f);
-            p.text({b.x,b.y+b.h*.54f,b.w,b.h*.42f},std::to_string(member.ordinal),ink,
-                   std::min(12.f,b.w*.28f),ui::Align::Center);
+            auto icon = b;
+            icon.h *= .55f;
+            icon.y += b.w * .07f;
+            glyph(p, icon, symbol(member.tool), ink, b.w * .38f);
+            p.text({b.x, b.y + b.h * .54f, b.w, b.h * .42f}, std::to_string(member.ordinal), ink,
+                   std::min(12.f, b.w * .28f), ui::Align::Center);
         }
     };
-    for(std::size_t i=0;i<visible.size();++i) {
-        const auto member=visible[i];
-        Widget button{dynamic_id++,0,Kind::Canvas,areas[i],z++};
+    for (std::size_t i = 0; i < visible.size(); ++i) {
+        const auto member = visible[i];
+        Widget button{dynamic_id++, 0, Kind::Canvas, areas[i], z++};
         liquid.satellites[view].push_back(button.id);
-        button.hit_test=hit;
-        button.accessible_name=button.tip=member.title;
-        button.paint=[this,member,view,draw](auto& p,Box b) {
-            if(liquid.ring && liquid.ring->view==view)return;
-            auto it=liquid.wheels.find(view);
-            if(it!=liquid.wheels.end() && it->second.moving())return;
-            draw(p,b,member,1.f);
+        button.hit_test = hit;
+        button.accessible_name = button.tip = member.title;
+        button.paint = [this, member, view, draw](auto& p, Box b) {
+            if (liquid.ring && liquid.ring->view == view)
+                return;
+            auto it = liquid.wheels.find(view);
+            if (it != liquid.wheels.end() && it->second.moving())
+                return;
+            draw(p, b, member, 1.f);
         };
-        button.on_event=[this,view,member,choices](auto& s,Id id,const auto& e) {
+        button.on_event = [this, view, member, choices](auto& s, Id id, const auto& e) {
             using enum ui::Input;
-            auto it=liquid.wheels.find(view);
-            if(it==liquid.wheels.end())return;
-            auto& m=it->second;
-            if(e.type==Down) {
+            auto it = liquid.wheels.find(view);
+            if (it == liquid.wheels.end())
+                return;
+            auto& m = it->second;
+            if (e.type == Down) {
                 liquid.tap.reset();
-                m.press=e.position;
-                m.capture=id;
-                m.start=m.shift;
-                m.scrolling=m.moving();
-                m.released={};
+                m.press = e.position;
+                m.capture = id;
+                m.start = m.shift;
+                m.scrolling = m.moving();
+                m.released = {};
                 return;
             }
-            if(m.capture!=id || choices->empty())return;
-            auto end=[&] {
-                m.capture=0;
-                m.scrolling=false;
-                if(preferences_.liquid.reduce_motion)m.shift=m.target;
-                else {m.from=m.shift;m.released=Clock::now();}
-                if(s.contains(m.overlay))s.invalidate(m.overlay);
+            if (m.capture != id || choices->empty())
+                return;
+            auto end = [&] {
+                m.capture = 0;
+                m.scrolling = false;
+                if (preferences_.liquid.reduce_motion)
+                    m.shift = m.target;
+                else {
+                    m.from = m.shift;
+                    m.released = Clock::now();
+                }
+                if (s.contains(m.overlay))
+                    s.invalidate(m.overlay);
             };
-            if(e.type==Cancel || e.type==Blur){end();return;}
-            if(e.type!=Move && e.type!=Up)return;
-            const auto dx=e.position.x-m.press.x,dy=e.position.y-m.press.y;
-            const auto size=std::max(1.f,s.bounds(id).w);
-            const auto span=(std::abs(dx)>std::abs(dy)?-dx:-dy)/size;
-            if(!std::isfinite(span))return;
-            if(std::hypot(dx,dy)>4 && choices->size()>1) {
-                m.scrolling=true;
-                m.shift=m.start+span;
-                s.cancel_context_press();
-                if(s.contains(m.overlay))s.invalidate(m.overlay);
+            if (e.type == Cancel || e.type == Blur) {
+                end();
+                return;
             }
-            if(e.type!=Up)return;
-            const auto count=long(choices->size());
-            const auto position=long(member.ordinal)-1+std::lround(span);
-            auto next=std::size_t((position%count+count)%count);
-            if(choices->size()<=4) {
-                const auto& satellites=liquid.satellites.at(view);
-                for(std::size_t i=0;i<satellites.size();++i)
-                    if(s.contains(satellites[i]) && hit(e.position,s.bounds(satellites[i]))) {next=i;break;}
+            if (e.type != Move && e.type != Up)
+                return;
+            const auto dx = e.position.x - m.press.x, dy = e.position.y - m.press.y;
+            const auto size = std::max(1.f, s.bounds(id).w);
+            const auto span = (std::abs(dx) > std::abs(dy) ? -dx : -dy) / size;
+            if (!std::isfinite(span))
+                return;
+            if (std::hypot(dx, dy) > 4 && choices->size() > 1) {
+                m.scrolling = true;
+                m.shift = m.start + span;
+                s.cancel_context_press();
+                if (s.contains(m.overlay))
+                    s.invalidate(m.overlay);
+            }
+            if (e.type != Up)
+                return;
+            const auto count = long(choices->size());
+            const auto position = long(member.ordinal) - 1 + std::lround(span);
+            auto next = std::size_t((position % count + count) % count);
+            if (choices->size() <= 4) {
+                const auto& satellites = liquid.satellites.at(view);
+                for (std::size_t i = 0; i < satellites.size(); ++i)
+                    if (s.contains(satellites[i]) && hit(e.position, s.bounds(satellites[i]))) {
+                        next = i;
+                        break;
+                    }
             }
             end();
-            choose_orb_member(view,choices->at(next));
+            choose_orb_member(view, choices->at(next));
         };
         put(std::move(button));
     }
-    auto region=areas.front();
-    for(auto b:areas)region=region.united(b);
-    turn.overlay=dynamic_id++;
-    Widget animation{turn.overlay,0,Kind::Group,region.inset(-areas.front().w-5),z++};
-    animation.hit_test=[](P,Box){return false;};
-    animation.paint=[this,view,choices,draw](auto& p,Box) {
-        auto it=liquid.wheels.find(view);
-        if(it==liquid.wheels.end() || !it->second.moving() || (liquid.ring && liquid.ring->view==view))return;
-        const auto& controls=liquid.satellites.at(view);
-        const long count=long(controls.size()),n=long(choices->size());
-        if(!count || !n)return;
-        const float shift=it->second.shift;
-        const auto origin=orb_point(liquid.free,displayed_orb(view));
+    auto region = areas.front();
+    for (auto b : areas)
+        region = region.united(b);
+    turn.overlay = dynamic_id++;
+    Widget animation{turn.overlay, 0, Kind::Group, region.inset(-areas.front().w - 5), z++};
+    animation.hit_test = [](P, Box) { return false; };
+    animation.paint = [this, view, choices, draw](auto& p, Box) {
+        auto it = liquid.wheels.find(view);
+        if (it == liquid.wheels.end() || !it->second.moving() || (liquid.ring && liquid.ring->view == view))
+            return;
+        const auto& controls = liquid.satellites.at(view);
+        const long count = long(controls.size()), n = long(choices->size());
+        if (!count || !n)
+            return;
+        const float shift = it->second.shift;
+        const auto origin = orb_point(liquid.free, displayed_orb(view));
         // Interpolate along the actual displayed arc, including near corners.
         // The entering and leaving choices share a pitch and taper at its ends.
-        for(long j=long(std::floor(shift));j<=long(std::floor(shift))+count;++j) {
-            const float index=float(j)-shift;
-            const float fade=std::clamp(std::min(index+1,float(count)-index),0.f,1.f);
-            if(fade<.02f)continue;
-            const long k=std::clamp(long(std::floor(index)),0L,std::max(0L,count-2));
-            auto r=scene().bounds(controls[k]);
-            auto left=center(r),right=center(scene().bounds(controls[std::min(k+1,count-1)]));
-            auto angle=[origin](P a){return std::atan2(a.y-origin.y,a.x-origin.x);};
-            const auto phase=angle(left)+std::remainder(angle(right)-angle(left),tau)*(index-k);
-            const float radius=std::lerp(distance(left,origin),distance(right,origin),index-k);
-            auto box=circle(offset(origin,radius,phase),r.w*.5f*(.65f+.35f*fade));
-            draw(p,box,choices->at(std::size_t((j%n+n)%n)),fade);
+        for (long j = long(std::floor(shift)); j <= long(std::floor(shift)) + count; ++j) {
+            const float index = float(j) - shift;
+            const float fade = std::clamp(std::min(index + 1, float(count) - index), 0.f, 1.f);
+            if (fade < .02f)
+                continue;
+            const long k = std::clamp(long(std::floor(index)), 0L, std::max(0L, count - 2));
+            auto r = scene().bounds(controls[k]);
+            auto left = center(r), right = center(scene().bounds(controls[std::min(k + 1, count - 1)]));
+            auto angle = [origin](P a) { return std::atan2(a.y - origin.y, a.x - origin.x); };
+            const auto phase = angle(left) + std::remainder(angle(right) - angle(left), tau) * (index - k);
+            const float radius = std::lerp(distance(left, origin), distance(right, origin), index - k);
+            auto box = circle(offset(origin, radius, phase), r.w * .5f * (.65f + .35f * fade));
+            draw(p, box, choices->at(std::size_t((j % n + n) % n)), fade);
         }
     };
     put(std::move(animation));
@@ -1390,17 +1646,13 @@ void App::orbit_satellites(Id view, int& z) {
 void App::status_toast(Box free, bool sheet) {
     if (liquid.toast_until && !status.empty() && !liquid.ring) {
         auto width = std::min({std::max(148.f, float(status.size() * 7 + 38)), 624.f, free.w});
-        Widget toast{LiquidToast,
-                     0,
-                     Kind::Group,
-                     {free.x + (free.w - width) / 2,
-                      free.y + (sheet         ? free.h - 76
-                                : liquid.menu ? 73.f
-                                              : 7.f),
-                      width,
-                      33},
-                     16,
-                     status};
+        Widget toast{
+            LiquidToast,
+            0,
+            Kind::Group,
+            {free.x + (free.w - width) / 2, free.y + (sheet ? free.h - 76 : liquid.menu ? 73.f : 7.f), width, 33},
+            16,
+            status};
         toast.font_size = 13;
         toast.align = ui::Align::Center;
         toast.hit_test = [](auto, auto) { return false; };
@@ -1414,4 +1666,4 @@ void App::status_toast(Box free, bool sheet) {
         put(std::move(toast));
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -14,9 +14,9 @@ enum class FillMode { Sequence, Inbetweens, Repeat, Transfer, Format, Drawings }
 enum class CuePage { Dialogue, Camera, Direction, Audio };
 struct CueDraft {
     CuePage page{};
-    std::size_t frame{},end{};
+    std::size_t frame{}, end{};
     std::string first, last, text, error;
-    std::uint64_t serial{},generation{};
+    std::uint64_t serial{}, generation{};
     std::optional<std::size_t> index;
     unsigned kind{}, lane{}, width{1};
     bool read_only{}, overwrite{};
@@ -25,6 +25,8 @@ enum class SheetDisplay { Grid, Original, Compare };
 struct PagePose {
     double zoom{1};
     spiderui::Point pan{};
+    double rotation{};
+    bool mirror_x{}, mirror_y{};
 };
 struct SheetReader {
     bool original{};
@@ -60,4 +62,4 @@ struct SheetView {
     std::size_t missing{};
     std::future<NewDrawings> adding;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

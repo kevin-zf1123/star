@@ -5,8 +5,8 @@
 #include <deque>
 
 namespace retas::ink_detail {
-inline bool outside_page(const BaseInfo& page,ContinuousViewPoint point) {
-    return point.x<0 || point.y<0 || point.x>=page.width() || point.y>=page.height();
+inline bool outside_page(const BaseInfo& page, ContinuousViewPoint point) {
+    return point.x < 0 || point.y < 0 || point.x >= page.width() || point.y >= page.height();
 }
 struct Parameters {
     float radius;
@@ -29,14 +29,11 @@ class PenStream {
     std::unique_ptr<State> state_;
 
 public:
-    PenStream(const DocumentData&,
-              const StylosPenSettings&,
-              const VectorBrushStrokeView&,
-              std::uint64_t color,
+    PenStream(const DocumentData&, const StylosPenSettings&, const VectorBrushStrokeView&, std::uint64_t color,
               VectorBrushStrokeSample);
     ~PenStream();
     void move(VectorBrushStrokeSample);
     Run extend(VectorBrushStrokeSample, bool tablet, bool release);
     Layer finish();
 };
-} // namespace retas::ink_detail
+}  // namespace retas::ink_detail

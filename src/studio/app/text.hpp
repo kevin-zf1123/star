@@ -10,4 +10,4 @@ inline constexpr std::array<std::string_view, 3> languages{"zh-Hans", "ja", "en"
 spiderui::Translations& translations();
 std::string tr(std::string_view key);
 std::string display_title(std::string_view name);
-} // namespace retas::studio
+}  // namespace retas::studio

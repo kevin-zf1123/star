@@ -14,485 +14,580 @@
 using namespace retas;
 using namespace retas::studio;
 namespace {
-using A=LayerAction;
-Raster& pixels(DocumentData& d,std::size_t layer){
-    auto& l=d.layers.at(layer);
+using A = LayerAction;
+Raster& pixels(DocumentData& d, std::size_t layer) {
+    auto& l = d.layers.at(layer);
     return *l.planes.at(l.current_plane).raster;
 }
-PreviewPixel read(const DocumentData& d,int x=20,int y=20){
-    return PreviewScene(d).render_layers({x,y,1,1}).pixel(x,y);
+PreviewPixel read(const DocumentData& d, int x = 20, int y = 20) {
+    return PreviewScene(d).render_layers({x, y, 1, 1}).pixel(x, y);
 }
-Project page(){
-    auto p=Project::create(72,60,144,1,false);
-    auto& d=p.active().document->data;
-    auto paper=d.layers.at(d.current_layer);
-    d.layers.clear();d.layers.push_back(std::move(paper));
-    d.layers.push_back(make_layer(d.base,{}));
-    d.layers.push_back(make_layer(d.base,{}));
-    d.current_layer=2;
-    for(int i=0;i<3;++i)d.layers[i].common.flags[2]=i==2;
-    for(int y=8;y<50;++y)for(int x=5;x<59;++x) {
-        pixels(d,0).set_pixel(x,y,Pixel::rgba8(192,128,64));
-        pixels(d,2).set_pixel(x,y,Pixel::rgba8(85,255,255));
-    }
+Project page() {
+    auto p = Project::create(72, 60, 144, 1, false);
+    auto& d = p.active().document->data;
+    auto paper = d.layers.at(d.current_layer);
+    d.layers.clear();
+    d.layers.push_back(std::move(paper));
+    d.layers.push_back(make_layer(d.base, {}));
+    d.layers.push_back(make_layer(d.base, {}));
+    d.current_layer = 2;
+    for (int i = 0; i < 3; ++i)
+        d.layers[i].common.flags[2] = i == 2;
+    for (int y = 8; y < 50; ++y)
+        for (int x = 5; x < 59; ++x) {
+            pixels(d, 0).set_pixel(x, y, Pixel::rgba8(192, 128, 64));
+            pixels(d, 2).set_pixel(x, y, Pixel::rgba8(85, 255, 255));
+        }
     return p;
 }
 void linked_masks() {
-    using Kind=MaskSource::Kind;
-    using Component=MaskSource::Channel;
+    using Kind = MaskSource::Kind;
+    using Component = MaskSource::Channel;
     Temporary temp;
-    auto p=page();
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    auto bind=[&](std::size_t dest,std::size_t source,Component component,bool inverted=false) {
-        auto choices=mask_choices(p,p.active_id(),dest);
-        auto member=d.layers.at(source).common.runtime_identity;
-        auto f=std::ranges::find(choices,member,&MaskChoice::layer);
-        require(f!=choices.end(),"missing layer as mask source");
-        auto edit=MaskEdit{p.key(p.active_id()),d.layers.at(dest).common.runtime_identity,*f,inverted,true};
-        edit.source.link.channel=component;
-        publish_masks(p,prepare_masks(p,edit).get());
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    auto bind = [&](std::size_t dest, std::size_t source, Component component, bool inverted = false) {
+        auto choices = mask_choices(p, p.active_id(), dest);
+        auto member = d.layers.at(source).common.runtime_identity;
+        auto f = std::ranges::find(choices, member, &MaskChoice::layer);
+        require(f != choices.end(), "missing layer as mask source");
+        auto edit = MaskEdit{p.key(p.active_id()), d.layers.at(dest).common.runtime_identity, *f, inverted, true};
+        edit.source.link.channel = component;
+        publish_masks(p, prepare_masks(p, edit).get());
     };
-    auto m=[&](int x=20,int y=20) {
-        return d.layers.at(2).appearance.coverage(x,y);
+    auto m = [&](int x = 20, int y = 20) { return d.layers.at(2).appearance.coverage(x, y); };
+    auto test = [&](Component component, unsigned expected) {
+        bind(2, 0, component);
+        require(m() == expected && !m(1, 1), "incorrect channel matte");
+        bind(2, 0, component, true);
+        require(m() == 255 - expected && m(1, 1) == 255, "inversion must complement coverage");
     };
-    auto test=[&](Component component,unsigned expected) {
-        bind(2,0,component);
-        require(m()==expected && !m(1,1),"incorrect channel matte");
-        bind(2,0,component,true);
-        require(m()==255-expected && m(1,1)==255,"inversion must complement coverage");
-    };
-    test(Component::Alpha,255);
-    test(Component::Red,192);
-    test(Component::Green,128);
-    test(Component::Blue,64);
+    test(Component::Alpha, 255);
+    test(Component::Red, 192);
+    test(Component::Green, 128);
+    test(Component::Blue, 64);
     // sRGB (192,128,64) has D50 L* 59.44665.
-    test(Component::Luma,152);
-    bind(2,0,Component::Red);
-    auto in_flight=prepare_masks(p,{});
-    auto source=[&](unsigned red) {
-        doc.transact("Source ink",[&](auto& candidate){
-            pixels(candidate,0).set_pixel(20,20,Pixel::rgba8(red,120,200,128));
+    test(Component::Luma, 152);
+    bind(2, 0, Component::Red);
+    auto in_flight = prepare_masks(p, {});
+    auto source = [&](unsigned red) {
+        doc.transact("Source ink", [&](auto& candidate) {
+            pixels(candidate, 0).set_pixel(20, 20, Pixel::rgba8(red, 120, 200, 128));
         });
     };
     source(40);
-    refused([&]{publish_masks(p,in_flight.get());},"accepted a result for a stale source");
-    require(m()==192,"old coverage replaced before a result was ready");
-    publish_masks(p,prepare_masks(p,{}).get());
-    require(std::abs(int(m())-20)<=1,"alpha was ignored or applied twice");
+    refused([&] { publish_masks(p, in_flight.get()); }, "accepted a result for a stale source");
+    require(m() == 192, "old coverage replaced before a result was ready");
+    publish_masks(p, prepare_masks(p, {}).get());
+    require(std::abs(int(m()) - 20) <= 1, "alpha was ignored or applied twice");
     doc.undo();
-    publish_masks(p,prepare_masks(p,{}).get());
-    require(m()==192 && pixels(d,0).pixel(20,20).r==192*257,
-            "mask refresh consumed another history step");
-    auto before=p.key(p.active_id());
-    refused([&]{bind(0,2,Component::Alpha);},"accepted a circular link");
-    require(p.current(before) && !d.layers[0].appearance.mask_source,"cycle partially modified a second layer");
-    auto file=temp.path/"linked.cel";
-    p.save(p.active_id(),file);
-    auto reopen=Project::open(file);
-    auto& image=reopen.active().document->data;
+    publish_masks(p, prepare_masks(p, {}).get());
+    require(m() == 192 && pixels(d, 0).pixel(20, 20).r == 192 * 257, "mask refresh consumed another history step");
+    auto before = p.key(p.active_id());
+    refused([&] { bind(0, 2, Component::Alpha); }, "accepted a circular link");
+    require(p.current(before) && !d.layers[0].appearance.mask_source, "cycle partially modified a second layer");
+    auto file = temp.path / "linked.cel";
+    p.save(p.active_id(), file);
+    auto reopen = Project::open(file);
+    auto& image = reopen.active().document->data;
     require(!reopen.active().ink_mismatch && image.layers[2].appearance.mask_source &&
-            image.layers[0].appearance.source_id==image.layers[2].appearance.mask_source->id,
+                image.layers[0].appearance.source_id == image.layers[2].appearance.mask_source->id,
             "layer source did not survive reopening");
-    auto render=decode_render_input(encode_render_input(image));
-    require(render.layers[2].appearance.coverage(20,20)==192,"mask missing in render worker");
-    require(bake_mask(doc,2),"bake declined");
+    auto render = decode_render_input(encode_render_input(image));
+    require(render.layers[2].appearance.coverage(20, 20) == 192, "mask missing in render worker");
+    require(bake_mask(doc, 2), "bake declined");
     source(200);
-    publish_masks(p,prepare_masks(p,{}).get());
-    require(m()==192 && !d.layers[2].appearance.mask_source,"baking retained a live dependency");
+    publish_masks(p, prepare_masks(p, {}).get());
+    require(m() == 192 && !d.layers[2].appearance.mask_source, "baking retained a live dependency");
     // A deleted source keeps the most recent valid coverage.
-    doc.undo();doc.undo();
-    require(d.layers[2].appearance.mask_source.has_value(),"undo did not restore link");
-    doc.delete_layers({0},"Delete source");
-    auto held=prepare_masks(p,{}).get();
-    require(held.missing && held.updates.empty() && d.layers[1].appearance.coverage(20,20)==192,
+    doc.undo();
+    doc.undo();
+    require(d.layers[2].appearance.mask_source.has_value(), "undo did not restore link");
+    doc.delete_layers({0}, "Delete source");
+    auto held = prepare_masks(p, {}).get();
+    require(held.missing && held.updates.empty() && d.layers[1].appearance.coverage(20, 20) == 192,
             "lost source silently erased a mask");
     doc.undo();
-    auto group=create_folder(doc,"Source",true);
-    move_layer_entry(doc,0,0,group,0);
-    auto linked=std::ranges::find_if(d.layers,[](auto& l){return bool(l.appearance.mask_source);});
-    require(linked!=d.layers.end(),"could not locate original target");
-    const auto target=std::size_t(linked-d.layers.begin());
-    auto choices=mask_choices(p,p.active_id(),target);
-    auto folder=std::ranges::find_if(choices,[group](auto& v){return v.link.kind==Kind::Group && v.link.id==group;});
-    require(folder!=choices.end(),"missing group");
-    auto edit=MaskEdit{p.key(p.active_id()),d.layers[target].common.runtime_identity,*folder};
-    publish_masks(p,prepare_masks(p,edit).get());
-    require(d.layers[target].appearance.coverage(20,20)==255,"folder alpha not projected");
-    auto q=Project::create(72,60,144,2,false);
-    auto a=q.drawings()[0].id,b=q.drawings()[1].id;
+    auto group = create_folder(doc, "Source", true);
+    move_layer_entry(doc, 0, 0, group, 0);
+    auto linked = std::ranges::find_if(d.layers, [](auto& l) { return bool(l.appearance.mask_source); });
+    require(linked != d.layers.end(), "could not locate original target");
+    const auto target = std::size_t(linked - d.layers.begin());
+    auto choices = mask_choices(p, p.active_id(), target);
+    auto folder =
+        std::ranges::find_if(choices, [group](auto& v) { return v.link.kind == Kind::Group && v.link.id == group; });
+    require(folder != choices.end(), "missing group");
+    auto edit = MaskEdit{p.key(p.active_id()), d.layers[target].common.runtime_identity, *folder};
+    publish_masks(p, prepare_masks(p, edit).get());
+    require(d.layers[target].appearance.coverage(20, 20) == 255, "folder alpha not projected");
+    auto q = Project::create(72, 60, 144, 2, false);
+    auto a = q.drawings()[0].id, b = q.drawings()[1].id;
     q.activate(a);
-    auto& dest=*q.drawing(a).document;
-    auto& src=*q.drawing(b).document;
-    src.transact("Source",[](auto& art){pixels(art,0).set_pixel(6,7,Pixel::rgba8(7,146,223,240));});
-    auto other=mask_choices(q,a,0);
-    auto f=std::ranges::find(other,b,&MaskChoice::drawing);
-    require(f!=other.end() && f->link.kind==Kind::Drawing,"missing other drawing");
-    edit={q.key(a),dest.data.layers.front().common.runtime_identity,*f};
-    publish_masks(q,prepare_masks(q,edit).get());
-    require(dest.data.layers[0].appearance.coverage(6,7)==240,"did not sample other cel");
-    auto archive=temp.path/"masks.star";
-    q.finish_cut(q.publish_cut(archive,ScoreBank::Derived,true).get());
-    auto loaded=Project::open(archive);
-    auto& reader=loaded.drawings()[0].document->data.layers[0].appearance;
-    require(reader.mask_source && reader.coverage(6,7)==240,"lost link in project package");
-    loaded.drawings()[1].document->transact("Source edit",[](auto& art){
-        pixels(art,0).set_pixel(6,7,Pixel::rgba8(50,210,235,100));
-    });
-    auto result=prepare_masks(loaded,{}).get();
-    require(!result.missing,"saved source was not resolved by drawing identity");
-    publish_masks(loaded,std::move(result));
-    require(reader.coverage(6,7)==100,"source update did not reach linked drawing");
+    auto& dest = *q.drawing(a).document;
+    auto& src = *q.drawing(b).document;
+    src.transact("Source", [](auto& art) { pixels(art, 0).set_pixel(6, 7, Pixel::rgba8(7, 146, 223, 240)); });
+    auto other = mask_choices(q, a, 0);
+    auto f = std::ranges::find(other, b, &MaskChoice::drawing);
+    require(f != other.end() && f->link.kind == Kind::Drawing, "missing other drawing");
+    edit = {q.key(a), dest.data.layers.front().common.runtime_identity, *f};
+    publish_masks(q, prepare_masks(q, edit).get());
+    require(dest.data.layers[0].appearance.coverage(6, 7) == 240, "did not sample other cel");
+    auto archive = temp.path / "masks.star";
+    q.finish_cut(q.publish_cut(archive, ScoreBank::Derived, true).get());
+    auto loaded = Project::open(archive);
+    auto& reader = loaded.drawings()[0].document->data.layers[0].appearance;
+    require(reader.mask_source && reader.coverage(6, 7) == 240, "lost link in project package");
+    loaded.drawings()[1].document->transact(
+        "Source edit", [](auto& art) { pixels(art, 0).set_pixel(6, 7, Pixel::rgba8(50, 210, 235, 100)); });
+    auto result = prepare_masks(loaded, {}).get();
+    require(!result.missing, "saved source was not resolved by drawing identity");
+    publish_masks(loaded, std::move(result));
+    require(reader.coverage(6, 7) == 100, "source update did not reach linked drawing");
 }
-void folder_tree(){
+void folder_tree() {
     Temporary dir;
-    auto p=page();
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    const auto background=d.layers[0].common.runtime_identity;
-    const auto top=d.layers[2].common.runtime_identity;
-    auto outer=create_folder(doc,"Layout",true);
-    require(d.layers.size()==3 && d.groups.size()==1 && d.groups[0].name=="Layout" &&
-            !d.layers[2].appearance.group,"empty folder created a native layer");
-    move_layer_entry(doc,0,2,outer,0);
-    auto inner=create_folder(doc,"清書",false);
-    require(d.groups.size()==2 && d.groups[1].parent==outer && d.layers[2].appearance.group==inner &&
-            d.layers[2].common.runtime_identity==top,"nested group lost its child");
-    edit_folder(doc,inner,FolderAction::Rename,0,"Line");
-    edit_layer(doc,A::Blend,2);
-    auto mixed=read(d);
-    require(mixed==PreviewPixel{64,128,64,255},"nested pass-through changed the backdrop");
-    edit_folder(doc,outer,FolderAction::Blend,0);
-    require(read(d)==PreviewPixel{85,255,255,255},"isolating an ancestor changed child blend semantics");
-    edit_folder(doc,outer,FolderAction::Visible);
-    require(read(d)==PreviewPixel{192,128,64,255},"hiding a parent left part of a subtree visible");
-    doc.undo();require(read(d)==PreviewPixel{85,255,255,255},"undo lost nested folder contents");
-    doc.redo();require(read(d)==PreviewPixel{192,128,64,255},"redo failed to hide the subtree");
-    edit_folder(doc,outer,FolderAction::Visible);
-    edit_folder(doc,outer,FolderAction::Opacity,50);
-    auto frame=read(d);
-    auto worker=decode_render_input(encode_render_input(d));
-    require(worker.groups==d.groups && read(worker)==frame,"worker flattened folder metadata");
-    auto previous=d.groups;
-    refused([&]{move_layer_entry(doc,outer,0,inner,0);},"moved a parent into a descendant");
-    require(d.groups==previous && read(d)==frame,"rejected move changed pixels");
-    move_layer_entry(doc,outer,0,0,0,true);
-    require(d.groups.size()==4 && d.layers.size()==4 && d.layers[0].common.runtime_identity!=top &&
-            d.layers[0].planes[0].common.runtime_identity!=d.layers[3].planes[0].common.runtime_identity &&
-            d.layers[0].appearance.group!=d.layers[3].appearance.group,"copied folder reused source identities");
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    const auto background = d.layers[0].common.runtime_identity;
+    const auto top = d.layers[2].common.runtime_identity;
+    auto outer = create_folder(doc, "Layout", true);
+    require(d.layers.size() == 3 && d.groups.size() == 1 && d.groups[0].name == "Layout" &&
+                !d.layers[2].appearance.group,
+            "empty folder created a native layer");
+    move_layer_entry(doc, 0, 2, outer, 0);
+    auto inner = create_folder(doc, "清書", false);
+    require(d.groups.size() == 2 && d.groups[1].parent == outer && d.layers[2].appearance.group == inner &&
+                d.layers[2].common.runtime_identity == top,
+            "nested group lost its child");
+    edit_folder(doc, inner, FolderAction::Rename, 0, "Line");
+    edit_layer(doc, A::Blend, 2);
+    auto mixed = read(d);
+    require(mixed == PreviewPixel{64, 128, 64, 255}, "nested pass-through changed the backdrop");
+    edit_folder(doc, outer, FolderAction::Blend, 0);
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "isolating an ancestor changed child blend semantics");
+    edit_folder(doc, outer, FolderAction::Visible);
+    require(read(d) == PreviewPixel{192, 128, 64, 255}, "hiding a parent left part of a subtree visible");
     doc.undo();
-    require(d.groups==previous && d.layers[0].common.runtime_identity==background,"group copy was not one undo");
-    auto empty=create_folder(doc,"Empty",true,outer);
-    auto file=dir.path/"folders.cel";
-    p.save(p.active_id(),file);
-    auto loaded=Project::open(file);
-    auto& restored=loaded.active().document->data;
-    require(!loaded.active().ink_mismatch && restored.groups==d.groups && read(restored)==frame,
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "undo lost nested folder contents");
+    doc.redo();
+    require(read(d) == PreviewPixel{192, 128, 64, 255}, "redo failed to hide the subtree");
+    edit_folder(doc, outer, FolderAction::Visible);
+    edit_folder(doc, outer, FolderAction::Opacity, 50);
+    auto frame = read(d);
+    auto worker = decode_render_input(encode_render_input(d));
+    require(worker.groups == d.groups && read(worker) == frame, "worker flattened folder metadata");
+    auto previous = d.groups;
+    refused([&] { move_layer_entry(doc, outer, 0, inner, 0); }, "moved a parent into a descendant");
+    require(d.groups == previous && read(d) == frame, "rejected move changed pixels");
+    move_layer_entry(doc, outer, 0, 0, 0, true);
+    require(d.groups.size() == 4 && d.layers.size() == 4 && d.layers[0].common.runtime_identity != top &&
+                d.layers[0].planes[0].common.runtime_identity != d.layers[3].planes[0].common.runtime_identity &&
+                d.layers[0].appearance.group != d.layers[3].appearance.group,
+            "copied folder reused source identities");
+    doc.undo();
+    require(d.groups == previous && d.layers[0].common.runtime_identity == background, "group copy was not one undo");
+    auto empty = create_folder(doc, "Empty", true, outer);
+    auto file = dir.path / "folders.cel";
+    p.save(p.active_id(), file);
+    auto loaded = Project::open(file);
+    auto& restored = loaded.active().document->data;
+    require(!loaded.active().ink_mismatch && restored.groups == d.groups && read(restored) == frame,
             "saved folder hierarchy or empty group disappeared");
-    auto bytes=encode_appearance(d);
+    auto bytes = encode_appearance(d);
     bytes.pop_back();
-    refused([&]{apply_appearance(restored,bytes);},"accepted a truncated group");
-    require(restored.groups==d.groups && read(restored)==frame,"incomplete group applied before validation");
-    edit_folder(doc,empty,FolderAction::Ungroup);
-    edit_folder(doc,inner,FolderAction::Ungroup);
-    require(d.groups.size()==1 && d.layers[2].appearance.group==outer,
-            "dissolving a subfolder lost the parent");
-    move_layer_entry(doc,0,2,0,0);
-    require(!d.layers[0].appearance.group && d.layers[0].common.runtime_identity==top &&
-            !d.groups.empty(),"moving the last member also deleted its folder");
-    auto sample=page();
-    auto& data=sample.active().document->data;
-    data.layers[0].common.flags[2]=1;
-    auto gap=data.layers[1].common.runtime_identity;
-    auto group=create_folder(*sample.active().document,"Mixed selection");
-    require(data.layers[0].common.runtime_identity==gap && data.layers[1].appearance.group==group &&
-            data.layers[2].appearance.group==group && data.current_layer==2,
+    refused([&] { apply_appearance(restored, bytes); }, "accepted a truncated group");
+    require(restored.groups == d.groups && read(restored) == frame, "incomplete group applied before validation");
+    edit_folder(doc, empty, FolderAction::Ungroup);
+    edit_folder(doc, inner, FolderAction::Ungroup);
+    require(d.groups.size() == 1 && d.layers[2].appearance.group == outer, "dissolving a subfolder lost the parent");
+    move_layer_entry(doc, 0, 2, 0, 0);
+    require(!d.layers[0].appearance.group && d.layers[0].common.runtime_identity == top && !d.groups.empty(),
+            "moving the last member also deleted its folder");
+    auto sample = page();
+    auto& data = sample.active().document->data;
+    data.layers[0].common.flags[2] = 1;
+    auto gap = data.layers[1].common.runtime_identity;
+    auto group = create_folder(*sample.active().document, "Mixed selection");
+    require(data.layers[0].common.runtime_identity == gap && data.layers[1].appearance.group == group &&
+                data.layers[2].appearance.group == group && data.current_layer == 2,
             "nonadjacent selection lost order or grouped intervening artwork");
     ArtChecks checked;
-    checked.groups.insert(group);checked.layers.insert(gap);
-    const auto joined=create_folder(*sample.active().document,"Outer",false,0,&checked);
-    require(data.groups.size()==2 && data.groups.front().id==joined && data.groups.back().parent==joined &&
-            data.layers[0].appearance.group==joined && data.layers[1].appearance.group==group,
+    checked.groups.insert(group);
+    checked.layers.insert(gap);
+    const auto joined = create_folder(*sample.active().document, "Outer", false, 0, &checked);
+    require(data.groups.size() == 2 && data.groups.front().id == joined && data.groups.back().parent == joined &&
+                data.layers[0].appearance.group == joined && data.layers[1].appearance.group == group,
             "grouping a checked layer and a folder flattened its contents");
     sample.active().document->undo();
-    require(data.groups.size()==1 && !data.layers[0].appearance.group,"grouping was not one undo");
-    checked.groups.clear();checked.layers.insert(data.layers[1].common.runtime_identity);
-    refused([&]{create_folder(*sample.active().document,{},false,0,&checked);},
+    require(data.groups.size() == 1 && !data.layers[0].appearance.group, "grouping was not one undo");
+    checked.groups.clear();
+    checked.layers.insert(data.layers[1].common.runtime_identity);
+    refused([&] { create_folder(*sample.active().document, {}, false, 0, &checked); },
             "mixed parents silently moved layers out of their existing group");
-    auto exact=page();
+    auto exact = page();
     checked.layers.clear();
-    auto& layers=exact.active().document->data.layers;
+    auto& layers = exact.active().document->data.layers;
     checked.layers.insert(layers[0].common.runtime_identity);
     checked.layers.insert(layers[1].common.runtime_identity);
-    auto pair=create_folder(*exact.active().document,{},false,0,&checked);
-    require(layers[0].appearance.group==pair && layers[1].appearance.group==pair && !layers[2].appearance.group,
+    auto pair = create_folder(*exact.active().document, {}, false, 0, &checked);
+    require(layers[0].appearance.group == pair && layers[1].appearance.group == pair && !layers[2].appearance.group,
             "unmarked current layer joined an explicit selection");
 }
 void lab_lightness() {
     // Reference values for D50 CIELAB. The primaries distinguish L* from
     // byte-weighted luma, linear Y, and HSV value.
-    struct Sample {unsigned rgb;double L;};
-    constexpr Sample swatches[]={{0,0},{0xffffff,100},{0x808080,53.585013},{0xff0000,54.290541},
-                                 {0x00ff00,87.818534},{0x0000ff,29.568302},{0x010101,.274175},
-                                 {0xc08040,59.446651},{0x0b24d1,27.309025}};
-    constexpr int n=137; // Multiple processing blocks and a tail.
-    std::array<float,n> red{},green{},blue{},alpha{},mask{};
-    PreviewImage input({0,0,n,1}),tinted({0,0,n,1});
-    for(int i=0;i<n;++i) {
-        auto [rgb,l]=swatches[i%std::size(swatches)];
-        auto r=std::uint8_t(rgb>>16),g=std::uint8_t(rgb>>8),b=std::uint8_t(rgb);
-        require(std::abs(color_coordinates(ColorModel::Lab,rgb)[0]-l)<.001,"D50 reference lightness");
-        red[i]=r/255.f;green[i]=g/255.f;blue[i]=b/255.f;
-        alpha[i]=float(255-((i/9)%4)*85)/255.f;
-        input.set_pixel(i,0,{r,g,b,255});
+    struct Sample {
+        unsigned rgb;
+        double L;
+    };
+    constexpr Sample swatches[] = {{0, 0},
+                                   {0xffffff, 100},
+                                   {0x808080, 53.585013},
+                                   {0xff0000, 54.290541},
+                                   {0x00ff00, 87.818534},
+                                   {0x0000ff, 29.568302},
+                                   {0x010101, .274175},
+                                   {0xc08040, 59.446651},
+                                   {0x0b24d1, 27.309025}};
+    constexpr int n = 137;  // Multiple processing blocks and a tail.
+    std::array<float, n> red{}, green{}, blue{}, alpha{}, mask{};
+    PreviewImage input({0, 0, n, 1}), tinted({0, 0, n, 1});
+    for (int i = 0; i < n; ++i) {
+        auto [rgb, l] = swatches[i % std::size(swatches)];
+        auto r = std::uint8_t(rgb >> 16), g = std::uint8_t(rgb >> 8), b = std::uint8_t(rgb);
+        require(std::abs(color_coordinates(ColorModel::Lab, rgb)[0] - l) < .001, "D50 reference lightness");
+        red[i] = r / 255.f;
+        green[i] = g / 255.f;
+        blue[i] = b / 255.f;
+        alpha[i] = float(255 - ((i / 9) % 4) * 85) / 255.f;
+        input.set_pixel(i, 0, {r, g, b, 255});
     }
-    canvas::matte(canvas::MatteChannel::Luma,red,green,blue,alpha,mask);
+    canvas::matte(canvas::MatteChannel::Luma, red, green, blue, alpha, mask);
     LayerAppearance style;
-    style.monochrome=true;style.tint=0;
-    canvas::compose_layer(tinted,input,style,0,0,{});
-    for(int i=0;i<n;++i) {
-        const double unit=swatches[i%std::size(swatches)].L/100.;
-        auto expected=std::uint8_t(std::lround(255*unit));
-        require(std::abs(mask[i]-unit*alpha[i])<1.e-6,"Lab mask applied alpha before conversion or twice");
-        require(tinted.pixel(i,0)==PreviewPixel{expected,expected,expected,255},"Lab tint differs from mask");
+    style.monochrome = true;
+    style.tint = 0;
+    canvas::compose_layer(tinted, input, style, 0, 0, {});
+    for (int i = 0; i < n; ++i) {
+        const double unit = swatches[i % std::size(swatches)].L / 100.;
+        auto expected = std::uint8_t(std::lround(255 * unit));
+        require(std::abs(mask[i] - unit * alpha[i]) < 1.e-6, "Lab mask applied alpha before conversion or twice");
+        require(tinted.pixel(i, 0) == PreviewPixel{expected, expected, expected, 255}, "Lab tint differs from mask");
     }
     // A soft, saturated edge retains the full hue before the Lab transfer.
-    PreviewImage edge({0,0,4,1}),result({0,0,4,1});
-    edge.set_pixel(0,0,{255,127,127,128});
-    edge.set_pixel(1,0,{127,127,127,128});
-    edge.set_pixel(2,0,{255,255,255,128});
-    canvas::compose_layer(result,edge,style,0,0,{});
-    require(result.pixel(0,0)==PreviewPixel{196,196,196,128} &&
-            result.pixel(1,0)==PreviewPixel{127,127,127,128} &&
-            result.pixel(2,0)==PreviewPixel{255,255,255,128} && result.pixel(3,0)==PreviewPixel{},
+    PreviewImage edge({0, 0, 4, 1}), result({0, 0, 4, 1});
+    edge.set_pixel(0, 0, {255, 127, 127, 128});
+    edge.set_pixel(1, 0, {127, 127, 127, 128});
+    edge.set_pixel(2, 0, {255, 255, 255, 128});
+    canvas::compose_layer(result, edge, style, 0, 0, {});
+    require(result.pixel(0, 0) == PreviewPixel{196, 196, 196, 128} &&
+                result.pixel(1, 0) == PreviewPixel{127, 127, 127, 128} &&
+                result.pixel(2, 0) == PreviewPixel{255, 255, 255, 128} && result.pixel(3, 0) == PreviewPixel{},
             "tint changed partial coverage");
 }
 void monochrome_planes() {
     Temporary temp;
-    auto p=Project::create(96,72,144,1,true);
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    const auto main=std::size_t(d.layers[0].current_plane);
-    auto& planes=d.layers[0].planes;
-    auto trace=std::ranges::find(planes,0x21220001u,&Plane::family);
-    require(trace!=planes.end(),"missing trace plane");
-    const auto color=std::size_t(trace-planes.begin());
-    auto draw=[&](std::size_t plane,double y,std::uint64_t ink){
-        p.select_plane(0,plane);
-        auto& selected=*d.active_plane();
-        selected.common.color=ink;
-        StylosPenSettings pen;pen.sampling=false;pen.width_px=6;
+    auto p = Project::create(96, 72, 144, 1, true);
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    const auto main = std::size_t(d.layers[0].current_plane);
+    auto& planes = d.layers[0].planes;
+    auto trace = std::ranges::find(planes, 0x21220001u, &Plane::family);
+    require(trace != planes.end(), "missing trace plane");
+    const auto color = std::size_t(trace - planes.begin());
+    auto draw = [&](std::size_t plane, double y, std::uint64_t ink) {
+        p.select_plane(0, plane);
+        auto& selected = *d.active_plane();
+        selected.common.color = ink;
+        StylosPenSettings pen;
+        pen.sampling = false;
+        pen.width_px = 6;
         std::vector<VectorBrushStrokeSample> samples;
-        for(double x=4;x<=82;x+=3)samples.push_back({{x,y},1});
-        require(p.stroke(p.key(p.active_id()),pen,ink,samples),"stroke on native drawing plane");
+        for (double x = 4; x <= 82; x += 3)
+            samples.push_back({{x, y}, 1});
+        require(p.stroke(p.key(p.active_id()), pen, ink, samples), "stroke on native drawing plane");
     };
-    draw(main,16,0xffff000000000000ull);
-    draw(color,46,0xffff00000000ffffull);
-    auto sample=[](const DocumentData& d,int y) {return read(d,28,y);};
-    require(sample(d,16)==PreviewPixel{0,0,0,255} && sample(d,46)==PreviewPixel{255,0,0,255},
+    draw(main, 16, 0xffff000000000000ull);
+    draw(color, 46, 0xffff00000000ffffull);
+    auto sample = [](const DocumentData& d, int y) { return read(d, 28, y); };
+    require(sample(d, 16) == PreviewPixel{0, 0, 0, 255} && sample(d, 46) == PreviewPixel{255, 0, 0, 255},
             "line samples missed the fixture");
-    require(edit_layer(doc,A::Tint,0x489da4),"apply layer color");
-    auto check=[&](const DocumentData& image) {
-        require(sample(image,16)==PreviewPixel{72,157,164,255} && sample(image,46)==PreviewPixel{171,210,213,255},
+    require(edit_layer(doc, A::Tint, 0x489da4), "apply layer color");
+    auto check = [&](const DocumentData& image) {
+        require(sample(image, 16) == PreviewPixel{72, 157, 164, 255} &&
+                    sample(image, 46) == PreviewPixel{171, 210, 213, 255},
                 "layer color collapsed line planes to one shade");
-        require(image.layers[0].planes[color].common.color==0xffff00000000ffffull &&
-                image.layers[0].planes[main].common.color==0xffff000000000000ull,"tint modified native ink");
+        require(image.layers[0].planes[color].common.color == 0xffff00000000ffffull &&
+                    image.layers[0].planes[main].common.color == 0xffff000000000000ull,
+                "tint modified native ink");
     };
     check(d);
-    p.select_plane(0,main);check(d);
-    doc.undo();require(sample(d,46)==PreviewPixel{255,0,0,255},"undo did not reveal original line");
-    doc.redo();check(d);
+    p.select_plane(0, main);
+    check(d);
+    doc.undo();
+    require(sample(d, 46) == PreviewPixel{255, 0, 0, 255}, "undo did not reveal original line");
+    doc.redo();
+    check(d);
     check(decode_render_input(encode_render_input(d)));
-    auto file=temp.path/"two-lines.dga";
-    p.save(p.active_id(),file);
-    auto opened=Project::open(file);
+    auto file = temp.path / "two-lines.dga";
+    p.save(p.active_id(), file);
+    auto opened = Project::open(file);
     check(opened.active().document->data);
-    require(edit_layer(doc,A::Monochrome) && sample(d,46)==PreviewPixel{255,0,0,255},"tint toggle lost source");
+    require(edit_layer(doc, A::Monochrome) && sample(d, 46) == PreviewPixel{255, 0, 0, 255}, "tint toggle lost source");
 }
 void compositing() {
     Temporary temp;
-    auto p=page();
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    auto change=[&](A a,unsigned u=0){require(edit_layer(doc,a,u),"layer edit declined");};
-    require(read(d)==PreviewPixel{85,255,255,255},"incorrect source order");
-    change(A::Label,0xff5960);change(A::PlaneLabel,0x111111);change(A::Reference);change(A::Draft);
-    require(read(d)==PreviewPixel{85,255,255,255},"label/references changed art");
-    PreviewOptions opt;opt.motion_check=true;
-    require(PreviewScene(d,nullptr,{},opt).render_layers({20,20,1,1}).pixel(20,20)==
-            PreviewPixel{192,128,64,255},"draft leaked into motion check");
-    change(A::Blend,2);
-    const PreviewPixel multiplied{64,128,64,255};
-    require(read(d)==multiplied,"multiply visible over opaque background");
-    for(unsigned n=1;n<=27;++n) {
-        unsigned mode=n==27?36:n;
-        change(A::Blend,mode);
-        require(read(d).a==255 && read(d,0,0).a==0,"blend changed opaque or transparent coverage");
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    auto change = [&](A a, unsigned u = 0) { require(edit_layer(doc, a, u), "layer edit declined"); };
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "incorrect source order");
+    change(A::Label, 0xff5960);
+    change(A::PlaneLabel, 0x111111);
+    change(A::Reference);
+    change(A::Draft);
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "label/references changed art");
+    PreviewOptions opt;
+    opt.motion_check = true;
+    require(PreviewScene(d, nullptr, {}, opt).render_layers({20, 20, 1, 1}).pixel(20, 20) ==
+                PreviewPixel{192, 128, 64, 255},
+            "draft leaked into motion check");
+    change(A::Blend, 2);
+    const PreviewPixel multiplied{64, 128, 64, 255};
+    require(read(d) == multiplied, "multiply visible over opaque background");
+    for (unsigned n = 1; n <= 27; ++n) {
+        unsigned mode = n == 27 ? 36 : n;
+        change(A::Blend, mode);
+        require(read(d).a == 255 && read(d, 0, 0).a == 0, "blend changed opaque or transparent coverage");
     }
-    change(A::Blend,2);d.layers[1].common.flags[2]=1;change(A::Group);
-    require(read(d)==multiplied,"pass-through group blocked backdrop");
-    change(A::GroupBlend,0);
-    require(read(d)==PreviewPixel{85,255,255,255},"isolated group mixed with backdrop");
-    change(A::GroupVisible);require(read(d)==PreviewPixel{192,128,64,255},"hidden group leaked");
-    change(A::GroupVisible);change(A::GroupBlend,255);change(A::GroupOpacity,50);
-    require(read(d)==PreviewPixel{128,128,64,255},"pass-through opacity applied to individual children");
-    change(A::GroupOpacity,100);change(A::Blend,0);change(A::Tint,0x489da4);
-    require(read(d)==PreviewPixel{240,247,247,255} && pixels(d,2).pixel(20,20)==Pixel::rgba8(85,255,255),"monochrome damaged original");
-    doc.region_selection=rectangle_selection({8,8,20,20});
+    change(A::Blend, 2);
+    d.layers[1].common.flags[2] = 1;
+    change(A::Group);
+    require(read(d) == multiplied, "pass-through group blocked backdrop");
+    change(A::GroupBlend, 0);
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "isolated group mixed with backdrop");
+    change(A::GroupVisible);
+    require(read(d) == PreviewPixel{192, 128, 64, 255}, "hidden group leaked");
+    change(A::GroupVisible);
+    change(A::GroupBlend, 255);
+    change(A::GroupOpacity, 50);
+    require(read(d) == PreviewPixel{128, 128, 64, 255}, "pass-through opacity applied to individual children");
+    change(A::GroupOpacity, 100);
+    change(A::Blend, 0);
+    change(A::Tint, 0x489da4);
+    require(read(d) == PreviewPixel{240, 247, 247, 255} && pixels(d, 2).pixel(20, 20) == Pixel::rgba8(85, 255, 255),
+            "monochrome damaged original");
+    doc.region_selection = rectangle_selection({8, 8, 20, 20});
     change(A::AddMask);
-    require(read(d,40,40)==PreviewPixel{192,128,64,255} && read(d)==PreviewPixel{240,247,247,255},"selection mask bounds");
-    change(A::InvertMask);require(read(d)==PreviewPixel{192,128,64,255},"invert mask");
-    change(A::EnableMask);require(read(d)==PreviewPixel{240,247,247,255},"mask disabled");
-    change(A::EnableMask);change(A::InvertMask);
-    auto helpers=decode_render_input(encode_render_input(d));
-    require(read(helpers)==read(d) && read(helpers,35,40)==read(d,35,40),"worker projection different");
-    const auto name=temp.path/"settings.cel";
-    p.save(p.active_id(),name);
-    auto reopened=Project::open(name);
-    auto& saved=reopened.active().document->data;
-    require(!reopened.active().ink_mismatch && saved.layers[2].appearance.mask && saved.layers[2].appearance.reference &&
-             saved.layers[2].appearance.draft && saved.layers[2].appearance.label==0xff5960 &&
-             saved.active_plane()->label==0x111111 && read(saved,30,40)==read(d,30,40) && read(saved)==read(d),
-             "saved cel lost group, labels or mask");
-    auto encoded=encode_appearance(saved);encoded.pop_back();
-    auto baseline=page().active().document;
-    refused([&]{apply_appearance(baseline->data,encoded);},"truncated mask metadata accepted");
-    require(!baseline->data.layers.back().appearance.label,"invalid metadata applied partially");
+    require(read(d, 40, 40) == PreviewPixel{192, 128, 64, 255} && read(d) == PreviewPixel{240, 247, 247, 255},
+            "selection mask bounds");
+    change(A::InvertMask);
+    require(read(d) == PreviewPixel{192, 128, 64, 255}, "invert mask");
+    change(A::EnableMask);
+    require(read(d) == PreviewPixel{240, 247, 247, 255}, "mask disabled");
+    change(A::EnableMask);
+    change(A::InvertMask);
+    auto helpers = decode_render_input(encode_render_input(d));
+    require(read(helpers) == read(d) && read(helpers, 35, 40) == read(d, 35, 40), "worker projection different");
+    const auto name = temp.path / "settings.cel";
+    p.save(p.active_id(), name);
+    auto reopened = Project::open(name);
+    auto& saved = reopened.active().document->data;
+    require(!reopened.active().ink_mismatch && saved.layers[2].appearance.mask &&
+                saved.layers[2].appearance.reference && saved.layers[2].appearance.draft &&
+                saved.layers[2].appearance.label == 0xff5960 && saved.active_plane()->label == 0x111111 &&
+                read(saved, 30, 40) == read(d, 30, 40) && read(saved) == read(d),
+            "saved cel lost group, labels or mask");
+    auto encoded = encode_appearance(saved);
+    encoded.pop_back();
+    auto baseline = page().active().document;
+    refused([&] { apply_appearance(baseline->data, encoded); }, "truncated mask metadata accepted");
+    require(!baseline->data.layers.back().appearance.label, "invalid metadata applied partially");
     change(A::ApplyMask);
-    require(!pixels(d,2).pixel(40,40).a && pixels(d,2).pixel(15,15).a && !d.layers[2].appearance.mask,"mask application");
-    doc.undo();require(pixels(d,2).pixel(40,40).a && d.layers[2].appearance.mask,"mask apply undo");
-    change(A::DropMask);change(A::Group);change(A::Monochrome);
+    require(!pixels(d, 2).pixel(40, 40).a && pixels(d, 2).pixel(15, 15).a && !d.layers[2].appearance.mask,
+            "mask application");
+    doc.undo();
+    require(pixels(d, 2).pixel(40, 40).a && d.layers[2].appearance.mask, "mask apply undo");
+    change(A::DropMask);
+    change(A::Group);
+    change(A::Monochrome);
     change(A::TransferDown);
-    require(d.layers.size()==3 && pixels(d,1).pixel(20,20).a && !pixels(d,2).pixel(20,20).a,"transfer keeps top");
+    require(d.layers.size() == 3 && pixels(d, 1).pixel(20, 20).a && !pixels(d, 2).pixel(20, 20).a,
+            "transfer keeps top");
     doc.undo();
     change(A::MergeDown);
-    require(d.layers.size()==2 && d.current_layer==1 && read(d)==PreviewPixel{85,255,255,255},"merge down");
-    doc.undo();require(d.layers.size()==3 && pixels(d,2).pixel(20,20).a,"merge undo");
+    require(d.layers.size() == 2 && d.current_layer == 1 && read(d) == PreviewPixel{85, 255, 255, 255}, "merge down");
+    doc.undo();
+    require(d.layers.size() == 3 && pixels(d, 2).pixel(20, 20).a, "merge undo");
 }
 void dot_screen() {
     Temporary temp;
-    auto p=page();
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    d.layers[0].common.flags[1]=false;
-    const auto original=pixels(d,2);
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    d.layers[0].common.flags[1] = false;
+    const auto original = pixels(d, 2);
     ScreenTone t;
-    t.enabled=true;
-    t.frequency=12;t.degrees=0;t.density=50;
-    t.shape=ScreenTone::Shape::Lines;
-    require(set_layer_tone(doc,t),"tone tool declined");
-    auto pattern=PreviewScene(d).render_layers({0,0,72,60});
-    for(int y=0;y<60;++y)for(int x=0;x<72;++x) {
-        const bool inside=x>=5 && x<59 && y>=8 && y<50;
-        auto px=pattern.pixel(x,y);
-        require(bool(px.a)==(inside && y%12>=3 && y%12<9),"line screen changed the original silhouette");
-        if(px.a)require(px==PreviewPixel{0,0,0,255},"line screen lost ink");
-    }
-    t.offset={1,-3};require(set_layer_tone(doc,t),"tone pattern move");
-    require(!read(d,18,20).a && read(d,18,16).a==255,"phase did not move at the given LPI");
-    require(pixels(d,2).same_pixels(original) && d.layers[2].common.y==0,"tone offset translated the art");
-    doc.undo();require(read(d,18,20).a==255,"tone undo");
-    doc.redo();require(!read(d,18,20).a,"tone redo");
-    edit_layer(doc,A::Lock);
-    require(!set_layer_tone(doc,{}),"locked tone was editable");
-    edit_layer(doc,A::Lock);
-    for(auto shape:{ScreenTone::Shape::Dots,ScreenTone::Shape::Crosses,ScreenTone::Shape::Diamonds,
-                    ScreenTone::Shape::Lines}) {
-        t.shape=shape;t.degrees=33;
-        int old=0;
-        for(unsigned density:{0u,20u,50u,80u,100u}) {
-            t.density=density;set_layer_tone(doc,t);
+    t.enabled = true;
+    t.frequency = 12;
+    t.degrees = 0;
+    t.density = 50;
+    t.shape = ScreenTone::Shape::Lines;
+    require(set_layer_tone(doc, t), "tone tool declined");
+    auto pattern = PreviewScene(d).render_layers({0, 0, 72, 60});
+    for (int y = 0; y < 60; ++y)
+        for (int x = 0; x < 72; ++x) {
+            const bool inside = x >= 5 && x < 59 && y >= 8 && y < 50;
+            auto px = pattern.pixel(x, y);
+            require(bool(px.a) == (inside && y % 12 >= 3 && y % 12 < 9), "line screen changed the original silhouette");
+            if (px.a)
+                require(px == PreviewPixel{0, 0, 0, 255}, "line screen lost ink");
+        }
+    t.offset = {1, -3};
+    require(set_layer_tone(doc, t), "tone pattern move");
+    require(!read(d, 18, 20).a && read(d, 18, 16).a == 255, "phase did not move at the given LPI");
+    require(pixels(d, 2).same_pixels(original) && d.layers[2].common.y == 0, "tone offset translated the art");
+    doc.undo();
+    require(read(d, 18, 20).a == 255, "tone undo");
+    doc.redo();
+    require(!read(d, 18, 20).a, "tone redo");
+    edit_layer(doc, A::Lock);
+    require(!set_layer_tone(doc, {}), "locked tone was editable");
+    edit_layer(doc, A::Lock);
+    for (auto shape :
+         {ScreenTone::Shape::Dots, ScreenTone::Shape::Crosses, ScreenTone::Shape::Diamonds, ScreenTone::Shape::Lines}) {
+        t.shape = shape;
+        t.degrees = 33;
+        int old = 0;
+        for (unsigned density : {0u, 20u, 50u, 80u, 100u}) {
+            t.density = density;
+            set_layer_tone(doc, t);
             PreviewScene scene(d);
-            auto wide=scene.render_layers({0,0,72,60});
-            auto crop=scene.render_layers({15,9,36,35});
-            int n=0;
-            for(int y=9;y<44;++y)for(int x=15;x<51;++x) {
-                require(wide.pixel(x,y)==crop.pixel(x,y),"tile boundary shifted pattern origin");
-                n+=crop.pixel(x,y).a!=0;
-            }
-            require(n>=old && std::abs(n/1260.-density/100.)<.04,"tone density not proportional to covered area");
-            old=n;
+            auto wide = scene.render_layers({0, 0, 72, 60});
+            auto crop = scene.render_layers({15, 9, 36, 35});
+            int n = 0;
+            for (int y = 9; y < 44; ++y)
+                for (int x = 15; x < 51; ++x) {
+                    require(wide.pixel(x, y) == crop.pixel(x, y), "tile boundary shifted pattern origin");
+                    n += crop.pixel(x, y).a != 0;
+                }
+            require(n >= old && std::abs(n / 1260. - density / 100.) < .04,
+                    "tone density not proportional to covered area");
+            old = n;
         }
     }
-    t.shape=ScreenTone::Shape::Dots;t.degrees=15;
-    t.source=ScreenTone::Source::Brightness;set_layer_tone(doc,t);
-    pixels(d,2).set_pixel(18,21,Pixel::rgba8(255,255,255));
-    pixels(d,2).set_pixel(19,21,Pixel::rgba8(0,0,0));
-    require(!read(d,18,21).a && read(d,19,21).a,"brightness screen reversed black or white");
-    t.source=ScreenTone::Source::Alpha;set_layer_tone(doc,t);
-    require(read(d,18,21).a,"alpha screen discarded opaque white");
-    t.source=ScreenTone::Source::Fixed;t.density=51;
-    set_layer_tone(doc,t);edit_layer(doc,A::Tint,0x113377);
-    auto live=decode_render_input(encode_render_input(d));
-    require(live.layers[2].appearance.tone==t && read(live)==read(d),"tone protocol changed a phase");
-    auto invalid=t;invalid.frequency=0;
-    refused([&]{set_layer_tone(doc,invalid);},"accepted zero frequency");
-    auto folder=temp.path/"tone.cel";
-    p.save(p.active_id(),folder);
-    auto again=Project::open(folder);
-    auto& result=again.active().document->data;
-    require(!again.active().ink_mismatch && result.layers[2].appearance.tone==t,"saved tone missing");
-    auto query=encode_appearance(result);
+    t.shape = ScreenTone::Shape::Dots;
+    t.degrees = 15;
+    t.source = ScreenTone::Source::Brightness;
+    set_layer_tone(doc, t);
+    pixels(d, 2).set_pixel(18, 21, Pixel::rgba8(255, 255, 255));
+    pixels(d, 2).set_pixel(19, 21, Pixel::rgba8(0, 0, 0));
+    require(!read(d, 18, 21).a && read(d, 19, 21).a, "brightness screen reversed black or white");
+    t.source = ScreenTone::Source::Alpha;
+    set_layer_tone(doc, t);
+    require(read(d, 18, 21).a, "alpha screen discarded opaque white");
+    t.source = ScreenTone::Source::Fixed;
+    t.density = 51;
+    set_layer_tone(doc, t);
+    edit_layer(doc, A::Tint, 0x113377);
+    auto live = decode_render_input(encode_render_input(d));
+    require(live.layers[2].appearance.tone == t && read(live) == read(d), "tone protocol changed a phase");
+    auto invalid = t;
+    invalid.frequency = 0;
+    refused([&] { set_layer_tone(doc, invalid); }, "accepted zero frequency");
+    auto folder = temp.path / "tone.cel";
+    p.save(p.active_id(), folder);
+    auto again = Project::open(folder);
+    auto& result = again.active().document->data;
+    require(!again.active().ink_mismatch && result.layers[2].appearance.tone == t, "saved tone missing");
+    auto query = encode_appearance(result);
     query.pop_back();
-    auto dest=page();
-    refused([&]{apply_appearance(dest.active().document->data,query);},"partial extended appearance");
-    require(!dest.active().document->data.layers[2].appearance.tone.enabled,"partial settings modified data");
+    auto dest = page();
+    refused([&] { apply_appearance(dest.active().document->data, query); }, "partial extended appearance");
+    require(!dest.active().document->data.layers[2].appearance.tone.enabled, "partial settings modified data");
 }
 void protected_ink() {
     Temporary temp;
-    auto p=page();
-    auto& doc=*p.active().document;
-    auto& d=doc.data;
-    pixels(d,2).set_pixel(16,23,Pixel::rgba8(81,91,78,117));
-    require(edit_layer(doc,A::LockAlpha),"lock alpha");
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    pixels(d, 2).set_pixel(16, 23, Pixel::rgba8(81, 91, 78, 117));
+    require(edit_layer(doc, A::LockAlpha), "lock alpha");
     {
-        Raster alpha(519,9),color(519,9);
-        for(int x=0;x<519;++x) {
-            alpha.set_pixel(x,4,Pixel::rgba8(0,33,121,x%255));
-            color.set_pixel(x,4,Pixel::rgba8(12,4,19));
+        Raster alpha(519, 9), color(519, 9);
+        for (int x = 0; x < 519; ++x) {
+            alpha.set_pixel(x, 4, Pixel::rgba8(0, 33, 121, x % 255));
+            color.set_pixel(x, 4, Pixel::rgba8(12, 4, 19));
         }
-        canvas::keep_alpha(color,alpha);
-        for(int x=0;x<519;++x)require(color.pixel(x,4).a==alpha.pixel(x,4).a,"alpha crossed storage boundary");
+        canvas::keep_alpha(color, alpha);
+        for (int x = 0; x < 519; ++x)
+            require(color.pixel(x, 4).a == alpha.pixel(x, 4).a, "alpha crossed storage boundary");
     }
-    auto before=pixels(d,2);
-    StrokeOptions o;o.tool=Tool::Ink;
-    auto style=std::make_shared<brush::Style>();style->size=9;
-    o.ink_style=style;o.ink_title="ink";o.color=0xffff00000000ffffull;
-    Gesture stroke(p,o,{{1,23},1});
-    stroke.feed({{21,23},1});
-    auto preview=stroke.preview();
-    require(stroke.finish({{68,23},1}),"locked alpha did not allow recoloring");
-    require(before.pixel(16,23)!=pixels(d,2).pixel(16,23),"partial pixel did not recolor");
-    for(int y=0;y<60;++y)for(int x=0;x<72;++x)require(before.pixel(x,y).a==pixels(d,2).pixel(x,y).a,"alpha changed");
-    const auto name=temp.path/"locked.cel";
-    p.save(p.active_id(),name);auto opened=Project::open(name);
+    auto before = pixels(d, 2);
+    StrokeOptions o;
+    o.tool = Tool::Ink;
+    auto style = std::make_shared<brush::Style>();
+    style->size = 9;
+    o.ink_style = style;
+    o.ink_title = "ink";
+    o.color = 0xffff00000000ffffull;
+    Gesture stroke(p, o, {{1, 23}, 1});
+    stroke.feed({{21, 23}, 1});
+    auto preview = stroke.preview();
+    require(stroke.finish({{68, 23}, 1}), "locked alpha did not allow recoloring");
+    require(before.pixel(16, 23) != pixels(d, 2).pixel(16, 23), "partial pixel did not recolor");
+    for (int y = 0; y < 60; ++y)
+        for (int x = 0; x < 72; ++x)
+            require(before.pixel(x, y).a == pixels(d, 2).pixel(x, y).a, "alpha changed");
+    const auto name = temp.path / "locked.cel";
+    p.save(p.active_id(), name);
+    auto opened = Project::open(name);
     require(!opened.active().ink_mismatch && opened.active().document->data.active_plane()->ink &&
-            pixels(opened.active().document->data,2).same_pixels(pixels(d,2)),"alpha-locked replay");
-    require(edit_layer(doc,A::LockAlpha) && edit_layer(doc,A::Lock),"lock owner");
-    refused([&]{Gesture invalid(p,o,{{1,2},1});},"locked layer received ink");
-    require(edit_layer(doc,A::Lock) && edit_layer(doc,A::AddMask),"enable editable mask");
-    auto source=pixels(d,2);
-    o.tool=Tool::Eraser;o.paint_mask=true;o.eraser.width_px=12;
-    Gesture hide(p,o,{{8,20},1});
-    hide.feed({{25,20},1});hide.preview();
-    require(hide.finish({{46,20},1}) && !d.layers[2].appearance.coverage(20,20) &&
-            source.same_pixels(pixels(d,2)),"mask eraser altered source or failed");
-    o.tool=Tool::Ink;
-    Gesture show(p,o,{{12,20},1});
-    require(show.finish({{28,20},1}) && d.layers[2].appearance.coverage(20,20)>0 && source.same_pixels(pixels(d,2)),
+                pixels(opened.active().document->data, 2).same_pixels(pixels(d, 2)),
+            "alpha-locked replay");
+    require(edit_layer(doc, A::LockAlpha) && edit_layer(doc, A::Lock), "lock owner");
+    refused([&] { Gesture invalid(p, o, {{1, 2}, 1}); }, "locked layer received ink");
+    require(edit_layer(doc, A::Lock) && edit_layer(doc, A::AddMask), "enable editable mask");
+    auto source = pixels(d, 2);
+    o.tool = Tool::Eraser;
+    o.paint_mask = true;
+    o.eraser.width_px = 12;
+    Gesture hide(p, o, {{8, 20}, 1});
+    hide.feed({{25, 20}, 1});
+    hide.preview();
+    require(hide.finish({{46, 20}, 1}) && !d.layers[2].appearance.coverage(20, 20) && source.same_pixels(pixels(d, 2)),
+            "mask eraser altered source or failed");
+    o.tool = Tool::Ink;
+    Gesture show(p, o, {{12, 20}, 1});
+    require(show.finish({{28, 20}, 1}) && d.layers[2].appearance.coverage(20, 20) > 0 &&
+                source.same_pixels(pixels(d, 2)),
             "mask brush did not restore original");
-    auto material=std::make_shared<brush::Style>(*o.ink_style);
-    material->blend=brush::Composite::Erase;
-    o.ink_style=material;
-    Gesture erase_tip(p,o,{{12,20},1});erase_tip.feed({{25,20},1});
-    require(erase_tip.finish({{28,20},1}) && !d.layers[2].appearance.coverage(20,20) &&
-            source.same_pixels(pixels(d,2)),"material eraser did not hide a painted mask");
-    doc.undo();require(d.layers[2].appearance.coverage(20,20),"material mask undo");
-    doc.undo();require(!d.layers[2].appearance.coverage(20,20),"mask brush undo");
+    auto material = std::make_shared<brush::Style>(*o.ink_style);
+    material->blend = brush::Composite::Erase;
+    o.ink_style = material;
+    Gesture erase_tip(p, o, {{12, 20}, 1});
+    erase_tip.feed({{25, 20}, 1});
+    require(erase_tip.finish({{28, 20}, 1}) && !d.layers[2].appearance.coverage(20, 20) &&
+                source.same_pixels(pixels(d, 2)),
+            "material eraser did not hide a painted mask");
+    doc.undo();
+    require(d.layers[2].appearance.coverage(20, 20), "material mask undo");
+    doc.undo();
+    require(!d.layers[2].appearance.coverage(20, 20), "mask brush undo");
 }
-}
-int main()try {
-    lab_lightness();monochrome_planes();compositing();folder_tree();linked_masks();protected_ink();dot_screen();
-    std::cout<<"Layer composition, masks, locks and archive round trip passed\n";
+}  // namespace
+int main() try {
+    lab_lightness();
+    monochrome_planes();
+    compositing();
+    folder_tree();
+    linked_masks();
+    protected_ink();
+    dot_screen();
+    std::cout << "Layer composition, masks, locks and archive round trip passed\n";
     return 0;
-} catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

@@ -6,7 +6,9 @@
 namespace retas {
 // Accepted bank switches; original dialog defaults are not established.
 // Kind2 roots always export Derived only, as the native independent exporter.
-struct ScoreSwfOptions {bool key{},inbetween{};};
+struct ScoreSwfOptions {
+    bool key{}, inbetween{};
+};
 struct ScoreSwfColumnResult {
     ScoreBank bank{};
     std::size_t column{};
@@ -19,7 +21,8 @@ struct ScoreSwfColumnResult {
 // later column fails; existing directories and unrelated files are retained.
 // Paths/names use the native ASCII profile. Callers keep both owners stable
 // until return; codec callbacks receive memory and must honor their limits.
-std::vector<ScoreSwfColumnResult> export_score_swf(const ScoreDocument&,
-    const CutFolderRoot&,const std::filesystem::path& output_root,ScoreSwfOptions,
-    BatchImageCodecs = default_batch_image_codecs(),std::stop_token = {});
-}
+std::vector<ScoreSwfColumnResult> export_score_swf(const ScoreDocument&, const CutFolderRoot&,
+                                                   const std::filesystem::path& output_root, ScoreSwfOptions,
+                                                   BatchImageCodecs = default_batch_image_codecs(),
+                                                   std::stop_token = {});
+}  // namespace retas

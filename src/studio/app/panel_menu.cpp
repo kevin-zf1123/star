@@ -21,19 +21,21 @@ std::string trim(std::string text) {
         throw std::invalid_argument(tr("panel_menu.enter_a_workspace_name"));
     return text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1);
 }
-constexpr std::size_t separate_window=5;
-std::vector<std::string> positions(const ui::Desktop& desktop,bool placeholder) {
+constexpr std::size_t separate_window = 5;
+std::vector<std::string> positions(const ui::Desktop& desktop, bool placeholder) {
     std::vector<std::string> choices;
-    if(placeholder)choices.emplace_back(tr("panel_menu.choose_position"));
-    for(auto key:{"docking.float","panel_menu.left","panel_menu.right","panel_menu.top","panel_menu.bottom"})
+    if (placeholder)
+        choices.emplace_back(tr("panel_menu.choose_position"));
+    for (auto key : {"docking.float", "panel_menu.left", "panel_menu.right", "panel_menu.top", "panel_menu.bottom"})
         choices.emplace_back(tr(key));
-    if(desktop.can_detach())choices.emplace_back(tr("panel_menu.native_window"));
+    if (desktop.can_detach())
+        choices.emplace_back(tr("panel_menu.native_window"));
     return choices;
 }
 constexpr auto doc = ui::DockLayout::document;
-} // namespace
+}  // namespace
 void App::choose_layout(StudioLayout next) {
-    liquid.modifiers={};
+    liquid.modifiers = {};
     panels.layout = std::move(next);
     panels.expanded.clear();
     panels.menu_view = 0;
@@ -52,11 +54,14 @@ void App::remember_layout() {
     try {
         capture_scrolls();
         panels.saved.session = panels.layout;
-        const auto* preview = temporary_environment ? &*temporary_environment :
-                              environment_edit ? &*environment_edit : nullptr;
+        const auto* preview = temporary_environment ? &*temporary_environment
+                              : environment_edit    ? &*environment_edit
+                                                    : nullptr;
         if (preview && vertical != preview->vertical) {
-            if (preview->layout) panels.saved.session = *preview->layout;
-            else panels.saved.session->move_timeline(preview->vertical);
+            if (preview->layout)
+                panels.saved.session = *preview->layout;
+            else
+                panels.saved.session->move_timeline(preview->vertical);
         }
         auto& views = panels.saved.session->panels;
         if (temporary_timing && views.contains(temporary_timing->view)) {
@@ -100,9 +105,14 @@ void App::position_panel(Id view, std::size_t position) {
             w = p.vertical ? 156 : 478;
             h = p.vertical ? 390 : 120;
         }
-        if (p.kind == Panel::Assignments || p.kind==Panel::Versions || p.kind==Panel::LightTable || p.kind==Panel::Batch) {
+        if (p.kind == Panel::Assignments || p.kind == Panel::Versions || p.kind == Panel::LightTable ||
+            p.kind == Panel::Batch) {
             w = std::min(390.f, b.w - 16);
             h = std::min(560.f, b.h - 16);
+        }
+        if (p.kind == Panel::ToolDetail) {
+            w = std::min(566.f, b.w - 20);
+            h = std::min(692.f, b.h - 20);
         }
         if (p.kind == Panel::Tools) {
             w = 112;
@@ -112,10 +122,15 @@ void App::position_panel(Id view, std::size_t position) {
         const auto delta = 22 * float(frames.size() % 6);
         const auto* canvas = panels.cell(doc);
         const auto r = canvas ? canvas->area : b;
-        Box rect{r.x+(r.w-w)/2+delta,r.y+(r.h-h)/2+delta,w,h};
-        auto root=desk.dock.float_view(view,rect);
-        if(position==separate_window&&panels.desktop.can_detach())
-            desk.dock.move_float(root,rect,ui::Point{panels.desktop.origin.x+rect.x,panels.desktop.origin.y+rect.y});
+        Box rect{r.x + (r.w - w) / 2 + delta, r.y + (r.h - h) / 2 + delta, w, h};
+        if (p.kind == Panel::ToolDetail) {
+            rect.x = std::clamp(rect.x, 8.f, std::max(8.f, b.w - w - 8));
+            rect.y = std::clamp(rect.y, 8.f, std::max(8.f, b.h - h - 8));
+        }
+        auto root = desk.dock.float_view(view, rect);
+        if (position == separate_window && panels.desktop.can_detach())
+            desk.dock.move_float(root, rect,
+                                 ui::Point{panels.desktop.origin.x + rect.x, panels.desktop.origin.y + rect.y});
     } else {
         constexpr DockEdge edges[] = {DockEdge::Left, DockEdge::Right, DockEdge::Above, DockEdge::Below};
         const auto edge = edges[position - 1];
@@ -166,18 +181,21 @@ void App::panel_dialog(Box screen) {
     };
     put(modal);
     label(770, Dlg, {18, 12, 185, 29}, panel_type(type).title(), 16);
-    const bool floating=std::ranges::find(u.layout.dock.state().floats,group,&ui::DockFloat::root)!=u.layout.dock.state().floats.end();
+    const bool floating = std::ranges::find(u.layout.dock.state().floats, group, &ui::DockFloat::root) !=
+                          u.layout.dock.state().floats.end();
     if (floating) {
-        const bool pinned=u.layout.pinned(group);
-        icon(787,Dlg,{r.w-82,10,34,32},Glyph::Pin,tr(pinned?"docking.release_focus":"docking.keep_focus"),
-             [this,group,close]{pin_window(group);close();},pinned);
+        const bool pinned = u.layout.pinned(group);
+        icon(
+            787, Dlg, {r.w - 82, 10, 34, 32}, Glyph::Pin, tr(pinned ? "docking.release_focus" : "docking.keep_focus"),
+            [this, group, close] {
+                pin_window(group);
+                close();
+            },
+            pinned);
     }
     icon(771, Dlg, {r.w - 43, 12, 28, 28}, Glyph::Close, tr("dialogs.back"), close);
     button(
-        772,
-        Dlg,
-        {16, 50, 145, 30},
-        tr("panel_menu.duplicate_view"),
+        772, Dlg, {16, 50, 145, 30}, tr("panel_menu.duplicate_view"),
         [this, view, close] {
             duplicate_panel(view);
             close();
@@ -197,15 +215,14 @@ void App::panel_dialog(Box screen) {
         close();
     });
     if (type == Panel::Timing || type == Panel::Filmstrip) {
-        button(776,
-               Dlg,
-               {16, 124, 145, 30},
+        button(776, Dlg, {16, 124, 145, 30},
                type == Panel::Timing && !floating
                    ? (settings.vertical ? tr("panel_menu.dock_at_bottom") : tr("panel_menu.dock_on_left"))
                    : (settings.vertical ? tr("panel_menu.horizontal") : tr("panel_menu.vertical")),
                [this, view, close, floating] {
                    auto& p = panels.layout.panels.at(view);
-                   if (floating) rotate_floating_panel(view);
+                   if (floating)
+                       rotate_floating_panel(view);
                    else if (p.kind == Panel::Timing)
                        position_panel(view, p.vertical ? 4 : 1);
                    else
@@ -215,9 +232,7 @@ void App::panel_dialog(Box screen) {
                });
     } else if (type == Panel::Tools || type == Panel::Layers || type == Panel::Palette || type == Panel::Recent ||
                type == Panel::Properties) {
-        button(776,
-               Dlg,
-               {16, 124, 145, 30},
+        button(776, Dlg, {16, 124, 145, 30},
                settings.compact ? tr("panel_menu.regular_layout") : tr("panel_menu.compact_layout"),
                [this, view, close] {
                    auto& p = panels.layout.panels.at(view);
@@ -232,17 +247,12 @@ void App::panel_dialog(Box screen) {
         });
     button(777, Dlg, {168, 124, 146, 30}, tr("panel_menu.workspaces"), [this] { open_workspace(); });
     label(778, Dlg, {17, 163, 68, 27}, tr("panel_menu.move_to"), 12);
-    dropdown(779,
-             Dlg,
-             {76, 162, 238, 30},
-             positions(u.desktop,true),
-             0,
-             [this, view, close](auto i) {
-                 if (i) {
-                     position_panel(view, i - 1);
-                     close();
-                 }
-             });
+    dropdown(779, Dlg, {76, 162, 238, 30}, positions(u.desktop, true), 0, [this, view, close](auto i) {
+        if (i) {
+            position_panel(view, i - 1);
+            close();
+        }
+    });
     std::vector<std::string> titles;
     auto selected = std::size_t{};
     for (auto member : stack.tabs) {
@@ -279,7 +289,7 @@ void App::workspace_dialog(Box screen) {
     Widget win{Dlg, 0, Kind::Modal, r, 30};
     win.radius = 18;
     win.translucent = preferences_.placement != GlassPlacement::Off;
-    settings_modal(std::move(win), 791, leave, {r.w-48,11,31,31});
+    settings_modal(std::move(win), 791, leave, {r.w - 48, 11, 31, 31});
     label(790, Dlg, {21, 11, r.w - 70, 34}, tr("panel_menu.workspace_layouts"), 19);
     constexpr Id body = 792;
     put({body, Dlg, Kind::Group, {4, 52, r.w - 8, r.h - 64}});
@@ -292,21 +302,14 @@ void App::workspace_dialog(Box screen) {
         });
         types.emplace_back(std::string(t.title()) + (count ? "   ·   " + std::to_string(count) : ""));
     }
-    dropdown(794, body, {16, 28, w * .42f, 32}, std::move(types), unsigned(u.add_kind), [this](auto i) {
-        panels.add_kind = panel_types()[i].kind;
-    });
-    if(!u.desktop.can_detach()&&u.placement==separate_window)u.placement=0;
-    dropdown(795,
-             body,
-             {24 + w * .42f, 28, w * .34f, 32},
-             positions(u.desktop,false),
-             u.placement,
+    dropdown(794, body, {16, 28, w * .42f, 32}, std::move(types), unsigned(u.add_kind),
+             [this](auto i) { panels.add_kind = panel_types()[i].kind; });
+    if (!u.desktop.can_detach() && u.placement == separate_window)
+        u.placement = 0;
+    dropdown(795, body, {24 + w * .42f, 28, w * .34f, 32}, positions(u.desktop, false), u.placement,
              [this](auto i) { panels.placement = i; });
     button(
-        796,
-        body,
-        {32 + w * .76f, 28, w * .24f - 16, 32},
-        tr("panel_menu.add"),
+        796, body, {32 + w * .76f, 28, w * .24f - 16, 32}, tr("panel_menu.add"),
         [this, leave] {
             position_panel(panels.layout.make(panels.add_kind), panels.placement);
             leave();
@@ -324,10 +327,7 @@ void App::workspace_dialog(Box screen) {
     }
     dropdown(797, body, {16, 69, w * .76f + 8, 31}, titles, 0, [this](auto) {});
     button(
-        798,
-        body,
-        {32 + w * .76f, 69, w * .24f - 16, 31},
-        tr("panel_menu.reveal"),
+        798, body, {32 + w * .76f, 69, w * .24f - 16, 31}, tr("panel_menu.reveal"),
         [this, views, leave] {
             auto view = views.at(std::size_t(scene().get(797).value));
             panels.layout.dock.select(view);
@@ -341,8 +341,7 @@ void App::workspace_dialog(Box screen) {
             panels.changed = true;
             leave();
         },
-        false,
-        !views.empty());
+        false, !views.empty());
     label(799, body, {16, 114, w, 23}, tr("panel_menu.save_and_switch_last_session_is_saved_separately"), 13);
     std::vector<std::string> names;
     for (auto& [name, _] : u.saved.named)
@@ -351,11 +350,8 @@ void App::workspace_dialog(Box screen) {
     const auto choice = at == names.end() ? 0 : std::size_t(at - names.begin());
     bool exists = u.saved.named.contains(u.choice);
     const float half = (w - 7) / 2;
-    dropdown(800,
-             body,
-             {16, 143, half, 33},
-             names.empty() ? std::vector<std::string>{tr("panel_menu.no_saved_layouts")} : names,
-             choice,
+    dropdown(800, body, {16, 143, half, 33},
+             names.empty() ? std::vector<std::string>{tr("panel_menu.no_saved_layouts")} : names, choice,
              [this, names](auto i) {
                  if (!names.empty()) {
                      panels.choice = names.at(i);
@@ -364,22 +360,15 @@ void App::workspace_dialog(Box screen) {
                  }
              });
     button(
-        801,
-        body,
-        {23 + half, 143, half * .5f - 3, 33},
-        tr("panel_menu.load"),
+        801, body, {23 + half, 143, half * .5f - 3, 33}, tr("panel_menu.load"),
         [this] {
             panels.saved.selected = panels.choice;
             choose_layout(panels.saved.named.at(panels.choice));
             message(tr("panel_menu.layout_loaded") + panels.choice);
         },
-        false,
-        exists);
+        false, exists);
     button(
-        802,
-        body,
-        {27 + 1.5f * half, 143, half * .5f - 4, 33},
-        tr("panel_menu.update"),
+        802, body, {27 + 1.5f * half, 143, half * .5f - 4, 33}, tr("panel_menu.update"),
         [this, leave] {
             capture_scrolls();
             auto next = panels.saved;
@@ -391,8 +380,7 @@ void App::workspace_dialog(Box screen) {
             message(tr("panel_menu.layout_updated") + panels.choice);
             leave();
         },
-        false,
-        exists);
+        false, exists);
     Widget name{803, body, Kind::TextField, {16, 185, half, 33}, 0, u.name};
     name.tip = tr("panel_menu.enter_a_new_name");
     name.on_event = [this](auto& s, auto id, const auto& e) {
@@ -424,20 +412,10 @@ void App::workspace_dialog(Box screen) {
         leave();
     };
     button(
-        804,
-        body,
-        {23 + half, 185, half * .5f - 3, 33},
-        tr("panel_menu.save_as"),
-        [commit] { commit(false); },
-        true);
+        804, body, {23 + half, 185, half * .5f - 3, 33}, tr("panel_menu.save_as"), [commit] { commit(false); }, true);
     button(
-        805,
-        body,
-        {27 + 1.5f * half, 185, half * .5f - 4, 33},
-        tr("panel_menu.rename"),
-        [commit] { commit(true); },
-        false,
-        exists);
+        805, body, {27 + 1.5f * half, 185, half * .5f - 4, 33}, tr("panel_menu.rename"), [commit] { commit(true); },
+        false, exists);
     label(809, body, {16, 221, w, 24}, tr("panel_menu.enter_a_name_above_loading_or_resetting_a"), 12);
     button(806, body, {16, 253, half, 31}, tr("panel_menu.reset_layout"), [this] {
         panels.saved.selected.clear();
@@ -445,9 +423,7 @@ void App::workspace_dialog(Box screen) {
         message(tr("panel_menu.default_layout_restored"));
     });
     button(
-        807,
-        body,
-        {23 + half, 253, half, 31},
+        807, body, {23 + half, 253, half, 31},
         u.confirm_delete ? tr("panel_menu.confirm_deletion") : tr("panel_menu.delete_layout"),
         [this] {
             if (!panels.confirm_delete) {
@@ -463,23 +439,16 @@ void App::workspace_dialog(Box screen) {
             panels.saved = std::move(next);
             open_workspace();
         },
-        false,
-        exists);
+        false, exists);
     button(
-        808,
-        body,
-        {16, 293, half, 31},
-        tr("panel_menu.drawing_tabs"),
+        808, body, {16, 293, half, 31}, tr("panel_menu.drawing_tabs"),
         [this] {
             panels.layout.tabs = !panels.layout.tabs;
             panels.changed = rebuild = true;
         },
         u.layout.tabs);
     button(
-        810,
-        body,
-        {23 + half, 293, half, 31},
-        tr("panel_menu.rulers"),
+        810, body, {23 + half, 293, half, 31}, tr("panel_menu.rulers"),
         [this] {
             panels.layout.rulers = !panels.layout.rulers;
             panels.changed = rebuild = true;
@@ -498,4 +467,4 @@ void App::workspace_dialog(Box screen) {
     label(815, body, {16, 375, w, 25}, tr("panel_menu.drag_titles_to_move_or_merge_panels_drag"), 12);
     scene().set_vertical_scroll(body, 405, 0);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

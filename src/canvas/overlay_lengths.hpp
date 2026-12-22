@@ -5,8 +5,11 @@
 namespace retas::overlay_detail {
 double millimeters(const Length&);
 double inches(const Length&);
-int pixels(const Length&,double dpi);
+int pixels(const Length&, double dpi);
 int integer(std::int64_t);
-struct AdjustedGrid {Length spacing;int subdivisions;};
-AdjustedGrid adjusted_grid(const GridState&,double zoom);
-}
+struct AdjustedGrid {
+    Length spacing;
+    int subdivisions;
+};
+AdjustedGrid adjusted_grid(const GridState&, double zoom);
+}  // namespace retas::overlay_detail

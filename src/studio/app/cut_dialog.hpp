@@ -1,32 +1,96 @@
 #pragma once
 #include "retas/studio/project.hpp"
+#include "../render/text_layout.hpp"
+#include "../project/file_rename.hpp"
 #include <array>
 
 namespace retas::studio {
-enum class CutPage { None, Menu, Create, Add, Save, Export, Close, Complete, Local, NewLayer, NewPlane, Layer, Plane, Type, Convert, Revert, LightTint };
+enum class CutPage {
+    None,
+    Menu,
+    Create,
+    Single,
+    Timeline,
+    ClipSave,
+    ClipExport,
+    Add,
+    Save,
+    Export,
+    Close,
+    ClearRecording,
+    PaperFrames,
+    Complete,
+    Local,
+    NewLayer,
+    NewPlane,
+    Layer,
+    Plane,
+    Type,
+    Convert,
+    Revert,
+    LightTint
+};
 struct FilmPicker {
-    using Counts=std::array<std::size_t,3>; // key animation, inbetween, other
+    ExportNames names;
+    using Counts = std::array<std::size_t, 3>;  // key animation, inbetween, other
     std::map<std::string, Counts> counts;
     std::optional<FilmSelection> selection;
     FilmSelection draft;
     float scroll{};
     bool open{};
-    std::size_t format{}; // native directory, .star, .zip
+    std::size_t format{};  // native directory, .star, .zip, .clip
+    static constexpr std::size_t clip_format = 3;
     void collect(const Project&);
-    std::pair<std::size_t,std::size_t> totals(const FilmSelection* filter) const;
+    std::pair<std::size_t, std::size_t> totals(const FilmSelection* filter) const;
+};
+struct PaperPreset {
+    std::string name;
+    double width{}, height{}, dpi{};
+    int unit{};
+    bool vector{}, clip{};
+    std::optional<std::uint32_t> color;
+    ExpressionColor expression{};
+    PaperTemplate layers{};
+    ICC profile;
+    CutSpec spec() const;
+};
+struct PaperForm {
+    int unit{};
+    std::size_t preset{}, standard{};
+    std::string name, hex{"#FFFFFF"};
+    bool paper{true}, remove_pending{};
+    ExpressionColor expression{};
+    PaperTemplate layers{};
+    ICC profile;
+    float scroll{};
+    std::vector<PaperPreset> saved;
+    static std::vector<PaperPreset> read(const std::filesystem::path&);
+    static void write(const std::filesystem::path&, std::span<const PaperPreset>);
+    static std::filesystem::path path(const std::filesystem::path& settings);
 };
 struct CutWindow {
+    std::shared_ptr<struct AnimationPage> frame_edit;
+    std::optional<AnimationPaper> frames_on_paper;
+    bool creating_frames{};
     FilmPicker films;
+    PaperForm paper;
     CutPage page{};
     bool vector{true}, work_save{}, local{};
     ScoreBank bank{ScoreBank::Derived};
-    std::array<std::string, 11> fields;
+    std::array<std::string, 13> fields;
+    bool seconds_frames{};
+    int duration_frames() const;
+    std::string duration_summary() const;
     bool correction_paper{true};
     std::uint64_t plane_color{}, original_color{};
     std::uint32_t plane_family{}, layer_family{};
     std::string original_name;
     std::size_t color_page{};
     float plane_hue{};
+    std::vector<unsigned> trace_colors, trace_palette;
+    std::size_t trace_selected{};
+    std::string trace_hex;
+    float trace_scroll{};
     std::string error;
     std::filesystem::path parent, completed;
     std::vector<std::filesystem::path> locals;
@@ -37,8 +101,13 @@ struct CutWindow {
     bool circular{};
     TextArc arc;
     bool edit_text{}, line{}, use_ink{};
-    std::array<int,2> point{};
-    bool save_again{}, creating{};
+    lettering::Layout text_layout;
+    std::array<int, 2> point{};
+    bool save_again{};
+    CutPage creating{};
+    bool copy_exposures{}, clip_job{}, saving_original{}, local_backup{};
+    PaperPreset single_preset() const;
+    void apply_paper(const PaperPreset&);
     bool visible() const { return page != CutPage::None; }
 };
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -7,7 +7,7 @@ namespace retas::brush::plot {
 class MixSpace {
 public:
     enum class Method { Standard, Perceptual, OKLab, Linear };
-    MixSpace(Method,unsigned luminance);
+    MixSpace(Method, unsigned luminance);
     explicit MixSpace(const Style&);
     bool perceptual() const { return table_ != nullptr; }
     Pixel forward(Pixel) const;
@@ -64,18 +64,9 @@ public:
 
     std::span<std::uint16_t> mask(int x, int y, int count);
     bool sample(const Raster& image, WetState&, WetStamp, Pixel ink);
-    void paint_row(const Raster&,
-                   Raster&,
-                   int x,
-                   int y,
-                   std::span<std::uint16_t> covered,
-                   std::span<const std::uint16_t> mask,
-                   std::shared_ptr<std::vector<Pixel>>& colors,
-                   int ceiling,
-                   int opacity,
-                   const class Paper*,
-                   int intensity,
-                   std::uint16_t* final_coverage) const;
+    void paint_row(const Raster&, Raster&, int x, int y, std::span<std::uint16_t> covered,
+                   std::span<const std::uint16_t> mask, std::shared_ptr<std::vector<Pixel>>& colors, int ceiling,
+                   int opacity, const class Paper*, int intensity, std::uint16_t* final_coverage) const;
 
 private:
     const Style& style_;
@@ -88,4 +79,4 @@ private:
     std::shared_ptr<Smear::Field> local_, spare_;
     WetStamp bleed_{};
 };
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

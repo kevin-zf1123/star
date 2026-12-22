@@ -26,35 +26,25 @@ void pages(App& app, Box bounds, std::size_t& start, std::size_t rows, std::size
         start = (size - 1) / rows * rows;
     auto y = bounds.h - 54;
     app.button(
-        540,
-        Dlg,
-        {22, y, 70, 32},
-        tr("dialogs.previous"),
+        540, Dlg, {22, y, 70, 32}, tr("dialogs.previous"),
         [&app, &start, rows] {
             start -= std::min(start, rows);
             app.rebuild = true;
         },
-        false,
-        start > 0);
+        false, start > 0);
     app.button(
-        541,
-        Dlg,
-        {99, y, 70, 32},
-        tr("dialogs.next"),
+        541, Dlg, {99, y, 70, 32}, tr("dialogs.next"),
         [&app, &start, rows] {
             start += rows;
             app.rebuild = true;
         },
-        false,
-        start + rows < size);
-    app.label(542,
-              Dlg,
-              {182, y, 115, 32},
+        false, start + rows < size);
+    app.label(542, Dlg, {182, y, 115, 32},
               std::to_string(start + 1) + " – " + std::to_string(std::min(start + rows, size)) + " / " +
                   std::to_string(size),
               12);
 }
-} // namespace
+}  // namespace
 void App::import_sheet_file(bool ats) {
     if (!project.sheet() || dialog || gesture || opening.valid() || work_job.valid())
         return;
@@ -85,7 +75,7 @@ void App::import_sheet_file(bool ats) {
 }
 void App::offer_mapping(bool explicit_request) {
     if (!project.sheet() || project.drawings().empty() ||
-        (!explicit_request && (!preferences_.suggest_mapping || project.unlinked(bank,track,frame))))
+        (!explicit_request && (!preferences_.suggest_mapping || project.unlinked(bank, track, frame))))
         return;
     if (!held_label(project.sheet()->data(), bank, track, frame, project.encoding()))
         return;
@@ -130,11 +120,12 @@ void App::assign_film(std::size_t row, std::size_t f) {
     const auto local = assignment_choices();
     const auto draft = row >= layers(project.sheet()->data(), bank).size();
     candidate = draft ? project.displayed(bank, row, f) : project.resolve(bank, row, f);
-    if (!draft && (candidate || project.unlinked(bank,row,f)))
+    if (!draft && (candidate || project.unlinked(bank, row, f)))
         film_assignment->number = held_label(project.sheet()->data(), bank, row, f, project.encoding()).value_or("");
-    if(!draft && !candidate && project.unlinked(bank,row,f)) {
-        auto candidates=project.candidates(bank,row,f,true);
-        if(!candidates.empty())candidate=candidates.front();
+    if (!draft && !candidate && project.unlinked(bank, row, f)) {
+        auto candidates = project.candidates(bank, row, f, true);
+        if (!candidates.empty())
+            candidate = candidates.front();
     }
     if (!candidate && project.active_id() && std::ranges::find(local, project.active_id()) != local.end())
         candidate = project.active_id();
@@ -203,8 +194,9 @@ void App::mapping_panel(Box v) {
                         (item.reference_only ? tr("sheet_panels.read_only") : ""));
     }
     if (!ids.empty()) {
-        if (film_assignment && (film_assignment->number.empty() ||
-            ((!candidate || *candidate != ids[row]) && (is_draft || !project.unlinked(which,target,at)))))
+        if (film_assignment &&
+            (film_assignment->number.empty() ||
+             ((!candidate || *candidate != ids[row]) && (is_draft || !project.unlinked(which, target, at)))))
             film_assignment->number = project.drawing(ids[row]).number;
         candidate = ids[row];
         request(*candidate, true, true);
@@ -227,8 +219,9 @@ void App::mapping_panel(Box v) {
         candidate = ids.at(i);
         request(*candidate, true, true);
         if (film_assignment) {
-            const auto& at=film_assignment->at;
-            if(at.track>=layers(project.sheet()->data(),at.bank).size() || !project.unlinked(at.bank,at.track,at.frame))
+            const auto& at = film_assignment->at;
+            if (at.track >= layers(project.sheet()->data(), at.bank).size() ||
+                !project.unlinked(at.bank, at.track, at.frame))
                 film_assignment->number = project.drawing(*candidate).number;
             film_assignment->error.clear();
             if (scene().contains(566))
@@ -308,10 +301,7 @@ void App::mapping_panel(Box v) {
         });
     button(569, Dlg, {r.w - 229, 280, 91, 35}, mapped ? tr("dialogs.back") : tr("sheet_panels.skip"), close);
     button(
-        570,
-        Dlg,
-        {r.w - 129, 280, 107, 35},
-        tr("sheet_panels.confirm_link"),
+        570, Dlg, {r.w - 129, 280, 107, 35}, tr("sheet_panels.confirm_link"),
         [this, close] {
             if (!candidate)
                 return;
@@ -319,8 +309,7 @@ void App::mapping_panel(Box v) {
             close();
             seek(frame);
         },
-        true,
-        !ids.empty());
+        true, !ids.empty());
 }
 void App::report_panel(Box v) {
     const auto close = [this] {
@@ -329,9 +318,7 @@ void App::report_panel(Box v) {
     };
     auto r = modal_window(*this, v, 568, 520, close);
     label(510, Dlg, {22, 12, r.w - 45, 36}, tr("sheet_panels.drawing_links"), 19);
-    label(511,
-          Dlg,
-          {22, 52, r.w - 45, 25},
+    label(511, Dlg, {22, 52, r.w - 45, 25},
           std::to_string(report.resolved) + " / " + std::to_string(report.numbered) +
               tr("sheet_panels.entries_matched") + std::to_string(report.missing.size()) +
               tr("sheet_panels.numbers_to_check"));
@@ -339,19 +326,15 @@ void App::report_panel(Box v) {
     const auto count = std::size_t(std::max(1.f, (r.h - 173) / 39));
     pages(*this, r, report_start, count, report.missing.size());
     if (report.missing.empty())
-        label(513,
-              Dlg,
-              {22, 132, r.w - 44, 43},
-              tr("sheet_panels.all_drawing_numbers_are_linked"),
-              16,
+        label(513, Dlg, {22, 132, r.w - 44, 43}, tr("sheet_panels.all_drawing_numbers_are_linked"), 16,
               ui::Align::Center);
     for (std::size_t n = 0; n < count && report_start + n < report.missing.size(); ++n) {
         const auto& item = report.missing[report_start + n];
         auto where = item.first;
         auto family = where.bank == ScoreBank::Primary ? tr("sheet_panels.key") : tr("sheet_panels.ib");
-        auto text = std::string(family) + "  " + item.track_name + "  [ " + item.label +
-                    tr("sheet_panels.from_frame") + std::to_string(where.frame + 1) +
-                    tr("sheet_panels.frame_suffix_2") + std::to_string(item.occurrences) + tr("sheet_panels.uses");
+        auto text = std::string(family) + "  " + item.track_name + "  [ " + item.label + tr("sheet_panels.from_frame") +
+                    std::to_string(where.frame + 1) + tr("sheet_panels.frame_suffix_2") +
+                    std::to_string(item.occurrences) + tr("sheet_panels.uses");
         button(ModalStart + n, Dlg, {22, 111 + 39.f * n, r.w - 44, 33}, text, [this, where, close] {
             close();
             bank = where.bank;
@@ -380,10 +363,7 @@ void App::assignment_panel(Box v) {
             selected = choices.size();
         choices.push_back(p.name);
     }
-    label(520,
-          Dlg,
-          {22, 13, r.w - 44, 35},
-          tr("inspector.inbetween_2") + draft->label + tr("sheet_panels.assignment"),
+    label(520, Dlg, {22, 13, r.w - 44, 35}, tr("inspector.inbetween_2") + draft->label + tr("sheet_panels.assignment"),
           19);
     label(521, Dlg, {22, 53, r.w - 44, 23}, tr("sheet_panels.every_exposure_of_a_drawing_shares_its_assignment"));
     label(522, Dlg, {22, 87, 103, 32}, tr("sheet_panels.assignee"));
@@ -391,23 +371,13 @@ void App::assignment_panel(Box v) {
         draft->assignee = n ? std::optional<std::string>(project.production()->people()[n - 1].id) : std::nullopt;
     });
     label(524, Dlg, {22, 129, 103, 32}, tr("sheet_panels.status"));
-    dropdown(525,
-             Dlg,
-             {140, 129, r.w - 162, 32},
-             {tr("sheet_panels.in_progress"), tr("sheet_panels.complete")},
-             draft->complete,
-             [this](auto n) { draft->complete = n != 0; });
-    label(526,
-          Dlg,
-          {22, 175, r.w - 44, 35},
-          tr("sheet_panels.only_saves_ats_assignments_save_sheet_edits_separately"),
+    dropdown(525, Dlg, {140, 129, r.w - 162, 32}, {tr("sheet_panels.in_progress"), tr("sheet_panels.complete")},
+             draft->complete, [this](auto n) { draft->complete = n != 0; });
+    label(526, Dlg, {22, 175, r.w - 44, 35}, tr("sheet_panels.only_saves_ats_assignments_save_sheet_edits_separately"),
           12);
     button(527, Dlg, {r.w - 258, r.h - 58, 84, 34}, tr("dialogs.cancel"), close);
     button(
-        528,
-        Dlg,
-        {r.w - 165, r.h - 58, 143, 34},
-        tr("sheet_panels.save_ats_copy"),
+        528, Dlg, {r.w - 165, r.h - 58, 143, 34}, tr("sheet_panels.save_ats_copy"),
         [this, close] {
             dialog = true;
             window->save_file("assignment.ats.json", [this, close, work = *draft, t = track, f = frame](auto file) {
@@ -449,4 +419,4 @@ void App::controls_panel(Box v) {
     }
     button(551, Dlg, {r.w - 105, r.h - 54, 83, 32}, tr("dialogs.back"), back, true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -9,34 +9,33 @@ namespace retas {
 // normalized document pixels, before subtracting the target layer origin.
 struct ConsecutiveFillRow {
     std::uint64_t color{0xffffffffffffffffull};
-    std::int32_t x{},y{},done{},tail{};
+    std::int32_t x{}, y{}, done{}, tail{};
     bool operator==(const ConsecutiveFillRow&) const = default;
 };
-inline constexpr std::array<std::uint32_t,18> consecutive_fill_families{
-    0x10000100,0x12000200,0x14002000,0x10000400,0x11000800,0x11001000,
-    0x18004000,0x10008000,0x22100000,0x21200000,0x24400000,0x40002000,
-    0x40000200,0x40000800,0x48040800,0x10040000,0x40001000,0x40020000};
+inline constexpr std::array<std::uint32_t, 18> consecutive_fill_families{
+    0x10000100, 0x12000200, 0x14002000, 0x10000400, 0x11000800, 0x11001000, 0x18004000, 0x10008000, 0x22100000,
+    0x21200000, 0x24400000, 0x40002000, 0x40000200, 0x40000800, 0x48040800, 0x10040000, 0x40001000, 0x40020000};
 struct ConsecutiveFillLayerRule {
-    std::int32_t select{},check{};
+    std::int32_t select{}, check{};
     bool operator==(const ConsecutiveFillLayerRule&) const = default;
 };
-inline constexpr std::size_t consecutive_fill_max_rows=(INT32_MAX-45)/4;
+inline constexpr std::size_t consecutive_fill_max_rows = (INT32_MAX - 45) / 4;
 struct ConsecutiveFillItem {
-    std::array<ConsecutiveFillLayerRule,18> layers{{{1,0},{},{},{},{1,1},{1,1},{},{},{},{1,1}}};
-    std::int32_t selected{1},focused{},show_dialog{},own_setting{1},make_adjust{};
-    std::int32_t add_columns{1},del_columns{1},show_pos{},current_row{};
-    std::vector<ConsecutiveFillRow> rows=std::vector<ConsecutiveFillRow>(7);
+    std::array<ConsecutiveFillLayerRule, 18> layers{{{1, 0}, {}, {}, {}, {1, 1}, {1, 1}, {}, {}, {}, {1, 1}}};
+    std::int32_t selected{1}, focused{}, show_dialog{}, own_setting{1}, make_adjust{};
+    std::int32_t add_columns{1}, del_columns{1}, show_pos{}, current_row{};
+    std::vector<ConsecutiveFillRow> rows = std::vector<ConsecutiveFillRow>(7);
     bool operator==(const ConsecutiveFillItem&) const = default;
 };
 // Headless counterpart of the live recorder: update one existing row only.
 // Window visibility/current BATP dispatch and pointer/view conversion belong
 // to the caller. Out-of-range current_row rejects without changing the item.
-void record_consecutive_fill_point(ConsecutiveFillItem&,std::int32_t document_x,
-    std::int32_t document_y,std::uint64_t current_color);
+void record_consecutive_fill_point(ConsecutiveFillItem&, std::int32_t document_x, std::int32_t document_y,
+                                   std::uint64_t current_color);
 // Borrowed immutable native vector owner; retain it through apply/execute.
 // Translation is already prepared in target-local raw16x units. Geometry
 // copies use integer translation and do not resample for a different DPI.
-using ConsecutiveFillVectorReference=FillVectorReference;
+using ConsecutiveFillVectorReference = FillVectorReference;
 struct ConsecutiveFillReferences {
     // Prepared owner-local transforms replace the native window/light table.
     // LightColor tries entries in order and ignores zero-alpha samples.
@@ -52,13 +51,16 @@ struct ConsecutiveFillRuntime {
     // Document API reentry invalidates publication; concurrent access is not
     // supported. Empty callbacks use bucket, false, and absent references.
     std::function<FillSettings(std::size_t layer)> bucket_provider;
-    std::function<bool(std::size_t layer,std::size_t row)> shift_provider;
+    std::function<bool(std::size_t layer, std::size_t row)> shift_provider;
     std::function<ConsecutiveFillReferences(std::size_t layer)> references_provider;
 };
-struct ConsecutiveFillDamage {std::size_t layer{},plane{};Rect local,document;};
+struct ConsecutiveFillDamage {
+    std::size_t layer{}, plane{};
+    Rect local, document;
+};
 struct ConsecutiveFillResult {
-    bool handled{},completed{},performed{},cancelled{},stale{},history_recorded{},storage_changed{};
-    std::size_t targets{},attempted_rows{},changed_pixels{};
+    bool handled{}, completed{}, performed{}, cancelled{}, stale{}, history_recorded{}, storage_changed{};
+    std::size_t targets{}, attempted_rows{}, changed_pixels{};
     std::vector<ConsecutiveFillDamage> damage;
     std::string error;
 };
@@ -148,10 +150,10 @@ struct ConsecutiveFillResult {
 // also has a no-history path that can retain mutations before cancellation).
 // Accounting includes ordered Light samples and 64-bit tile copy/check work.
 // Close-gap worst-case work is conservatively quadratic in physical pixels.
-ConsecutiveFillResult apply_consecutive_fill(DocumentData&,const ConsecutiveFillItem&,
-    const ConsecutiveFillRuntime&,std::stop_token stop={});
+ConsecutiveFillResult apply_consecutive_fill(DocumentData&, const ConsecutiveFillItem&, const ConsecutiveFillRuntime&,
+                                             std::stop_token stop = {});
 // One atomic PreserveCurrent history publication. Floating content rejects;
 // failure, cancellation and stale provider reentry publish no candidate.
-ConsecutiveFillResult execute_consecutive_fill(Document&,const ConsecutiveFillItem&,
-    const ConsecutiveFillRuntime&,std::stop_token stop={});
-}
+ConsecutiveFillResult execute_consecutive_fill(Document&, const ConsecutiveFillItem&, const ConsecutiveFillRuntime&,
+                                               std::stop_token stop = {});
+}  // namespace retas

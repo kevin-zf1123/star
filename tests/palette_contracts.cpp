@@ -8,10 +8,10 @@ namespace {
 int checks{};
 void check(bool value, const char* message) {
     ++checks;
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
-template<class Function>
-void rejects(Function action, const char* message) {
+template <class Function> void rejects(Function action, const char* message) {
     bool rejected = false;
     try {
         action();
@@ -54,16 +54,14 @@ retas::Bytes short_cpf(std::uint16_t count, std::span<const retas::Pixel> colors
     writer.raw(suffix);
     return std::move(writer.data);
 }
-}
+}  // namespace
 
 int main() {
     using namespace retas;
     try {
         const auto defaults = default_palette();
-        check(defaults.current_sample == 0 && defaults.color_mode == 0x0036,
-              "default palette selection and mode");
-        check(defaults.entries[0] == Pixel{0, 0, 0, 0xffff} &&
-                  defaults.entries[1] == Pixel{0xffff, 0, 0, 0xffff} &&
+        check(defaults.current_sample == 0 && defaults.color_mode == 0x0036, "default palette selection and mode");
+        check(defaults.entries[0] == Pixel{0, 0, 0, 0xffff} && defaults.entries[1] == Pixel{0xffff, 0, 0, 0xffff} &&
                   defaults.entries[6] == Pixel{0, 0xffff, 0xffff, 0xffff},
               "first seven PaintMan defaults");
         check(defaults.entries[7] == Pixel{0xffff, 0xffff, 0xffff, 0xffff} &&
@@ -72,11 +70,9 @@ int main() {
 
         auto palette = defaults;
         palette.entries[0] = {0x1234, 0xe, 0xabcd, 0x6789};
-        const auto scs = encode_palette(palette, PaletteFormat::Scs,
-                                        PaletteSavePolicy::SafeCanonical);
-        const Bytes scs_header{0x57, 0x42, 0x43, 0x50, 0x01, 0x00,
-                               0x00, 0x00, 0x00, 0x02, 0x00, 0x50,
-                               0x00, 0x00, 0x02, 0x80};
+        const auto scs = encode_palette(palette, PaletteFormat::Scs, PaletteSavePolicy::SafeCanonical);
+        const Bytes scs_header{0x57, 0x42, 0x43, 0x50, 0x01, 0x00, 0x00, 0x00,
+                               0x00, 0x02, 0x00, 0x50, 0x00, 0x00, 0x02, 0x80};
         check(scs.size() == 656 && std::equal(scs_header.begin(), scs_header.end(), scs.begin()),
               "SCS canonical framing and size");
         const Bytes first_color{0x12, 0x34, 0x00, 0x0e, 0xab, 0xcd, 0x67, 0x89};
@@ -99,8 +95,8 @@ int main() {
               "SCS short count pads opaque white");
         std::array<Pixel, palette_entry_count> eighty{};
         eighty.fill(Pixel{1, 2, 3, 4});
-        const auto seventy_nine = decode_palette(
-            short_scs(79, std::span<const Pixel>(eighty).first(79)), PaletteFormat::Scs);
+        const auto seventy_nine =
+            decode_palette(short_scs(79, std::span<const Pixel>(eighty).first(79)), PaletteFormat::Scs);
         check(seventy_nine.palette.entries[78] == eighty[78] &&
                   seventy_nine.palette.entries[79] == Pixel{0xffff, 0xffff, 0xffff, 0xffff},
               "SCS count 79 pads only the final entry");
@@ -110,8 +106,7 @@ int main() {
         const Bytes suffix{0xca, 0xfe};
         auto tailed = decode_palette(short_scs(80, eighty, suffix), PaletteFormat::Scs);
         check(tailed.has_unknown_data, "SCS section suffix is reported as unknown data");
-        check(encode_palette(tailed, PaletteFormat::Scs, PaletteSavePolicy::ExactRaw) ==
-                  tailed.original_bytes,
+        check(encode_palette(tailed, PaletteFormat::Scs, PaletteSavePolicy::ExactRaw) == tailed.original_bytes,
               "ExactRaw retains unchanged SCS suffix bytes");
         rejects([&] { encode_palette(tailed, PaletteFormat::Scs, PaletteSavePolicy::SafeCanonical); },
                 "safe canonicalization silently discarded an SCS suffix");
@@ -139,15 +134,12 @@ int main() {
               "CPF loss assessment reports precision and alpha independently");
         rejects([&] { encode_palette(palette, PaletteFormat::Cpf, PaletteSavePolicy::SafeCanonical); },
                 "safe CPF export accepted lossy channels");
-        const auto cpf = encode_palette(palette, PaletteFormat::Cpf,
-                                        PaletteSavePolicy::NativeCanonical);
+        const auto cpf = encode_palette(palette, PaletteFormat::Cpf, PaletteSavePolicy::NativeCanonical);
         const auto cpf_magic = ascii("PaintManColorPaletteFile");
-        check(cpf.size() == 266 &&
-                  std::equal(cpf_magic.begin(), cpf_magic.end(), cpf.begin()) &&
-                  cpf[24] == 0 && cpf[25] == 80,
+        check(cpf.size() == 266 && std::equal(cpf_magic.begin(), cpf_magic.end(), cpf.begin()) && cpf[24] == 0 &&
+                  cpf[25] == 80,
               "CPF canonical signature, count and size");
-        check(cpf[26] == 0x12 && cpf[27] == 0x56 && cpf[28] == 0x9a,
-              "CPF native export floors channels by 257");
+        check(cpf[26] == 0x12 && cpf[27] == 0x56 && cpf[28] == 0x9a, "CPF native export floors channels by 257");
         const auto decoded_cpf = decode_palette(cpf, PaletteFormat::Cpf);
         check(decoded_cpf.palette.entries[0] == Pixel{0x1212, 0x5656, 0x9a9a, 0xffff},
               "CPF imports 8-bit RGB and restores opaque alpha");
@@ -172,8 +164,8 @@ int main() {
         std::array<Pixel, 81> cpf_rows{};
         for (std::size_t index = 0; index < cpf_rows.size(); ++index)
             cpf_rows[index] = Pixel::rgba8(static_cast<unsigned>(index), 2, 3);
-        const auto cpf_79 = decode_palette(short_cpf(79, std::span<const Pixel>(cpf_rows).first(79)),
-                                           PaletteFormat::Cpf);
+        const auto cpf_79 =
+            decode_palette(short_cpf(79, std::span<const Pixel>(cpf_rows).first(79)), PaletteFormat::Cpf);
         check(cpf_79.palette.entries[78] == cpf_rows[78] &&
                   cpf_79.palette.entries[79] == Pixel{0xffff, 0xffff, 0xffff, 0xffff},
               "CPF count 79 pads only the final entry");

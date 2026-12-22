@@ -13,5 +13,5 @@ bool can_export_eps(const DocumentData&) noexcept;
 // equivalence is not claimed. Malformed consumed references/nonfinite numbers
 // and bounded resource exhaustion throw, as does cancellation. No raster,
 // preview, path, dirty state or Document history is changed.
-Bytes encode_eps(const DocumentData&,std::stop_token stop={});
-}
+Bytes encode_eps(const DocumentData&, std::stop_token stop = {});
+}  // namespace retas

@@ -19,14 +19,16 @@ namespace retas {
 // retained cached-bound or incremental-cache replay parity is not implied.
 // Source tiles, scratch and copy-on-write storage are accounted separately.
 // PC53/binary64 arithmetic with F32 stores; native FPU/runtime remains unverified.
-bool can_paint_vector_integer_line_geometry(
-    const Raster&,const VectorLineGeometry&,std::span<const VectorSpanProfiles> profiles={},
-    std::optional<VectorBounds> clip={},const RasterSelection* selection=nullptr);
+bool can_paint_vector_integer_line_geometry(const Raster&, const VectorLineGeometry&,
+                                            std::span<const VectorSpanProfiles> profiles = {},
+                                            std::optional<VectorBounds> clip = {},
+                                            const RasterSelection* selection = nullptr);
 // Atomic candidate; direct packed32/high-byte or exact64 overwrite, native
 // selection carrier semantics, alpha-zero absent-tile skip and physical-tile
 // alpha Optimize. Invalid inputs throw invalid_argument, resource limits
 // length_error, cancellation runtime_error. Source and archive stay unchanged.
-Raster paint_vector_integer_line_geometry(
-    const Raster&,const VectorLineGeometry&,std::span<const VectorSpanProfiles> profiles={},
-    std::optional<VectorBounds> clip={},const RasterSelection* selection=nullptr,std::stop_token stop={});
-}
+Raster paint_vector_integer_line_geometry(const Raster&, const VectorLineGeometry&,
+                                          std::span<const VectorSpanProfiles> profiles = {},
+                                          std::optional<VectorBounds> clip = {},
+                                          const RasterSelection* selection = nullptr, std::stop_token stop = {});
+}  // namespace retas

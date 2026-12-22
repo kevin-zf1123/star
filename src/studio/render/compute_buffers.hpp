@@ -93,24 +93,24 @@ struct Mapped {
           data(static_cast<Uint32*>(check(SDL_MapGPUTransferBuffer(d, transfer, false)))) {}
     ~Mapped() { SDL_UnmapGPUTransferBuffer(d, transfer); }
 };
-inline Pipeline kernel(SDL_GPUDevice* device,const void* shader,std::size_t size,
-                       unsigned readers,unsigned group_x=8,unsigned group_y=8) {
+inline Pipeline kernel(SDL_GPUDevice* device, const void* shader, std::size_t size, unsigned readers,
+                       unsigned group_x = 8, unsigned group_y = 8) {
     SDL_GPUComputePipelineCreateInfo info{};
-    info.code=reinterpret_cast<const Uint8*>(shader);
-    info.code_size=size;
+    info.code = reinterpret_cast<const Uint8*>(shader);
+    info.code_size = size;
 #ifdef __APPLE__
-    info.format=SDL_GPU_SHADERFORMAT_MSL;
-    info.entrypoint="main0";
+    info.format = SDL_GPU_SHADERFORMAT_MSL;
+    info.entrypoint = "main0";
 #else
-    info.format=SDL_GPU_SHADERFORMAT_SPIRV;
-    info.entrypoint="main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.entrypoint = "main";
 #endif
-    info.num_readonly_storage_buffers=readers;
-    info.num_readwrite_storage_buffers=1;
-    info.num_uniform_buffers=1;
-    info.threadcount_x=group_x;
-    info.threadcount_y=group_y;
-    info.threadcount_z=1;
-    return Pipeline(check(SDL_CreateGPUComputePipeline(device,&info)),{device});
+    info.num_readonly_storage_buffers = readers;
+    info.num_readwrite_storage_buffers = 1;
+    info.num_uniform_buffers = 1;
+    info.threadcount_x = group_x;
+    info.threadcount_y = group_y;
+    info.threadcount_z = 1;
+    return Pipeline(check(SDL_CreateGPUComputePipeline(device, &info)), {device});
 }
-} // namespace retas::studio::compute
+}  // namespace retas::studio::compute

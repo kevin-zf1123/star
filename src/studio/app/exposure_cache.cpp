@@ -14,19 +14,21 @@ App::ExposureScope App::exposure_scope(bool playback) {
     auto bounds = scene().contains(Canvas) ? scene().bounds(Canvas) : scene().viewport();
     const auto density = window->surface_scale(scene().contains(Canvas) ? scene().surface_of(Canvas) : 0);
     auto extent = [&](float points) {
-        return int(
-            std::clamp(std::ceil(points * double(density) * std::max(zoom, 1.)), 1., double(INT_MAX)));
+        return int(std::clamp(std::ceil(points * double(density) * std::max(zoom, 1.)), 1., double(INT_MAX)));
     };
-    scope.bounds = {extent(bounds.w), extent(bounds.h), true};
-    scope.bounds.transparent = media_underlay();
+    scope.bounds = orientation_turns % 2 != 0 ? ThumbnailRequest{extent(bounds.h), extent(bounds.w), true}
+                                              : ThumbnailRequest{extent(bounds.w), extent(bounds.h), true};
+    // The drawing inspector can hide footage for editing only. Keep the
+    // playback cache transparent for the authored underlays.
+    auto paper = paper_background(project);
+    scope.bounds.transparent = (paper && paper->a) || std::ranges::any_of(project.media().tracks(), [&](const auto& t) {
+                                   return t.info.video() && stage_video(t.id) && t.view == MediaView::Underlay &&
+                                          t.opacity > 0 && (t.visible || video_appearance(t).visible.value_or(false));
+                               });
     scope.bounds.show_shadow = preferences_.motion_shadow;
     scope.first = playback ? playback_first() : range_begin;
     scope.last = playback ? playback_last() : range_end;
-    scope.tracks = playback && playing_preset ? playing_preset->tracks :
-        motion_selection.resolve(sheet.data(), bank, track);
-    auto drafts=project.draft_tracks();
-    for(std::size_t i=0;i<drafts.size();++i)
-        if(drafts[i].visible)scope.tracks.emplace_back(bank,sheet.data().derived_layers.size()+i);
+    collect_playback_layers(scope, motion_selection, playback && playing_preset ? &*playing_preset : nullptr);
     if (scope.tracks.empty())
         throw std::invalid_argument(tr("motion.select_at_least_one_track"));
     if (!playback && preferences_.exposure_cache == 1) {
@@ -42,6 +44,26 @@ App::ExposureScope App::exposure_scope(bool playback) {
         scope.last = std::min(i + 1, cells.size() - 1);
     }
     return scope;
+}
+void App::collect_playback_layers(PlaybackLayers& scope, const MotionSelection& selection,
+                                  const PlaybackPreset* preset) const {
+    const auto& sheet = *project.sheet();
+    scope.tracks.clear();
+    scope.styles.clear();
+    if ((both_banks || stage_filtered()) && preferences_.all_tracks) {
+        for (auto [item, style] : combined_tracks(&selection, preset)) {
+            scope.tracks.push_back(item);
+            scope.styles.push_back(style);
+        }
+    } else if (both_banks || stage_filtered()) {
+        scope.tracks.emplace_back(bank, timeline_row());
+    } else {
+        scope.tracks = preset ? preset->tracks : selection.resolve(sheet.data(), bank, track);
+        auto drafts = project.draft_tracks();
+        for (std::size_t i = 0; i < drafts.size(); ++i)
+            if (drafts[i].visible)
+                scope.tracks.emplace_back(bank, sheet.data().derived_layers.size() + i);
+    }
 }
 bool App::exposure_current() const {
     if (!exposure_request || !project.sheet() || exposure_request->project != project_serial ||
@@ -84,12 +106,11 @@ void App::use_motion_cache() {
     rebuild = true;
 }
 void App::prefetch_motion(bool playback) {
-    if (!project.sheet() ||
-        (!playback && (background_paused || !preferences_.exposure_cache || !project.active_id())))
+    if (!project.sheet() || (!playback && (background_paused || !preferences_.exposure_cache || !project.active_id())))
         return;
     if (!diagnostic_exposure) {
         diagnostics::note("exposures.begin");
-        diagnostic_exposure=true;
+        diagnostic_exposure = true;
     }
     auto request = exposure_scope(playback);
     const bool same = exposure_request == request && exposure_current();
@@ -109,7 +130,8 @@ void App::prefetch_motion(bool playback) {
     queued_sources.clear();
     exposure_error.clear();
     warmed.reset();
-    auto current = MotionPlan::capture(project, request.tracks, request.first, request.last, false, MotionSource::Display);
+    auto current = MotionPlan::capture(project, request.tracks, request.first, request.last, false,
+                                       MotionSource::Display, request.styles);
     auto& result = current.result;
     queued_sources = result.sources;
     auto options = request.bounds;
@@ -127,7 +149,8 @@ void App::prefetch_motion(bool playback) {
         std::vector<DrawingKey> layers;
         for (auto id : result.unique[i].drawings)
             layers.push_back({id, generations.at(id)});
-        auto key = frames->exposure(layers, result.width, result.height, options);
+        auto key = frames->exposure(layers, result.width, result.height, options, result.unique[i].styles,
+                                    result.unique[i].samples);
         next.keys.push_back(key);
         if (!frames->contains(key))
             missing.push_back(i);
@@ -163,14 +186,13 @@ void App::refill_mixture(std::size_t index) {
     source.result.width = clip.width;
     source.result.height = clip.height;
     source.result.sheet_generation = clip.sheet_generation;
+    source.result.stage_version = clip.stage_version;
     source.result.sources = motion_keys.at(index).inputs;
     source.result.unique.push_back(clip.unique.at(index));
     auto jobs = source.missing(project, std::array<std::size_t, 1>{0});
     queue_mixtures(std::move(jobs), std::nullopt, {index}, playback_output);
 }
-void App::queue_mixtures(MotionPlan jobs,
-                         std::optional<ReadyMotion> next,
-                         std::vector<std::size_t> indices,
+void App::queue_mixtures(MotionPlan jobs, std::optional<ReadyMotion> next, std::vector<std::size_t> indices,
                          ThumbnailRequest options) {
     const bool refill = !next;
     std::vector<FrameToken> keys;
@@ -180,18 +202,11 @@ void App::queue_mixtures(MotionPlan jobs,
     jobs.accelerate = preferences_.gpu_exposures;
     motion_cancel = std::stop_source{};
     warming = std::async(
-        std::launch::async,
-        [jobs = std::move(jobs),
-         next = std::move(next),
-         keys = std::move(keys),
-         path = opts.worker,
-         threads = opts.threads,
-         options,
-         stop = motion_cancel.get_token(),
-         ready = refill ? std::make_shared<std::atomic_size_t>(0) : motion_ready,
-         reused = refill ? std::shared_ptr<std::atomic_size_t>{} : motion_reused,
-         store = refill ? playback_store : frames,
-         wake = window->waker()]() mutable {
+        std::launch::async, [jobs = std::move(jobs), next = std::move(next), keys = std::move(keys), path = opts.worker,
+                             threads = opts.threads, options, stop = motion_cancel.get_token(),
+                             ready = refill ? std::make_shared<std::atomic_size_t>(0) : motion_ready,
+                             reused = refill ? std::shared_ptr<std::atomic_size_t>{} : motion_reused,
+                             store = refill ? playback_store : frames, wake = window->waker()]() mutable {
             std::vector<std::size_t> render;
             for (std::size_t i = 0; i < keys.size(); ++i) {
                 if (stop.stop_requested())
@@ -208,7 +223,7 @@ void App::queue_mixtures(MotionPlan jobs,
             }
             jobs.result.unique.resize(render.size());
             if (!render.empty()) {
-                auto assembled=std::move(jobs).render(
+                auto assembled = std::move(jobs).render(
                     path, threads, options, stop, *ready, store, [&](std::size_t index, Thumbnail&& raw) {
                         if (stop.stop_requested())
                             throw std::runtime_error("Playback canceled");
@@ -301,4 +316,4 @@ void App::finish_exposures() {
         }
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

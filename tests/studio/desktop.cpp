@@ -100,16 +100,16 @@ struct Exercise {
         point.button = 1;
         point.pressure = .7f;
         s.dispatch(point);
-        require(app.gesture && app.effective_tool==Tool::Eraser, "tablet eraser did not take the contact");
+        require(app.gesture && app.effective_tool == Tool::Eraser, "tablet eraser did not take the contact");
         point.type = ui::Input::Cancel;
         s.dispatch(point);
-        require(!app.gesture && !s.captured() && app.options.tool==Tool::Inspect &&
-                    app.project.current(generation) && ids()==strokes,
+        require(!app.gesture && !s.captured() && app.options.tool == Tool::Inspect && app.project.current(generation) &&
+                    ids() == strokes,
                 "cancelled eraser contact changed the inspection target");
         point.type = ui::Input::Down;
         point.device = ui::Device::Pen;
         s.dispatch(point);
-        require(!app.gesture,"inspection pen tap started a drawing stroke");
+        require(!app.gesture, "inspection pen tap started a drawing stroke");
         point.type = ui::Input::Up;
         s.dispatch(point);
         app.layout();
@@ -354,7 +354,7 @@ struct Exercise {
             click(3695);
             break;
         case 29:
-            require(s.contains(3696) && s.get(338).enabled,"line preview and frost in display settings");
+            require(s.contains(3696) && s.get(338).enabled, "line preview and frost in display settings");
             s.focus(338);
             key(ui::Key::Home);
             click(341);
@@ -405,8 +405,7 @@ struct Exercise {
                 app.layout();
             }
             const auto title = s.bounds(120);
-            const auto exposure_offset =
-                app.panels.layout.panels.at(app.panels.layout.first(Panel::Exposure)).scroll;
+            const auto exposure_offset = app.panels.layout.panels.at(app.panels.layout.first(Panel::Exposure)).scroll;
             ui::Event wheel{ui::Input::Wheel};
             wheel.position = {title.x + 12, title.y + 75};
             wheel.wheel.y = -20;
@@ -426,8 +425,8 @@ struct Exercise {
             app.layout();
             // Expanding the window can leave the docked inspector shorter
             // than its controls. Its own viewport determines the last offset.
-            const auto bottom = std::max(0.f,content_height-s.bounds(InspectorBody).h);
-            require(bottom<scrolled && std::abs(s.scroll_y(InspectorBody)-bottom)<.01f,
+            const auto bottom = std::max(0.f, content_height - s.bounds(InspectorBody).h);
+            require(bottom < scrolled && std::abs(s.scroll_y(InspectorBody) - bottom) < .01f,
                     "expanded inspector did not clamp its scroll offset to its own viewport");
             s.resize(prior.w, prior.h);
             app.layout();
@@ -442,7 +441,7 @@ struct Exercise {
         ++stage;
     }
 };
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         require(argc == 3 || argc == 4, "worker and example extension directory required");

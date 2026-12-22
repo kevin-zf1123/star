@@ -16,10 +16,8 @@ constexpr float title_height = 28;
 struct TitleControls {
     bool rotate, close, collapse, pin;
     TitleControls(Panel kind, float width, bool floating, bool folded)
-        : rotate(floating && !folded && width >= 70 &&
-                 (kind == Panel::Filmstrip || kind == Panel::Timing)),
-          close(width >= 132), collapse(width >= (rotate ? 99 : 70)),
-          pin(floating && width >= (rotate ? 150 : 144)) {}
+        : rotate(floating && !folded && width >= 70 && (kind == Panel::Filmstrip || kind == Panel::Timing)),
+          close(width >= 132), collapse(width >= (rotate ? 99 : 70)), pin(floating && width >= (rotate ? 150 : 144)) {}
     float width() const { return 25.f + 24.f * collapse + 25.f * (close + pin + rotate); }
 };
 Glyph fold_arrow(DockEdge edge, bool restore = false) {
@@ -64,6 +62,7 @@ Id body_id(Panel type) {
     case Panel::Drawing:
     case Panel::Exposure:
         return InspectorBody;
+    case Panel::ToolDetail:
     case Panel::Properties:
         return PropertyBody;
     default:
@@ -91,7 +90,7 @@ Box bounded(Box r, Box area, ui::Point minimum) {
     r.y = std::clamp(r.y, area.y, std::max(area.y, area.y + area.h - r.h));
     return r;
 }
-} // namespace
+}  // namespace
 std::optional<Id> DockUI::control(Id view, Id local) const {
     auto it = controls.find(view);
     if (it == controls.end())
@@ -145,14 +144,19 @@ void App::scroll_panel(Id local, float height, float step) {
 void App::capture_scrolls() {
     if (panels.replaced || !window)
         return;
-    for(auto& [view,v]:panels.layout.panels)
-        if(v.kind==Panel::LightTable)for(unsigned i=0;i<2;++i)
-            if(auto host=panels.control(view,18466+i);host && scene().contains(*host))
-                v.light_scroll[i]=scene().scroll_y(*host);
-    for(auto& [view,v]:panels.layout.panels)
-        if(v.kind==Panel::Layers)
-            if(auto host=panels.control(view,27200);host && scene().contains(*host))
-                v.layer_tools_scroll=scene().scroll_y(*host);
+    for (auto& [view, v] : panels.layout.panels)
+        if (v.kind == Panel::LightTable)
+            for (unsigned i = 0; i < 2; ++i)
+                if (auto host = panels.control(view, 18466 + i); host && scene().contains(*host))
+                    v.light_scroll[i] = scene().scroll_y(*host);
+    for (auto& [view, v] : panels.layout.panels)
+        if (v.kind == Panel::Layers)
+            if (auto host = panels.control(view, 27200); host && scene().contains(*host))
+                v.layer_tools_scroll = scene().scroll_y(*host);
+    for (auto& [view, v] : panels.layout.panels)
+        if (v.kind == Panel::ToolDetail)
+            if (auto rail = panels.control(view, 26804); rail && scene().contains(*rail))
+                v.category_scroll = scene().scroll_y(*rail);
     for (auto [view, id] : panels.scrolls)
         if (scene().contains(id) && panels.layout.panels.contains(view)) {
             auto& v = panels.layout.panels.at(view);
@@ -181,21 +185,29 @@ void App::fold(Id node, DockFold state) {
     panels.changed = rebuild = true;
 }
 void App::show_panel(Panel type, bool toggle) {
-    if(type==Panel::Document){new_document();return;}
+    if (type == Panel::Document) {
+        new_document();
+        return;
+    }
     if (motion && type == Panel::Timing)
         motion_timeline = true;
     if (panels.layout.liquid) {
         auto& l = panels.layout;
-        auto it =
-            std::ranges::find_if(l.orbs, [&](const auto& item) {
-                return l.panels.at(item.first).kind == type && !item.second.pager();
-            });
-        if (it == l.orbs.end())
+        auto it = std::ranges::find_if(
+            l.orbs, [&](const auto& item) { return l.panels.at(item.first).kind == type && !item.second.pager(); });
+        if (type == Panel::ToolDetail) {
+            if (it == l.orbs.end()) {
+                place_orb(type, {liquid.safe.x + liquid.safe.w * .92f, liquid.safe.y + liquid.safe.h * .25f});
+                it = l.orbs.find(liquid.active);
+            }
+            it->second.open = !toggle || !it->second.open;
+            liquid.active = it->first;
+            panels.changed = true;
+        } else if (it == l.orbs.end())
             place_orb(type, {liquid.safe.x + liquid.safe.w * .75f, liquid.safe.y + liquid.safe.h * .8f});
         else if (type == Panel::Timing) {
             it->second.open = toggle ? !it->second.open : true;
-        }
-        else if (type == Panel::Tools)
+        } else if (type == Panel::Tools)
             show_ring(it->first, orb_point(liquid.safe, it->second), RingKind::Tool);
         else
             show_popup_panel(type);
@@ -226,19 +238,20 @@ void App::show_panel(Panel type, bool toggle) {
     panels.changed = rebuild = true;
 }
 void App::bring_panels_home() {
-    auto& dock=panels.layout.dock;
-    auto host=panels.host.empty()?scene().viewport():panels.host;
+    auto& dock = panels.layout.dock;
+    auto host = panels.host.empty() ? scene().viewport() : panels.host;
     unsigned n{};
-    for (const auto& item:dock.state().floats) {
-        if (!item.desktop)continue;
-        auto b=item.bounds;
-        const float offset=28*float(n++);
-        b.x=host.x+24+std::fmod(offset,std::max(1.f,host.w*.5f));
-        b.y=host.y+28+std::fmod(offset,std::max(1.f,host.h*.5f));
-        dock.move_float(item.root,bounded(b,host,{1,1}));
+    for (const auto& item : dock.state().floats) {
+        if (!item.desktop)
+            continue;
+        auto b = item.bounds;
+        const float offset = 28 * float(n++);
+        b.x = host.x + 24 + std::fmod(offset, std::max(1.f, host.w * .5f));
+        b.y = host.y + 28 + std::fmod(offset, std::max(1.f, host.h * .5f));
+        dock.move_float(item.root, bounded(b, host, {1, 1}));
     }
-    hide_panels=false;
-    panels.changed=rebuild=true;
+    hide_panels = false;
+    panels.changed = rebuild = true;
 }
 void App::close_float(Id root) {
     if (!panels.layout.dock.state().nodes.contains(root) || !panels.detached.contains(root))
@@ -267,8 +280,8 @@ Box App::drag_bounds(Box b, ui::Point minimum) const {
 void App::place_float(ui::DockLayout& layout, Id root, Box b) {
     const auto& screen = panels.desktop;
     std::optional<ui::Point> position;
-    auto root_item=std::ranges::find(layout.state().floats,root,&ui::DockFloat::root);
-    const bool managed=screen.compositor_positions&&root_item!=layout.state().floats.end()&&root_item->desktop;
+    auto root_item = std::ranges::find(layout.state().floats, root, &ui::DockFloat::root);
+    const bool managed = screen.compositor_positions && root_item != layout.state().floats.end() && root_item->desktop;
     if (managed || (screen.can_detach() && !inside_window(b, scene().viewport())))
         position = ui::Point{b.x + screen.origin.x, b.y + screen.origin.y};
     if (layout.state().nodes.at(root).fold != DockFold::Open) {
@@ -289,12 +302,13 @@ void App::drag_hint() {
 }
 void App::dock_handle(Widget w, Grip kind, Id view, Id node, Id floating) {
     if (floating && panels.desktop.compositor_positions) {
-        const auto& n=panels.display.state().nodes.at(node);
-        w.system_drag_handle=(kind==Grip::Frame&&!view) ||
-            (kind==Grip::Tab&&floating==node&&n.tabs.size()==1);
+        const auto& n = panels.display.state().nodes.at(node);
+        w.system_drag_handle =
+            (kind == Grip::Frame && !view) || (kind == Grip::Tab && floating == node && n.tabs.size() == 1);
     }
     w.on_event = [this, kind, view, node, floating](auto&, auto id, const auto& e) {
-        if(kind==Grip::Split)resize_input(id,0,e);
+        if (kind == Grip::Split)
+            resize_input(id, 0, e);
         drag_event(e, kind, view, node, floating);
     };
     put(std::move(w));
@@ -372,7 +386,8 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
         }
         if (kind == Grip::Tab) {
             layout.dock.select(view);
-            if(layout.panels.at(view).kind==Panel::Document)focus_document(view);
+            if (layout.panels.at(view).kind == Panel::Document)
+                focus_document(view);
             if (floating)
                 layout.dock.raise(floating);
             panels.changed = rebuild = true;
@@ -424,8 +439,8 @@ void App::drag_preview(ui::Point p) {
         if (space <= 0)
             return;
         const auto cut = std::clamp(x ? d.x - start.x + dx : d.y - start.y + dy, 0.f, space);
-        g.ratio = std::clamp(
-            cut / space, std::numeric_limits<float>::epsilon(), 1.f - std::numeric_limits<float>::epsilon());
+        g.ratio =
+            std::clamp(cut / space, std::numeric_limits<float>::epsilon(), 1.f - std::numeric_limits<float>::epsilon());
         if (x)
             d.x = start.x + cut;
         else
@@ -525,7 +540,8 @@ void App::drag_preview(ui::Point p) {
     if (!zone(state.root, panels.host, true)) {
         for (auto it = panels.cells.rbegin(); it != panels.cells.rend(); ++it) {
             const auto& n = state.nodes.at(it->node);
-            if(panels.desktop.compositor_positions&&panels.detached.contains(it->floating))continue;
+            if (panels.desktop.compositor_positions && panels.detached.contains(it->floating))
+                continue;
             if (n.split() || !it->area.contains(p))
                 continue;
             if (it->floating && it->node == g.node && n.tabs.size() == 1 && !g.copy)
@@ -554,104 +570,96 @@ void App::drag_preview(ui::Point p) {
     }
 }
 void App::pin_window(Id root) {
-    panels.layout.pin(root,!panels.layout.pinned(root));
-    panels.changed=rebuild=true;
+    panels.layout.pin(root, !panels.layout.pinned(root));
+    panels.changed = rebuild = true;
 }
 void App::rotate_floating_panel(Id view) {
     auto& layout = panels.layout;
     auto& dock = layout.dock;
     auto& state = layout.panels.at(view);
-    auto turn=[&](Box b) {
-        state.vertical=!state.vertical;
-        const auto min=layout.minimum(view);
-        const auto width=std::max(min.x,b.h),height=std::max(min.y,b.w);
-        return Box{b.x+(b.w-width)*.5f,b.y+(b.h-height)*.5f,width,height};
+    auto turn = [&](Box b) {
+        state.vertical = !state.vertical;
+        const auto min = layout.minimum(view);
+        const auto width = std::max(min.x, b.h), height = std::max(min.y, b.w);
+        return Box{b.x + (b.w - width) * .5f, b.y + (b.h - height) * .5f, width, height};
     };
-    if(view==popup_view && scene().contains(Dlg)) {
-        auto b=turn(scene().bounds(Dlg));
-        popup_rect=bounded(b,scene().viewport().inset(10),layout.minimum(view));
-        rebuild=true;
+    if (view == popup_view && scene().contains(Dlg)) {
+        auto b = turn(scene().bounds(Dlg));
+        popup_rect = bounded(b, scene().viewport().inset(10), layout.minimum(view));
+        rebuild = true;
         return;
     }
-    if(layout.liquid && layout.orbs.contains(view) && state.kind==Panel::Filmstrip) {
-        auto& orb=layout.orbs.at(view);
-        state.vertical=!state.vertical;
-        std::swap(orb.panel_size.x,orb.panel_size.y);
+    if (layout.liquid && layout.orbs.contains(view) && state.kind == Panel::Filmstrip) {
+        auto& orb = layout.orbs.at(view);
+        state.vertical = !state.vertical;
+        std::swap(orb.panel_size.x, orb.panel_size.y);
         liquid.windows.forget(view);
-        panels.changed=rebuild=true;
+        panels.changed = rebuild = true;
         return;
     }
     const auto root = layout.group(dock.stack(view));
     const auto& windows = dock.state().floats;
-    auto frame = std::ranges::find(windows,root,&ui::DockFloat::root);
-    if (frame == windows.end()) return;
-    if (state.kind == Panel::Timing) active_timeline = view;
+    auto frame = std::ranges::find(windows, root, &ui::DockFloat::root);
+    if (frame == windows.end())
+        return;
+    if (state.kind == Panel::Timing)
+        active_timeline = view;
     // A split or tabbed window may contain unrelated tools. Rotate only
     // the contents in that case, without moving the other views.
     if (dock.views(root).size() == 1) {
         auto b = frame->bounds;
-        if (auto cell = panels.cell(root); cell && !cell->area.empty()) b = cell->area;
-        b=turn(b);
-        const auto min=layout.minimum(view);
+        if (auto cell = panels.cell(root); cell && !cell->area.empty())
+            b = cell->area;
+        b = turn(b);
+        const auto min = layout.minimum(view);
         if (frame->desktop && panels.desktop.can_detach()) {
-            b = drag_bounds(b,min);
-            dock.move_float(root,b,ui::Point{b.x+panels.desktop.origin.x,b.y+panels.desktop.origin.y});
-        } else dock.move_float(root,bounded(b,panels.host,min));
-    } else state.vertical=!state.vertical;
+            b = drag_bounds(b, min);
+            dock.move_float(root, b, ui::Point{b.x + panels.desktop.origin.x, b.y + panels.desktop.origin.y});
+        } else
+            dock.move_float(root, bounded(b, panels.host, min));
+    } else
+        state.vertical = !state.vertical;
     panels.changed = rebuild = true;
 }
 void App::float_controls(Id root, Id view, Id node, float width, bool folded) {
     const auto& state = panels.layout.panels.at(view);
-    const TitleControls buttons(state.kind,width,panels.floating,folded);
+    const TitleControls buttons(state.kind, width, panels.floating, folded);
     const bool close = buttons.close;
     if (buttons.rotate)
-        icon(PanelOrientation,root,{width-buttons.width(),2,23,24},Glyph::Orientation,
-             tr(state.vertical?"panel_menu.horizontal":"panel_menu.vertical"),
-             [this,view]{rotate_floating_panel(view);},false,true,17);
+        icon(
+            PanelOrientation, root, {width - buttons.width(), 2, 23, 24}, Glyph::Orientation,
+            tr(state.vertical ? "panel_menu.horizontal" : "panel_menu.vertical"),
+            [this, view] { rotate_floating_panel(view); }, false, true, 17);
     if (buttons.pin) {
-        const auto frame=panels.floating;
-        const bool on=panels.layout.pinned(frame);
-        icon(PanelPin,root,{width-99,2,23,24},Glyph::Pin,
-             tr(on?"docking.release_focus":"docking.keep_focus"),[this,frame]{pin_window(frame);},on,true,15);
+        const auto frame = panels.floating;
+        const bool on = panels.layout.pinned(frame);
+        icon(
+            PanelPin, root, {width - 99, 2, 23, 24}, Glyph::Pin,
+            tr(on ? "docking.release_focus" : "docking.keep_focus"), [this, frame] { pin_window(frame); }, on, true,
+            15);
     }
     if (buttons.collapse)
         icon(
-            PanelCollapse,
-            root,
-            {width - (close ? 74.f : 49.f), 2, 23, 24},
+            PanelCollapse, root, {width - (close ? 74.f : 49.f), 2, 23, 24},
             fold_arrow(panels.layout.edge(node), folded),
             tr(folded ? "docking.expand_panel_group" : "docking.collapse_to_icons"),
-            [this, node, folded] { fold(node, folded ? DockFold::Open : DockFold::Icons); },
-            false,
-            true,
-            15);
+            [this, node, folded] { fold(node, folded ? DockFold::Open : DockFold::Icons); }, false, true, 15);
     if (close)
         icon(
-            PanelClose,
-            root,
-            {width - 25, 2, 23, 24},
-            Glyph::Close,
-            tr("docking.close_this_view"),
+            PanelClose, root, {width - 25, 2, 23, 24}, Glyph::Close, tr("docking.close_this_view"),
             [this, view] {
                 panels.layout.close(view);
                 panels.changed = rebuild = true;
             },
-            false,
-            true,
-            15);
+            false, true, 15);
     icon(
-        PanelMore,
-        root,
-        {width - (close ? 50.f : 25.f), 2, 24, 24},
-        Glyph::More,
+        PanelMore, root, {width - (close ? 50.f : 25.f), 2, 24, 24}, Glyph::More,
         tr("docking.panel_menu_duplicate_collapse_and_dock"),
         [this, view] {
             panels.menu_view = view;
             rebuild = true;
         },
-        false,
-        true,
-        16);
+        false, true, 16);
     panels.menus[view] = *panels.control(view, PanelMore);
 }
 void App::panel_rail(const ui::DockCell& cell, int z) {
@@ -675,7 +683,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
         const bool hidden = node.fold == DockFold::Hidden;
         dock_handle(std::move(rail), Grip::Frame, hidden ? active : 0, id, id);
         if (!hidden) {
-            const float end = r.w - TitleControls(panels.layout.panels.at(active).kind,r.w,true,true).width();
+            const float end = r.w - TitleControls(panels.layout.panels.at(active).kind, r.w, true, true).width();
             float x = 2;
             for (auto member : views) {
                 if (x + 25 > end)
@@ -703,8 +711,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
         w.paint = [this, vertical](auto& p, auto b) {
             const float x = b.x + b.w * .5f, y = b.y + b.h * .5f;
             p.box(vertical ? Box{x - 1.5f, y - 15, 3, 30} : Box{x - 15, y - 1.5f, 30, 3},
-                  ui::palette(scene().theme()).secondary,
-                  1.5f);
+                  ui::palette(scene().theme()).secondary, 1.5f);
         };
         w.on_event = [this, id](auto&, Id, const auto& e) {
             if (e.type == ui::Input::Action)
@@ -736,9 +743,9 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
         panels.building = 0;
         end -= r.w >= 132 ? 74.f : 49.f;
     } else {
-        icon(dynamic_id++, parent, next(), fold_arrow(panels.layout.edge(id), true),
-             tr("docking.expand_panel_group"), [this, id] { fold(id, DockFold::Open); },
-             false, true, 15);
+        icon(
+            dynamic_id++, parent, next(), fold_arrow(panels.layout.edge(id), true), tr("docking.expand_panel_group"),
+            [this, id] { fold(id, DockFold::Open); }, false, true, 15);
     }
     for (auto view : views) {
         if (pos + 28 > end)
@@ -761,11 +768,9 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     panels.building = view;
     const auto root = root_id(type, dynamic_id);
     const bool commands = type == Panel::Commands && node.tabs.size() == 1;
-    const bool transparent =
-        type == Panel::Properties || type == Panel::Tools || type == Panel::Exposure || type == Panel::Drawing;
     Widget pane{root, 0, commands && !cell.floating ? Kind::Group : Kind::Panel, b, z};
-    pane.translucent = cell.floating ? preferences_.placement != GlassPlacement::Off
-                                     : transparent && preferences_.placement == GlassPlacement::Panels;
+    pane.translucent = preferences_.placement == GlassPlacement::Panels ||
+                       (cell.floating && preferences_.placement != GlassPlacement::Off);
     pane.glass_on_background = !cell.floating;
     pane.radius = 11;
     put(pane);
@@ -777,8 +782,8 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
         const Id id = kind == Panel::Drawing ? 120 : kind == Panel::Exposure ? 121 : dynamic_id++;
         Widget w{id, root, Kind::Button, pos};
         w.plain = true;
-        w.translucent=pane.translucent;
-        w.radius=10;
+        w.translucent = pane.translucent;
+        w.radius = 10;
         w.selected = on && node.tabs.size() > 1;
         std::string label = panel_type(kind).title();
         w.tip = label + keys.hint("docking.drag_to_dock_right_click_for_layout_options");
@@ -806,9 +811,20 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     if (commands)
         tab(view, {0, 2, 18, b.h - 4}, true);
     else {
-        const float end = TitleControls(type,width,cell.floating,false).width();
-        const float room = std::max(1.f, width - end - 4);
+        const float end = TitleControls(type, width, cell.floating, false).width();
+        float room = std::max(1.f, width - end - 4);
         const auto count = node.tabs.size();
+        // Keep the selector beside the title so a short timeline still has
+        // its full grid height and the onion controls stay in their own row.
+        const float available = room - std::max(83.f, 69.f * count);
+        if (type == Panel::Timing && project.sheet() && available >= 111) {
+            const float picker = std::min(available - 31, 181.f);
+            room -= picker + 31;
+            timeline_picker(TimelineChoice, root, {room + 4, 2, picker, 24});
+            icon(
+                TimelineCreate, root, {room + picker + 6, 2, 24, 24}, Glyph::Add, tr("timing.newPage"),
+                [this] { cut_page(CutPage::Timeline); }, false, !motion && !writing() && !cut.job.valid(), 15);
+        }
         const auto visible = std::max<std::size_t>(1, std::min<std::size_t>(count, std::size_t(room / 40)));
         auto where = std::size_t(std::ranges::find(node.tabs, view) - node.tabs.begin());
         const auto begin = where < visible ? 0 : where - visible + 1;
@@ -819,18 +835,13 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     }
     if (commands) {
         icon(
-            PanelMore,
-            root,
-            {width - 22, (b.h - 26) / 2, 22, 26},
-            Glyph::More,
+            PanelMore, root, {width - 22, (b.h - 26) / 2, 22, 26}, Glyph::More,
             tr("docking.panel_menu_duplicate_collapse_and_dock"),
             [this, view] {
                 panels.menu_view = view;
                 rebuild = true;
             },
-            false,
-            true,
-            16);
+            false, true, 16);
         panels.menus[view] = *panels.control(view, PanelMore);
     }
     const Box rect = commands ? Box{18, 0, b.w - 40, b.h} : Box{0, title, b.w, b.h - title - 2};
@@ -838,10 +849,11 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
         const auto body = body_id(type);
         put({body, root, Kind::Group, rect});
         const Box local{0, 0, rect.w, rect.h};
-        if(type==Panel::Document){
-            const auto host=panels.control(view,body).value();
-            document_view(view,scene().bounds(host),host);
-        } else panel_contents(type, local);
+        if (type == Panel::Document) {
+            const auto host = panels.control(view, body).value();
+            document_view(view, scene().bounds(host), host);
+        } else
+            panel_contents(type, local);
     }
     panels.building = 0;
 }
@@ -860,6 +872,7 @@ void App::panel_contents(Panel type, Box local) {
     case Panel::Subtools:
         subtool_panel(local);
         break;
+    case Panel::ToolDetail:
     case Panel::Properties:
         properties(local);
         break;
@@ -946,7 +959,25 @@ void App::dock_workspace(Box host) {
             if (v.kind == Panel::Timing && dock.stack(id))
                 dock.fold(dock.stack(id), DockFold::Hidden);
     ui::DockMetrics metrics;
-    metrics.minimum = [&](Id id) { return u.layout.minimum(id); };
+    const auto folders = std::ranges::count_if(project.stage().nodes, [](auto& node) { return node.group(); });
+    const auto media_rows = std::min<std::size_t>(5, media_lane_count() + (folders ? std::size_t(2 + folders) : 0));
+    metrics.minimum = [&](Id id) {
+        auto size = u.layout.minimum(id);
+        if (!id || !media_rows || u.layout.panels.at(id).kind != Panel::Timing)
+            return size;
+        // Expand only the default dock split. User-resized and floating
+        // panels keep their geometry and page through any excess lanes.
+        const auto leaf = dock.stack(id), owner = dock.parent(leaf);
+        if (!owner)
+            return size;
+        const auto& split = dock.state().nodes.at(owner);
+        const auto share = split.first == leaf ? split.fraction : 1 - split.fraction;
+        if (split.axis == ui::Axis::Vertical && std::abs(share - StudioLayout::timing_height) < .0001f)
+            size.y = std::max(size.y, std::min(host.h * .36f, 151.f + 20.f * media_rows));
+        if (split.axis == ui::Axis::Horizontal && std::abs(share - StudioLayout::timing_width) < .0001f)
+            size.x = std::max(size.x, std::min(host.w * .33f, 132.f + 25.f * media_rows));
+        return size;
+    };
     u.desktop = window->desktop();
     u.detached.clear();
     std::vector<ui::PanelWindow> windows;
@@ -958,7 +989,8 @@ void App::dock_workspace(Box host) {
             auto views = dock.views(f.root);
             if (views.empty())
                 return bounded(b, host, {b.w, b.h});
-            windows.push_back({f.root, placed, panel_type(u.layout.panels.at(views.front()).kind).title(),preferences_.placement!=GlassPlacement::Off});
+            windows.push_back({f.root, placed, panel_type(u.layout.panels.at(views.front()).kind).title(),
+                               preferences_.placement != GlassPlacement::Off});
             b = {placed.x - u.desktop.origin.x, placed.y - u.desktop.origin.y, placed.w, placed.h};
             u.detached.emplace(f.root, b);
             return b;
@@ -966,9 +998,7 @@ void App::dock_workspace(Box host) {
     }
     u.cells = dock.arrange(host, metrics);
     window->panel_windows(windows);
-    std::erase_if(surface_colors, [&](auto& entry) {
-        return entry.first && !u.detached.contains(entry.first);
-    });
+    std::erase_if(surface_colors, [&](auto& entry) { return entry.first && !u.detached.contains(entry.first); });
     int z = 1;
     for (auto& cell : u.cells) {
         auto& n = dock.state().nodes.at(cell.node);
@@ -976,8 +1006,10 @@ void App::dock_workspace(Box host) {
         if (cell.node == cell.floating)
             z += 3;
         if (cell.node == document) {
-            if (hide_panels && (!active_view || !dock.stack(active_view))) document_panel(cell.area);
-            else document_view(0,cell.area);
+            if (hide_panels && (!active_view || !dock.stack(active_view)))
+                document_panel(cell.area);
+            else
+                document_view(0, cell.area);
             continue;
         }
         if (n.fold != DockFold::Open) {
@@ -1002,8 +1034,8 @@ void App::dock_workspace(Box host) {
                 auto dx = std::abs(pt.x - r.x - r.w * .5f), dy = std::abs(pt.y - r.y - r.h * .5f);
                 return column ? (dx <= 5 || dy <= 35) : (dy <= 5 || dx <= 35);
             };
-            w.tip = n.axis == ui::Axis::Horizontal ? tr("docking.drag_to_resize_column")
-                                                   : tr("docking.drag_to_resize_row");
+            w.tip =
+                n.axis == ui::Axis::Horizontal ? tr("docking.drag_to_resize_column") : tr("docking.drag_to_resize_row");
             auto id = w.id;
             w.paint = [this, id](auto& p, Box b) {
                 auto c = ui::palette(scene().theme());
@@ -1011,8 +1043,7 @@ void App::dock_workspace(Box host) {
                 bool vertical = b.w < b.h;
                 p.box(vertical ? Box{b.x + b.w / 2 - 2, b.y + b.h / 2 - 20, 4, 40}
                                : Box{b.x + b.w / 2 - 20, b.y + b.h / 2 - 2, 40, 4},
-                      ink,
-                      2);
+                      ink, 2);
             };
             u.split_handles[cell.node] = id;
             dock_handle(std::move(w), Grip::Split, 0, cell.node, cell.floating);
@@ -1026,22 +1057,27 @@ void App::dock_workspace(Box host) {
             corner.paint = [this](auto& p, auto r) {
                 auto c = ui::palette(scene().theme());
                 for (int n : {5, 10, 15})
-                    p.line(
-                        {r.x + r.w - 3 - n, r.y + r.h - 3}, {r.x + r.w - 3, r.y + r.h - 3 - n}, c.secondary, 1.5f);
+                    p.line({r.x + r.w - 3 - n, r.y + r.h - 3}, {r.x + r.w - 3, r.y + r.h - 3 - n}, c.secondary, 1.5f);
             };
             u.corners[cell.node] = corner.id;
             dock_handle(std::move(corner), Grip::Corner, 0, cell.node, cell.floating);
             if (n.split() || n.tabs.size() > 1) {
                 Widget grip{dynamic_id++, 0, Kind::Canvas, {r.x + r.w * .25f, r.y, r.w * .5f, 6}, z + 2};
                 grip.tip = tr("docking.move_floating_group");
-                grip.paint = [this](auto& p, auto r) {
-                    p.box(r.inset(1), ui::palette(scene().theme()).secondary, 2);
-                };
+                grip.paint = [this](auto& p, auto r) { p.box(r.inset(1), ui::palette(scene().theme()).secondary, 2); };
                 dock_handle(std::move(grip), Grip::Frame, 0, cell.node, cell.floating);
             }
         }
     }
     u.floating = 0;
+    liquid.pages.handles.clear();
+    liquid.handles.clear();
+    liquid.free = host.inset(8);
+    if (auto pager = u.layout.standard_pager;
+        pager && u.layout.orbs.at(pager).open && !hide_panels && !motion && !file_view.open && !xview.open) {
+        z += 3;
+        pager_control(pager, z);
+    }
     Widget ghost{DockGhost, 0, Kind::Group, {}, z + 3};
     ghost.paint = [this](auto& p, Box r) {
         if (!panels.drag)
@@ -1058,9 +1094,8 @@ void App::dock_workspace(Box host) {
             p.box(side ? Box{x, r.y, 4, r.h} : Box{r.x, y, r.w, 4}, c.accent, 2);
         }
         if (g.kind == Grip::Tab && r.w > 90 && r.h > 28) {
-            std::string target = g.target
-                                     ? (g.edge == DockEdge::Tab ? tr("docking.join_as_tab") : tr("docking.split"))
-                                     : tr("docking.float");
+            std::string target = g.target ? (g.edge == DockEdge::Tab ? tr("docking.join_as_tab") : tr("docking.split"))
+                                          : tr("docking.float");
             if (g.copy)
                 target = tr("docking.copy") + target;
             const auto w = std::min(138.f, r.w - 8);
@@ -1071,4 +1106,4 @@ void App::dock_workspace(Box host) {
     };
     put(std::move(ghost));
 }
-} // namespace retas::studio
+}  // namespace retas::studio

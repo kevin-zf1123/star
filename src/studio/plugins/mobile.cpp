@@ -23,4 +23,4 @@ void Plugins::disable(std::string_view) {
 int Plugins::activate(std::string_view, unsigned, double) {
     return RETAS_DENIED;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

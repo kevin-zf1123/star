@@ -4,15 +4,18 @@
 #include <stop_token>
 
 namespace retas {
-struct StampPoint {std::int32_t x{},y{};bool operator==(const StampPoint&) const=default;};
+struct StampPoint {
+    std::int32_t x{}, y{};
+    bool operator==(const StampPoint&) const = default;
+};
 struct StampToolResult {
-    bool handled{},accepted{},performed{},cancelled{},stale{};
-    Rect dirty{},document_damage{};
+    bool handled{}, accepted{}, performed{}, cancelled{}, stale{};
+    Rect dirty{}, document_damage{};
     // Logical colors different within dirty, not repeated writes; target1/8
     // compares coverage, target2/16/24 uses native color (codes0/1 transmit on2).
     // Pure zero-block presence and equivalent raw-code changes do not count.
     // White24 COW can change colors even when a mask skips every source sample.
-    std::uint64_t changed_pixels{},dabs_emitted{};
+    std::uint64_t changed_pixels{}, dabs_emitted{};
     std::string error;
 };
 class StampToolSession;
@@ -63,20 +66,22 @@ class StampTool {
     struct State;
     std::shared_ptr<State> state_;
     friend class StampToolSession;
+
 public:
     StampTool();
-    void capture(std::shared_ptr<Document> source,std::size_t layer,std::size_t plane,StampPoint anchor);
+    void capture(std::shared_ptr<Document> source, std::size_t layer, std::size_t plane, StampPoint anchor);
     void clear() noexcept;
     bool has_source() const noexcept;
-    std::unique_ptr<StampToolSession> begin(std::shared_ptr<Document> destination,const StampToolSettings&,StampPoint,
-        std::stop_token stop={});
+    std::unique_ptr<StampToolSession> begin(std::shared_ptr<Document> destination, const StampToolSettings&, StampPoint,
+                                            std::stop_token stop = {});
     // Native event DOUBLE is stored as F32 only when either raw pressure flag
     // is nonzero. Active event pressure must be finite[0,1] (modern bound).
     // Raw flags normalize nonzero to1; size/opacity independently apply that
     // normalized boolean. Inactive pressure and
     // inactive width unit and Pattern0 hardness are not validated or read.
-    std::unique_ptr<StampToolSession> begin_sample(std::shared_ptr<Document> destination,const StampToolSettings&,
-        StampPoint,double pressure,bool millimeters=false,std::stop_token stop={});
+    std::unique_ptr<StampToolSession> begin_sample(std::shared_ptr<Document> destination, const StampToolSettings&,
+                                                   StampPoint, double pressure, bool millimeters = false,
+                                                   std::stop_token stop = {});
 };
 // Begin only seeds. Update/finish walk inclusive integer grid pairs with native
 // spacing carry; duplicate moves do nothing, finish always visits its pair.
@@ -114,17 +119,18 @@ class StampToolSession {
     std::unique_ptr<Impl> impl_;
     friend class StampTool;
     explicit StampToolSession(std::unique_ptr<Impl>);
+
 public:
     ~StampToolSession();
-    StampToolSession(const StampToolSession&)=delete;
-    StampToolSession& operator=(const StampToolSession&)=delete;
-    StampToolResult update(StampPoint,std::stop_token stop={});
-    StampToolResult update_sample(StampPoint,double pressure,std::stop_token stop={});
+    StampToolSession(const StampToolSession&) = delete;
+    StampToolSession& operator=(const StampToolSession&) = delete;
+    StampToolResult update(StampPoint, std::stop_token stop = {});
+    StampToolResult update_sample(StampPoint, double pressure, std::stop_token stop = {});
     // Release ignores incoming pressure: endpoint sample0 with either raw
     // pressure flag nonzero, otherwise1. Same-point release uses prior sample.
-    StampToolResult finish(StampPoint,std::stop_token stop={});
+    StampToolResult finish(StampPoint, std::stop_token stop = {});
     void cancel() noexcept;
     // Detached deep copy: shared_ptr<Bytes> in Raster is publicly mutable.
     Raster raster() const;
 };
-}
+}  // namespace retas

@@ -2,11 +2,17 @@
 
 #include <cstdint>
 #include <span>
+#include <optional>
+#include <vector>
 #include <string>
 #include <string_view>
 
 namespace retas::android {
 std::string convert(std::string_view bytes, const char* source, const char* target);
 void sha256(std::span<const std::uint8_t> input, std::span<std::uint8_t, 32> output);
+void choose_csp_folder(bool materials, std::string_view language);
+std::optional<std::string> picked_csp_folder();
+std::string csp_folder_title(bool materials);
+std::optional<std::vector<std::uint8_t>> csp_material(std::string_view root, std::string_view file);
 void export_project(std::string_view path, std::string_view success, std::string_view failure);
 }  // namespace retas::android

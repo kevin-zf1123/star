@@ -10,14 +10,15 @@ namespace retas::studio {
 struct ClosedArea {
     Rect bounds;
     std::vector<std::uint8_t> coverage;
-    unsigned at(int x,int y) const {
-        if(!bounds.contains(x,y))return 0;
-        return coverage[std::size_t(y-bounds.y)*bounds.width+(x-bounds.x)];
+    unsigned at(int x, int y) const {
+        if (!bounds.contains(x, y))
+            return 0;
+        return coverage[std::size_t(y - bounds.y) * bounds.width + (x - bounds.x)];
     }
 };
 // With parallelism enabled the readers must support concurrent reads.
 // The lazy centreline cache is the exception and is sampled serially.
-ClosedArea solve_closed_area(Rect lasso,Rect page,const ProcessSettings&,
-                             const std::function<bool(int,int)>& entered,
-                             const std::function<Pixel(int,int)>& reference,std::stop_token);
-} // namespace retas::studio
+ClosedArea solve_closed_area(Rect lasso, Rect page, const ProcessSettings&,
+                             const std::function<bool(int, int)>& entered,
+                             const std::function<Pixel(int, int)>& reference, std::stop_token);
+}  // namespace retas::studio

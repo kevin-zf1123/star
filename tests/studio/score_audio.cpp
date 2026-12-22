@@ -12,7 +12,7 @@ void check(bool ok, const char* what) {
     if (!ok)
         throw std::runtime_error(what);
 }
-}
+}  // namespace
 
 int main() try {
     using namespace retas;

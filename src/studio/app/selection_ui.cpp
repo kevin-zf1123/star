@@ -30,59 +30,59 @@ void require_transform(Document& doc, FloatingTransformOperation op) {
     if (doc.begin_floating_transform(op) != FloatingTransformBegin::Started)
         throw std::invalid_argument(tr("selection.require_raster"));
 }
-} // namespace
-bool App::has_edit_area()const {
-    return project.editable() && (whole_transform || preferences_.implicit_canvas ||
-           project.active().document->region_selection.active());
+}  // namespace
+bool App::has_edit_area() const {
+    return project.editable() &&
+           (whole_transform || preferences_.implicit_canvas || project.active().document->region_selection.active());
 }
-RegionSelection App::transform_area()const {
-    const auto& doc=*project.active().document;
-    if(whole_transform || (preferences_.implicit_canvas && !doc.region_selection.active()))
-        return full_selection(doc.data.base.width(),doc.data.base.height());
-    auto area=doc.region_selection;
-    if (doc.data.dga) area.vector_flags=preferences_.line_selection;
+RegionSelection App::transform_area() const {
+    const auto& doc = *project.active().document;
+    if (whole_transform || (preferences_.implicit_canvas && !doc.region_selection.active()))
+        return full_selection(doc.data.base.width(), doc.data.base.height());
+    auto area = doc.region_selection;
+    if (doc.data.dga)
+        area.vector_flags = preferences_.line_selection;
     return area;
 }
 namespace {
-void apply_to_art(App& app,Document& doc,const RegionSelection& area,const Homography& matrix) {
-    auto targets=selected_art(doc.data,app.checked_art(),ArtUse::Transform);
-    auto result=transform_checked_art(doc.data,area,doc.region_selection,matrix,targets,
-                                      app.whole_transform || !doc.region_selection.active());
-    publish_transform(doc,std::move(result),tool_name(Tool::Transform));
+void apply_to_art(App& app, Document& doc, const RegionSelection& area, const Homography& matrix) {
+    auto targets = selected_art(doc.data, app.checked_art(), ArtUse::Transform);
+    auto result = transform_checked_art(doc.data, area, doc.region_selection, matrix, targets,
+                                        app.whole_transform || !doc.region_selection.active());
+    publish_transform(doc, std::move(result), tool_name(Tool::Transform));
 }
-Homography scale_about(double x,double y,double sx,double sy) {
-    return Homography::translate(x,y)*Homography::scale(sx,sy)*Homography::translate(-x,-y);
+Homography scale_about(double x, double y, double sx, double sy) {
+    return Homography::translate(x, y) * Homography::scale(sx, sy) * Homography::translate(-x, -y);
 }
-} // namespace
+}  // namespace
 void App::transform_selection(ui::Point a, ui::Point b) {
     auto& target = *project.active().document;
-    const auto area=transform_area();
-    if (!area.active())throw std::invalid_argument(tr("selection.first"));
+    const auto area = transform_area();
+    if (!area.active())
+        throw std::invalid_argument(tr("selection.first"));
     if (keys.transform_mode == 4) {
         begin_transform(false);
         return;
     }
     const auto delta = transform_drag(area.document_bounds(), a, b);
     if (keys.transform_mode == 3) {
-        if(!target.region_selection.active())return;
+        if (!target.region_selection.active())
+            return;
         if (delta.dx || delta.dy)
-            select_region(move_selection(target.region_selection,
-                                         target.data.base.width(),
-                                         target.data.base.height(),
-                                         int(delta.dx),
-                                         int(delta.dy)),
+            select_region(move_selection(target.region_selection, target.data.base.width(), target.data.base.height(),
+                                         int(delta.dx), int(delta.dy)),
                           tr("selection.move_only"));
         return;
     }
     if (!delta.dx && !delta.dy)
         return;
-    if(!checked_art().empty() || whole_transform || !target.region_selection.active() ||
-       (target.data.active_plane() && !target.data.active_plane()->raster)) {
-        const auto pivot=ContinuousViewPoint{delta.center.x,delta.center.y};
-        auto matrix=keys.transform_mode==2?Homography::rotate(delta.degrees*std::numbers::pi/180.,pivot):
-                    keys.transform_mode==1?scale_about(pivot.x,pivot.y,delta.sx,delta.sy):
-                                            Homography::translate(delta.dx,delta.dy);
-        apply_to_art(*this,target,area,matrix);
+    if (!checked_art().empty() || whole_transform || !target.region_selection.active() ||
+        (target.data.active_plane() && !target.data.active_plane()->raster)) {
+        const auto pivot = ContinuousViewPoint{delta.center.x, delta.center.y};
+        auto matrix = keys.transform_mode == 2   ? Homography::rotate(delta.degrees * std::numbers::pi / 180., pivot)
+                      : keys.transform_mode == 1 ? scale_about(pivot.x, pivot.y, delta.sx, delta.sy)
+                                                 : Homography::translate(delta.dx, delta.dy);
+        apply_to_art(*this, target, area, matrix);
         return;
     }
     // An unsupported floating payload must leave pixels, selection and both
@@ -106,14 +106,17 @@ void App::flip_selection(bool vertical) {
     if (!project.editable() || gesture || helper_drag || motion)
         return;
     auto& target = *project.active().document;
-    const auto area=transform_area();
-    if (!area.active())throw std::invalid_argument(tr("selection.first"));
+    const auto area = transform_area();
+    if (!area.active())
+        throw std::invalid_argument(tr("selection.first"));
     cancel_transform();
-    if(!checked_art().empty() || whole_transform || !target.region_selection.active() ||
-       (target.data.active_plane() && !target.data.active_plane()->raster)) {
-        const auto r=area.document_bounds();
-        apply_to_art(*this,target,area,scale_about(r.x+.5*r.width,r.y+.5*r.height,vertical?1:-1,vertical?-1:1));
-        refresh();return;
+    if (!checked_art().empty() || whole_transform || !target.region_selection.active() ||
+        (target.data.active_plane() && !target.data.active_plane()->raster)) {
+        const auto r = area.document_bounds();
+        apply_to_art(*this, target, area,
+                     scale_about(r.x + .5 * r.width, r.y + .5 * r.height, vertical ? 1 : -1, vertical ? -1 : 1));
+        refresh();
+        return;
     }
     auto updated = target;
     require_transform(updated, FloatingTransformOperation::Scale);
@@ -174,8 +177,7 @@ void App::paint_selection_tools(ui::Painter& p) {
     auto guide = [&](bool vertical, float at, bool hot) {
         p.line(vertical ? project_point(at, 0) : project_point(0, at),
                vertical ? project_point(at, height) : project_point(width, at),
-               ui::Color::rgb(hot ? 0xf57845 : 0x239ed6, hot ? 1.f : .85f),
-               hot ? 1.5f : 1.f);
+               ui::Color::rgb(hot ? 0xf57845 : 0x239ed6, hot ? 1.f : .85f), hot ? 1.5f : 1.f);
     };
     if (doc.guide.enabled) {
         bool live = effective_tool == Tool::Object && helper_drag && !helper.empty();
@@ -240,8 +242,15 @@ void App::paint_line_highlight(ui::Painter& paint) {
             if (!drawing_edit::Index::supported(layer))
                 continue;
             try {
-                auto index = int(i) == doc.data.current_layer ? strokes.spatial(project) : nullptr;
-                if (!index)
+                // The exact projected spans have just been validated for
+                // this generation. Avoid building a second spatial index
+                // on the UI thread for the first post-transform highlight.
+                const auto* plotted =
+                    applied_transform && applied_transform->after == key && applied_transform->strokes.contains(i)
+                        ? &applied_transform->strokes.at(i)
+                        : nullptr;
+                auto index = !plotted && int(i) == doc.data.current_layer ? strokes.spatial(project) : nullptr;
+                if (!plotted && !index)
                     index = std::make_shared<drawing_edit::Index>(layer);
                 const auto whole = (mode & 1u) == 0;
                 const auto marked =
@@ -252,7 +261,8 @@ void App::paint_line_highlight(ui::Painter& paint) {
                     for (int id : vector_line_plane_references(layer.planes[j])) {
                         if (whole && !marked.contains(id))
                             continue;
-                        for (const auto& span : index->at(id).stroke.spans) {
+                        const auto& stroke = plotted ? plotted->at(id) : index->at(id).stroke;
+                        for (const auto& span : stroke.spans) {
                             auto draw = [&](double start, double end) {
                                 auto at = [&](double t) {
                                     auto coordinate = [&](double a, double c, double b) {
@@ -315,6 +325,35 @@ void App::line_selection_options(float w, float& y) {
     y += 59;
 }
 
+void App::selection_modifier_options(float w, float& y) {
+    property_key("selection.modifier", true, "selection.modifierHint");
+    std::vector<unsigned> masks{0, keys.modifiers(ui::Alt), keys.modifiers(ui::Shift), keys.modifiers(ui::Control)};
+    if (!keys.command_control)
+        masks.push_back(keys.modifiers(ui::Command));
+    std::vector<std::string> names;
+    std::size_t current = 0;
+    for (auto mask : masks) {
+        if (mask == keys.selection_mask)
+            current = names.size();
+        names.push_back(keys.modifier_name(mask));
+    }
+    label(24893, PropertyBody, {12, y, w, 21}, tr("selection.modifier"), 12);
+    const float first = std::min(104.f, w * .39f);
+    dropdown(24894, PropertyBody, {12, y + 22, first, 30}, std::move(names), current, [this, masks](std::size_t i) {
+        keys.selection_mask = masks.at(i);
+        queue_input_settings();
+        rebuild = true;
+    });
+    dropdown(24895, PropertyBody, {16 + first, y + 22, w - first - 4, 30},
+             {tr("selection.replace"), tr("selection.add"), tr("selection.subtract"), tr("selection.intersect"),
+              tr("selection.toggleCombine")},
+             keys.selection_action, [this](auto n) {
+                 keys.selection_action = unsigned(n);
+                 queue_input_settings();
+                 rebuild = true;
+             });
+    y += 58;
+}
 void App::selection_options(Tool tool, float w, float& y) {
     auto choice = [&](ui::Id id, std::initializer_list<const char*> choices, unsigned current, auto change) {
         std::vector<std::string> labels;
@@ -335,17 +374,22 @@ void App::selection_options(Tool tool, float w, float& y) {
         });
         y += 52;
     };
-    if (tool == Tool::Wand || tool == Tool::Trace) {
-        choice(21600,
-               {"selection.replace", "selection.add", "selection.subtract", "selection.intersect"},
-               keys.wand.create_type,
-               [this](auto n) { keys.wand.create_type = int(n); });
+    if (tool == Tool::Wand || tool == Tool::Trace || tool == Tool::Rectangle || tool == Tool::SelectLine) {
+        property_group("shelf.select");
+        property_key("selection.combine");
+        label(21630, PropertyBody, {12, y, w, 22}, tr("selection.combine"), 12);
+        y += 23;
+        choice(21600, {"selection.replace", "selection.add", "selection.subtract", "selection.intersect"},
+               keys.wand.create_type, [this](auto n) {
+                   keys.wand.create_type = int(n);
+                   queue_input_settings();
+               });
+        selection_modifier_options(w, y);
+        if (tool == Tool::Rectangle || tool == Tool::SelectLine)
+            return;
         if (tool == Tool::Trace) {
             button(
-                21601,
-                PropertyBody,
-                {12, y, w, 29},
-                tr("inspector.pressure"),
+                21601, PropertyBody, {12, y, w, 29}, tr("inspector.pressure"),
                 [this] {
                     keys.trace.pressure_on = !keys.trace.pressure_on;
                     rebuild = true;
@@ -355,10 +399,7 @@ void App::selection_options(Tool tool, float w, float& y) {
         } else {
             value(21602, "fill.margin", keys.wand.color_margin, 0, 255);
             button(
-                21604,
-                PropertyBody,
-                {12, y, w, 29},
-                tr("fill.close"),
+                21604, PropertyBody, {12, y, w, 29}, tr("fill.close"),
                 [this] {
                     keys.wand.close_gap_on = !keys.wand.close_gap_on;
                     rebuild = true;
@@ -370,16 +411,10 @@ void App::selection_options(Tool tool, float w, float& y) {
                     value(21605, "fill.gap", keys.wand.close_gap_px, 0, 200);
                 else {
                     auto number = [this] {
-                        return tr("fill.gap") +
-                               ToolSize{&keys.wand.close_gap_px, &keys.wand.close_gap_mm, true}.text();
+                        return tr("fill.gap") + ToolSize{&keys.wand.close_gap_px, &keys.wand.close_gap_mm, true}.text();
                     };
                     label(21605, PropertyBody, {12, y, w, 24}, number());
-                    slider(21606,
-                           PropertyBody,
-                           {12, y + 24, w, 24},
-                           0,
-                           20,
-                           keys.wand.close_gap_mm,
+                    slider(21606, PropertyBody, {12, y + 24, w, 24}, 0, 20, keys.wand.close_gap_mm,
                            [this, number](double n) {
                                keys.wand.close_gap_mm = std::round(n * 10) / 10;
                                sync_text(21605, number());
@@ -389,58 +424,46 @@ void App::selection_options(Tool tool, float w, float& y) {
             }
         }
     } else if (tool == Tool::Object) {
-        choice(21607, {"selection.horizontal", "selection.vertical"}, keys.vertical_guide, [this](auto n) {
-            keys.vertical_guide = bool(n);
-        });
+        choice(21607, {"selection.horizontal", "selection.vertical"}, keys.vertical_guide,
+               [this](auto n) { keys.vertical_guide = bool(n); });
         label(21608, PropertyBody, {12, y, w, 29}, tr("selection.guides"), 11);
         y += 34;
     } else if (tool == Tool::Transform) {
-        choice(21627,{"area.inside","area.full"},whole_transform,[this](auto n){
+        choice(21627, {"area.inside", "area.full"}, whole_transform, [this](auto n) {
             cancel_transform();
-            whole_transform=bool(n);
-            if(keys.transform_mode==4 && has_edit_area())begin_transform(false);
-            rebuild=true;
+            whole_transform = bool(n);
+            if (keys.transform_mode == 4 && has_edit_area())
+                begin_transform(false);
+            rebuild = true;
         });
         choice(21609,
                {"selection.move_content", "selection.scale", "layout.rotate", "selection.move_only", "transform.free"},
-               keys.transform_mode,
-               [this](auto n) {
+               keys.transform_mode, [this](auto n) {
                    cancel_transform();
                    keys.transform_mode = unsigned(n);
-                   if (n == 4) begin_transform(false);
+                   if (n == 4)
+                       begin_transform(false);
                });
         if (keys.transform_mode == 4) {
-            button(21624, PropertyBody, {12, y, w, 30}, tr("transform.free"),
-                   [this] { begin_transform(false); }, free_transform && !free_transform->lighting(),
-                   has_edit_area(), keys.hint("transform.help"));
+            button(
+                21624, PropertyBody, {12, y, w, 30}, tr("transform.free"), [this] { begin_transform(false); },
+                free_transform && !free_transform->lighting(), has_edit_area(), keys.hint("transform.help"));
             y += 35;
         }
         for (int i = 0; i < 2; ++i)
             icon(
-                21610 + i,
-                PropertyBody,
-                {12 + i * (w / 2), y, w / 2 - 2, 30},
-                i ? Glyph::UpFlip : Glyph::LeftFlip,
-                tr(i ? "selection.mirror_y" : "selection.mirror_x"),
-                [this, i] { flip_selection(i != 0); },
-                false,
-                has_edit_area(),
-                17);
+                21610 + i, PropertyBody, {12 + i * (w / 2), y, w / 2 - 2, 30}, i ? Glyph::UpFlip : Glyph::LeftFlip,
+                tr(i ? "selection.mirror_y" : "selection.mirror_x"), [this, i] { flip_selection(i != 0); }, false,
+                has_edit_area(), 17);
         y += 36;
     } else if (tool == Tool::Dust) {
-        choice(21612,
-               {"selection.speck", "selection.hole", "selection.exact"},
-               keys.dust.dust_type,
+        choice(21612, {"selection.speck", "selection.hole", "selection.exact"}, keys.dust.dust_type,
                [this](auto n) { keys.dust.dust_type = int(n); });
-        ToolSize size{&keys.dust.size_px, &keys.dust.size_mm, options.physical_width};
+        ToolSize size{&keys.dust.size_px, &keys.dust.size_mm,
+                      keys.size_unit(Tool::Dust).value_or(options.physical_width)};
         auto title = tr("selection.dust_size") + "  ";
         label(21613, PropertyBody, {12, y, w, 23}, title + size.text());
-        slider(21614,
-               PropertyBody,
-               {12, y + 23, w, 24},
-               size.step(),
-               size.maximum(),
-               size.value(),
+        slider(21614, PropertyBody, {12, y + 23, w, 24}, size.step(), size.maximum(), size.value(),
                [this, size, title](double n) {
                    size.set(n);
                    sync_text(21613, title + size.text());
@@ -450,4 +473,4 @@ void App::selection_options(Tool tool, float w, float& y) {
         y += 36;
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

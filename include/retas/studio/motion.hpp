@@ -16,6 +16,8 @@ struct MotionSelection {
 struct MotionExposure {
     std::vector<DrawingId> drawings;
     bool missing{};
+    std::vector<ExposureStyle> styles;
+    std::vector<StageSample> samples;
     auto operator<=>(const MotionExposure&) const = default;
 };
 struct MotionFrames {
@@ -27,7 +29,7 @@ struct MotionFrames {
     std::vector<DrawingKey> sources;
     std::size_t gpu_exposures{};
     std::string compute_fallback;
-    std::uint64_t sheet_generation{};
+    std::uint64_t sheet_generation{}, stage_version{};
     std::size_t step(std::size_t frame, int direction, bool by_exposure) const;
 };
 // Own every source snapshot until its final frame is composed. The editor can change
@@ -37,21 +39,14 @@ struct MotionPlan {
     MotionFrames result;
     std::map<DrawingId, DocumentData> sources;
     bool accelerate{};
-    static MotionPlan capture(const Project&,
-                              std::span<const MotionTrack>,
-                              std::size_t first,
-                              std::size_t last,
-                              bool include_pixels = true,
-                              MotionSource source = MotionSource::Authored);
+    static MotionPlan capture(const Project&, std::span<const MotionTrack>, std::size_t first, std::size_t last,
+                              bool include_pixels = true, MotionSource source = MotionSource::Authored,
+                              std::span<const ExposureStyle> styles = {});
     // Select only the exposure mixtures that are not already resident. The
     // returned subplan shares immutable tile backing and owns the native bytes.
     MotionPlan missing(const Project&, std::span<const std::size_t> mixtures) const;
-    MotionFrames render(const std::filesystem::path& worker,
-                        unsigned threads,
-                        ThumbnailRequest,
-                        std::stop_token,
-                        std::atomic_size_t& ready,
-                        std::shared_ptr<RenderCache> cache = {},
+    MotionFrames render(const std::filesystem::path& worker, unsigned threads, ThumbnailRequest, std::stop_token,
+                        std::atomic_size_t& ready, std::shared_ptr<RenderCache> cache = {},
                         std::function<void(std::size_t, Thumbnail&&)> publish = {}) &&;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

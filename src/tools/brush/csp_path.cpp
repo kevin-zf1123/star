@@ -39,8 +39,7 @@ Point position(const Quadratic& c, double t) {
 }
 Point position(const Cubic& c, double t) {
     auto u = 1 - t;
-    return sum(
-        sum(c.start, u * u * u, c.first, 3 * u * u * t), 1, sum(c.second, 3 * u * t * t, c.end, t * t * t), 1);
+    return sum(sum(c.start, u * u * u, c.first, 3 * u * u * t), 1, sum(c.second, 3 * u * t * t, c.end, t * t * t), 1);
 }
 Point position(const Spline& curve, double t) {
     const auto& weights = t < .5 ? left : right;
@@ -87,7 +86,7 @@ std::optional<Grid> divide(std::array<std::int64_t, 2> value, std::int64_t denom
     }
     return result;
 }
-} // namespace
+}  // namespace
 Point evaluate(const Curve& curve, double t) {
     if (!(t >= 0 && t <= 1))
         throw std::invalid_argument("Parameter outside brush segment");
@@ -182,8 +181,8 @@ bool covered(std::uint32_t sample, unsigned component_bytes) {
     }
     throw std::invalid_argument("Invalid mask component");
 }
-std::vector<Boundary>
-mask_boundaries(const Curve& curve, double arc, const std::function<bool(Point)>& hit, std::stop_token stop) {
+std::vector<Boundary> mask_boundaries(const Curve& curve, double arc, const std::function<bool(Point)>& hit,
+                                      std::stop_token stop) {
     if (!hit || !(std::isfinite(arc) && arc >= 0))
         throw std::invalid_argument("Missing coverage or invalid length");
     // 0x1026f6a2c: the cut pass is denser than the initial any-hit test.
@@ -268,4 +267,4 @@ std::optional<std::uint32_t> exact_half_width(double width) {
         return {};
     return std::bit_cast<std::uint32_t>(value);
 }
-} // namespace retas::brush::csp504
+}  // namespace retas::brush::csp504

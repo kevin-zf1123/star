@@ -76,40 +76,60 @@ void closing_during_render(const fs::path& worker) {
             "closing a project delivered its running or queued render, or lost the other project's job");
 }
 void drawing_sheet_dpi() {
-    auto doc=make_document(79,55,32,150.);
-    doc.dga=true;
-    auto& image=*doc.active_plane()->raster;
-    image.set_pixel(37,12,Pixel::rgba8(149,25,60));
-    auto encoded=encode_cel(doc);
+    auto doc = make_document(79, 55, 32, 150.);
+    doc.dga = true;
+    auto& image = *doc.active_plane()->raster;
+    image.set_pixel(37, 12, Pixel::rgba8(149, 25, 60));
+    auto encoded = encode_cel(doc);
     // Edit only the recorded backing DPI of the drawing plane.
     Reader in(encoded);
-    (void)in.u32();(void)in.u16();(void)in.section();(void)in.section();
-    auto layers=in.section();(void)layers.i32();(void)layers.i32();(void)layers.u32();
-    auto layer=layers.section();(void)layer.section();(void)layer.section();
-    auto planes=layer.section();(void)planes.i32();(void)planes.i32();(void)planes.u32();
-    auto plane=planes.section();(void)plane.section();
-    auto h=plane.section().section().section();(void)h.u16();
-    auto dimensions=h.offset();
-    (void)h.u32();(void)h.u32();(void)h.u32();
-    const auto dpi=h.offset();require(h.f64()==150.,"source DPI");
-    Writer field;field.f64(144.);
-    std::copy(field.data.begin(),field.data.end(),encoded.begin()+dpi);
-    auto result=decode_cel(encoded);
-    require(result.active_plane()->raster->same_pixels(image) && result.active_plane()->raster->resolution==150.,
+    (void)in.u32();
+    (void)in.u16();
+    (void)in.section();
+    (void)in.section();
+    auto layers = in.section();
+    (void)layers.i32();
+    (void)layers.i32();
+    (void)layers.u32();
+    auto layer = layers.section();
+    (void)layer.section();
+    (void)layer.section();
+    auto planes = layer.section();
+    (void)planes.i32();
+    (void)planes.i32();
+    (void)planes.u32();
+    auto plane = planes.section();
+    (void)plane.section();
+    auto h = plane.section().section().section();
+    (void)h.u16();
+    auto dimensions = h.offset();
+    (void)h.u32();
+    (void)h.u32();
+    (void)h.u32();
+    const auto dpi = h.offset();
+    require(h.f64() == 150., "source DPI");
+    Writer field;
+    field.f64(144.);
+    std::copy(field.data.begin(), field.data.end(), encoded.begin() + dpi);
+    auto result = decode_cel(encoded);
+    require(result.active_plane()->raster->same_pixels(image) && result.active_plane()->raster->resolution == 150.,
             "imported DGA scanned paper scale or pixels changed");
-    require(encode_cel(result,SavePolicy::ExactRaw,true)==encoded,"unchanged DGA lost original bytes");
-    auto copy=decode_cel(encode_cel(result));
-    require(copy.active_plane()->raster->same_pixels(image) && copy.active_plane()->common.resolution==150.,
+    require(encode_cel(result, SavePolicy::ExactRaw, true) == encoded, "unchanged DGA lost original bytes");
+    auto copy = decode_cel(encode_cel(result));
+    require(copy.active_plane()->raster->same_pixels(image) && copy.active_plane()->common.resolution == 150.,
             "DGA did not reopen after canonical save");
-    auto invalid=encoded;invalid.at(dimensions+3)=80;
-    refused([&]{decode_cel(invalid);},"different backing width accepted");
+    auto invalid = encoded;
+    invalid.at(dimensions + 3) = 80;
+    refused([&] { decode_cel(invalid); }, "different backing width accepted");
     Temporary tmp;
-    auto folder=tmp.path/"Inbetween"/"ts";fs::create_directories(folder);
-    for(auto name:{"ct.dga","ts10.dga","ts2.dga"})write_file_atomic(folder/name,encoded);
-    auto project=Project::open(tmp.path);
-    auto pages=project.sheet_images();
-    require(pages.size()==3 && pages[0].file.filename()=="ts2.dga" &&
-            pages[1].file.filename()=="ts10.dga" && pages.back().slip,
+    auto folder = tmp.path / "Inbetween" / "ts";
+    fs::create_directories(folder);
+    for (auto name : {"ct.dga", "ts10.dga", "ts2.dga"})
+        write_file_atomic(folder / name, encoded);
+    auto project = Project::open(tmp.path);
+    auto pages = project.sheet_images();
+    require(pages.size() == 3 && pages[0].file.filename() == "ts2.dga" && pages[1].file.filename() == "ts10.dga" &&
+                pages.back().slip,
             "DGA timing images or cut slip not discovered");
 }
 void motion_planes(const fs::path& worker) {
@@ -125,7 +145,8 @@ void motion_planes(const fs::path& worker) {
     auto shadow = make_layer(data.base, {});
     shadow.family = 0x10040000;
     shadow.planes = {make_plane(shadow, 0x12400001), make_plane(shadow, 0x11410001)};
-    for (auto& plane : shadow.planes) plane.common.opacity_mode = 5;
+    for (auto& plane : shadow.planes)
+        plane.common.opacity_mode = 5;
     shadow.planes[0].raster->set_pixel(10, 9, Pixel::rgba8(255, 0, 0));
     shadow.planes[1].raster->set_pixel(11, 9, Pixel::rgba8(0, 255, 0));
     auto correction = make_layer(data.base, {});
@@ -135,7 +156,8 @@ void motion_planes(const fs::path& worker) {
     auto& bits = *correction.planes.front().raster;
     auto& tile = bits.tiles[{0, 0}];
     tile = std::make_shared<Bytes>(bits.tile_bytes(), 0);
-    for (int y = 9 * 8; y < 10 * 8; ++y) (*tile)[y * 32 + 13] = 255;
+    for (int y = 9 * 8; y < 10 * 8; ++y)
+        (*tile)[y * 32 + 13] = 255;
     data.layers = {shadow, normal, correction};
     data.current_layer = 0;
     auto render = [&](bool show) {
@@ -151,18 +173,19 @@ void motion_planes(const fs::path& worker) {
     };
     const auto off = render(false), on = render(true);
     const auto paper = Pixel::rgba8(255, 255, 255);
-    require(pixel(off,10)==paper && pixel(off,11)==paper && pixel(on,10)==Pixel::rgba8(255,0,0) &&
-            pixel(on,11)==Pixel::rgba8(0,255,0), "motion shadow fill and boundary did not follow the switch");
-    require(pixel(off,12)==Pixel::rgba8(0,0,255) && pixel(off,12)==pixel(on,12) &&
-            pixel(off,13)==Pixel::rgba8(0,0,0) && pixel(off,13)==pixel(on,13),
+    require(pixel(off, 10) == paper && pixel(off, 11) == paper && pixel(on, 10) == Pixel::rgba8(255, 0, 0) &&
+                pixel(on, 11) == Pixel::rgba8(0, 255, 0),
+            "motion shadow fill and boundary did not follow the switch");
+    require(pixel(off, 12) == Pixel::rgba8(0, 0, 255) && pixel(off, 12) == pixel(on, 12) &&
+                pixel(off, 13) == Pixel::rgba8(0, 0, 0) && pixel(off, 13) == pixel(on, 13),
             "ordinary raster or 8x correction misclassified as back-paint");
     data.layers[0].common.opacity = 50;
     data.layers[0].planes[1].common.flags[1] = 0;
     auto half = render(true);
-    require(pixel(half,10).g > 0 && pixel(half,10).g < 65535 && pixel(half,11) == paper,
+    require(pixel(half, 10).g > 0 && pixel(half, 10).g < 65535 && pixel(half, 11) == paper,
             "motion replaced the saved opacity or a hidden boundary");
     data.layers[0].common.flags[1] = 0;
-    require(render(true)==off, "motion forced a hidden back-paint layer into view");
+    require(render(true) == off, "motion forced a hidden back-paint layer into view");
 }
 void motion_plane_inks(const fs::path& worker) {
     CutSpec spec;
@@ -287,20 +310,17 @@ void pipeline(const fs::path& worker_path) {
     auto& second = *p.drawing(b).document;
     const auto initial = lines(first);
     auto old = draw(p, 7);
-    require(lines(first).size() == initial.size() + 1 && first.can_undo() && !second.can_undo(),
-            "per-drawing undo");
+    require(lines(first).size() == initial.size() + 1 && first.can_undo() && !second.can_undo(), "per-drawing undo");
     refused([&] { p.stroke(old, {}, 0, {}); }, "stale stroke target admitted");
     RenderService renderer(worker_path, 3);
     auto before = rendered(renderer, p, a, {0, 0, 64, 64});
-    require(std::ranges::any_of(before, [](auto pixel) { return pixel.a != 0 && pixel.r != 255; }),
-            "blank pen result");
+    require(std::ranges::any_of(before, [](auto pixel) { return pixel.a != 0 && pixel.r != 255; }), "blank pen result");
     rendered(renderer, p, a, {5, 3, 31, 15});
     test::check_thumbnail(renderer, p.active(), {5, 3, 31, 15}, 9, 9, 9, 4);
     test::check_thumbnail(renderer, p.active(), {6, 0, 1, 63}, 5, 3, 1, 3);
     test::check_thumbnail(renderer, p.active(), {3, 4, 7, 9}, 16, 16, 7, 9);
-    refused(
-        [&] { renderer.submit({p.key(a), {0, 0, 8, 8}, false, true, ThumbnailRequest{0, 1, true}}, first, false); },
-        "invalid thumbnail request");
+    refused([&] { renderer.submit({p.key(a), {0, 0, 8, 8}, false, true, ThumbnailRequest{0, 1, true}}, first, false); },
+            "invalid thumbnail request");
     draw(p, 18);
     renderer.submit({p.key(a), {0, 0, 64, 64}}, first, true);
     p.step(1);
@@ -315,22 +335,20 @@ void pipeline(const fs::path& worker_path) {
     p.save(a, temp.path / "A1.dga");
     p.save(b, temp.path / "A2.dga");
     require(!first.modified() && !second.modified() && first.can_redo(), "save preserves undo and redo");
-    auto saved_preview=decode_cel(read_file(temp.path / "A1.dga"));
+    auto saved_preview = decode_cel(read_file(temp.path / "A1.dga"));
     auto hint = film_thumbnail(saved_preview);
-    require(hint.width==96 && hint.height==96 && !hint.rgba.empty(), "read embedded square film thumbnail");
+    require(hint.width == 96 && hint.height == 96 && !hint.rgba.empty(), "read embedded square film thumbnail");
     saved_preview.preview.resize(6);
     require(film_thumbnail(saved_preview).rgba.empty(), "invalid film thumbnail should not block source rendering");
     auto reopened = Project::open(temp.path);
     require(reopened.drawings().size() == 2 && lines(*reopened.active().document) == after_undo,
             "DGA line IDs after reopening");
-    require(rendered(renderer, reopened, reopened.active_id(), {0, 0, 64, 64}) == before,
-            "DGA pixels after reopening");
+    require(rendered(renderer, reopened, reopened.active_id(), {0, 0, 64, 64}) == before, "DGA pixels after reopening");
     require(rendered(renderer, reopened, reopened.drawings()[1].id, {0, 0, 64, 64}) != before,
             "second drawing is distinct");
     auto* sheet = p.sheet();
     set_exposure(*sheet, ScoreBank::Derived, 0, 1, {}, p.encoding());
-    require(p.seek(ScoreBank::Derived, 0, 1) && p.active_id() == a && sheet->can_undo(),
-            "held frame resolves to A1");
+    require(p.seek(ScoreBank::Derived, 0, 1) && p.active_id() == a && sheet->can_undo(), "held frame resolves to A1");
     first.redo();
     require(sheet->can_undo() && lines(first).size() == initial.size() + 2, "sheet and cel histories isolated");
     sheet->undo();
@@ -342,9 +360,8 @@ void pipeline(const fs::path& worker_path) {
     require(read_file(file) == external, "conflict altered destination");
     auto cel = Project::create(32, 32, 144, 1, false);
     auto& target = *cel.active().document;
-    target.transact("Ink", [](DocumentData& data) {
-        data.active_plane()->raster->set_pixel(4, 7, Pixel::rgba8(45, 23, 255, 83));
-    });
+    target.transact(
+        "Ink", [](DocumentData& data) { data.active_plane()->raster->set_pixel(4, 7, Pixel::rgba8(45, 23, 255, 83)); });
     rendered(renderer, cel, cel.active_id(), {0, 0, 32, 32});
     renderer.submit({cel.key(cel.active_id()), {0, 0, 33, 32}}, target, true);
     require(!renderer.wait().error.empty(), "bad region was accepted");
@@ -374,8 +391,7 @@ void pipeline(const fs::path& worker_path) {
         require(output.error.empty() && output.background.has_value(), "renderer exports the native background");
         std::vector<std::uint8_t> rgba(output.pixels.size() * 4);
         display_rgba(output.pixels, rgba, output.background);
-        require(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 255 && rgba[3] == 255,
-                "opaque blue background preserved");
+        require(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 255 && rgba[3] == 255, "opaque blue background preserved");
         test::check_thumbnail(renderer, bg.active(), {0, 0, 8, 8}, 3, 4, 3, 3);
     }
     RenderService missing(temp.path / "no-worker");
@@ -385,9 +401,9 @@ void pipeline(const fs::path& worker_path) {
 void alignment() {
     using P = ContinuousViewPoint;
     std::array<P, 4> points{{{2, 3}, {5, 7}, {14, 11}, {17, 15}}};
-    auto current=inbetween_poses({0,4,10,16},{0,1,6,10},.5);
-    require(current[0].a==2 && current[1].a==.5 && current[0].b==0 &&
-            current[0].x==2 && current[1].x==-1 && std::abs(current[0].y+4./3)<1e-12,
+    auto current = inbetween_poses({0, 4, 10, 16}, {0, 1, 6, 10}, .5);
+    require(current[0].a == 2 && current[1].a == .5 && current[0].b == 0 && current[0].x == 2 && current[1].x == -1 &&
+                std::abs(current[0].y + 4. / 3) < 1e-12,
             "current light table registration evaluated in end-reference coordinates");
     auto pose = align_references(points, .5);
     require(pose[0] == ReferencePose{1, 0, 6, 4} && pose[1] == ReferencePose{1, 0, -6, -4}, "halfway translation");
@@ -411,17 +427,17 @@ void alignment() {
     require(translated == transformed && transformed[21].a > 0, "integer placement agrees with the fast path");
     std::vector<PreviewPixel> patch(4);
     layer_references(patch, {5, 2, 2, 2}, std::span(&ref, 1));
-    ref.flip_x=ref.flip_y=true;
-    for(bool high:{false,true}){
-        ref.high_quality=high;
-        std::vector<PreviewPixel> result(8*5);
-        layer_references(result,{0,0,8,5},std::span(&ref,1));
-        require(result[30].a==255 && result[21].a==0,"mirrored translated pixel");
+    ref.flip_x = ref.flip_y = true;
+    for (bool high : {false, true}) {
+        ref.high_quality = high;
+        std::vector<PreviewPixel> result(8 * 5);
+        layer_references(result, {0, 0, 8, 5}, std::span(&ref, 1));
+        require(result[30].a == 255 && result[21].a == 0, "mirrored translated pixel");
     }
-    ref.pose={};
-    std::vector<PreviewPixel> flipped(8*5);
-    layer_references(flipped,{0,0,8,5},std::span(&ref,1));
-    require(flipped[20].a==255 && flipped[11].a==0,"untransformed mirror path");
+    ref.pose = {};
+    std::vector<PreviewPixel> flipped(8 * 5);
+    layer_references(flipped, {0, 0, 8, 5}, std::span(&ref, 1));
+    require(flipped[20].a == 255 && flipped[11].a == 0, "untransformed mirror path");
     require(patch[0] == transformed[21] && patch[1] == transformed[22], "transformed partial redraw");
 }
 void reference_cut(const fs::path& worker_path, const fs::path& folder) {
@@ -548,7 +564,7 @@ void asynchronous_save() {
     auto pending = p.save_async(id, file);
     draw(p, 25);
     p.step(1);
-    auto newer=p.key(id);
+    auto newer = p.key(id);
     require(!p.finish_save(pending.get()), "old save marked the current artwork clean");
     require(p.current(newer), "earlier save invalidated current preview");
     auto& doc = *p.drawing(id).document;
@@ -601,8 +617,7 @@ void project_tile_transfer(const fs::path& worker) {
     const Rect region{0, 0, 516, 267};
     renderer.submit({p.key(p.active_id()), region}, *p.active().document, true);
     auto result = renderer.wait();
-    require(result.error.empty() && result.pixels == PreviewScene(source).render_layers(region).pixels() &&
-                cold(live),
+    require(result.error.empty() && result.pixels == PreviewScene(source).render_layers(region).pixels() && cold(live),
             "worker prefetch expanded the editing snapshot or changed pixels");
     auto pristine = live;
     const auto olive = Pixel::rgba8(147, 138, 8);
@@ -686,7 +701,8 @@ void compressed_reference(const fs::path& worker) {
     const auto bytes = encode_png(expected);
     auto codecs = default_batch_image_codecs();
     auto* png = codecs.find("png");
-    if (!png || !png->decode) return;
+    if (!png || !png->decode)
+        return;
     auto original = png->decode("png", bytes, {}).data;
     write_file_atomic(file, bytes);
     auto p = Project::open(file);
@@ -696,17 +712,19 @@ void compressed_reference(const fs::path& worker) {
     write_file_atomic(file, encode_png(Raster(44, 17)));
     RenderService renderer(worker, 2);
     constexpr Rect page{0, 0, 301, 173};
-    auto pixels = rendered(renderer,p,id,page);
+    auto pixels = rendered(renderer, p, id, page);
     require(pixels == PreviewScene(original).render_layers(page).pixels(), "compressed reference changed display");
-    require(p.active().document->data.composite_pixel(299,110) == original.composite_pixel(299,110), "reference sampling");
-    test::check_thumbnail(renderer,p.active(),page,90,90,90,51);
+    require(p.active().document->data.composite_pixel(299, 110) == original.composite_pixel(299, 110),
+            "reference sampling");
+    test::check_thumbnail(renderer, p.active(), page, 90, 90, 90, 51);
     std::atomic_size_t ready{};
-    auto plan = MotionPlan::capture(p,std::array{MotionTrack{ScoreBank::Derived,0}},0,0);
-    auto frames=std::move(plan).render(worker,2,{301,173,true},{},ready);
-    require(ready==1 && frames.images.size()==1 && frames.images[0].rgba[4*(5*301+5)+1]==30, "motion lost an encoded reference");
-    auto export_file=work.path/"export.png";
-    p.export_png(id,export_file).get();
-    auto restored=png->decode("png",read_file(export_file),{}).data;
+    auto plan = MotionPlan::capture(p, std::array{MotionTrack{ScoreBank::Derived, 0}}, 0, 0);
+    auto frames = std::move(plan).render(worker, 2, {301, 173, true}, {}, ready);
+    require(ready == 1 && frames.images.size() == 1 && frames.images[0].rgba[4 * (5 * 301 + 5) + 1] == 30,
+            "motion lost an encoded reference");
+    auto export_file = work.path / "export.png";
+    p.export_png(id, export_file).get();
+    auto restored = png->decode("png", read_file(export_file), {}).data;
     require(restored.composite().same_pixels(original.composite()), "export lost compressed data");
 }
 void conversion() {
@@ -771,8 +789,8 @@ void tracking() {
     q.select_plane(0, 0);
     const auto& current = other->data.layers[0];
     require(current.current_plane == 0 && current.planes.front().common.flags[2] &&
-                std::ranges::count_if(current.planes,
-                                      [](const auto& plane) { return plane.common.flags[2] != 0; }) == 1,
+                std::ranges::count_if(current.planes, [](const auto& plane) { return plane.common.flags[2] != 0; }) ==
+                    1,
             "plane activation synchronizes eraser target");
     require(!q.set_reference_opacity(k1, 43) && q.set_reference_opacity(k2, 43), "reference opacity update");
     auto changed = q.references();
@@ -782,7 +800,7 @@ void tracking() {
     q.follow_original(false);
     require(q.references().size() == 2, "manual references survive tracking");
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         require(argc == 2 || argc == 3, "renderer required");

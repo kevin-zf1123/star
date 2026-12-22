@@ -43,8 +43,8 @@ struct Boundary {
     bool entering;
     bool operator==(const Boundary&) const = default;
 };
-std::vector<Boundary>
-mask_boundaries(const Curve&, double length, const std::function<bool(Point)>& hit, std::stop_token = {});
+std::vector<Boundary> mask_boundaries(const Curve&, double length, const std::function<bool(Point)>& hit,
+                                      std::stop_token = {});
 
 // This tests geometric representability only. Rendering, material, caps and
 // joins are separate contracts. No fitted curve or pixel threshold is used.
@@ -55,4 +55,4 @@ struct GridCurve {
 };
 std::optional<std::vector<GridCurve>> exact_centerline(const Curve&);
 std::optional<std::uint32_t> exact_half_width(double full_width_px);
-} // namespace retas::brush::csp504
+}  // namespace retas::brush::csp504

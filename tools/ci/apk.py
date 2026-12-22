@@ -79,7 +79,10 @@ def assemble(sdk, version):
             for library in (build / "libmain.so", sdk.prefix / "lib/libSDL3.so"):
                 stripped = base / library.name
                 run(host, "--strip-unneeded", "-o", stripped, library)
-                output.write(stripped, "lib/arm64-v8a/" + library.name)
+                # The manifest requests extraction. Compress the native payload
+                # in transit and let Android install the aligned ELF files.
+                output.write(stripped, "lib/arm64-v8a/" + library.name,
+                             compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
         aligned = base / "aligned.apk"
         run(tools / "zipalign", "-P", "16", "4", apk, aligned)
         signed = base / "signed.apk"

@@ -103,4 +103,4 @@ public:
     ~Process();
     void interrupt() noexcept;
 };
-} // namespace retas::studio::transport
+}  // namespace retas::studio::transport

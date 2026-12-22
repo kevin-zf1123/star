@@ -51,7 +51,7 @@ def runtime_dlls():
         yield redist / name
 
 
-def stage(sdk, package, mobile_app):
+def stage(sdk, package, mobile_app, *, with_sources=False):
     app = sdk.build / "app"
     notices = package / "LICENSE"
     shutil.copytree(sdk.notices, notices)
@@ -62,7 +62,8 @@ def stage(sdk, package, mobile_app):
     shutil.copyfile(ROOT / "CHANGELOG", package / "CHANGELOG")
     guide = (ROOT / "tools/ci/README.md").read_text(encoding="utf-8")
     guide = guide.replace("](../../CHANGELOG)", "](CHANGELOG)").replace("](../../LICENSE)", "](LICENSE/STAR.txt)")
-    (package / "README.md").write_text(guide.replace("](../../", "](sourcecode/"), encoding="utf-8")
+    link = "sourcecode/" if with_sources else "https://github.com/kevin-zf1123/star/blob/master/"
+    (package / "README.md").write_text(guide.replace("](../../", "](" + link), encoding="utf-8")
     if sdk.android:
         shutil.copy2(mobile_app, package)
         return Path(mobile_app.name)
@@ -89,15 +90,19 @@ def stage(sdk, package, mobile_app):
     return Path("STAR" + suffix)
 
 
-def verify(path, executable, sdk, temporary):
+def verify(path, executable, sdk, temporary, *, with_sources=False):
     extracted = temporary / "unpacked"
     with zipfile.ZipFile(path) as bundle:
         if len(set(bundle.namelist())) != len(bundle.namelist()) or bundle.testzip() is not None:
             raise ValueError("Duplicate or damaged ZIP entries")
-        for item in ("README.md", "LICENSE/STAR.txt", "LICENSE/spiderUI.txt", "LICENSE/PhotoSpider.txt",
-                     "LICENSE/HoverPlanePicker.txt", "CHANGELOG", "sourcecode/CMakeLists.txt",
-                     "sourcecode/external/spiderUI/src/window.cpp", "sourcecode/external/photospider/LICENSE",
-                     "sourcecode/tools/ci/build.py", executable.as_posix()):
+        required = ["README.md", "LICENSE/STAR.txt", "LICENSE/spiderUI.txt", "LICENSE/PhotoSpider.txt",
+                    "LICENSE/HoverPlanePicker.txt", "CHANGELOG", executable.as_posix()]
+        if with_sources:
+            required.extend(("sourcecode/CMakeLists.txt", "sourcecode/external/spiderUI/src/window.cpp",
+                             "sourcecode/external/photospider/LICENSE", "sourcecode/tools/ci/build.py"))
+        elif any(n.startswith("sourcecode/") for n in bundle.namelist()):
+            raise ValueError("Runtime ZIP includes a source checkout")
+        for item in required:
             if not bundle.getinfo(item).file_size:
                 raise ValueError(f"Empty package entry {item}")
         for entry in bundle.infolist():
@@ -149,7 +154,7 @@ def verify(path, executable, sdk, temporary):
             "--diagnostics", temporary / "vulkan.txt", cwd=temporary, env=env, timeout=120)
 
 
-def package(sdk, version, mobile_app=None):
+def package(sdk, version, mobile_app=None, *, with_sources=False):
     system = "freebsd" if sys.platform.startswith("freebsd") else sys.platform
     platform = sdk.target + "-arm64" if sdk.mobile else {
         "win32": "windows-x64", "darwin": "macos-arm64", "linux": "linux-x64", "freebsd": "freebsd-x64"
@@ -160,7 +165,7 @@ def package(sdk, version, mobile_app=None):
     with tempfile.TemporaryDirectory(dir=sdk.build) as directory:
         temp = Path(directory)
         root = temp / "distribution"
-        executable = stage(sdk, root, mobile_app)
+        executable = stage(sdk, root, mobile_app, with_sources=with_sources)
         built = temp / target.name
         with zipfile.ZipFile(built, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
             for item in sorted(root.rglob("*")):
@@ -170,7 +175,8 @@ def package(sdk, version, mobile_app=None):
                     raise ValueError(f"Unexpected symlink in package {item}")
                 if item.is_file():
                     bundle.write(item, item.relative_to(root).as_posix())
-            add_sources(bundle)
-        verify(built, executable, sdk, temp)
+            if with_sources:
+                add_sources(bundle)
+        verify(built, executable, sdk, temp, with_sources=with_sources)
         built.replace(target)
     print(f"Verified {target}", flush=True)

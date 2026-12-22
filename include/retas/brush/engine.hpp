@@ -6,6 +6,7 @@
 #include <array>
 #include <span>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,18 +59,22 @@ struct Dynamics {
     unsigned flags{};
     double minimum{}, tilt_min{}, tilt_max{1}, speed_min{}, random_min{};
     Graph pressure, tilt, speed;
-    double apply(double base,
-                 double force,
-                 double altitude,
-                 double velocity,
-                 std::uint32_t& seed,
+    double apply(double base, double force, double altitude, double velocity, std::uint32_t& seed,
                  bool draw_random = true) const;
 };
 struct MaskLevels;
+// A material can be moved between brush tips and textures. Retain the
+// original package separately from the decoded, sampled plane.
+struct MaterialFile {
+    std::string path, catalog, uuid;
+    int folder{}, legacy{};
+    Bytes data;
+};
 struct Mask {
     int width{}, height{};
     std::vector<std::uint8_t> pixels, compressed;
     std::shared_ptr<const MaskLevels> levels;
+    std::shared_ptr<const MaterialFile> material;
     // Coverage is independent of tip colour. Gray uses one channel to
     // interpolate the two drawing colours. RGB uses three straight bytes.
     std::vector<std::uint8_t> tones, compressed_tones;
@@ -101,7 +106,7 @@ struct Style {
     double size{10};
     int unit{};
     double opacity{1}, flow{1}, hardness{1}, thickness{1}, interval{.1};
-    int spacing{3}, aa{1}, stabilization{};
+    int spacing{3}, aa{1}, quality{}, stabilization{};
     bool stabilize_by_speed{}, minimum_pixel{}, adjust_flow{}, fixed_size{}, vertical{};
     bool adaptive_window{}, adjust_velocity{};
     int flick{};
@@ -115,7 +120,7 @@ struct Style {
     unsigned source_blend{};
     bool snap{true}, vector_magnet{}, vector_erase{}, erase_intersections_all{true}, erase_all{};
     studio::EraseScope erase_scope{studio::EraseScope::All};
-    int erase_mode{}; // 0 touched portions, 1 to intersection, 2 whole line
+    int erase_mode{};  // 0 touched portions, 1 to intersection, 2 whole line
     double magnet_power{.3};
     bool limit_reference{}, reference_center{}, expand_reference{};
     double reference_tolerance{.1}, reference_growth{10};
@@ -147,7 +152,14 @@ struct Style {
     int edge_mode{}, edge_unit{}, edge_blur_unit{};
     double edge_radius{1}, edge_opacity{.5}, edge_darkness{.2}, edge_strength{1}, vividness{.5}, edge_blur{};
     std::shared_ptr<TipCache> cache{make_tip_cache()};
-    std::vector<Image> tips;
+    // Only the active material takes part in stamping. Switching to a round
+    // tip keeps the previous tip list available to the editor.
+    std::vector<Image> tips, parked_tips;
+    const std::vector<Image>& tip_list() const { return tips.empty() ? parked_tips : tips; }
+    void pattern_enabled(bool on) {
+        if (on == tips.empty() && !tip_list().empty())
+            tips.swap(parked_tips);
+    }
     Image paper;
     int texture_mode{};
     double texture_scale{1}, texture_angle{}, texture_strength{}, texture_brightness{}, texture_contrast{};
@@ -163,12 +175,24 @@ struct Style {
     double pixels(double dpi, double zoom = 1) const;
     void validate() const;
 };
+struct ToolSource {
+    // Only typed records for this tool. No SQL, absolute file locations or
+    // unrelated rows from the source database are retained.
+    Bytes records;
+    std::optional<std::vector<unsigned>> visible;
+    std::optional<std::vector<unsigned>> initial_visible;
+};
+namespace sut {
+std::shared_ptr<const ToolSource> decode_source(std::span<const std::uint8_t> records);
+}  // namespace sut
 struct Preset {
     std::string id, title;
     std::shared_ptr<const Style> style;
     // Registration metadata is separate from the blend mode of a stroke.
     bool eraser_tool{};
     studio::Form initial_input{studio::Form::Brush};
+    std::shared_ptr<const ToolSource> source;
+    std::shared_ptr<const Style> initial_style;
 };
 using Library = std::vector<Preset>;
 Library builtins();
@@ -285,4 +309,4 @@ public:
 void synchronize_vectors(DocumentData&, const std::map<int, int>& parents = {});
 bool replace_path(Document&, int line, const NativeStroke&, const std::string& label);
 bool replace_stroke(Document&, std::size_t, std::shared_ptr<const Stroke>, const std::string& label);
-} // namespace retas::brush
+}  // namespace retas::brush

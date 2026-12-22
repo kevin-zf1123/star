@@ -6,25 +6,33 @@
 namespace retas {
 struct JointLineSettings {
     FilterToolRangeSettings range;
-    double gap_mm{.5};std::int32_t gap_px{5};
-    double line_width_mm{.2};std::int32_t line_width_px{2};
+    double gap_mm{.5};
+    std::int32_t gap_px{5};
+    double line_width_mm{.2};
+    std::int32_t line_width_px{2};
     std::int32_t smooth_vector_width{};
-    double smooth_dist_mm{.4};std::int32_t smooth_dist_px{4};
-    std::int32_t gather_vector_edge{},smooth_line{};
+    double smooth_dist_mm{.4};
+    std::int32_t smooth_dist_px{4};
+    std::int32_t gather_vector_edge{}, smooth_line{};
     // Pair only free ends inside the sweep. The gap limits each pair,
     // independently of how many other lines the gesture crossed.
     bool pair_endpoints{}, allow_different{};
     std::int32_t simplify_level{2};
     bool simplify_corner{true}, simplify_whole{};
+    // Local fit on both sides of a pair, independent of gap detection and
+    // width blending. Physical and pixel distances are stored separately.
+    bool correct_join{};
+    std::int32_t correction_px{24};
+    double correction_mm{2.5}, endpoint_weight{4.};
     bool operator==(const JointLineSettings&) const = default;
 };
-bool can_apply_joint_line(const DocumentData&,const JointLineSettings&,LineEditCaller caller=LineEditCaller::Tool);
+bool can_apply_joint_line(const DocumentData&, const JointLineSettings&, LineEditCaller caller = LineEditCaller::Tool);
 struct JointLineResult {
-    bool handled{true},performed{},cancelled{};
-    std::uint64_t changed_pixels{},connectors{};
+    bool handled{true}, performed{}, cancelled{};
+    std::uint64_t changed_pixels{}, connectors{};
     Rect dirty{};
     std::string error;
-    bool storage_changed{},history_recorded{},stale{};
+    bool storage_changed{}, history_recorded{}, stale{};
 };
 // Native221/244 same-DPI16x vector Gather writes persistent topology. Two
 // same-plane endpoints merge Lines preserving the first material; across
@@ -50,15 +58,20 @@ struct JointLineResult {
 // otherwise supported owner/current plane solely for busy/current visibility;
 // both callers still process only visible marked nonbusy siblings.
 // Normalized distances must be at most 4096.
-JointLineResult apply_joint_line(DocumentData&,const JointLineSettings&,bool use_millimeters,
-    const std::optional<Rect>& bounds={},const BinaryMask* endpoint_mask=nullptr,
-    const std::optional<Rect>& endpoint_bounds={},std::stop_token stop={},LineEditCaller caller=LineEditCaller::Tool,const std::optional<RasterSelection>& selection={});
+JointLineResult apply_joint_line(DocumentData&, const JointLineSettings&, bool use_millimeters,
+                                 const std::optional<Rect>& bounds = {}, const BinaryMask* endpoint_mask = nullptr,
+                                 const std::optional<Rect>& endpoint_bounds = {}, std::stop_token stop = {},
+                                 LineEditCaller caller = LineEditCaller::Tool,
+                                 const std::optional<RasterSelection>& selection = {});
 // Finalizes a drawing-canvas gesture using the current selection and Temp mask DPI.
-JointLineResult execute_stylos_joint_line(Document&,const JointLineSettings&,bool use_millimeters,
-    Rect bounds,const BinaryMask* gesture_mask=nullptr,std::stop_token={},StylosInputPlatform platform=StylosInputPlatform::Win32);
-JointLineResult execute_joint_line(Document&,const JointLineSettings&,bool use_millimeters,
-    const std::optional<Rect>& bounds={},const BinaryMask* endpoint_mask=nullptr,
-    const std::optional<Rect>& endpoint_bounds={},std::stop_token stop={},LineEditCaller caller=LineEditCaller::Tool,const std::optional<RasterSelection>& selection={});
+JointLineResult execute_stylos_joint_line(Document&, const JointLineSettings&, bool use_millimeters, Rect bounds,
+                                          const BinaryMask* gesture_mask = nullptr, std::stop_token = {},
+                                          StylosInputPlatform platform = StylosInputPlatform::Win32);
+JointLineResult execute_joint_line(Document&, const JointLineSettings&, bool use_millimeters,
+                                   const std::optional<Rect>& bounds = {}, const BinaryMask* endpoint_mask = nullptr,
+                                   const std::optional<Rect>& endpoint_bounds = {}, std::stop_token stop = {},
+                                   LineEditCaller caller = LineEditCaller::Tool,
+                                   const std::optional<RasterSelection>& selection = {});
 // Native40078/66DA60 reference-context snapshot, independent of Tool ranges.
 // The window alternate flag0x10 excludes non-vector execution. The stored
 // bounds/origin overrides apply to the captured reference surface; absent
@@ -68,16 +81,16 @@ JointLineResult execute_joint_line(Document&,const JointLineSettings&,bool use_m
 struct JointLineMenuPacket {
     bool alternate_edit_mode{};
     std::optional<Rect> reference_bounds;
-    std::optional<std::array<int,2>> reference_origin;
+    std::optional<std::array<int, 2>> reference_origin;
 };
 // Vector mask probes translate the original carrier by the owner delta;
-//221/244 rectangle probes retain reference coordinates (DPI scaling only);
-//Paint212/Select208 rectangle probes first apply reference-origin minus owner-origin.
+// 221/244 rectangle probes retain reference coordinates (DPI scaling only);
+// Paint212/Select208 rectangle probes first apply reference-origin minus owner-origin.
 // Raster work uses reference+delta and its native mask probes read point+delta.
 // Dirty is in document pixels. Selection and all private graph/allocator
 // changes are captured before one atomic history publication.
-JointLineResult execute_joint_line_menu(Document&,const JointLineSettings&,
-    bool use_millimeters,const JointLineMenuPacket& = {},std::stop_token stop={});
+JointLineResult execute_joint_line_menu(Document&, const JointLineSettings&, bool use_millimeters,
+                                        const JointLineMenuPacket& = {}, std::stop_token stop = {});
 // Captured Paint212/Select208 command session. Settings, units and menu reference packet
 // are frozen; mask bits and physical block presence are independently copied.
 // Finish rejects changed document/selection generations, owner/plane metadata,
@@ -85,15 +98,16 @@ JointLineResult execute_joint_line_menu(Document&,const JointLineSettings&,
 // terminal session cannot publish twice. This is a command adapter,
 // not the native interactive pointer-gesture lifecycle.
 class JointLineSession {
-    struct State;std::unique_ptr<State> state_;
+    struct State;
+    std::unique_ptr<State> state_;
+
 public:
-    JointLineSession(Document&,JointLineSettings,bool use_millimeters,
-        const JointLineMenuPacket& = {});
+    JointLineSession(Document&, JointLineSettings, bool use_millimeters, const JointLineMenuPacket& = {});
     ~JointLineSession();
-    JointLineSession(const JointLineSession&)=delete;
-    JointLineSession& operator=(const JointLineSession&)=delete;
-    JointLineResult finish(std::stop_token stop={});
+    JointLineSession(const JointLineSession&) = delete;
+    JointLineSession& operator=(const JointLineSession&) = delete;
+    JointLineResult finish(std::stop_token stop = {});
     void cancel() noexcept;
 };
 
-}
+}  // namespace retas

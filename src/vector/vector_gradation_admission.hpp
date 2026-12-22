@@ -7,8 +7,12 @@ namespace retas::vector_render_detail {
 // after every plan, actual query domain and joint budget has passed.
 class GradationAdmission {
     VectorGradationSampler prepared_;
+
 public:
-    explicit GradationAdmission(std::shared_ptr<const VectorGradationMaterial> source):prepared_(std::move(source),false){}
-    void rectangle(int left,int top,int right,int bottom)const{prepared_.admit_rectangle(left,top,right,bottom);}
+    explicit GradationAdmission(std::shared_ptr<const VectorGradationMaterial> source)
+        : prepared_(std::move(source), false) {}
+    void rectangle(int left, int top, int right, int bottom) const {
+        prepared_.admit_rectangle(left, top, right, bottom);
+    }
 };
-}
+}  // namespace retas::vector_render_detail

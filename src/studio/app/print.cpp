@@ -111,7 +111,7 @@ std::string marker(const ScoreCell& cell, NativePreferenceEncoding encoding) {
     }
     return {};
 }
-} // namespace
+}  // namespace
 Bytes Page::rgb() const {
     Bytes data(std::size_t(width) * height * 3);
     uLongf size = data.size();
@@ -161,12 +161,8 @@ Book drawing(const DocumentData& data, const Settings& s) {
     book.pages.push_back(surface.compress(book, s, data.base.dpi, s.fit));
     return book;
 }
-Book sheet(const ScoreData& data,
-           ScoreBank bank,
-           NativePreferenceEncoding enc,
-           const Settings& s,
-           const std::string& title,
-           const CueLegend& legend) {
+Book sheet(const ScoreData& data, ScoreBank bank, NativePreferenceEncoding enc, const Settings& s,
+           const std::string& title, const CueLegend& legend) {
     auto book = make_book(s);
     auto& tracks = layers(data, bank);
     if (!s.rows || !s.tracks || tracks.empty() || data.general.frame_count <= 0)
@@ -174,8 +170,7 @@ Book sheet(const ScoreData& data,
     auto total = std::size_t(data.general.frame_count);
     auto height = int(std::round((book.height - 2 * pt * s.margin_mm) * 2));
     auto width = int(std::round((book.width - 2 * pt * s.margin_mm) * 2));
-    auto row_count = std::min<std::size_t>(total, s.rows),
-         col_count = std::min<std::size_t>(tracks.size(), s.tracks);
+    auto row_count = std::min<std::size_t>(total, s.rows), col_count = std::min<std::size_t>(tracks.size(), s.tracks);
     const bool voices = std::ranges::any_of(data.voice, [](auto& v) { return !v.empty() && v.front() != 0; });
     const bool audio = std::ranges::any_of(legend.media, [](const MediaClip& clip) { return clip.info.audio; });
     const auto objects = decode_score_objects(data.objects);
@@ -196,14 +191,10 @@ Book sheet(const ScoreData& data,
             auto heading = title;
             if (!data.direction.empty())
                 heading += "   " + decode_native_preference_text(data.direction, enc);
-            surface.label(heading + "    " + std::to_string(data.general.fps) + " fps    " +
-                              std::to_string(first + 1) + " – " + std::to_string(first + rows) + "     " +
-                              std::to_string(book.pages.size() + 1) + " / " + std::to_string(n_pages),
-                          0,
-                          0,
-                          width,
-                          54,
-                          26);
+            surface.label(heading + "    " + std::to_string(data.general.fps) + " fps    " + std::to_string(first + 1) +
+                              " – " + std::to_string(first + rows) + "     " + std::to_string(book.pages.size() + 1) +
+                              " / " + std::to_string(n_pages),
+                          0, 0, width, 54, 26);
             for (std::size_t i = 0; i <= columns; ++i)
                 surface.rule(x(i), y(0), x(i), y(rows + 1), 0x77828d);
             for (std::size_t j = 0; j <= rows + 1; ++j) {
@@ -240,8 +231,7 @@ Book sheet(const ScoreData& data,
                     auto end = std::min<int>(int(first + rows) - 1, std::max(c.frame0, c.frame1));
                     if (end < start)
                         continue;
-                    if ((c.field6 == 1 && bank != ScoreBank::Primary) ||
-                        (c.field6 == 2 && bank != ScoreBank::Derived))
+                    if ((c.field6 == 1 && bank != ScoreBank::Primary) || (c.field6 == 2 && bank != ScoreBank::Derived))
                         continue;
                     std::string name;
                     switch (m.kind()) {
@@ -316,8 +306,7 @@ Bytes Book::pdf() const {
         obj();
         auto id = offsets.size();
         out << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " << width << " " << height
-            << "] /Resources << /XObject << /Im " << id + 1 << " 0 R >> >> /Contents " << id + 2
-            << " 0 R >>\nendobj\n";
+            << "] /Resources << /XObject << /Im " << id + 1 << " 0 R >> >> /Contents " << id + 2 << " 0 R >>\nendobj\n";
         obj();
         out << "<< /Type /XObject /Subtype /Image /Width " << page.width << " /Height " << page.height
             << " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length " << page.deflated.size()
@@ -345,4 +334,4 @@ Bytes Book::pdf() const {
     auto data = std::move(out).str();
     return {data.begin(), data.end()};
 }
-} // namespace retas::studio::print
+}  // namespace retas::studio::print

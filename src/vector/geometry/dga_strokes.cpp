@@ -16,11 +16,11 @@ template <class T> auto by_id(const std::vector<VectorPoolRecord<T>>& pool) {
             throw std::invalid_argument("Duplicate vector identity");
     return index;
 }
-} // namespace
+}  // namespace
 std::vector<NativeStroke> drawing_strokes(const Layer& owner, std::size_t plane) {
-    return projected_strokes(owner,plane,decode_vector_line_archive(owner));
+    return projected_strokes(owner, plane, decode_vector_line_archive(owner));
 }
-std::vector<NativeStroke> projected_strokes(const Layer& owner,std::size_t plane,const VectorLineArchive& archive) {
+std::vector<NativeStroke> projected_strokes(const Layer& owner, std::size_t plane, const VectorLineArchive& archive) {
     const auto& target = owner.planes.at(plane);
     if (owner.opaque || target.opaque || (owner.family != 0x22100000 && owner.family != 0x24400000) ||
         (target.family != 0x21210001 && target.family != 0x21220001))
@@ -101,9 +101,8 @@ void closest(const NativeSpan& s, VectorPoint p, auto consider) {
     const VectorPoint a =
         s.linear ? VectorPoint{}
                  : VectorPoint{double(s.x0) - 2. * s.control_x + s.x1, double(s.y0) - 2. * s.control_y + s.y1};
-    const VectorPoint b = s.linear
-                              ? VectorPoint{double(s.x1) - s.x0, double(s.y1) - s.y0}
-                              : VectorPoint{2. * (double(s.control_x) - s.x0), 2. * (double(s.control_y) - s.y0)};
+    const VectorPoint b = s.linear ? VectorPoint{double(s.x1) - s.x0, double(s.y1) - s.y0}
+                                   : VectorPoint{2. * (double(s.control_x) - s.x0), 2. * (double(s.control_y) - s.y0)};
     const auto aa = dot(a, a), bb = dot(b, b), bc = dot(b, c);
     if (!aa) {
         consider(bb ? std::clamp(-bc / bb, 0., 1.) : 0.);
@@ -150,7 +149,7 @@ void closest(const NativeSpan& s, VectorPoint p, auto consider) {
         consider(cuts[i]);
     }
 }
-} // namespace
+}  // namespace
 std::optional<StrokeHit> nearest_span(std::span<const NativeStroke> lines, VectorPoint p) {
     if (!std::isfinite(square(p.x) + square(p.y)))
         throw std::invalid_argument("Unrepresentable DGA inspection distance");
@@ -177,4 +176,4 @@ std::optional<StrokeHit> nearest_span(std::span<const NativeStroke> lines, Vecto
     }
     return hit;
 }
-} // namespace retas::brush
+}  // namespace retas::brush

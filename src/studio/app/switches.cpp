@@ -12,128 +12,148 @@ using ui::Input;
 using ui::Switch;
 using ui::Color;
 
-auto obtain(LiquidUI& ui,Id owner,Id key,Id widget,std::size_t count,std::size_t selected,
-            Switch::Style kind,bool reduced) {
-    auto& slot=ui.switches[{owner,key}];
-    if(!slot)slot=std::make_shared<SwitchView>();
-    slot->widget=widget;
+auto obtain(LiquidUI& ui, Id owner, Id key, Id widget, std::size_t count, std::size_t selected, Switch::Style kind,
+            bool reduced) {
+    auto& slot = ui.switches[{owner, key}];
+    if (!slot)
+        slot = std::make_shared<SwitchView>();
+    slot->widget = widget;
     slot->control.advance(Clock::now());
-    slot->control.configure(count,selected,kind,reduced);
+    slot->control.configure(count, selected, kind, reduced);
     return slot;
 }
-Color label_color(const ui::Palette& theme,float weight,bool enabled) {
-    const auto a=theme.ink,b=theme.on_accent;
-    return {std::lerp(a.r,b.r,weight),std::lerp(a.g,b.g,weight),std::lerp(a.b,b.b,weight),enabled?1.f:.36f};
+Color label_color(const ui::Palette& theme, float weight, bool enabled) {
+    const auto a = theme.ink, b = theme.on_accent;
+    return {std::lerp(a.r, b.r, weight), std::lerp(a.g, b.g, weight), std::lerp(a.b, b.b, weight),
+            enabled ? 1.f : .36f};
 }
-} // namespace
+}  // namespace
 
 void App::advance_switches(Clock::time_point now) {
-    std::erase_if(liquid.switches,[&](const auto& item) {
-        auto& state=*item.second;
-        if(!state.widget || !scene().contains(state.widget))return true;
+    std::erase_if(liquid.switches, [&](const auto& item) {
+        auto& state = *item.second;
+        if (!state.widget || !scene().contains(state.widget))
+            return true;
         // A playback endpoint edit can change a switch without rebuilding
         // the dialog. Follow the live widget and keep the text field focused.
-        const auto& w=scene().get(state.widget);
-        if(w.kind==Kind::Canvas && !state.control.pressed())
-            state.control.configure(2,w.selected,Switch::Style::Toggle,preferences_.liquid.reduce_motion);
-        if(state.control.moving() && state.control.advance(now))scene().invalidate(state.widget);
+        const auto& w = scene().get(state.widget);
+        if (w.kind == Kind::Canvas && !state.control.pressed())
+            state.control.configure(2, w.selected, Switch::Style::Toggle, preferences_.liquid.reduce_motion);
+        if (state.control.moving() && state.control.advance(now))
+            scene().invalidate(state.widget);
         return false;
     });
 }
 
-void App::glass_toggle(Id id,Id parent,Rect bounds,std::string label,bool value,
-                       std::function<void()> fn,bool enabled,std::string tip,Id owner,
-                       std::optional<Glyph> mark) {
-    const auto panel=panels.building;
-    auto state=obtain(liquid,owner?owner:panel,id,id,2,value,Switch::Style::Toggle,preferences_.liquid.reduce_motion);
-    Widget w{id,parent,Kind::Canvas,bounds};
-    if(!panel && scene().contains(id))w.id=dynamic_id++;
-    const auto actual=w.id;
-    w.enabled=enabled;
-    w.selected=value;
-    w.text=w.accessible_name=label;
-    w.tip=tip.empty()?label:std::move(tip);
-    w.paint=[this,state,label,enabled,mark](auto& painter,Rect box) {
-        const auto colors=ui::palette(scene().theme());
-        const auto optics=scene().glass();
-        auto& control=state->control;
-        control.paint(painter,box,colors,preferences_.placement==GlassPlacement::Off?nullptr:&optics,enabled,label.empty() && !mark);
-        if(!mark && label.empty())return;
-        auto part=control.geometry(box);
-        float f=std::clamp(control.position(),0.f,1.f);
-        bool left=f>=.5f;
-        auto region=part.track;
-        if(left)region.w=std::max(0.f,part.thumb.x-region.x);
+void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool value, std::function<void()> fn,
+                       bool enabled, std::string tip, Id owner, std::optional<Glyph> mark) {
+    const auto panel = panels.building;
+    auto state = obtain(liquid, owner ? owner : panel, id, id, 2, value, Switch::Style::Toggle,
+                        preferences_.liquid.reduce_motion);
+    Widget w{id, parent, Kind::Canvas, bounds};
+    if (!panel && scene().contains(id))
+        w.id = dynamic_id++;
+    const auto actual = w.id;
+    w.enabled = enabled;
+    w.selected = value;
+    w.text = w.accessible_name = label;
+    w.tip = tip.empty() ? label : std::move(tip);
+    w.paint = [this, state, label, enabled, mark](auto& painter, Rect box) {
+        const auto colors = ui::palette(scene().theme());
+        const auto optics = scene().glass();
+        auto& control = state->control;
+        control.paint(painter, box, colors, preferences_.placement == GlassPlacement::Off ? nullptr : &optics, enabled,
+                      label.empty() && !mark);
+        if (!mark && label.empty())
+            return;
+        auto part = control.geometry(box);
+        float f = std::clamp(control.position(), 0.f, 1.f);
+        bool left = f >= .5f;
+        auto region = part.track;
+        if (left)
+            region.w = std::max(0.f, part.thumb.x - region.x);
         else {
-            auto end=region.x+region.w;
-            region.x=part.thumb.x+part.thumb.w;
-            region.w=std::max(0.f,end-region.x);
+            auto end = region.x + region.w;
+            region.x = part.thumb.x + part.thumb.w;
+            region.w = std::max(0.f, end - region.x);
         }
-        if(region.w<9)return;
-        auto ink=label_color(colors,f,enabled);
-        ink.a*=std::min(1.f,std::abs(f-.5f)*3.f);
-        if(mark)glyph(painter,region,*mark,ink,std::min(16.f,region.w-2));
-        else painter.text(region,label,ink,box.w<66?10:12,ui::Align::Center);
+        if (region.w < 9)
+            return;
+        auto ink = label_color(colors, f, enabled);
+        ink.a *= std::min(1.f, std::abs(f - .5f) * 3.f);
+        if (mark)
+            glyph(painter, region, *mark, ink, std::min(16.f, region.w - 2));
+        else
+            painter.text(region, label, ink, box.w < 66 ? 10 : 12, ui::Align::Center);
     };
-    w.on_event=[this,state,fn=std::move(fn)](auto& s,Id control,const ui::Event& e) {
-        if(e.type==Input::Action){fn();return;}
-        auto& model=state->control;
-        if(e.type!=Input::Down && e.type!=Input::KeyDown && !model.pressed())return;
-        const bool value=s.get(control).selected;
-        if(e.type==Input::Down || e.type==Input::KeyDown)
-            model.configure(2,value,Switch::Style::Toggle,preferences_.liquid.reduce_motion);
-        auto selected=model.input(e,s.bounds(control));
+    w.on_event = [this, state, fn = std::move(fn)](auto& s, Id control, const ui::Event& e) {
+        if (e.type == Input::Action) {
+            fn();
+            return;
+        }
+        auto& model = state->control;
+        if (e.type != Input::Down && e.type != Input::KeyDown && !model.pressed())
+            return;
+        const bool value = s.get(control).selected;
+        if (e.type == Input::Down || e.type == Input::KeyDown)
+            model.configure(2, value, Switch::Style::Toggle, preferences_.liquid.reduce_motion);
+        auto selected = model.input(e, s.bounds(control));
         s.invalidate(control);
-        if(selected && bool(*selected)!=value)fn();
+        if (selected && bool(*selected) != value)
+            fn();
     };
     put(std::move(w));
-    state->widget=panel?panels.control(panel,id).value_or(0):actual;
+    state->widget = panel ? panels.control(panel, id).value_or(0) : actual;
 }
 
-void App::switch_row(Id key,Id parent,Rect bounds,std::vector<SwitchChoice> options,
-                     std::size_t selected,Id view) {
-    if(options.empty() || selected>=options.size() || bounds.empty())return;
-    const Id group=dynamic_id++;
-    auto state=obtain(liquid,view?view:panels.building,key,group,options.size(),selected,
-                      Switch::Style::Segments,preferences_.liquid.reduce_motion);
-    auto list=std::make_shared<std::vector<SwitchChoice>>(std::move(options));
-    Widget row{group,parent,Kind::Group,bounds};
-    row.paint=[this,state,list](auto& p,Rect box) {
-        auto colors=ui::palette(scene().theme());
-        auto optics=scene().glass();
-        auto& sw=state->control;
-        sw.paint(p,box,colors,preferences_.placement==GlassPlacement::Off?nullptr:&optics);
-        const float step=box.w/list->size();
-        for(std::size_t i=0;i<list->size();++i) {
-            auto& option=list->at(i);
-            const Rect cell{box.x+step*i,box.y,step,box.h};
-            const auto highlight=std::max(0.f,1.f-std::abs(sw.position()-float(i)));
-            const auto ink=label_color(colors,highlight,option.enabled);
-            if(option.icon)glyph(p,cell,*option.icon,ink,std::min(17.f,cell.h-7.f));
-            else p.text(cell,option.name,ink,step<49?11:12,ui::Align::Center);
+void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> options, std::size_t selected, Id view) {
+    if (options.empty() || selected >= options.size() || bounds.empty())
+        return;
+    const Id group = dynamic_id++;
+    auto state = obtain(liquid, view ? view : panels.building, key, group, options.size(), selected,
+                        Switch::Style::Segments, preferences_.liquid.reduce_motion);
+    auto list = std::make_shared<std::vector<SwitchChoice>>(std::move(options));
+    Widget row{group, parent, Kind::Group, bounds};
+    row.paint = [this, state, list](auto& p, Rect box) {
+        auto colors = ui::palette(scene().theme());
+        auto optics = scene().glass();
+        auto& sw = state->control;
+        sw.paint(p, box, colors, preferences_.placement == GlassPlacement::Off ? nullptr : &optics);
+        const float step = box.w / list->size();
+        for (std::size_t i = 0; i < list->size(); ++i) {
+            auto& option = list->at(i);
+            const Rect cell{box.x + step * i, box.y, step, box.h};
+            const auto highlight = std::max(0.f, 1.f - std::abs(sw.position() - float(i)));
+            const auto ink = label_color(colors, highlight, option.enabled);
+            if (option.icon)
+                glyph(p, cell, *option.icon, ink, std::min(17.f, cell.h - 7.f));
+            else
+                p.text(cell, option.name, ink, step < 49 ? 11 : 12, ui::Align::Center);
         }
     };
     put(std::move(row));
-    const auto width=bounds.w/list->size();
-    for(std::size_t i=0;i<list->size();++i) {
-        const auto& option=list->at(i);
-        Widget item{option.id,group,Kind::Canvas,{i*width,0,width,bounds.h}};
-        item.accessible_name=item.text=option.name;
-        item.tip=option.tip.empty()?option.name:option.tip;
-        item.selected=i==selected;
-        item.enabled=option.enabled;
-        item.on_event=[state,list,i](auto& s,Id id,const ui::Event& e) {
-            auto& model=state->control;
-            if(e.type!=Input::Action && e.type!=Input::Down && e.type!=Input::KeyDown && !model.pressed())return;
-            const auto track=s.get(id).parent;
-            auto chosen=e.type==Input::Action?std::optional(i):model.input(e,s.bounds(track));
+    const auto width = bounds.w / list->size();
+    for (std::size_t i = 0; i < list->size(); ++i) {
+        const auto& option = list->at(i);
+        Widget item{option.id, group, Kind::Canvas, {i * width, 0, width, bounds.h}};
+        item.accessible_name = item.text = option.name;
+        item.tip = option.tip.empty() ? option.name : option.tip;
+        item.selected = i == selected;
+        item.enabled = option.enabled;
+        item.on_event = [state, list, i](auto& s, Id id, const ui::Event& e) {
+            auto& model = state->control;
+            if (e.type != Input::Action && e.type != Input::Down && e.type != Input::KeyDown && !model.pressed())
+                return;
+            const auto track = s.get(id).parent;
+            auto chosen = e.type == Input::Action ? std::optional(i) : model.input(e, s.bounds(track));
             s.invalidate(track);
-            if(chosen && *chosen<list->size()) {
-                auto& option=list->at(*chosen);
-                if(option.enabled && option.choose)option.choose();
+            if (chosen && *chosen < list->size()) {
+                auto& option = list->at(*chosen);
+                if (option.enabled && option.choose)
+                    option.choose();
             }
         };
         put(std::move(item));
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

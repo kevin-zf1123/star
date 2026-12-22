@@ -2,6 +2,7 @@
 #include "print.hpp"
 #include "retas/studio/render.hpp"
 #include "../paths.hpp"
+#include "../project/file_rename.hpp"
 #include "retas/raster_export.hpp"
 #include <spiderui/ui.hpp>
 #include <atomic>
@@ -18,13 +19,13 @@ struct Style {
     bool binary_raster{true}, join{}, change_main{};
     unsigned vector_level{100}, raster_level{100}, main_color{};
     double gap_mm{.5};
-    std::array<bool,16> include = RasterExportOptions{}.include;
+    std::array<bool, 16> include = RasterExportOptions{}.include;
     bool operator==(const Style&) const = default;
 };
 struct Options {
     Format format{Format::Tga};
-    std::array<bool,4> selected{false,false,true,false};
-    std::array<Style,4> style{};
+    std::array<bool, 4> selected{false, false, true, false};
+    std::array<Style, 4> style{};
     bool white{true}, margins{}, skip_empty{true}, exposed{}, enabled{}, core_sheet{true}, sheet_images{};
     bool compressed{true}, pal{}, interlaced{}, png16{};
     int jpeg_quality{100};
@@ -40,6 +41,7 @@ struct Film {
     std::string number;
     Group group{};
     DocumentData data;
+    std::vector<std::pair<std::size_t, std::size_t>> starts;
 };
 struct Result {
     fs::path directory;
@@ -62,7 +64,8 @@ struct Plan {
     std::size_t unmatched{}, nonstandard{};
     print::Settings page;
     print::CueLegend legend;
-    static Plan capture(const Project&, const Options&);
+    static Plan capture(const Project&, const Options&, const ExportNames& = {});
+    static std::vector<fs::path> output_paths(const Project&, const Options&, std::set<fs::path>& core);
     Result write(const fs::path&, Progress&) &&;
 };
 // Full-size output and area-filtered reductions. Both panes use the same
@@ -102,6 +105,7 @@ struct Detail {
     void clear();
 };
 struct Dialog {
+    ExportNames names;
     bool visible{}, details{}, preview_pending{};
     std::array<std::size_t, 4> counts{};
     Group group{Group::Animation};
@@ -131,4 +135,4 @@ struct Job {
     std::optional<Result> result;
     std::string error;
 };
-} // namespace retas::studio::finish
+}  // namespace retas::studio::finish

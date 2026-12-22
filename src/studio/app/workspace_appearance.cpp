@@ -1,11 +1,10 @@
 #include "app.hpp"
+#include "rgb_hex.hpp"
 #include "../media/image.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include "retas/png.hpp"
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <random>
 
 namespace retas::studio {
@@ -15,22 +14,8 @@ using ui::Color;
 using Box = ui::Rect;
 constexpr std::string_view prefix = "STAR-Background-";
 
-std::string hex(unsigned rgb) {
-    char text[8];
-    std::snprintf(text, sizeof(text), "#%06X", rgb & 0xffffff);
-    return text;
-}
-std::optional<unsigned> parse_color(std::string_view value) {
-    if (value.starts_with('#'))
-        value.remove_prefix(1);
-    if (value.size() != 6)
-        return {};
-    unsigned rgb{};
-    auto [end, err] = std::from_chars(value.data(), value.data() + value.size(), rgb, 16);
-    if (err != std::errc{} || end != value.data() + value.size())
-        return {};
-    return rgb;
-}
+using rgb_hex::hex;
+using rgb_hex::parse_color;
 float luminance(Color c) {
     auto linear = [](float v) { return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); };
     return .2126f * linear(c.r) + .7152f * linear(c.g) + .0722f * linear(c.b);
@@ -117,6 +102,8 @@ void App::poll_background() {
         auto next = background_job.get();
         if (!next.png.empty()) {
             appearance.name = next.name;
+            appearance.crop_x = appearance.crop_y = 500;
+            appearance.crop_zoom = 100;
             appearance.background.clear();
         } else if (environment_edit && !environment_edit->wallpaper.image) {
             // Finishing the ordinary startup load is not an edit.
@@ -136,10 +123,10 @@ void App::paint_background(ui::Painter& p, Box b, float strength) const {
     const auto& image = wallpaper.image;
     if (!image || !appearance.opacity || b.empty())
         return;
-    const float ratio = float(image->width) / image->height;
-    const float w = std::max(b.w, b.h * ratio), h = std::max(b.h, b.w / ratio);
-    p.clipped(b).image({b.x + (b.w - w) * .5f, b.y + (b.h - h) * .5f, w, h}, image,
-                       strength * appearance.opacity / 100.f);
+    auto picture = appearance.blur && image == blurred.original && blurred.result ? blurred.result : image;
+    p.clipped(b).image(appearance.placement(b, *image), picture, strength * appearance.opacity / 100.f);
+    if (appearance.overlay_opacity)
+        p.box(b, Color::rgb(appearance.overlay, strength * appearance.overlay_opacity / 100.f));
 }
 App::BackgroundImage App::background_image(ui::Picture image, std::string name) {
     BackgroundImage result{image};
@@ -224,6 +211,13 @@ bool App::valid_paper_color(std::string_view text) {
     return parse_color(text).has_value();
 }
 bool App::valid_sheet_color() {
+    for (std::size_t i = 0; i < glass_edit.size(); ++i)
+        if (glass_edit[i] && !valid_paper_color(*glass_edit[i])) {
+            if (scene().contains(DarkGlassRGB + i))
+                scene().focus(DarkGlassRGB + i);
+            message(tr("display.bad_color"));
+            return false;
+        }
     if (appearance.sheet != Tone::Custom || !paper_edit || valid_paper_color(*paper_edit))
         return true;
     if (scene().contains(SheetHex))
@@ -235,9 +229,20 @@ float App::workspace_appearance_controls(ui::Id body, float y, float width) {
     const bool loading = background_job.valid();
     const auto col = std::min(171.f, width * .4f);
     const auto field = width - col;
+#ifdef RETAS_MOBILE
+    button(
+        LockOrientation, body, {0, y, width, 32}, tr("display.lockOrientation"),
+        [this] {
+            appearance.lock_orientation = !appearance.lock_orientation;
+            poll_display();
+            rebuild = true;
+        },
+        appearance.lock_orientation, true, tr("display.lockHint"));
+    y += 38;
+#endif
     label(dynamic_id++, body, {0, y, col - 4, 32}, tr("display.wallpaper"), 13);
     button(
-        ChooseBackdrop, body, {col, y, field - 38, 32}, tr(loading ? "display.loading" : "display.choose"),
+        ChooseBackdrop, body, {col, y, field - 76, 32}, tr(loading ? "display.loading" : "display.choose"),
         [this] {
             if (dialog || background_job.valid())
                 return;
@@ -249,6 +254,13 @@ float App::workspace_appearance_controls(ui::Id body, float y, float width) {
             });
         },
         false, !loading, appearance.name);
+    icon(
+        BackdropAdjust, body, {width - 71, y, 33, 32}, Glyph::Sliders, tr("display.adjust"),
+        [this] {
+            backdrop_edit.emplace(BackdropEdit{appearance});
+            rebuild = true;
+        },
+        false, !loading && bool(wallpaper.image));
     icon(
         ClearBackdrop, body, {width - 33, y, 33, 32}, Glyph::Remove, tr("display.clear"),
         [this] {
@@ -302,7 +314,9 @@ float App::workspace_appearance_controls(ui::Id body, float y, float width) {
         scene().set_text(SheetColorError, "");
         scene().invalidate();
     };
-    ui::Widget preview{SheetPaperPreview, body, ui::Kind::Canvas, {0, y, col - 6, 32}};
+    color_button(ColorPickSheet, body, {std::max(0.f, col - 38), y, 33, 32}, appearance.paper, false,
+                 [update](unsigned value) { update(value, false); });
+    ui::Widget preview{SheetPaperPreview, body, ui::Kind::Canvas, {0, y, std::max(1.f, col - 42), 32}};
     preview.paint = [this](auto& p, Box r) {
         auto c = sheet_colors();
         p.box(r, c.background, 5, c.edge, 1);

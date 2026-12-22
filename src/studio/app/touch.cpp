@@ -21,10 +21,12 @@ P offset(P a, P b) {
 float length(P v) {
     return std::hypot(v.x, v.y);
 }
-} // namespace
+}  // namespace
 void App::touch_policy(TouchPolicy policy) {
-    if(policy==TouchPolicy::Off)refresh_modifier_pad(true);
+    if (policy == TouchPolicy::Off)
+        refresh_modifier_pad(true);
     preferences_.liquid.touch = policy;
+    liquid.swipe = {};
     scene().set_touch_enabled(policy != TouchPolicy::Off);
     liquid.navigation.reset();
     liquid.suppress_touch_tap = false;
@@ -77,6 +79,111 @@ void App::finger_tap(unsigned contacts) {
                    : tr(undone ? "shortcuts.no_drawing_edits_to_undo" : "shortcuts.no_drawing_edits_to_redo"));
     }
 }
+bool App::touch_placement(const ui::TouchGesture& event) {
+    using enum ui::Input;
+    if (!free_transform || !free_transform->lighting() || !transform_current())
+        return false;
+    auto& state = *free_transform;
+    const auto prefs = reference_input();
+    if (event.phase == Down && event.start.size() == 2 &&
+        (prefs.touch_move || prefs.touch_scale || prefs.touch_rotate) && !paper.empty() && !scene().modal() &&
+        !scene().popup() &&
+        std::ranges::all_of(event.start, [this, &event](auto p) { return scene().hit(p, event.surface) == Canvas; })) {
+        liquid.navigation.reset();
+        liquid.suppress_touch_tap = true;
+        state.two_finger = state.box;
+        return true;
+    }
+    if (!state.two_finger)
+        return false;
+    if (event.phase == Cancel || event.start.size() != 2 || event.current.size() != 2 || paper.empty()) {
+        state.two_finger.reset();
+        finish_reference_transform();
+        return true;
+    }
+    const auto inverse = transform_view().inverse();
+    auto point = [&](P p) { return inverse.map({p.x, p.y}); };
+    const auto a = point(event.start[0]), b = point(event.start[1]);
+    const auto c = point(event.current[0]), d = point(event.current[1]);
+    const auto start = point(midpoint(event.start)), end = point(midpoint(event.current));
+    const auto x = b.x - a.x, y = b.y - a.y, u = d.x - c.x, v = d.y - c.y;
+    const auto first = std::hypot(x, y), last = std::hypot(u, v);
+    const bool stable = first > 1e-6 && last > 1e-6;
+    const double scale = prefs.touch_scale && stable ? std::clamp(last / first, .01, 100.) : 1.;
+    const double twist = prefs.touch_rotate && stable ? std::atan2(x * v - y * u, x * u + y * v) : 0.;
+    const auto dest = prefs.touch_move ? end : start;
+    const auto delta = Homography::translate(dest.x, dest.y) * Homography::rotate(twist, {}) *
+                       Homography::scale(scale, scale) * Homography::translate(-start.x, -start.y);
+    auto next = *state.two_finger;
+    for (auto& corner : next.corners)
+        corner = delta.map(corner);
+    next.pivot = delta.map(next.pivot);
+    if (!state.frame_only)
+        next.content = delta * next.content;
+    state.fit_choice = 0;
+    set_transform_box(next);
+    scene().invalidate(Canvas);
+    if (event.phase == Up) {
+        state.two_finger.reset();
+        finish_reference_transform();
+    }
+    return true;
+}
+bool App::workspace_swipe(const ui::Event& e) {
+    using enum ui::Input;
+    auto& swipe = liquid.swipe;
+    if (e.type == WindowBlur || (e.type == Down && (e.device == ui::Device::Pen || e.device == ui::Device::Eraser))) {
+        swipe = {};
+        return false;
+    }
+    if (e.device != ui::Device::Touch || e.surface || !scene().touch_enabled() ||
+        (e.type != Down && e.type != Move && e.type != Up && e.type != Cancel))
+        return false;
+    // Keep one physical contact set even if a panel takes capture or a
+    // relayout recreates widgets before the last finger touches down.
+    auto& fingers = swipe.fingers;
+    if (e.type == Down) {
+        if (fingers.empty())
+            swipe.rejected = false;
+        if (dialog || opening.valid() || home.visible || scene().modal() || scene().popup() || liquid.ring || motion)
+            swipe.rejected = true;
+        fingers[e.pointer] = {e.position, e.position};
+        if (fingers.size() > 4)
+            swipe.rejected = true;
+        if (fingers.size() == 4)
+            for (auto& [_, f] : fingers)
+                f.start = f.point;
+        return false;
+    }
+    auto it = fingers.find(e.pointer);
+    if (it == fingers.end())
+        return false;
+    it->second.point = e.position;
+    if (e.type == Move)
+        return false;
+    const float sign = panels.layout.liquid ? -1.f : 1.f;
+    const float limit = std::clamp(scene().viewport().h * .045f, 30.f, 54.f);
+    bool valid = fingers.size() == 4 && !swipe.rejected && e.type == Up && !dialog && !scene().modal() &&
+                 !scene().popup() && !home.visible && !motion && !opening.valid() && !gesture && !helper_drag;
+    if (valid) {
+        P delta{};
+        for (auto& [_, f] : fingers) {
+            auto d = offset(f.point, f.start);
+            delta.x += d.x / 4;
+            delta.y += d.y / 4;
+            valid &= d.y * sign >= limit * .35f;
+        }
+        valid &= delta.y * sign >= limit && std::abs(delta.y) > std::abs(delta.x) * 1.3f;
+    }
+    swipe.rejected = true;
+    fingers.erase(it);
+    if (!valid)
+        return false;
+    liquid.navigation.reset();
+    scene().cancel_capture();
+    set_compact(sign > 0, sign > 0);
+    return true;
+}
 bool App::touch_gesture(const ui::TouchGesture& event) {
     using enum ui::Input;
     if (touch_finish(event))
@@ -84,6 +191,8 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
     if (touch_reference_image(event))
         return true;
     if (touch_timeline(event))
+        return true;
+    if (touch_placement(event))
         return true;
     auto& nav = liquid.navigation;
     auto& prefs = preferences_.liquid;
@@ -99,7 +208,7 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
             position_paper(canvas_view);
         }
     };
-    if (event.phase == Cancel) {
+    if (event.phase == Cancel || event.current.size() != n || n < 2) {
         restore_tap();
         nav.reset();
         return false;
@@ -113,14 +222,15 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
         nav->count = n;
         nav->repeat = Clock::now() + 520ms;
         nav->canvas = !dialog && !opening.valid() && !liquid.ring && !scene().modal() && !scene().popup() &&
-                      std::ranges::all_of(event.start, [this](P at) {
-                          auto hit = scene().hit(at);
-                          return hit == Canvas || hit == SheetGrid;
-                      });
+                      (n == 4 ? !home.visible && !event.surface && scene().touch_enabled()
+                              : std::ranges::all_of(event.start, [this, &event](P at) {
+                                    auto hit = scene().hit(at, event.surface);
+                                    return hit == Canvas || hit == SheetGrid;
+                                }));
         liquid.suppress_touch_tap = !nav->canvas;
         return false;
     }
-    if (!nav || !nav->canvas || dialog || gesture || opening.valid() || scene().modal()) {
+    if (!nav || nav->count != n || !nav->canvas || dialog || gesture || opening.valid() || scene().modal()) {
         if (event.phase == Up)
             nav.reset();
         return false;
@@ -134,6 +244,12 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
                 nav->changed = true;
                 break;
             }
+    }
+    if (n >= 4) {
+        const bool moved = nav->changed;
+        if (finishing)
+            nav.reset();
+        return moved;
     }
     if (n == 2 && !nav->changed) {
         const auto span = offset(event.current[1], event.current[0]);
@@ -150,10 +266,9 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
         auto& saved = nav->before;
         const auto factor = length(a) > 1 ? length(b) / length(a) : 1.f;
         // Nearly coincident contacts make the angle ill-conditioned.
-        double twist =
-            prefs.rotate && !motion && length(a) > ui::TapOptions{}.travel && length(b) > 1
-                ? std::atan2(double(a.x) * b.y - double(a.y) * b.x, double(a.x) * b.x + double(a.y) * b.y)
-                : 0.;
+        double twist = prefs.rotate && !motion && length(a) > ui::TapOptions{}.travel && length(b) > 1
+                           ? std::atan2(double(a.x) * b.y - double(a.y) * b.x, double(a.x) * b.x + double(a.y) * b.y)
+                           : 0.;
         zoom = std::clamp(saved.zoom * factor, .1, 64.);
         // Recompute from the start pose for each event, including two moves
         // delivered in the same frame. Twist around the display centre, zoom
@@ -181,8 +296,8 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
                 set_view_angle(pose.angle);
             }
         }
-    } else if(n==3 && prefs.draft_swipe && finishing && !nav->rapid && nav->changed &&
-              shift.y < -48 && -shift.y>std::abs(shift.x) && !motion && project.sheet()) {
+    } else if (n == 3 && prefs.draft_swipe && finishing && !nav->rapid && nav->changed && shift.y < -48 &&
+               -shift.y > std::abs(shift.x) && !motion && project.sheet()) {
         quick_draft(frame);
     } else if (n == 3 && prefs.clipboard && finishing && !nav->rapid && nav->changed && shift.y > 48 &&
                shift.y > std::abs(shift.x) && !motion && !xview.open) {
@@ -225,4 +340,4 @@ void App::update_hands(Clock::time_point now) {
             scene().remove(LiquidToast);
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

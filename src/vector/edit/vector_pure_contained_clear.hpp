@@ -8,9 +8,9 @@ namespace retas::vector_clear_detail {
 // The caller supplies an admitted archive and a private candidate. All selected
 // planes are preflighted before edits; one Border Editor and pending Region
 // set span the operation. Encoding, publication and history remain caller-owned.
-ClearResult clear_contained_pure_lines(VectorPaintArchive&,Layer&,
-    const std::vector<std::size_t>& selected_planes,
-    const vector_probe_detail::Scope& actual_scope,
-    std::uint64_t& wire,std::uint64_t& nodes,std::uint64_t& references,
-    std::uint64_t& storage,std::uint64_t& work,std::stop_token,std::vector<int>* deferred_pending=nullptr);
-}
+ClearResult clear_contained_pure_lines(VectorPaintArchive&, Layer&, const std::vector<std::size_t>& selected_planes,
+                                       const vector_probe_detail::Scope& actual_scope, std::uint64_t& wire,
+                                       std::uint64_t& nodes, std::uint64_t& references, std::uint64_t& storage,
+                                       std::uint64_t& work, std::stop_token,
+                                       std::vector<int>* deferred_pending = nullptr);
+}  // namespace retas::vector_clear_detail

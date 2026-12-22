@@ -97,8 +97,7 @@ void create_to_delivery(const fs::path& tmp) {
     auto native = Project::open(target / "delivery.mn6");
     require(native.drawings().size() == 6 && native.seek(back, 0, 1) && strokes(native) == expected,
             "native drawing reopen after delivery");
-    require(native.resolve(back, 1, 9) == native.resolve(back, 1, 4) &&
-                native.manual_mapping(back, 1, 9).has_value(),
+    require(native.resolve(back, 1, 9) == native.resolve(back, 1, 4) && native.manual_mapping(back, 1, 9).has_value(),
             "relocated mapping");
     require(native.seek(front, 1, 0) && !native.active().document->data.dga, "CEL bank");
     require(!native.resolve(back, 0, 10) && native.sheet()->data().general.fps == 25, "blank and rate");
@@ -171,78 +170,97 @@ void build_from_sheet(const fs::path& tmp) {
 }
 void selected_delivery(const fs::path& tmp) {
     auto spec = sample();
-    spec.tracks=4;
-    auto project=Project::create_cut(spec);
-    auto& sheet=*project.sheet();
-    require(sheet.rename_layer(2,ascii("Bup")) && sheet.rename_layer(3,ascii("B_go")),"similar track names");
-    auto bd=project.add_drawing(back,1,0,"1",true);
-    project.add_drawing(back,1,4,"2",false);
-    project.add_drawing(front,1,0,"1",true);
-    project.add_drawing(back,2,0,"1",true);
-    project.add_drawing(back,3,0,"1",true);
+    spec.tracks = 4;
+    auto project = Project::create_cut(spec);
+    auto& sheet = *project.sheet();
+    require(sheet.rename_layer(2, ascii("Bup")) && sheet.rename_layer(3, ascii("B_go")), "similar track names");
+    auto bd = project.add_drawing(back, 1, 0, "1", true);
+    project.add_drawing(back, 1, 4, "2", false);
+    project.add_drawing(front, 1, 0, "1", true);
+    project.add_drawing(back, 2, 0, "1", true);
+    project.add_drawing(back, 3, 0, "1", true);
     // The second cel stays registered even when there is no exposure for it.
-    set_exposure(sheet,back,1,4,{Mark::Blank,{}},project.encoding());
-    set_exposure(sheet,back,1,6,{Mark::Drawing,"99"},project.encoding());
-    project.map_exposure(back,1,6,bd);
-    set_exposure(sheet,back,0,9,{Mark::Drawing,"98"},project.encoding());
-    project.map_exposure(back,0,9,project.drawings()[0].id);
-    auto root=tmp/"track-source";
-    project.finish_cut(project.publish_cut(root,back,true).get());
+    set_exposure(sheet, back, 1, 4, {Mark::Blank, {}}, project.encoding());
+    set_exposure(sheet, back, 1, 6, {Mark::Drawing, "99"}, project.encoding());
+    project.map_exposure(back, 1, 6, bd);
+    set_exposure(sheet, back, 0, 9, {Mark::Drawing, "98"}, project.encoding());
+    project.map_exposure(back, 0, 9, project.drawings()[0].id);
+    auto root = tmp / "track-source";
+    project.finish_cut(project.publish_cut(root, back, true).get());
     WorkEdits change;
-    change.person=Person{Production::new_id(),"Mina","#1457CB"};
+    change.person = Person{Production::new_id(), "Mina", "#1457CB"};
     project.finish_production(project.save_production_async(change).get());
-    auto all=project.production()->tasks(sheet.data(),project.encoding());
-    require(!all.empty(),"assignment fixture");
+    auto all = project.production()->tasks(sheet.data(), project.encoding());
+    require(!all.empty(), "assignment fixture");
     WorkEdits jobs;
-    jobs.assignee=change.person->id;
-    jobs.complete=true;
-    jobs.drawings={all.front().drawing.id};
+    jobs.assignee = change.person->id;
+    jobs.complete = true;
+    jobs.drawings = {all.front().drawing.id};
     project.finish_production(project.save_production_async(jobs).get());
-    auto ats=read_file(project.production_path());
-    auto disk=read_file(project.sheet_path());
-    project.seek(back,1,0);
-    ink(project,29);
-    auto original=project.key(bd);
-    set_exposure(sheet,back,3,12,{Mark::Blank,{}},project.encoding());
-    const auto timing=sheet.data();
-    const auto handoff=tmp/"B-only.star";
-    FilmSelection selection{{back,"B"}};
-    auto writing=project.export_tracks(handoff,back,selection);
+    auto ats = read_file(project.production_path());
+    auto disk = read_file(project.sheet_path());
+    project.seek(back, 1, 0);
+    ink(project, 29);
+    auto original = project.key(bd);
+    set_exposure(sheet, back, 3, 12, {Mark::Blank, {}}, project.encoding());
+    const auto timing = sheet.data();
+    const auto handoff = tmp / "B-only.star";
+    FilmSelection selection{{back, "B"}};
+    auto custom = project.export_paths(&selection);
+    require(custom.size() == 2, "delivery filename selection");
+    auto source = project.active().name;
+    custom[0].replace_filename("Ink_0005.dga");
+    custom[1].replace_filename("Ink_0006.cel");
+    const auto path = tmp / "names.zip";
+    (void)project.export_tracks(path, back, selection, {}, {}, custom).get();
+    auto renamed = Project::open(path);
+    require(renamed.drawings().size() == 2 && renamed.drawings()[0].name.starts_with("Ink_") &&
+                renamed.resolve(back, 1, 0) && renamed.manual_mapping(back, 1, 6) == renamed.resolve(back, 1, 0) &&
+                renamed.sheet()->data() == timing && project.active().name == source,
+            "detached filename mapping lost the original exposure or changed the source");
+    custom[0] = "../wrong.dga";
+    refused([&] { (void)project.export_tracks(tmp / "bad-name", back, selection, {}, {}, custom).get(); },
+            "filename moved exported artwork out of its track folder");
+    auto writing = project.export_tracks(handoff, back, selection);
     selection.clear();
-    auto result=writing.get();
-    require(!result.working && result.drawing_count==2,"partial cut was attached or included extra artwork");
-    require(project.active_id()==bd && project.current(original) && project.modified() &&
-            project.active().document->can_undo() && read_file(project.sheet_path())==disk &&
-            read_file(project.production_path())==ats,"partial export touched the source");
-    auto reopened=Project::open(handoff);
-    require(reopened.packed() && reopened.drawings().size()==2 && reopened.sheet()->data()==timing &&
-            reopened.production() && reopened.production()->original()==ats,"timing or assignments trimmed");
-    require(std::ranges::all_of(reopened.drawings(),[](const auto& d){return d.bank==back && d.track=="B";}) &&
-            !reopened.resolve(front,1,0) && !reopened.resolve(back,2,0) && !reopened.resolve(back,3,0),
+    auto result = writing.get();
+    require(!result.working && result.drawing_count == 2, "partial cut was attached or included extra artwork");
+    require(project.active_id() == bd && project.current(original) && project.modified() &&
+                project.active().document->can_undo() && read_file(project.sheet_path()) == disk &&
+                read_file(project.production_path()) == ats,
+            "partial export touched the source");
+    auto reopened = Project::open(handoff);
+    require(reopened.packed() && reopened.drawings().size() == 2 && reopened.sheet()->data() == timing &&
+                reopened.production() && reopened.production()->original() == ats,
+            "timing or assignments trimmed");
+    require(std::ranges::all_of(reopened.drawings(), [](const auto& d) { return d.bank == back && d.track == "B"; }) &&
+                !reopened.resolve(front, 1, 0) && !reopened.resolve(back, 2, 0) && !reopened.resolve(back, 3, 0),
             "track matching used a prefix or ignored the bank");
-    require(reopened.manual_mapping(back,1,6)==reopened.resolve(back,1,0) &&
-            !reopened.manual_mapping(back,0,9) && reopened.seek(back,1,6) && strokes(reopened).size()==1,
+    require(reopened.manual_mapping(back, 1, 6) == reopened.resolve(back, 1, 0) &&
+                !reopened.manual_mapping(back, 0, 9) && reopened.seek(back, 1, 6) && strokes(reopened).size() == 1,
             "mapping or unsaved drawing not carried into subset");
-    const auto paired=tmp/"B-pair";
-    auto pair=project.export_tracks(paired,front,{{back,"B"},{front,"B"}}).get();
-    require(pair.drawing_count==3 && fs::is_regular_file(pair.xdts) &&
-            !fs::exists(paired/"Inbetween"/"Bup") && !fs::exists(paired/"Inbetween"/"A") &&
-            !fs::exists(paired/"Key Animation"/"B_go"),"created an omitted track catalog");
-    auto folder=Project::open(paired);
-    require(folder.drawings().size()==3 && folder.sheet()->data()==timing && folder.production() &&
-            folder.production()->original()==ats && folder.resolve(front,1,0) && folder.resolve(back,1,0),
+    const auto paired = tmp / "B-pair";
+    auto pair = project.export_tracks(paired, front, {{back, "B"}, {front, "B"}}).get();
+    require(pair.drawing_count == 3 && fs::is_regular_file(pair.xdts) && !fs::exists(paired / "Inbetween" / "Bup") &&
+                !fs::exists(paired / "Inbetween" / "A") && !fs::exists(paired / "Key Animation" / "B_go"),
+            "created an omitted track catalog");
+    auto folder = Project::open(paired);
+    require(folder.drawings().size() == 3 && folder.sheet()->data() == timing && folder.production() &&
+                folder.production()->original() == ats && folder.resolve(front, 1, 0) && folder.resolve(back, 1, 0),
             "paired native delivery lost a bank, exposures or ATS");
-    const auto zip=tmp/"key.zip";
-    (void)project.export_tracks(zip,back,{{front,"B"}}).get();
-    auto key_only=Project::open(zip);
-    require(key_only.drawings().size()==1 && key_only.resolve(front,1,0) && !key_only.resolve(back,1,0) &&
-            key_only.production()->original()==ats && key_only.sheet()->data()==timing,
+    const auto zip = tmp / "key.zip";
+    (void)project.export_tracks(zip, back, {{front, "B"}}).get();
+    auto key_only = Project::open(zip);
+    require(key_only.drawings().size() == 1 && key_only.resolve(front, 1, 0) && !key_only.resolve(back, 1, 0) &&
+                key_only.production()->original() == ats && key_only.sheet()->data() == timing,
             "a key-only ZIP should keep all derived timing");
-    refused([&]{(void)project.export_tracks(tmp/"zero.star",back,{}).get();},"empty selection published the full project");
-    refused([&]{(void)project.export_tracks(tmp/"typo.star",back,{{back,"B"},{front,"Bup"}}).get();},
+    refused([&] { (void)project.export_tracks(tmp / "zero.star", back, {}).get(); },
+            "empty selection published the full project");
+    refused([&] { (void)project.export_tracks(tmp / "typo.star", back, {{back, "B"}, {front, "Bup"}}).get(); },
             "a missing track produced an incomplete copy");
-    refused([&]{(void)project.export_tracks(handoff,back,{{front,"B"}}).get();},"selection overwrote an earlier delivery");
-    require(!fs::exists(tmp/"zero.star") && !fs::exists(tmp/"typo.star"),"invalid track left a project behind");
+    refused([&] { (void)project.export_tracks(handoff, back, {{front, "B"}}).get(); },
+            "selection overwrote an earlier delivery");
+    require(!fs::exists(tmp / "zero.star") && !fs::exists(tmp / "typo.star"), "invalid track left a project behind");
 }
 void invariants(const fs::path& tmp) {
     auto bad = sample();
@@ -277,7 +295,7 @@ void invariants(const fs::path& tmp) {
     fs::create_directory(path);
     refused([&] { (void)p.publish_cut(path, front).get(); }, "empty directory replaced");
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         if (argc >= 3) {
@@ -285,24 +303,27 @@ int main(int argc, char** argv) {
             if (argc > 3)
                 o.encoding.code_page = std::stoul(argv[3]);
             auto p = Project::open(argv[1], o);
-            if (argc==6) {
-                const std::string_view group=argv[4];
-                require(group=="key" || group=="animation","choose key or animation");
-                const auto chosen=group=="key"?front:back;
-                const std::string track=argv[5];
-                const auto match=[&](const Drawing& d){return !d.pinned && d.bank==chosen && d.track==track;};
-                const auto n=std::ranges::count_if(p.drawings(),match);
-                const auto timing=p.sheet()->data();
-                auto summary=p.export_tracks(argv[2],chosen,{{chosen,track}}).get();
-                auto copy=Project::open(summary.project_file,o);
-                require(n>0 && std::size_t(n)==summary.drawing_count && summary.drawing_count==copy.drawings().size()
-                        && std::ranges::all_of(copy.drawings(),match) && timing==copy.sheet()->data() &&
-                        timing==p.sheet()->data(),"track subset or full Xsheet mismatch");
-                if (p.production()) require(copy.production() && p.production()->original()==copy.production()->original(),
-                                             "ATS sidecar changed on track export");
-                std::cout<<"Reopened "<<track<<": "<<n<<" of "<<p.drawings().size()<<" drawings, "
-                         <<timing.general.frame_count<<" frames and "<<timing.general.layer_count
-                         <<" sheet columns, ATS="<<bool(copy.production())<<"\n";
+            if (argc == 6) {
+                const std::string_view group = argv[4];
+                require(group == "key" || group == "animation", "choose key or animation");
+                const auto chosen = group == "key" ? front : back;
+                const std::string track = argv[5];
+                const auto match = [&](const Drawing& d) { return !d.pinned && d.bank == chosen && d.track == track; };
+                const auto n = std::ranges::count_if(p.drawings(), match);
+                const auto timing = p.sheet()->data();
+                auto summary = p.export_tracks(argv[2], chosen, {{chosen, track}}).get();
+                auto copy = Project::open(summary.project_file, o);
+                require(n > 0 && std::size_t(n) == summary.drawing_count &&
+                            summary.drawing_count == copy.drawings().size() &&
+                            std::ranges::all_of(copy.drawings(), match) && timing == copy.sheet()->data() &&
+                            timing == p.sheet()->data(),
+                        "track subset or full Xsheet mismatch");
+                if (p.production())
+                    require(copy.production() && p.production()->original() == copy.production()->original(),
+                            "ATS sidecar changed on track export");
+                std::cout << "Reopened " << track << ": " << n << " of " << p.drawings().size() << " drawings, "
+                          << timing.general.frame_count << " frames and " << timing.general.layer_count
+                          << " sheet columns, ATS=" << bool(copy.production()) << "\n";
                 return 0;
             }
             auto result = p.publish_cut(argv[2], back).get();
@@ -312,8 +333,8 @@ int main(int argc, char** argv) {
                         restored.sheet()->data() == p.sheet()->data() && before.numbered == after.numbered &&
                         before.resolved == after.resolved,
                     "delivered cut mismatch");
-            std::cout << "Reopened " << result.drawing_count << " drawings, " << after.resolved << "/"
-                      << after.numbered << " exposed\n";
+            std::cout << "Reopened " << result.drawing_count << " drawings, " << after.resolved << "/" << after.numbered
+                      << " exposed\n";
         } else {
             Temporary tmp;
             create_to_delivery(tmp.path);

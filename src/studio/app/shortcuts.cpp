@@ -14,7 +14,7 @@ std::optional<std::size_t> digit(std::string_view cmd) {
         return {};
     return n - 1;
 }
-} // namespace
+}  // namespace
 void App::register_selection() {
     if (selection.empty()) {
         message(tr("shortcuts.select_drawings_in_the_filmstrip_to_add_to"));
@@ -58,7 +58,8 @@ void App::light_page(std::size_t index, bool temporary) {
         light_refs = {project.active_id()};
         for (auto ref : project.references())
             if (ref.id != project.active_id()) {
-                if(preferences_.table.original && light_refs.size()>1)light_refs.push_back(project.active_id());
+                if (preferences_.table.original && light_refs.size() > 1)
+                    light_refs.push_back(project.active_id());
                 light_refs.push_back(ref.id);
             }
     }
@@ -82,21 +83,33 @@ void App::cycle_reference(int step) {
         this->step(step);
 }
 bool App::request_cancel() {
-    if(file_view.organizing())return true;
-    if(file_view.drag) {
-        scene().cancel_capture();
-        file_view.drag.reset();
-        rebuild=true;
+    if (canvas_size) {
+        cancel_canvas_size();
         return true;
     }
-    if(replace_exposures){replace_exposures.reset();rebuild=true;return true;}
-    if(liquid.picking){toggle_auto_pick();return true;}
+    if (file_view.organizing())
+        return true;
+    if (file_view.drag) {
+        scene().cancel_capture();
+        file_view.drag.reset();
+        rebuild = true;
+        return true;
+    }
+    if (replace_exposures) {
+        replace_exposures.reset();
+        rebuild = true;
+        return true;
+    }
+    if (liquid.picking) {
+        toggle_auto_pick();
+        return true;
+    }
     if (free_transform) {
         scene().cancel_capture();
         cancel_transform();
         return true;
     }
-    if(film_drop){
+    if (film_drop) {
         scene().cancel_capture();
         clear_film_drop();
         return true;
@@ -129,7 +142,10 @@ bool App::request_cancel() {
     }
     if (paging_source)
         return dispatch_shortcut("STUDIO_LIGHT_EXIT");
-    if (file_view.open) {show_files(false);return true;}
+    if (file_view.open) {
+        show_files(false);
+        return true;
+    }
     if (hide_panels) {
         hide_panels = false;
         rebuild = true;
@@ -140,36 +156,64 @@ bool App::request_cancel() {
 bool App::dispatch_shortcut(std::string_view name) {
     if (name.empty())
         return false;
-    if (name=="STUDIO_HOME") {
-        if(home.visible)continue_project();else show_home();
+    if (name.starts_with("VIEW_") && subview_shortcut(name))
+        return true;
+    if (canvas_size && !name.starts_with("VIEW_") && name != "STUDIO_CANCEL")
+        return true;
+    if (name == "STUDIO_HOME") {
+        if (home.visible)
+            continue_project();
+        else
+            show_home();
         return true;
     }
-    if (home.visible && name!="FILE_QUIT" && name!="FILE_NEW_CEL" && name!="FILE_NEW_CUTFOLDER" &&
-        name!="FILE_OPEN_CEL" && name!="FILE_OPEN_CUTFOLDER" && name!="STUDIO_EXAMPLE" &&
-        name!="EDIT_PREFERENCE" && name!="STUDIO_SHORTCUTS" && name!="STUDIO_MODIFIERS" &&
-        name!="STUDIO_PRESSURE" && name!="STUDIO_TILT" && name!="STUDIO_BRUSHES" && name!="STUDIO_TOOL_IO" &&
-        name!="STUDIO_CONFIG_BACKUPS")
+    if (name == "STUDIO_FILES") {
+        show_files(home.visible ? !file_view.standalone : !file_view.open);
+        return true;
+    }
+    if (home.visible && file_view.standalone &&
+        (name == "EDIT_UNDO" || name == "EDIT_REDO" || name == "EDIT_UNDOANDREDO")) {
+        const bool redo = name == "EDIT_REDO" || (name == "EDIT_UNDOANDREDO" && can_replay(true));
+        command(redo ? RETAS_REDO : RETAS_UNDO);
+        return true;
+    }
+    if (home.visible && name != "FILE_QUIT" && name != "FILE_NEW_CEL" && name != "FILE_NEW_CUTFOLDER" &&
+        name != "FILE_OPEN_CEL" && name != "FILE_OPEN_CUTFOLDER" && name != "STUDIO_EXAMPLE" &&
+        name != "EDIT_PREFERENCE" && name != "STUDIO_SHORTCUTS" && name != "STUDIO_MODIFIERS" &&
+        name != "STUDIO_PRESSURE" && name != "STUDIO_TILT" && name != "STUDIO_BRUSHES" && name != "STUDIO_TOOL_IO" &&
+        name != "STUDIO_CONFIG_BACKUPS")
         return false;
     if (name == "STUDIO_CONFIG_BACKUPS") {
         open_configuration(config::Origin::Menu);
         return true;
     }
+    if (name.starts_with("RECORD/")) {
+        recording_action(name);
+        return true;
+    }
     if (file_view.open) {
+        if (name == "EDIT_UNDO" || name == "EDIT_REDO" || name == "EDIT_UNDOANDREDO") {
+            const bool redo = name == "EDIT_REDO" || (name == "EDIT_UNDOANDREDO" && can_replay(true));
+            command(redo ? RETAS_REDO : RETAS_UNDO);
+            return true;
+        }
         if (name == "FILE_SAVE") {
             save_all();
             return true;
         }
         // A browser selection never owns drawing pixels, planes or drawing history.
         if ((name.starts_with("EDIT_") && name != "EDIT_PREFERENCE" && name != "EDIT_SHORTCUT" &&
-             name != "EDIT_PLUGIN_MANAGER") || name == "FILTER_DUST" || name == "FILE_REVERT" ||
-            name == "FILE_LAYERREVERT" || name == "FILE_SAVEAS" || name.starts_with("CEL_LAYER_") ||
-            name.starts_with("CEL_PLANE_") || name.starts_with("STUDIO_LAYER") ||
+             name != "EDIT_PLUGIN_MANAGER") ||
+            name == "FILTER_DUST" || name == "FILE_REVERT" || name == "FILE_LAYERREVERT" || name == "FILE_SAVEAS" ||
+            name.starts_with("CEL_LAYER_") || name.starts_with("CEL_PLANE_") || name.starts_with("STUDIO_LAYER") ||
             name == "STUDIO_NEW_RASTER" || name == "STUDIO_PLANE" || name == "STUDIO_COPY_PLANE")
             return true;
     }
-    if(name=="WINDOW_BATCH" || name=="STUDIO_BATCH_LINES" || name=="STUDIO_CHART") {
-        if(name=="STUDIO_CHART")show_panel(Panel::Chart);
-        else open_batch(name=="STUDIO_BATCH_LINES");
+    if (name == "WINDOW_BATCH" || name == "STUDIO_BATCH_LINES" || name == "STUDIO_CHART") {
+        if (name == "STUDIO_CHART")
+            show_panel(Panel::Chart);
+        else
+            open_batch(name == "STUDIO_BATCH_LINES");
         return true;
     }
     if (name.starts_with("POPUP/")) {
@@ -180,37 +224,41 @@ bool App::dispatch_shortcut(std::string_view name) {
             }
         return false;
     }
-    if (name=="FILE_PRINT"||name=="FILE_PAGE_SETTING"||name=="FILE_PRINT_SETTING"){
-        open_print(name=="FILE_PRINT");
+    if (name == "FILE_PRINT" || name == "FILE_PAGE_SETTING" || name == "FILE_PRINT_SETTING") {
+        open_print(name == "FILE_PRINT");
         return true;
     }
-    if (name=="FILE_REVERT" || name=="FILE_LAYERREVERT") {
+    if (name == "FILE_REVERT" || name == "FILE_LAYERREVERT") {
         if (!motion && !xview.open && project.editable() && project.active().document->data.original_content) {
             cut_page(CutPage::Revert);
-            cut.selected = name=="FILE_LAYERREVERT";
-        } else message(tr("paper.no_source"));
+            cut.selected = name == "FILE_LAYERREVERT";
+        } else
+            message(tr("paper.no_source"));
         return true;
     }
-    if (name=="EDIT_CONVERTPASTE") {
+    if (name == "EDIT_CONVERTPASTE") {
         if (!motion && !xview.open && project.editable() && clipboard)
             cut_page(CutPage::Convert);
-        else message(tr("drawing_tools.copy_something_in_studio_first"));
+        else
+            message(tr("drawing_tools.copy_something_in_studio_first"));
         return true;
     }
-    if ((name=="EDIT_PASTE" || name=="EDIT_SELECTPASTE") && (xview.open || motion || free_transform))
+    if ((name == "EDIT_PASTE" || name == "EDIT_SELECTPASTE") && (xview.open || motion || free_transform))
         return true;
     if (name == "VIEW_LAYER_CAMERAFRAME") {
         if (!project.active_id() || file_view.open || motion || xview.open || opening.valid())
             return false;
         preferences_.paper_guides = !preferences_.paper_guides;
-        if (scene().contains(Canvas)) scene().invalidate(Canvas);
+        if (scene().contains(Canvas))
+            scene().invalidate(Canvas);
         rebuild = true;
-        if (!settings_error && !opts.settings.empty()) preferences_.save(opts.settings);
+        if (!settings_error && !opts.settings.empty())
+            preferences_.save(opts.settings);
         return true;
     }
     if (name.starts_with("VIEW_LAYER_"))
         return toggle_layer_group(name);
-    if (name=="FILTER_DUST")
+    if (name == "FILTER_DUST")
         return !motion && !xview.open && edit_command(name);
     if (name.starts_with("OPTION_")) {
         option_command(name);
@@ -220,29 +268,32 @@ bool App::dispatch_shortcut(std::string_view name) {
         execute_action(name);
         return true;
     }
-    if (name == "STUDIO_RANGE_BEGIN" || name == "STUDIO_RANGE_END" ||
-        name == "STUDIO_SELECTION_IN" || name == "STUDIO_SELECTION_OUT") {
+    if (name == "STUDIO_RANGE_BEGIN" || name == "STUDIO_RANGE_END" || name == "STUDIO_SELECTION_IN" ||
+        name == "STUDIO_SELECTION_OUT") {
         if (!project.sheet())
             return false;
-        const bool first=name=="STUDIO_RANGE_BEGIN"||name=="STUDIO_SELECTION_IN";
-        auto index=motion?motion_frame:frame;
-        if (!timeline_selection.empty() && (timeline_focus||name.starts_with("STUDIO_SELECTION_"))) {
-            auto ends=std::ranges::minmax_element(timeline_selection,{},&std::pair<std::size_t,std::size_t>::second);
-            index=(first?ends.min:ends.max)->second;
+        const bool first = name == "STUDIO_RANGE_BEGIN" || name == "STUDIO_SELECTION_IN";
+        auto index = motion ? motion_frame : frame;
+        if (!timeline_selection.empty() && (timeline_focus || name.starts_with("STUDIO_SELECTION_"))) {
+            auto ends =
+                std::ranges::minmax_element(timeline_selection, {}, &std::pair<std::size_t, std::size_t>::second);
+            index = (first ? ends.min : ends.max)->second;
         }
-        pick_range(first,index);
+        pick_range(first, index);
         return true;
     }
-    if (name=="STUDIO_NEW_RASTER" || name == "CEL_LAYER_NEW" || name == "CEL_PLANE_NEW" ||
-        name == "STUDIO_LAYER" || name == "STUDIO_PLANE" ||
-        name == "STUDIO_USE_PLANE_INK" || name == "STUDIO_LAYER_UP" || name == "STUDIO_LAYER_DOWN" ||
-        name == "STUDIO_COPY_PLANE"||name=="CEL_LAYER_DELETE"||name=="CEL_PLANE_DELETE") {
+    if (name == "STUDIO_NEW_RASTER" || name == "CEL_LAYER_NEW" || name == "CEL_PLANE_NEW" || name == "STUDIO_LAYER" ||
+        name == "STUDIO_PLANE" || name == "STUDIO_USE_PLANE_INK" || name == "STUDIO_LAYER_UP" ||
+        name == "STUDIO_LAYER_DOWN" || name == "STUDIO_COPY_PLANE" || name == "CEL_LAYER_DELETE" ||
+        name == "CEL_PLANE_DELETE") {
         layer_command(name);
         return true;
     }
     if (name == "SHADOW_CREATE" || name == "STUDIO_AUTO_SHADOW") {
-        if (name == "SHADOW_CREATE") request_shadow(true);
-        else toggle_shadow_sync();
+        if (name == "SHADOW_CREATE")
+            request_shadow(true);
+        else
+            toggle_shadow_sync();
         return true;
     }
     if (name == "STUDIO_EXAMPLE") {
@@ -250,12 +301,23 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if (name == "STUDIO_NEW_VIEW" || name == "STUDIO_FLOAT_VIEW") {
-        new_document(name=="STUDIO_FLOAT_VIEW");
+        new_document(name == "STUDIO_FLOAT_VIEW");
+        return true;
+    }
+    if (name == "STUDIO_CANVAS_SIZE" || name == "STUDIO_ALL_CANVAS_SIZES") {
+        begin_canvas_size(name == "STUDIO_ALL_CANVAS_SIZES");
+        return true;
+    }
+    if (name == "STUDIO_ANIMATION_PAPER") {
+        if (project.editable() && !file_view.open && !xview.open && !motion && !free_transform)
+            cut_page(CutPage::PaperFrames);
         return true;
     }
     if (name == "STUDIO_FREE_TRANSFORM" || name == "STUDIO_LIGHT_TRANSFORM") {
-        if (name == "STUDIO_LIGHT_TRANSFORM") select_tool(Tool::LightMove);
-        else begin_transform(false);
+        if (name == "STUDIO_LIGHT_TRANSFORM")
+            select_tool(Tool::LightMove);
+        else
+            begin_transform(false);
         return true;
     }
     if (name == "LIGHTTABLEPALETTE_ALIGNMENT_MOVECENTER") {
@@ -263,7 +325,8 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if (name == "STUDIO_RESET_ALIGNMENT") {
-        for(auto ref:project.references())reset_light(ref);
+        for (auto ref : project.references())
+            reset_light(ref);
         composition.clear();
         rebuild = true;
         return true;
@@ -280,17 +343,29 @@ bool App::dispatch_shortcut(std::string_view name) {
         cut_page(CutPage::Menu);
         return true;
     }
-    if(name=="STUDIO_SAVE_PACKAGE"){cut_page(CutPage::Save);return true;}
-    if(name=="STUDIO_EXPORT_MOVIE") {
+    if (name == "STUDIO_SAVE_PACKAGE") {
+        cut_page(CutPage::Save);
+        return true;
+    }
+    if (name == "STUDIO_NEW_TIMELINE") {
+        if (project.can_add_timeline() && !motion)
+            cut_page(CutPage::Timeline);
+        return true;
+    }
+    if (name == "STUDIO_SAVE_CLIP" || name == "STUDIO_EXPORT_CLIP") {
+        if (project.active_id())
+            cut_page(name == "STUDIO_SAVE_CLIP" ? CutPage::ClipSave : CutPage::ClipExport);
+        return true;
+    }
+    if (name == "STUDIO_EXPORT_MOVIE") {
         open_movie();
         return true;
     }
-    if(name=="STUDIO_FILES"){show_files(!file_view.open);return true;}
-    if(name=="XS_CANCEL_EXPOSURE" && xview.open) {
-        cancel_exposure(xview.cursor.bank,xview.cursor.track,xview.cursor.frame);
+    if (name == "XS_CANCEL_EXPOSURE" && xview.open) {
+        cancel_exposure(xview.cursor.bank, xview.cursor.track, xview.cursor.frame);
         return true;
     }
-    if (name=="STUDIO_FILM_NUMBER") {
+    if (name == "STUDIO_FILM_NUMBER") {
         edit_film_number(number_target());
         return true;
     }
@@ -298,7 +373,7 @@ bool App::dispatch_shortcut(std::string_view name) {
         cut_page(CutPage::Export);
         return true;
     }
-    if(name=="STUDIO_QUICK_DRAFT") {
+    if (name == "STUDIO_QUICK_DRAFT") {
         quick_draft(frame);
         return true;
     }
@@ -307,7 +382,8 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if (name == "STUDIO_CUES") {
-        if(!xview.open)toggle_sheet();
+        if (!xview.open)
+            toggle_sheet();
         show_cue();
         return true;
     }
@@ -359,7 +435,8 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if (name == "STUDIO_PLAY_PAUSE") {
-        if (!motion) return false;
+        if (!motion)
+            return false;
         motion_toggle();
         return true;
     }
@@ -380,8 +457,7 @@ bool App::dispatch_shortcut(std::string_view name) {
             preview_source = paging_source;
             paging_source.reset();
             return_preview();
-        } else if (name == "STUDIO_TOGGLE_PAGING" && keys.paging_enabled && project.active_id() &&
-                   !project.blank()) {
+        } else if (name == "STUDIO_TOGGLE_PAGING" && keys.paging_enabled && project.active_id() && !project.blank()) {
             light_page(0, false);
             paging_source = project.active_id();
             message(tr("shortcuts.light_table_paging_1_original_2_onward_for"));
@@ -407,7 +483,9 @@ bool App::dispatch_shortcut(std::string_view name) {
             return false;
         return true;
     }
-    if (name == "FILE_NEW_CEL" || name == "FILE_NEW_CUTFOLDER")
+    if (name == "FILE_NEW_CEL")
+        cut_page(CutPage::Single);
+    else if (name == "FILE_NEW_CUTFOLDER")
         new_dialog();
     else if (name == "STUDIO_REPLACE")
         open_replace();
@@ -433,12 +511,11 @@ bool App::dispatch_shortcut(std::string_view name) {
         if (close_requested())
             window->close();
     } else if (name == "EDIT_UNDO" || name == "EDIT_REDO" || name == "EDIT_UNDOANDREDO") {
-        if(timeline_focus && project.sheet() && !motion) {
-            sheet_history(name=="EDIT_REDO" || (name=="EDIT_UNDOANDREDO" && project.sheet()->can_redo()));
+        if (timeline_focus && project.sheet() && !motion && !edits.accepts(EditKind::Timeline)) {
+            sheet_history(name == "EDIT_REDO" || (name == "EDIT_UNDOANDREDO" && project.sheet()->can_redo()));
             return true;
         }
-        bool redo = name == "EDIT_REDO" ||
-                    (name == "EDIT_UNDOANDREDO" && project.editable() && project.active().document->can_redo());
+        bool redo = name == "EDIT_REDO" || (name == "EDIT_UNDOANDREDO" && can_replay(true));
         if (command(redo ? RETAS_REDO : RETAS_UNDO) != RETAS_OK)
             message(redo ? tr("shortcuts.no_drawing_edits_to_redo") : tr("shortcuts.no_drawing_edits_to_undo"));
     } else if (name == "CEL_NEXTCEL" || name == "LIGHTTABLEPALETTE_NEXT" || name == "STUDIO_LIGHT_NEXT")
@@ -468,14 +545,15 @@ bool App::dispatch_shortcut(std::string_view name) {
             seek(name == "STUDIO_PREVIOUS_SECOND" ? (frame > page ? frame - page : 0)
                                                   : std::min(count - 1, frame + page));
         }
-    } else if (name=="CEL_PREVIEW") {
+    } else if (name == "CEL_PREVIEW") {
         preview_cel();
-    } else if(name.starts_with("VIEW_QUICKMOTION_")) {
-        auto value=name.substr(17);
+    } else if (name.starts_with("VIEW_QUICKMOTION_")) {
+        auto value = name.substr(17);
         std::size_t slot{};
-        auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),slot);
-        if(error!=std::errc{} || end!=value.data()+value.size() || !slot || slot>playback.size())return false;
-        quick_motion(slot-1);
+        auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), slot);
+        if (error != std::errc{} || end != value.data() + value.size() || !slot || slot > playback.size())
+            return false;
+        quick_motion(slot - 1);
     } else if (name == "SCORE_MOTIONCHECK" || name == "VIEW_MOTIONCHECK")
         motion_toggle();
     else if (name == "SCORE_MOTIONCHECK_SETTING")
@@ -492,16 +570,26 @@ bool App::dispatch_shortcut(std::string_view name) {
         sheet_command(name == "STUDIO_SHEET_UNDO" ? 5 : 6);
     else if (name == "STUDIO_SHEET_SAVE")
         sheet_file(false);
-    else if (name == "LIGHTTABLEPALETTE_HIDEALL" || name == "LIGHTTABLEPALETTE_SHOWALL") {
-        light_hidden = name == "LIGHTTABLEPALETTE_HIDEALL";
-        rebuild = true;
-    } else if(name=="LIGHTTABLEPALETTE_REGIST_SEQUENCEIMAGE")register_neighbors();
-    else if(name=="LIGHTTABLEPALETTE_SETTING")open_light_settings();
-    else if(name=="LIGHTTABLEPALETTE_DELETE"||name=="LIGHTTABLEPALETTE_DELETEALL")remove_light(name.ends_with("ALL"));
-    else if(name=="STUDIO_LIGHT_ORIGINAL"||name=="STUDIO_TRACK_ORIGINAL")
-        show_original(name=="STUDIO_TRACK_ORIGINAL");
-    else if(name=="STUDIO_REF_PREV"||name=="STUDIO_REF_NEXT")step_light(name.ends_with("PREV")?-1:1);
-    else if(name=="STUDIO_REGISTER_LIGHT")register_selection();
+    else if (name == "STUDIO_LIGHT_TOGGLE" || name == "LIGHTTABLEPALETTE_HIDEALL" ||
+             name == "LIGHTTABLEPALETTE_SHOWALL") {
+        // Line-check and return-to-pen macros set a fixed state even when run twice.
+        light_hidden = name == "STUDIO_LIGHT_TOGGLE" ? !light_hidden : name == "LIGHTTABLEPALETTE_HIDEALL";
+        autosave.check_edit = true;
+        refresh_light();
+    } else if (name == "LIGHTTABLEPALETTE_REGIST_SEQUENCEIMAGE")
+        register_neighbors();
+    else if (name == "LIGHTTABLEPALETTE_SETTING")
+        open_light_settings();
+    else if (name == "LIGHTTABLEPALETTE_DELETE" || name == "LIGHTTABLEPALETTE_DELETEALL")
+        remove_light(name.ends_with("ALL"));
+    else if (name == "STUDIO_LIGHT_CLEAR_ALL" || name == "STUDIO_LIGHT_RESTORE_ALL")
+        clear_light_tables(name == "STUDIO_LIGHT_RESTORE_ALL");
+    else if (name == "STUDIO_LIGHT_ORIGINAL" || name == "STUDIO_TRACK_ORIGINAL")
+        show_original(name == "STUDIO_TRACK_ORIGINAL");
+    else if (name == "STUDIO_REF_PREV" || name == "STUDIO_REF_NEXT")
+        step_light(name.ends_with("PREV") ? -1 : 1);
+    else if (name == "STUDIO_REGISTER_LIGHT")
+        register_selection();
     else if (name == "VIEW_REVERSE_HORZ" || name == "VIEW_REVERSE_VERT")
         mirror(name == "VIEW_REVERSE_HORZ");
     else if (name == "VIEW_ROTATE_0")
@@ -548,12 +636,13 @@ bool App::dispatch_shortcut(std::string_view name) {
         open_tool_manager();
     else if (name == "STUDIO_BRUSHES")
         open_brushes();
-    else if (name=="STUDIO_TILT")
+    else if (name == "STUDIO_TILT")
         open_pressure(true);
     else if (name == "STUDIO_PRESSURE")
         open_pressure();
     else if (name == "STUDIO_FOCUS") {
-        if(panels.layout.liquid)return true;
+        if (panels.layout.liquid)
+            return true;
         hide_panels = !hide_panels;
         rebuild = true;
     } else if (name == "EDIT_SHORTCUT" || name == "STUDIO_MODIFIERS" || name == "STUDIO_SHORTCUTS")
@@ -575,6 +664,8 @@ unsigned App::contact_modifiers(unsigned modifiers) const {
     return surface_modifiers(modifiers) & ~preview_modifiers;
 }
 const ModifierRule* App::modifier_rule(unsigned mask) const {
+    if (keys.selection_chord(keys.target(options.tool), mask))
+        return nullptr;
     unsigned layer = 0;
     if (project.active_id() && !project.blank()) {
         const auto& data = project.active().document->data;
@@ -585,8 +676,9 @@ const ModifierRule* App::modifier_rule(unsigned mask) const {
 }
 bool App::profile_key(const ui::Event& e) {
     const auto key = e.key;
-    const bool releasing_space = e.type==ui::Input::KeyUp && key==ui::Key::Space && space_held;
-    if (releasing_space) space_held=false;
+    const bool releasing_space = e.type == ui::Input::KeyUp && key == ui::Key::Space && space_held;
+    if (releasing_space)
+        space_held = false;
     const auto mods = keys.modifiers(e.modifiers) | (space_held ? 8u : 0u);
     if (e.type == ui::Input::KeyUp) {
         if (preview_source && (preview_key == key || (mods & preview_modifiers) != preview_modifiers)) {
@@ -599,7 +691,8 @@ bool App::profile_key(const ui::Event& e) {
     }
     if (e.type != ui::Input::KeyDown || key == ui::Key::None || e.repeat)
         return false;
-    if ((gesture || helper_drag || point_path) && save_after_contact(keys.command(key,e.modifiers)))return true;
+    if ((gesture || helper_drag || point_path) && save_after_contact(keys.command(key, e.modifiers)))
+        return true;
     if (film_drop || panels.drag || gesture || dragging || helper_drag || xview.drag || grid_drag) {
         if (keys.command(key, e.modifiers) == "STUDIO_CANCEL")
             return request_cancel();
@@ -608,11 +701,12 @@ bool App::profile_key(const ui::Event& e) {
     if (opening.valid())
         return false;
     if (panels.layout.liquid && !home.visible) {
-        const auto compact=keys.command(key,e.modifiers,"compact");
-        if (!compact.empty())return dispatch_shortcut(compact);
+        const auto compact = keys.command(key, e.modifiers, "compact");
+        if (!compact.empty())
+            return dispatch_shortcut(compact);
     }
     if (timeline_focus && !timeline_selection.empty()) {
-        auto command=keys.command(key,e.modifiers,"timeline");
+        auto command = keys.command(key, e.modifiers, "timeline");
         if (!command.empty())
             return dispatch_shortcut(command);
     }
@@ -642,7 +736,8 @@ bool App::profile_key(const ui::Event& e) {
             return true;
         }
     }
-    if(binding=="POPUP/HOVER_PICKER")return begin_hover(e);
+    if (binding == "POPUP/HOVER_PICKER")
+        return begin_hover(e);
     if (!binding.empty())
         return dispatch_shortcut(binding);
     auto tools = keys.match_tools(key, e.modifiers);
@@ -653,13 +748,12 @@ bool App::profile_key(const ui::Event& e) {
             b.name = tool_code(drawing_tool());
     std::erase_if(tools, [this](auto& b) {
         auto t = native_tool(b.name);
-        return !t || !tool_choice(*t,b.subtool);
+        return !t || !tool_choice(*t, b.subtool);
     });
     if (tools.empty())
         return false;
     auto it = std::ranges::find_if(tools, [this](auto& b) {
-        return native_tool(b.name) == options.tool &&
-               (b.subtool.empty() || keys.current(options.tool) == b.subtool);
+        return native_tool(b.name) == options.tool && (b.subtool.empty() || keys.current(options.tool) == b.subtool);
     });
     if (it == tools.end() || ++it == tools.end())
         it = tools.begin();
@@ -673,13 +767,15 @@ bool App::claims_shortcut(ui::Key key, unsigned flags) {
         return true;
     if (dialog || scene().modal() || scene().popup())
         return false;
+    if (canvas_size && (key == ui::Key::Escape || key == ui::Key::Return || key == ui::Key::Space))
+        return true;
     if (auto id = scene().focused(); id && scene().get(id).kind == ui::Kind::TextField)
         return false;
     auto bound = [&](std::string_view scope) { return !keys.command(key, flags, scope).empty(); };
     return ((point_path || polygon_pending()) && bound("path")) || (xview.open && !motion && bound("xsheet")) ||
            (timeline_focus && !timeline_selection.empty() && bound("timeline")) || (motion && bound("motion")) ||
-           (panels.layout.liquid && !home.visible && bound("compact")) ||
-           (paging_source && bound("paging")) || bound({}) || !keys.match_tools(key, flags).empty();
+           (panels.layout.liquid && !home.visible && bound("compact")) || (paging_source && bound("paging")) ||
+           bound({}) || !keys.match_tools(key, flags).empty();
 }
 bool App::keyboard(const ui::Event& e) {
     if (releasing()) {
@@ -690,25 +786,44 @@ bool App::keyboard(const ui::Event& e) {
         return true;
     }
     pointer_event.modifiers = e.modifiers;
-    if(resize_hover)resize_hover->modifiers=e.modifiers;
+    if (resize_hover)
+        resize_hover->modifiers = e.modifiers;
     cursor_dirty = true;
     if (free_transform && active_modifiers != e.modifiers && scene().contains(Canvas))
         scene().invalidate(Canvas);
     active_modifiers = e.modifiers;
-    if(hover_picker && hover_input(e))return true;
+    if (hover_picker && hover_input(e))
+        return true;
     if (dialog || scene().modal() || scene().popup())
         return false;
-    if (auto id = scene().focused(); id && scene().get(id).kind == ui::Kind::TextField)
-        return false;
-    if ((point_path || polygon_pending()) && !helper_drag && !dragging && e.type==ui::Input::KeyDown && !e.repeat) {
-        const auto binding=keys.command(e.key,e.modifiers,"path");
-        if(binding=="STUDIO_FINISH_PATH" || binding=="STUDIO_CLOSE_PATH") {
-            if(point_path)finish_points(binding=="STUDIO_CLOSE_PATH");
-            else finish_polygon();
+    if (canvas_size && e.type == ui::Input::KeyDown) {
+        if (e.key == ui::Key::Escape)
+            return request_cancel();
+        if (e.key == ui::Key::Return) {
+            apply_canvas_size();
             return true;
         }
-        if(binding=="STUDIO_BACK_POINT" || keys.command(e.key,e.modifiers)=="STUDIO_CANCEL") {
-            if(point_path)back_point();else back_polygon();
+        if (e.key == ui::Key::Space) {
+            space_held = true;
+            return true;
+        }
+    }
+    if (auto id = scene().focused(); id && scene().get(id).kind == ui::Kind::TextField)
+        return false;
+    if ((point_path || polygon_pending()) && !helper_drag && !dragging && e.type == ui::Input::KeyDown && !e.repeat) {
+        const auto binding = keys.command(e.key, e.modifiers, "path");
+        if (binding == "STUDIO_FINISH_PATH" || binding == "STUDIO_CLOSE_PATH") {
+            if (point_path)
+                finish_points(binding == "STUDIO_CLOSE_PATH");
+            else
+                finish_polygon();
+            return true;
+        }
+        if (binding == "STUDIO_BACK_POINT" || keys.command(e.key, e.modifiers) == "STUDIO_CANCEL") {
+            if (point_path)
+                back_point();
+            else
+                back_polygon();
             return true;
         }
     }
@@ -720,13 +835,15 @@ bool App::keyboard(const ui::Event& e) {
             return true;
         }
     }
-    if (file_view.open && !home.visible && file_keys(e))return true;
-    if (xview.open && !motion && sheet_key(e))
+    if (file_view.open && (!home.visible || file_view.standalone) && file_keys(e))
         return true;
-    if (profile_key(e)) return true;
+    if (xview.open && !home.visible && !file_view.open && !motion && sheet_key(e))
+        return true;
+    if (profile_key(e))
+        return true;
     // Space in an editing workspace cannot fall through to activation of
     // the last button clicked with a pointer. Text fields and menus have
     // already returned above and retain their keyboard behavior.
-    return e.key==ui::Key::Space && project_serial && !home.visible;
+    return e.key == ui::Key::Space && project_serial && !home.visible;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -4,6 +4,7 @@
     "BrushSizeUnit": "unit",
     "CompositeMode": "blend",
     "AntiAlias": "aa",
+    "BrushQuality": "quality",
     "FlickerReductionBySpeedType": "adaptiveWindow",
     "Stickness": "flick",
     "BrushAdjustVelocity": "adjustVelocity",

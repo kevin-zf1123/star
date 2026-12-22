@@ -41,12 +41,8 @@ Pixel vary(Pixel original, HSV p, HSV delta) {
     auto sample = [](double x) { return std::uint16_t(std::uint32_t(x * 4294967295. + .50000001) >> 16); };
     auto a = sample(value), b = sample(value * (1 - sat)), c = sample(value * (1 - sat * f)),
          d = sample(value * (1 - sat * (1 - f)));
-    const Pixel colors[] = {{a, d, b, original.a},
-                            {c, a, b, original.a},
-                            {b, a, d, original.a},
-                            {b, c, a, original.a},
-                            {d, b, a, original.a},
-                            {a, b, c, original.a}};
+    const Pixel colors[] = {{a, d, b, original.a}, {c, a, b, original.a}, {b, a, d, original.a},
+                            {b, c, a, original.a}, {d, b, a, original.a}, {a, b, c, original.a}};
     return colors[index];
 }
 void transform(const MixSpace& space, int target, Pixel& primary, Pixel& secondary, HSV adjustment, double mix) {
@@ -63,25 +59,23 @@ void transform(const MixSpace& space, int target, Pixel& primary, Pixel& seconda
         primary.a = alpha;
     }
 }
-} // namespace
+}  // namespace
 Colors::Colors(const Stroke& stroke, std::uint32_t& seed)
     : s_(*stroke.style), space_(s_), main_(stroke.color), secondary_(stroke.secondary) {
     if (!s_.vary_stroke)
         return;
     auto signed_unit = [&](double v) { return v * (random_fraction(seed) * 2 - 1); };
-    const HSV delta{
-        signed_unit(s_.stroke_hue / 360), signed_unit(s_.stroke_saturation), signed_unit(s_.stroke_value)};
+    const HSV delta{signed_unit(s_.stroke_hue / 360), signed_unit(s_.stroke_saturation), signed_unit(s_.stroke_value)};
     auto ratio = random_fraction(seed) * s_.stroke_secondary;
     transform(space_, s_.color_target, main_, secondary_, delta, ratio);
 }
-Pixel Colors::dab(
-    const Sample& q, double speed, const Taper* taper, double envelope, std::uint32_t& seed, Pixel* accent) const {
+Pixel Colors::dab(const Sample& q, double speed, const Taper* taper, double envelope, std::uint32_t& seed,
+                  Pixel* accent) const {
     if (accent)
         *accent = secondary_;
     if (!s_.vary_color)
         return main_;
-    const double altitude =
-        std::round(std::clamp(90 - std::max(std::abs(q.tilt_x), std::abs(q.tilt_y)), 0., 90.)) / 90;
+    const double altitude = std::round(std::clamp(90 - std::max(std::abs(q.tilt_x), std::abs(q.tilt_y)), 0., 90.)) / 90;
     const auto a = coordinates(main_), b = coordinates(secondary_);
     auto driven = [&](Channel channel, double v, double x = 0, double y = 0) {
         const auto& d = s_.control(channel);
@@ -99,8 +93,7 @@ Pixel Colors::dab(
         return std::lerp(std::max(low, std::min(edge, result)), std::min(high, std::max(edge, result)), u);
     };
     auto secondary = driven(Channel::Secondary, s_.secondary);
-    HSV delta{driven(Channel::Hue, s_.hue / 360),
-              driven(Channel::Saturation, s_.saturation, a.s, b.s),
+    HSV delta{driven(Channel::Hue, s_.hue / 360), driven(Channel::Saturation, s_.saturation, a.s, b.s),
               driven(Channel::Value, s_.value, a.v, b.v)};
     auto first = main_, second = secondary_;
     transform(space_, s_.color_target, first, second, delta, secondary);
@@ -134,4 +127,4 @@ Point particle_offset(const Style& s, std::size_t i, double degrees, double radi
     const auto rot = interpolate_rotation(360 * random_fraction(seed));
     return {radius * distance * rot.c, radius * distance * rot.s};
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

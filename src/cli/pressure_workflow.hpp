@@ -3,5 +3,5 @@
 #include <string>
 #include <vector>
 namespace retas::cli_detail {
-int pressure_workflow(const std::filesystem::path&,const std::filesystem::path&,const std::vector<std::string>&);
+int pressure_workflow(const std::filesystem::path&, const std::filesystem::path&, const std::vector<std::string>&);
 }

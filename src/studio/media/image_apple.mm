@@ -18,7 +18,7 @@ template <class T> struct Core {
             CFRelease(value);
     }
 };
-} // namespace
+}  // namespace
 spiderui::Picture system_image(const fs::path& file) {
     return system_thumbnail(file, 0);
 }
@@ -52,12 +52,7 @@ spiderui::Picture system_thumbnail(const fs::path& file, unsigned edge) {
         result->color_space = 1;
         Core colors{CGColorSpaceCreateWithName(kCGColorSpaceSRGB)};
         Core context{
-            CGBitmapContextCreate(result->rgba.data(),
-                                  width,
-                                  height,
-                                  8,
-                                  width * 4,
-                                  colors.value,
+            CGBitmapContextCreate(result->rgba.data(), width, height, 8, width * 4, colors.value,
                                   unsigned(kCGImageAlphaPremultipliedLast) | unsigned(kCGBitmapByteOrder32Big))};
         if (!context.value)
             return {};
@@ -107,4 +102,4 @@ Access resolve(const fs::path& file, const Bytes& saved) {
         return result;
     }
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

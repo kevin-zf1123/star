@@ -14,7 +14,9 @@
 #include <vector>
 
 namespace retas {
-namespace filter_detail {struct FilterPreviewState;}
+namespace filter_detail {
+struct FilterPreviewState;
+}
 
 // Values are the public Win32 command ids registered by PaintMan 6.6.0.
 enum class FilterCommand : std::uint32_t {
@@ -117,7 +119,7 @@ struct ToneCurveSettings {
     // Master RGB, red, green, blue, in that order.
     // Explicit elements retain the throwing vector initialization in the
     // aggregate's exception specification on Clang.
-    std::array<ToneCurveRecord, 4> curves{ToneCurveRecord{},ToneCurveRecord{},ToneCurveRecord{},ToneCurveRecord{}};
+    std::array<ToneCurveRecord, 4> curves{ToneCurveRecord{}, ToneCurveRecord{}, ToneCurveRecord{}, ToneCurveRecord{}};
     auto operator<=>(const ToneCurveSettings&) const = default;
 };
 
@@ -168,15 +170,15 @@ struct DustSettings {
 };
 
 // Native ordinary-filter driver results, separate from stored differences.
-enum class DustFilterStatus : int {Rejected=-1,Cancelled=0,Skipped=1,WorkerFailed=2,Applied=0x4c3};
+enum class DustFilterStatus : int { Rejected = -1, Cancelled = 0, Skipped = 1, WorkerFailed = 2, Applied = 0x4c3 };
 struct DustFilterResult {
     DustFilterStatus status{DustFilterStatus::Skipped};
     std::size_t changed_pixels{};
     bool storage_changed{};
     std::string error;
-    bool applied() const {return status==DustFilterStatus::Applied;}
-    bool cancelled() const {return status==DustFilterStatus::Cancelled;}
-    bool rejected() const {return status==DustFilterStatus::Rejected;}
+    bool applied() const { return status == DustFilterStatus::Applied; }
+    bool cancelled() const { return status == DustFilterStatus::Cancelled; }
+    bool rejected() const { return status == DustFilterStatus::Rejected; }
 };
 // Ordinary Dust query: current visible owner and an operable marked visible
 // child; execution has its separate owner and child gates.
@@ -190,39 +192,39 @@ bool can_apply_dust_filter(const DocumentData&);
 // share a single-use token. Calls are serialized; join the worker before
 // reading ready() or committing. Same-thread reentry is rejected.
 class DustFilterPreview {
-    using State=filter_detail::FilterPreviewState;
+    using State = filter_detail::FilterPreviewState;
     std::shared_ptr<State> state_;
-    explicit DustFilterPreview(std::shared_ptr<State> state):state_(std::move(state)){}
+    explicit DustFilterPreview(std::shared_ptr<State> state) : state_(std::move(state)) {}
     friend class Document;
+
 public:
-    DustFilterPreview()=default;
-    DustFilterResult run(const DustSettings&,bool cached_preview=true,std::stop_token stop={});
+    DustFilterPreview() = default;
+    DustFilterResult run(const DustSettings&, bool cached_preview = true, std::stop_token stop = {});
     bool ready() const noexcept;
 };
 
-using FilterSettings = std::variant<std::monostate, ContrastSettings,
-                                    ToneCurveSettings, LevelSettings,
-                                    UnsharpMaskSettings, GaussianBlurSettings,
-                                    HsvSettings, ColorBalanceSettings,
-                                    DustSettings>;
+using FilterSettings =
+    std::variant<std::monostate, ContrastSettings, ToneCurveSettings, LevelSettings, UnsharpMaskSettings,
+                 GaussianBlurSettings, HsvSettings, ColorBalanceSettings, DustSettings>;
 
-using FilterDriverStatus=DustFilterStatus;
-using FilterDriverResult=DustFilterResult;
+using FilterDriverStatus = DustFilterStatus;
+using FilterDriverResult = DustFilterResult;
 // Native ordinary query for the implemented Document filter drivers.
-bool can_apply_document_filter(const DocumentData&,FilterKind);
+bool can_apply_document_filter(const DocumentData&, FilterKind);
 // Execution admission is separate from the native command's query admission.
-bool document_filter_executes_on_layer(FilterKind,std::uint32_t family);
+bool document_filter_executes_on_layer(FilterKind, std::uint32_t family);
 class FilterPreview {
     std::shared_ptr<filter_detail::FilterPreviewState> state_;
-    explicit FilterPreview(std::shared_ptr<filter_detail::FilterPreviewState> state):state_(std::move(state)){}
+    explicit FilterPreview(std::shared_ptr<filter_detail::FilterPreviewState> state) : state_(std::move(state)) {}
     friend class Document;
+
 public:
-    FilterPreview()=default;
+    FilterPreview() = default;
     // Same single-use, serialized ownership rules as DustFilterPreview.
-    FilterDriverResult run(const FilterSettings&,bool cached_preview=true,std::stop_token stop={});
+    FilterDriverResult run(const FilterSettings&, bool cached_preview = true, std::stop_token stop = {});
     bool ready() const noexcept;
     // Cumulative modern storage/work ledger, including accepted ROI history.
-    std::array<std::uint64_t,2> resources()const noexcept;
+    std::array<std::uint64_t, 2> resources() const noexcept;
 };
 
 enum class FilterStatus {
@@ -274,9 +276,9 @@ bool settings_match_filter(FilterKind kind, const FilterSettings& settings);
 // Canonical depths below RGBA preserve content and retain the native final
 // Copy footprint, including typed missing edge blocks and the 1/2-bit tail.
 // Their copyback ignores actual coverage bits; empty clipped bounds are a no-op.
-FilterResult apply_gaussian_filter(DocumentData& document,const GaussianBlurSettings& settings,
-    const std::optional<Rect>& document_selection={},std::stop_token stop={},
-    const std::optional<RasterSelection>& raster_selection={});
+FilterResult apply_gaussian_filter(DocumentData& document, const GaussianBlurSettings& settings,
+                                   const std::optional<Rect>& document_selection = {}, std::stop_token stop = {},
+                                   const std::optional<RasterSelection>& raster_selection = {});
 
 // All overloads are transactional: cancellation, invalid settings, malformed
 // tiles, and unsupported targets leave the input object unchanged.
@@ -291,15 +293,10 @@ FilterResult apply_gaussian_filter(DocumentData& document,const GaussianBlurSett
 // mask cleanup precedes typed voting and fill. A normally completed nonempty
 // scan is Applied even without byte changes or positive component damage;
 // empty clipped bounds are Unchanged. See filter-dust-contract.md.
-FilterResult apply_filter(Raster& raster, FilterKind kind,
-                          const FilterSettings& settings,
-                          std::stop_token stop = {});
-FilterResult apply_filter(Raster& raster, FilterKind kind,
-                          const FilterSettings& settings,
-                          const FilterExecutionOptions& options,
-                          std::stop_token stop = {});
-FilterResult apply_filter(DocumentData& document, FilterKind kind,
-                          const FilterSettings& settings,
+FilterResult apply_filter(Raster& raster, FilterKind kind, const FilterSettings& settings, std::stop_token stop = {});
+FilterResult apply_filter(Raster& raster, FilterKind kind, const FilterSettings& settings,
+                          const FilterExecutionOptions& options, std::stop_token stop = {});
+FilterResult apply_filter(DocumentData& document, FilterKind kind, const FilterSettings& settings,
                           std::stop_token stop = {});
 
 // Transient output selection, separate from persisted/repeat settings. Raster
@@ -308,12 +305,11 @@ FilterResult apply_filter(DocumentData& document, FilterKind kind,
 // remain whole-image. Dust instead gates components before choosing neighbors.
 // Document selection mapping currently requires matching document/owner/plane
 // DPI for every consumed target; unsupported mappings reject atomically.
-FilterResult apply_filter_region(Raster& raster, FilterKind kind,
-    const FilterSettings& settings, Rect bounds,
-    const FilterExecutionOptions& options = {}, std::stop_token stop = {},
-    const std::optional<RasterSelection>& coverage = {});
-FilterResult apply_filter_region(DocumentData& document, FilterKind kind,
-    const FilterSettings& settings, const std::optional<Rect>& document_selection,
-    std::stop_token stop = {}, const std::optional<RasterSelection>& coverage = {});
+FilterResult apply_filter_region(Raster& raster, FilterKind kind, const FilterSettings& settings, Rect bounds,
+                                 const FilterExecutionOptions& options = {}, std::stop_token stop = {},
+                                 const std::optional<RasterSelection>& coverage = {});
+FilterResult apply_filter_region(DocumentData& document, FilterKind kind, const FilterSettings& settings,
+                                 const std::optional<Rect>& document_selection, std::stop_token stop = {},
+                                 const std::optional<RasterSelection>& coverage = {});
 
-} // namespace retas
+}  // namespace retas

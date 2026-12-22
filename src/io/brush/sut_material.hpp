@@ -8,7 +8,7 @@ struct MissingMaterial : std::runtime_error {
     MissingMaterial() : std::runtime_error("brush.sut_missing") {}
 };
 using View = std::span<const std::uint8_t>;
-Image read_image_blocks(View parameter_and_tiles,bool tip);
+Image read_image_blocks(View parameter_and_tiles, bool tip);
 std::vector<std::string> links(View input);
 nlohmann::ordered_json unpack_material(View archive, std::string_view item, bool tip);
-} // namespace retas::brush::sut
+}  // namespace retas::brush::sut

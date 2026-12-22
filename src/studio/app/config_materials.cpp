@@ -52,7 +52,8 @@ bool same_image(const brush::Image& a, const brush::Image& b) {
            (a && b && a->width == b->width && a->height == b->height && a->pixels == b->pixels && a->tones == b->tones);
 }
 bool same_tips(const brush::Style& a, const brush::Style& b) {
-    return a.missing_tip == b.missing_tip && std::ranges::equal(a.tips, b.tips, same_image);
+    return a.missing_tip == b.missing_tip && a.tips.empty() == b.tips.empty() &&
+           std::ranges::equal(a.tip_list(), b.tip_list(), same_image);
 }
 bool same_dual(const brush::Style& a, const brush::Style& b) {
     return a.dual == b.dual ||
@@ -96,6 +97,7 @@ void compare_material(Comparison& comparison, const std::string& section, const 
     if (!same_tips(a, b))
         part("backup.tips", tips, [](auto& to, const auto& from) {
             to.tips = from.tips;
+            to.parked_tips = from.parked_tips;
             to.missing_tip = from.missing_tip;
         });
     if (!same_image(a.paper, b.paper))

@@ -5,7 +5,9 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace retas::studio {
 namespace {
@@ -31,15 +33,14 @@ ICC blob(const Json& obj, const char* name) {
     return {data.begin(), data.end()};
 }
 constexpr std::array<std::string_view, 4> names{"relative", "perceptual", "saturation", "absolute"};
-} // namespace
+}  // namespace
 ProfileSpace inspect_icc(std::span<const std::uint8_t> b) {
     auto word = [&](std::size_t at) {
         return (std::uint32_t(b[at]) << 24) | (std::uint32_t(b[at + 1]) << 16) | (std::uint32_t(b[at + 2]) << 8) |
                b[at + 3];
     };
     auto equals = [&](std::size_t at, const char* text) { return std::memcmp(b.data() + at, text, 4) == 0; };
-    require(b.size() >= 132 && word(0) == b.size() && equals(36, "acsp") &&
-            (equals(20, "XYZ ") || equals(20, "Lab ")));
+    require(b.size() >= 132 && word(0) == b.size() && equals(36, "acsp") && (equals(20, "XYZ ") || equals(20, "Lab ")));
     const auto count = word(128);
     require(count <= (b.size() - 132) / 12);
     for (std::size_t i = 0; i < count; ++i) {
@@ -75,18 +76,17 @@ ProjectMetadata ProjectMetadata::read(const fs::path& file) {
         require(!bytes.empty());
         meta.original_.assign(bytes.begin(), bytes.end());
         auto root = load_map(meta.original_);
+        if (root.contains("timelines"))
+            meta.timelines_ = root.at("timelines").get_binary();
         if (root.contains("exposureBindings")) {
             auto& records = root.at("exposureBindings");
             require(records.is_array());
             std::vector<ExposureBinding> bindings;
             for (const auto& row : records) {
                 require(row.at("track").is_number_unsigned());
-                bindings.push_back({row.at("primary").get<bool>(),
-                                    row.at("track").get<std::size_t>(),
-                                    row.at("name").get<std::string>(),
-                                    row.at("label").get<std::string>(),
-                                    row.at("file").get<std::string>(),
-                                    row.value("unlinked",false)});
+                bindings.push_back({row.at("primary").get<bool>(), row.at("track").get<std::size_t>(),
+                                    row.at("name").get<std::string>(), row.at("label").get<std::string>(),
+                                    row.at("file").get<std::string>(), row.value("unlinked", false)});
                 require(!bindings.back().unlinked || bindings.back().relative_file.empty());
             }
             meta.bindings_ = std::move(bindings);
@@ -111,22 +111,103 @@ ProjectMetadata ProjectMetadata::read(const fs::path& file) {
     }
     return meta;
 }
+// Rename only references in the last saved project. Publishing a file
+// operation must not accidentally save pending sheet or light-table edits.
+bool ProjectMetadata::remap_files(const std::map<std::string, std::string>& files,
+                                  std::span<const ExposureBinding> carried,
+                                  const std::map<FilmTrack, FilmTrack>& moved) {
+    if (files.empty())
+        return false;
+    if (!error_.empty())
+        throw std::invalid_argument("files.metadata_error");
+    if (original_.empty() && carried.empty())
+        return false;
+    auto root = load_map(original_);
+    if (original_.empty())
+        root["application"] = "RETAS Studio Rebuild";
+    bool changed = light_archive::move_tracks(root, moved);
+    auto relocate = [&](std::string& name, bool film) {
+        if (film && !name.starts_with("film/"))
+            return;
+        auto it = files.find(film ? name.substr(5) : name);
+        if (it == files.end())
+            return;
+        name = (film ? "film/" : "") + it->second;
+        changed = true;
+    };
+    auto property = [&](Json& item, const char* key, bool film = true) {
+        if (auto it = item.find(key); it != item.end() && it->is_string())
+            relocate(it->get_ref<std::string&>(), film);
+    };
+    if (auto rows = root.find("exposureBindings"); rows != root.end())
+        for (auto& row : *rows)
+            property(row, "file", false);
+    for (auto& b : bindings_)
+        relocate(b.relative_file, false);
+    // Crossing a folder can change a film's CF06 number. Make the old
+    // implicit match explicit, without overriding a saved unlink or binding.
+    if (!carried.empty()) {
+        auto key = [](const ExposureBinding& b) { return std::tuple{b.primary, b.track, b.name, b.label}; };
+        std::set<decltype(key(ExposureBinding{}))> occupied;
+        for (const auto& b : bindings_)
+            occupied.insert(key(b));
+        for (const auto& b : carried) {
+            if (!occupied.insert(key(b)).second)
+                continue;
+            root["exposureBindings"].push_back({{"primary", b.primary},
+                                                {"track", b.track},
+                                                {"name", b.name},
+                                                {"label", b.label},
+                                                {"file", b.relative_file}});
+            bindings_.push_back(b);
+            changed = true;
+        }
+    }
+    if (auto light = root.find("lightTable"); light != root.end())
+        if (auto rows = light->find("registrations"); rows != light->end())
+            for (auto& row : *rows) {
+                property(row, "owner");
+                property(row, "film");
+            }
+    if (auto rows = root.find("filmVersions"); rows != root.end())
+        for (auto& row : *rows) {
+            property(row, "owner");
+            property(row, "image");
+        }
+    auto tracks = [&](Json& page) {
+        if (auto state = page.find("editorTracks"); state != page.end())
+            if (auto drafts = state->find("drafts"); drafts != state->end())
+                for (auto& lane : *drafts)
+                    if (auto cells = lane.find("cells"); cells != lane.end())
+                        for (auto& cell : *cells)
+                            if (cell.is_array() && cell.size() == 2 && cell[1].is_string())
+                                relocate(cell[1].get_ref<std::string&>(), true);
+    };
+    tracks(root);
+    if (auto pages = root.find("inactiveTracks"); pages != root.end())
+        for (auto& page : *pages)
+            tracks(page);
+    if (changed)
+        original_ = Json::to_msgpack(root);
+    return changed;
+}
 void ProjectMetadata::write(const fs::path& file, const ColorProfile& profile) {
     write(file, profile, bindings_);
 }
-void ProjectMetadata::write(const fs::path& file,
-                            const ColorProfile& profile,
-                            std::vector<ExposureBinding> bindings,
+void ProjectMetadata::write(const fs::path& file, const ColorProfile& profile, std::vector<ExposureBinding> bindings,
                             const LightSnapshot* light) {
     validate_profile(profile);
-    const bool same =
-        !path_.empty() && fs::absolute(path_).lexically_normal() == fs::absolute(file).lexically_normal();
+    const bool same = !path_.empty() && fs::absolute(path_).lexically_normal() == fs::absolute(file).lexically_normal();
     if (same && !error_.empty())
         throw std::invalid_argument("Unreadable color metadata. Save a separate copy.");
     if (fs::is_symlink(file))
         throw std::invalid_argument("Choose a regular metadata file");
     auto root = load_map(error_.empty() ? original_ : ICC{});
     root["application"] = "RETAS Studio Rebuild";
+    if (timelines_.empty())
+        root.erase("timelines");
+    else
+        root["timelines"] = Json::binary(timelines_);
     auto& color = root["color"];
     color["workingICC"] = Json::binary(profile.working);
     color["proofICC"] = Json::binary(profile.proof);
@@ -142,13 +223,14 @@ void ProjectMetadata::write(const fs::path& file,
                             {"name", b.name},
                             {"label", b.label},
                             {"file", b.relative_file}});
-            if(b.unlinked) {
+            if (b.unlinked) {
                 require(b.relative_file.empty());
-                rows.back()["unlinked"]=true;
+                rows.back()["unlinked"] = true;
             }
         }
     }
-    if (light) light_archive::put(root,*light);
+    if (light)
+        light_archive::put(root, *light);
     auto serialized = Json::to_msgpack(root);
     auto saved = profile;
     auto destination = fs::absolute(file).lexically_normal();
@@ -162,4 +244,4 @@ void ProjectMetadata::write(const fs::path& file,
     color_ = std::move(saved);
     error_.clear();
 }
-} // namespace retas::studio
+}  // namespace retas::studio

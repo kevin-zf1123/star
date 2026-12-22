@@ -50,9 +50,10 @@ Rect added(Rect a, Rect b) {
     int x = std::min(a.x, b.x), y = std::min(a.y, b.y);
     return {x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
 }
-} // namespace
+}  // namespace
 SlideFill::SlideFill(const Document& doc, const StrokeOptions& options, Pixel paint, Point press)
-    : data_(doc.data), settings_(options.fill), paint_(paint), over_(options.fill_over), stop_(options.cancellation), previous_(press) {
+    : data_(doc.data), settings_(options.fill), paint_(paint), over_(options.fill_over), stop_(options.cancellation),
+      previous_(press) {
     auto& layer = data_.layers.at(data_.current_layer);
     auto& target = *data_.active_plane()->raster;
     match_ = bucket_detail::stored_color(paint, target.depth);
@@ -66,19 +67,15 @@ SlideFill::SlideFill(const Document& doc, const StrokeOptions& options, Pixel pa
             for (int x = 0; x < w; ++x) {
                 auto c = rendered.pixels()[std::size_t(y) * w + x];
                 if (c.a)
-                    light_->set_pixel(
-                        x, y, vector_render_detail::byte_sink::straight(Pixel::rgba8(c.r, c.g, c.b, c.a)));
+                    light_->set_pixel(x, y,
+                                      vector_render_detail::byte_sink::straight(Pixel::rgba8(c.r, c.g, c.b, c.a)));
             }
         auto inverse = item.ref.pose.inverse();
         auto anchor = inverse.map({layer.common.x + .5, layer.common.y + .5});
         auto hx = item.ref.flip_x ? -1. : 1., vy = item.ref.flip_y ? -1. : 1.;
         FillReference ref{&*light_,
-                          {hx * inverse.a,
-                           -hx * inverse.b,
-                           item.ref.flip_x ? w - anchor.x : anchor.x,
-                           vy * inverse.b,
-                           vy * inverse.a,
-                           item.ref.flip_y ? h - anchor.y : anchor.y}};
+                          {hx * inverse.a, -hx * inverse.b, item.ref.flip_x ? w - anchor.x : anchor.x, vy * inverse.b,
+                           vy * inverse.a, item.ref.flip_y ? h - anchor.y : anchor.y}};
         refs_.light_line = refs_.light_color = ref;
     }
     if (press.x >= 0 && press.y >= 0 && press.x < target.width && press.y < target.height)
@@ -91,8 +88,8 @@ void SlideFill::seed(int x, int y, bool first) {
     if ((selection_ && !selection_->contains(x, y)) || bucket_detail::line_at(owner, x, y))
         return;
     auto previous = bucket_detail::sample(target, x, y);
-    bool blank = !previous.a || (plane.common.opacity_mode == 5 && previous.r == 65535 && previous.g == 65535 &&
-                                 previous.b == 65535);
+    bool blank = !previous.a ||
+                 (plane.common.opacity_mode == 5 && previous.r == 65535 && previous.g == 65535 && previous.b == 65535);
     bool same = previous == match_;
     if (first) {
         erase_ = same && !blank;
@@ -107,12 +104,13 @@ void SlideFill::seed(int x, int y, bool first) {
         return;
     auto result =
         fill_document(data_, {double(x), double(y)}, erase_ ? Pixel{} : paint_, settings_, selection_, stop_, refs_);
-    if(result.cancelled)throw std::runtime_error("fill.cancelled");
+    if (result.cancelled)
+        throw std::runtime_error("fill.cancelled");
     if (!result.handled || !result.error.empty())
         throw std::runtime_error(result.error.empty() ? "fill.invalid" : result.error);
     if (result.changed) {
         changed_ = true;
-        pending_ = added(pending_,result.dirty);
+        pending_ = added(pending_, result.dirty);
         dirty_ = added(dirty_, result.dirty);
         plane.ink.reset();
     }
@@ -144,4 +142,4 @@ bool SlideFill::commit(Document& doc) {
         HistorySelection::PreserveCurrent);
     return true;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

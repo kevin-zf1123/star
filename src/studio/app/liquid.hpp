@@ -32,7 +32,7 @@ struct OrbTool {
     std::string key() const;
 };
 const OrbGroup& orb_group(Tool);
-const OrbGroup& orb_group(std::string_view,Tool fallback);
+const OrbGroup& orb_group(std::string_view, Tool fallback);
 std::vector<const OrbGroup*> orb_groups(const LiquidSettings&);
 struct RingItem {
     Glyph glyph;
@@ -104,23 +104,26 @@ struct SwitchView {
     ui::Id widget{};
 };
 struct SatelliteMotion {
-    float start{},shift{},from{},target{};
+    float start{}, shift{}, from{}, target{};
     ui::Point press{};
-    ui::Id capture{},overlay{};
+    ui::Id capture{}, overlay{};
     std::string group;
     Clock::time_point released{};
     std::size_t count{};
     bool scrolling{};
-    bool moving() const {return scrolling || released!=Clock::time_point{};}
+    bool moving() const { return scrolling || released != Clock::time_point{}; }
 };
 struct ModifierPad {
-    struct Key {ui::Id view{}; unsigned bit{};};
+    struct Key {
+        ui::Id view{};
+        unsigned bit{};
+    };
     // Native keyboard flags and held orb contacts have separate lifetimes.
     // Several fingers may own the same key, even on different pads.
     struct Press {
         ui::Id view{};
-        unsigned mask{}; // Zero consumes the rest of a contact donated to a drag.
-        ui::Point down{},at{};
+        unsigned mask{};  // Zero consumes the rest of a contact donated to a drag.
+        ui::Point down{}, at{};
         bool dragging{};
         std::uint64_t sequence{};
     };
@@ -129,35 +132,41 @@ struct ModifierPad {
         unsigned bit{};
         ui::Point from{};
         Clock::time_point since{};
-        std::uint64_t destination{}; // Zero returns to the original socket.
+        std::uint64_t destination{};  // Zero returns to the original socket.
     };
-    std::map<ui::Id,Key> controls;
-    std::map<std::pair<ui::Device,std::uint64_t>,Press> contacts;
+    std::map<ui::Id, Key> controls;
+    std::map<std::pair<ui::Device, std::uint64_t>, Press> contacts;
     std::vector<Flight> flights;
     ui::Id overlay{};
     std::uint64_t sequence{};
     unsigned held{};
-    static constexpr unsigned space=16;
+    static constexpr unsigned space = 16;
 #ifdef __APPLE__
-    static constexpr unsigned primary=ui::Command;
+    static constexpr unsigned primary = ui::Command;
 #else
-    static constexpr unsigned primary=ui::Control;
+    static constexpr unsigned primary = ui::Control;
 #endif
 };
+struct WorkspaceReveal {
+    ui::Frame previous;
+    Clock::time_point start{};
+    float progress{};
+};
 struct LiquidUI {
+    std::optional<WorkspaceReveal> reveal;
     float gesture_scroll{};
     ModifierPad modifiers;
-    std::map<std::pair<ui::Id,ui::Id>,std::shared_ptr<SwitchView>> switches;
-    std::map<ui::Id,SatelliteMotion> wheels;
+    std::map<std::pair<ui::Id, ui::Id>, std::shared_ptr<SwitchView>> switches;
+    std::map<ui::Id, SatelliteMotion> wheels;
     ui::FloatingLayout floating;
     ui::FloatingLayout windows;
     std::vector<ui::EdgePanel> strips;
     Clock::time_point window_tick{};
     ui::Id resizing{};
-    std::map<ui::Id,ui::Id> panel_frames;
-    std::map<ui::Id,ui::Point> displaced;
-    std::map<ui::Id,ui::Rect> panel_homes;
-    bool picking{},pager_settings{};
+    std::map<ui::Id, ui::Id> panel_frames;
+    std::map<ui::Id, ui::Point> displaced;
+    std::map<ui::Id, ui::Rect> panel_homes;
+    bool picking{}, pager_settings{};
     PagerState pages;
     std::optional<OrbContact> contact;
     std::optional<Ring> ring;
@@ -165,21 +174,28 @@ struct LiquidUI {
     std::map<ui::Id, DropPose> poses;
     ui::Rect walls{};
     std::map<ui::Id, ui::Id> handles;
-    std::map<ui::Id,ui::Id> arcs;
-    std::optional<std::pair<ui::Id,unsigned>> adjusting;
+    std::map<ui::Id, ui::Id> arcs;
+    std::optional<std::pair<ui::Id, unsigned>> adjusting;
     std::map<ui::Id, std::vector<ui::Id>> satellites;
     bool menu{}, settings{}, borderless{};
     ui::Rect safe{}, free{};
     bool order_tab{};
     std::string order_group;
     float order_scroll{};
-    std::map<std::string,OrbTool> last_member;
+    std::map<std::string, OrbTool> last_member;
     std::string unpinned_group;
     std::optional<Tool> last_brush;
     bool gesture_tab{}, pending_pencil{};
     std::size_t color_page{};
     std::optional<CanvasPose> before_fit;
     std::optional<ContactView> navigation;
+    struct Swipe {
+        struct Finger {
+            ui::Point start, point;
+        };
+        std::map<std::uint64_t, Finger> fingers;
+        bool rejected{};
+    } swipe;
     std::optional<Clock::time_point> toast_until, layout_due;
     bool suppress_touch_tap{};
     ui::Id active{}, long_press{};
@@ -187,11 +203,8 @@ struct LiquidUI {
 };
 ui::Point orb_point(ui::Rect safe, const OrbPlacement&);
 ui::Rect orb_bounds(ui::Rect safe, const OrbPlacement&);
-std::vector<ui::Rect> satellite_bounds(ui::Rect safe,
-                                       const OrbPlacement&,
-                                       std::size_t count,
-                                       std::optional<float> direction = {},
-                                       const StudioLayout* workspace = nullptr);
+std::vector<ui::Rect> satellite_bounds(ui::Rect safe, const OrbPlacement&, std::size_t count,
+                                       std::optional<float> direction = {}, const StudioLayout* workspace = nullptr);
 ui::DockEdge snap_edge(ui::Rect safe, ui::Point position);
 ui::Rect orb_timeline_bounds(ui::Rect safe, const OrbPlacement&);
-} // namespace retas::studio
+}  // namespace retas::studio

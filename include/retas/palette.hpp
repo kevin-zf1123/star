@@ -70,4 +70,4 @@ Bytes encode_palette(const Palette80& palette, PaletteFormat format,
 Bytes encode_palette(const PaletteFile& palette, PaletteFormat format,
                      PaletteSavePolicy policy = PaletteSavePolicy::SafeCanonical);
 
-} // namespace retas
+}  // namespace retas

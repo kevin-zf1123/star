@@ -92,10 +92,7 @@ struct Stored {
     std::size_t layer, entry;
     Assignment work;
 };
-void write_track(ScoreLayer& row,
-                 const std::string& name,
-                 const Cues& cues,
-                 std::size_t frames,
+void write_track(ScoreLayer& row, const std::string& name, const Cues& cues, std::size_t frames,
                  NativePreferenceEncoding encoding) {
     row.name = encode_native_preference_text(name, encoding);
     for (const auto& [frame, value] : cues) {
@@ -111,7 +108,7 @@ void write_track(ScoreLayer& row,
     if (frames < row.cells.size())
         row.cells.at(frames).marker = 8;
 }
-} // namespace
+}  // namespace
 struct Production::Data {
     Json original;
     Bytes source;
@@ -247,7 +244,7 @@ Bytes serialized(const Json& object) {
     auto data = object.dump();
     return {data.begin(), data.end()};
 }
-} // namespace
+}  // namespace
 Production Production::from_sheet(const ScoreData& sheet, NativePreferenceEncoding enc, std::string name) {
     if (sheet.derived_layers.size() > 32 || sheet.general.fps > 120)
         throw std::invalid_argument("work.outside_ats");
@@ -299,12 +296,8 @@ Production Production::from_sheet(const ScoreData& sheet, NativePreferenceEncodi
                 auto [it, first] = ids.try_emplace(value);
                 if (first) {
                     it->second = new_id();
-                    Json item = {{"Id", it->second},
-                                 {"Label", value},
-                                 {"NativeLabel", value},
-                                 {"Assignee", nullptr},
-                                 {"Complete", false},
-                                 {"Locked", false}};
+                    Json item = {{"Id", it->second},    {"Label", value},    {"NativeLabel", value},
+                                 {"Assignee", nullptr}, {"Complete", false}, {"Locked", false}};
                     layer["Drawings"].push_back({{"Key", it->second}, {"Value", std::move(item)}});
                 }
                 layer["DrawingAt"].push_back({{"Key", f}, {"Value", it->second}});
@@ -321,28 +314,28 @@ AssignmentGrid Production::progress(const ScoreData& sheet, NativePreferenceEnco
     std::map<std::string, std::size_t> slots;
     for (const auto& [id, record] : data_->drawings) {
         grid.drawings.push_back(record.work);
-        slots.emplace(id,grid.drawings.size());
+        slots.emplace(id, grid.drawings.size());
     }
-    for (std::size_t t=0;t<data_->tracks.size();++t) {
+    for (std::size_t t = 0; t < data_->tracks.size(); ++t) {
         const auto& row = data_->tracks[t];
         const auto& cells = sheet.derived_layers.at(t).cells;
-        auto& out = grid.cells.emplace_back(data_->frames,0);
+        auto& out = grid.cells.emplace_back(data_->frames, 0);
         std::string visible;
-        std::size_t held=0;
-        for (std::size_t f=0;f<out.size() && f<cells.size();++f) {
-            const auto mark=Mark(cells[f].marker & 15);
-            if (mark==Mark::Drawing)
-                visible=exposure(cells[f],enc).label;
-            else if (mark==Mark::Blank)
+        std::size_t held = 0;
+        for (std::size_t f = 0; f < out.size() && f < cells.size(); ++f) {
+            const auto mark = Mark(cells[f].marker & 15);
+            if (mark == Mark::Drawing)
+                visible = exposure(cells[f], enc).label;
+            else if (mark == Mark::Blank)
                 visible.clear();
-            if (auto cue=row.derived.find(f);cue!=row.derived.end()) {
-                if (cue->second.mark==Mark::Drawing)
-                    held=slots.at(row.bindings.at(f));
-                else if (cue->second.mark==Mark::Blank)
-                    held=0;
+            if (auto cue = row.derived.find(f); cue != row.derived.end()) {
+                if (cue->second.mark == Mark::Drawing)
+                    held = slots.at(row.bindings.at(f));
+                else if (cue->second.mark == Mark::Blank)
+                    held = 0;
             }
-            if (held && grid.drawings[held-1].label==visible)
-                out[f]=held;
+            if (held && grid.drawings[held - 1].label == visible)
+                out[f] = held;
         }
     }
     return grid;
@@ -402,9 +395,8 @@ std::vector<DrawingTask> Production::tasks(const ScoreData& sheet, NativePrefere
                 task.matched = true;
             }
         }
-        std::stable_sort(rows.begin() + start, rows.end(), [](const auto& a, const auto& b) {
-            return number_less(a.drawing.label, b.drawing.label);
-        });
+        std::stable_sort(rows.begin() + start, rows.end(),
+                         [](const auto& a, const auto& b) { return number_less(a.drawing.label, b.drawing.label); });
     }
     return rows;
 }
@@ -680,10 +672,8 @@ bool Production::fits(const ScoreData& sheet, NativePreferenceEncoding encoding)
             return false;
     return true;
 }
-std::optional<Assignment> Production::assignment(const ScoreData& sheet,
-                                                 NativePreferenceEncoding encoding,
-                                                 std::size_t track,
-                                                 std::size_t frame) const {
+std::optional<Assignment> Production::assignment(const ScoreData& sheet, NativePreferenceEncoding encoding,
+                                                 std::size_t track, std::size_t frame) const {
     if (!fits(sheet, encoding) || track >= data_->tracks.size() || frame >= data_->frames)
         return {};
     const auto& row = data_->tracks[track];
@@ -716,4 +706,4 @@ Bytes Production::edited(std::string_view id, const std::optional<std::string>& 
     auto json = copy.dump();
     return {json.begin(), json.end()};
 }
-} // namespace retas::studio
+}  // namespace retas::studio

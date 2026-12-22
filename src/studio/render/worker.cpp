@@ -42,8 +42,7 @@ void process(std::span<std::uint8_t> mapping) {
                 const auto n = std::size_t(end - first) * h.width;
                 if (image.pixels().size() != n)
                     throw std::runtime_error("Unexpected renderer output extent");
-                std::memcpy(output.data() + std::size_t(first) * h.width * sizeof(PreviewPixel),
-                            image.pixels().data(),
+                std::memcpy(output.data() + std::size_t(first) * h.width * sizeof(PreviewPixel), image.pixels().data(),
                             n * sizeof(PreviewPixel));
             } catch (...) {
                 std::lock_guard lock(mutex);
@@ -68,4 +67,4 @@ void process(std::span<std::uint8_t> mapping) {
     }
     std::memcpy(mapping.data(), &h, sizeof(h));
 }
-} // namespace retas::studio::ipc
+}  // namespace retas::studio::ipc

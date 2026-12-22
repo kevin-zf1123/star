@@ -17,21 +17,21 @@
 // replay into receiver backing rather than installing snapshot bytes.
 namespace clear_history_expectation {
 using namespace retas;
-template <class P> const auto *find(const P &p, int id) {
+template <class P> const auto* find(const P& p, int id) {
     auto i = std::ranges::find(p, id, &P::value_type::index);
     return i == p.end() ? nullptr : &*i;
 }
-template <class P> const auto &value(const P &p, int id) {
-    const auto *r = find(p, id);
+template <class P> const auto& value(const P& p, int id) {
+    const auto* r = find(p, id);
     if (!r)
         throw std::runtime_error("history oracle missing fixture ID");
     return r->value;
 }
-inline void append(std::vector<int> &out, int id) {
+inline void append(std::vector<int>& out, int id) {
     if (std::ranges::find(out, id) == out.end())
         out.push_back(id);
 }
-inline std::vector<int> ids(Reader &r) {
+inline std::vector<int> ids(Reader& r) {
     std::vector<int> out;
     for (int n = r.i32(); n > 0; --n)
         out.push_back(r.i32());
@@ -41,7 +41,7 @@ struct Lists {
     std::vector<int> vertices, models, lines;
     Bytes topology_tail, line_tail, tail;
 };
-inline Lists lists(const Plane &p) {
+inline Lists lists(const Plane& p) {
     Reader r(p.specific);
     Lists out;
     if (p.family == 0x21210001u || p.family == 0x21220001u) {
@@ -59,12 +59,12 @@ inline Lists lists(const Plane &p) {
     }
     return out;
 }
-inline void write_ids(Writer &w, const std::vector<int> &v) {
+inline void write_ids(Writer& w, const std::vector<int>& v) {
     w.i32(int(v.size()));
     for (int id : v)
         w.i32(id);
 }
-inline void store(Plane &p, const Lists &l) {
+inline void store(Plane& p, const Lists& l) {
     Writer w;
     if (p.family == 0x21210001u || p.family == 0x21220001u) {
         Writer t, c;
@@ -86,11 +86,13 @@ inline bool overlap(VectorBounds a, VectorBounds b) {
 inline bool inside(VectorBounds a, VectorBounds b) {
     return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom;
 }
-inline bool positive(VectorBounds a) { return a.left < a.right && a.top < a.bottom; }
-inline VectorBounds bounds(const VectorModelCurve &m) {
+inline bool positive(VectorBounds a) {
+    return a.left < a.right && a.top < a.bottom;
+}
+inline VectorBounds bounds(const VectorModelCurve& m) {
     return {m.scalars[0], m.scalars[1], m.scalars[2], m.scalars[3]};
 }
-inline void unite(VectorBounds &a, VectorBounds b) {
+inline void unite(VectorBounds& a, VectorBounds b) {
     if (!positive(b))
         return;
     if (!positive(a))
@@ -108,12 +110,11 @@ struct Scope {
     std::vector<std::size_t> planes;
 };
 using Events = std::array<std::vector<int>, 12>;
-inline auto pools(VectorPaintArchive &a) {
-    return std::tie(a.base.vertices, a.base.scales, a.base.subcurves, a.base.models,
-                    a.base.crosspoints, a.base.lines, a.loops, a.regions, a.faces, a.gradnodes,
-                    a.gradations, a.textures);
+inline auto pools(VectorPaintArchive& a) {
+    return std::tie(a.base.vertices, a.base.scales, a.base.subcurves, a.base.models, a.base.crosspoints, a.base.lines,
+                    a.loops, a.regions, a.faces, a.gradnodes, a.gradations, a.textures);
 }
-inline VectorPaintArchive graph(const Layer &l) {
+inline VectorPaintArchive graph(const Layer& l) {
     if (l.family == 0x21200000u)
         return decode_vector_paint_archive(l);
     VectorPaintArchive a;
@@ -123,13 +124,13 @@ inline VectorPaintArchive graph(const Layer &l) {
 // These fixtures use closed rectangular regions or windows that cross a
 // contour's stored edge. Strict interior boxes therefore suffice here; this
 // is deliberately not a general production curve classifier.
-inline bool region_hit(const VectorPaintArchive &a, const VectorArchiveRegion &r, const Scope &s) {
+inline bool region_hit(const VectorPaintArchive& a, const VectorArchiveRegion& r, const Scope& s) {
     if (s.full)
         return true;
     const auto w = s.window, b = r.outer.archived_bounds;
     if (positive(b) && !overlap(w, b))
         return false;
-    const auto interior = [&](const VectorArchiveLoop &loop) {
+    const auto interior = [&](const VectorArchiveLoop& loop) {
         const auto b = loop.archived_bounds;
         if (!(w.left > b.left && w.top > b.top && w.right < b.right && w.bottom < b.bottom))
             return false;
@@ -145,14 +146,14 @@ inline bool region_hit(const VectorPaintArchive &a, const VectorArchiveRegion &r
             return false;
     return true;
 }
-inline Events selected(const VectorPaintArchive &a, const Layer &l, const Scope &s) {
+inline Events selected(const VectorPaintArchive& a, const Layer& l, const Scope& s) {
     Events out;
     const auto model = [&](int id) {
         append(out[3], id);
-        const auto &m = value(a.base.models, id);
+        const auto& m = value(a.base.models, id);
         for (int sid : m.subcurves) {
             append(out[2], sid);
-            const auto &c = value(a.base.subcurves, sid);
+            const auto& c = value(a.base.subcurves, sid);
             append(out[0], c.vertex_a);
             append(out[0], c.vertex_b);
             for (int n : c.scales)
@@ -166,9 +167,9 @@ inline Events selected(const VectorPaintArchive &a, const Layer &l, const Scope 
         auto copy = a;
         std::size_t i{};
         std::apply(
-            [&](const auto &...p) {
+            [&](const auto&... p) {
                 (([&] {
-                     for (const auto &r : p)
+                     for (const auto& r : p)
                          out[i].push_back(r.index);
                      ++i;
                  }()),
@@ -184,17 +185,16 @@ inline Events selected(const VectorPaintArchive &a, const Layer &l, const Scope 
         for (int id : a.border.regions)
             if (region_hit(a, value(a.regions, id), s)) {
                 append(out[7], id);
-                const auto &r = value(a.regions, id);
+                const auto& r = value(a.regions, id);
                 for (int h : r.holes)
                     append(out[6], h);
                 for (int f : r.faces)
                     if (f >= 0) {
                         append(out[8], f);
-                        const auto &face = value(a.faces, f);
+                        const auto& face = value(a.faces, f);
                         if ((face.flags & 15) == 2) {
                             append(out[10], face.material);
-                            for (int n :
-                                 decode_vector_gradation(value(a.gradations, face.material)).stops)
+                            for (int n : decode_vector_gradation(value(a.gradations, face.material)).stops)
                                 append(out[9], n);
                         }
                         if ((face.flags & 15) == 4)
@@ -204,15 +204,14 @@ inline Events selected(const VectorPaintArchive &a, const Layer &l, const Scope 
     }
     for (std::size_t p = 0; p < l.planes.size(); ++p) {
         const auto family = l.planes[p].family;
-        if (family != 0x21110001u && family != 0x21120001u && family != 0x21210001u &&
-            family != 0x21220001u)
+        if (family != 0x21110001u && family != 0x21120001u && family != 0x21210001u && family != 0x21220001u)
             continue;
         if (s.draw && std::ranges::find(s.planes, p) == s.planes.end())
             continue;
         for (int id : lists(l.planes[p]).lines) {
-            const auto &line = value(a.base.lines, id);
-            if (!s.full && (s.draw ? !inside(s.window, line.archived_bounds)
-                                   : !overlap(s.window, line.archived_bounds)))
+            const auto& line = value(a.base.lines, id);
+            if (!s.full &&
+                (s.draw ? !inside(s.window, line.archived_bounds) : !overlap(s.window, line.archived_bounds)))
                 continue;
             append(out[5], id);
             if (s.draw)
@@ -223,14 +222,14 @@ inline Events selected(const VectorPaintArchive &a, const Layer &l, const Scope 
     return out;
 }
 // Ordered retire log, independent of production slot/editor/history helpers.
-inline Events retired(const VectorPaintArchive &a, const Layer &l, const Scope &s) {
+inline Events retired(const VectorPaintArchive& a, const Layer& l, const Scope& s) {
     Events out;
     auto chosen = selected(a, l, s);
     std::map<int, std::vector<int>> adjacency;
-    for (const auto &r : a.base.vertices)
+    for (const auto& r : a.base.vertices)
         adjacency[r.index] = r.value.subcurves;
     const auto endpoint = [&](int id, int sc) {
-        auto &v = adjacency[id];
+        auto& v = adjacency[id];
         auto i = std::ranges::find(v, sc);
         if (i != v.end()) {
             v.erase(i);
@@ -242,7 +241,7 @@ inline Events retired(const VectorPaintArchive &a, const Layer &l, const Scope &
         if (std::ranges::find(out[3], id) != out[3].end())
             return;
         append(out[3], id);
-        const auto &m = value(a.base.models, id);
+        const auto& m = value(a.base.models, id);
         for (int cp : m.crosspoints)
             if (cp >= 0)
                 append(out[4], cp);
@@ -265,18 +264,17 @@ inline Events retired(const VectorPaintArchive &a, const Layer &l, const Scope &
         for (int id : a.border.regions)
             if (s.full || region_hit(a, value(a.regions, id), s)) {
                 append(out[7], id);
-                const auto &r = value(a.regions, id);
+                const auto& r = value(a.regions, id);
                 for (int h : r.holes)
                     append(out[6], h);
                 for (int f : r.faces)
                     if (f >= 0) {
                         append(out[8], f);
-                        const auto &face = value(a.faces, f);
+                        const auto& face = value(a.faces, f);
                         if ((face.flags & 15) == 2) {
                             auto g = decode_vector_gradation(value(a.gradations, face.material));
-                            if (std::ranges::all_of(g.faces, [&](int x) {
-                                    return std::ranges::find(out[8], x) != out[8].end();
-                                })) {
+                            if (std::ranges::all_of(
+                                    g.faces, [&](int x) { return std::ranges::find(out[8], x) != out[8].end(); })) {
                                 append(out[10], face.material);
                                 for (int n : g.stops)
                                     append(out[9], n);
@@ -284,9 +282,8 @@ inline Events retired(const VectorPaintArchive &a, const Layer &l, const Scope &
                         }
                         if ((face.flags & 15) == 4) {
                             auto t = decode_vector_texture(value(a.textures, face.material));
-                            if (std::ranges::all_of(t.faces, [&](int x) {
-                                    return std::ranges::find(out[8], x) != out[8].end();
-                                }))
+                            if (std::ranges::all_of(
+                                    t.faces, [&](int x) { return std::ranges::find(out[8], x) != out[8].end(); }))
                                 append(out[11], face.material);
                         }
                     }
@@ -323,23 +320,22 @@ inline Events retired(const VectorPaintArchive &a, const Layer &l, const Scope &
     }
     return out;
 }
-inline Scope scope(const DocumentData &before, const DocumentData &after, bool full,
-                   VectorBounds damage, bool draw = false, std::vector<std::size_t> planes = {},
-                   bool changed = true) {
+inline Scope scope(const DocumentData& before, const DocumentData& after, bool full, VectorBounds damage,
+                   bool draw = false, std::vector<std::size_t> planes = {}, bool changed = true) {
     Scope s{full, draw, damage, std::move(planes)};
     if (full)
         return s;
     if (!draw) {
         auto a = graph(before.layers[0]), b = graph(after.layers[0]);
         if (changed && !positive(damage)) {
-            for (const auto *g : {&a, &b}) {
-                for (auto &m : g->base.models)
+            for (const auto* g : {&a, &b}) {
+                for (auto& m : g->base.models)
                     unite(s.window, bounds(m.value));
-                for (auto &l : g->base.lines)
+                for (auto& l : g->base.lines)
                     unite(s.window, l.value.archived_bounds);
-                for (auto &r : g->regions)
+                for (auto& r : g->regions)
                     unite(s.window, r.value.outer.archived_bounds);
-                for (auto &r : g->loops)
+                for (auto& r : g->loops)
                     unite(s.window, r.value.archived_bounds);
             }
         }
@@ -348,8 +344,8 @@ inline Scope scope(const DocumentData &before, const DocumentData &after, bool f
             unite(s.window, {l, t, std::max(b.left, b.right) + (b.left == b.right),
                              std::max(b.top, b.bottom) + (b.top == b.bottom)});
         };
-        const auto changed = [&](const auto &old, const auto &now, auto box) {
-            for (const auto &r : old) {
+        const auto changed = [&](const auto& old, const auto& now, auto box) {
+            for (const auto& r : old) {
                 auto p = find(now, r.index);
                 if (!p || box(p->value) != box(r.value)) {
                     include(box(r.value));
@@ -357,12 +353,12 @@ inline Scope scope(const DocumentData &before, const DocumentData &after, bool f
                         include(box(p->value));
                 }
             }
-            for (const auto &r : now)
+            for (const auto& r : now)
                 if (!find(old, r.index))
                     include(box(r.value));
         };
-        changed(a.base.models, b.base.models, [](const auto &m) { return bounds(m); });
-        changed(a.base.lines, b.base.lines, [](const auto &v) { return v.archived_bounds; });
+        changed(a.base.models, b.base.models, [](const auto& m) { return bounds(m); });
+        changed(a.base.lines, b.base.lines, [](const auto& v) { return v.archived_bounds; });
     }
     s.window.left -= 16;
     s.window.top -= 16;
@@ -373,26 +369,26 @@ inline Scope scope(const DocumentData &before, const DocumentData &after, bool f
 inline DocumentData bound_source(DocumentData d, bool full) {
     if (full)
         return d;
-    auto &owner = d.layers[0];
+    auto& owner = d.layers[0];
     auto a = graph(owner);
-    for (const auto &child : owner.planes)
+    for (const auto& child : owner.planes)
         if (child.family == 0x22100001u || child.family == 0x22100002u) {
             Reader r(child.specific);
             for (unsigned lane = 0; lane < 3; ++lane)
                 for (int id : ids(r)) {
                     if (lane == 0) {
-                        for (auto &v : a.faces)
+                        for (auto& v : a.faces)
                             if (v.index == id)
                                 v.value.flags &= ~0x10000000u;
                     } else if (lane == 1) {
-                        for (auto &v : a.gradations)
+                        for (auto& v : a.gradations)
                             if (v.index == id) {
                                 auto g = decode_vector_gradation(v.value);
                                 g.flags &= ~0x10000000u;
                                 v.value = encode_vector_gradation(g);
                             }
                     } else
-                        for (auto &v : a.textures)
+                        for (auto& v : a.textures)
                             if (v.index == id) {
                                 auto t = decode_vector_texture(v.value);
                                 t.flags &= ~0x10000000u;
@@ -403,41 +399,38 @@ inline DocumentData bound_source(DocumentData d, bool full) {
     owner.specific = encode_vector_paint_archive(a);
     return d;
 }
-inline void published_headers(DocumentData &wanted, const DocumentData &source) {
-    auto &owner = wanted.layers[0];
+inline void published_headers(DocumentData& wanted, const DocumentData& source) {
+    auto& owner = wanted.layers[0];
     auto a = graph(owner), before = graph(source.layers[0]);
     auto ap = pools(a), bp = pools(before);
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         (([&] {
              std::set<int> x, y;
-             for (const auto &r : std::get<I>(ap))
+             for (const auto& r : std::get<I>(ap))
                  x.insert(r.index);
-             for (const auto &r : std::get<I>(bp))
+             for (const auto& r : std::get<I>(bp))
                  y.insert(r.index);
              if (owner.runtime_vector_high_water[I] &&
-                 (x != y || owner.runtime_vector_high_water[I] !=
-                                source.layers[0].runtime_vector_high_water[I]))
-                 (I < 6 ? a.base.high_water[I] : a.face_high_water[I - 6]) =
-                     *owner.runtime_vector_high_water[I];
+                 (x != y || owner.runtime_vector_high_water[I] != source.layers[0].runtime_vector_high_water[I]))
+                 (I < 6 ? a.base.high_water[I] : a.face_high_water[I - 6]) = *owner.runtime_vector_high_water[I];
          }()),
          ...);
     }(std::make_index_sequence<12>{});
     owner.specific = encode_vector_paint_archive(a);
 }
-inline void difference(const DocumentData &got, const DocumentData &expected) {
-    const auto &a = got.layers[0];
-    const auto &b = expected.layers[0];
+inline void difference(const DocumentData& got, const DocumentData& expected) {
+    const auto& a = got.layers[0];
+    const auto& b = expected.layers[0];
     for (unsigned i = 0; i < 12; ++i)
         if (a.runtime_vector_high_water[i] != b.runtime_vector_high_water[i])
-            std::cerr << "runtime H[" << i
-                      << "] got=" << a.runtime_vector_high_water[i].value_or(-999)
+            std::cerr << "runtime H[" << i << "] got=" << a.runtime_vector_high_water[i].value_or(-999)
                       << " expected=" << b.runtime_vector_high_water[i].value_or(-999) << '\n';
     if (a.specific != b.specific) {
         std::size_t i{};
         while (i < std::min(a.specific.size(), b.specific.size()) && a.specific[i] == b.specific[i])
             ++i;
-        std::cerr << "owner payload differs at " << i << " sizes " << a.specific.size() << "/"
-                  << b.specific.size() << '\n';
+        std::cerr << "owner payload differs at " << i << " sizes " << a.specific.size() << "/" << b.specific.size()
+                  << '\n';
     }
     for (std::size_t p = 0; p < a.planes.size(); ++p) {
         if (a.planes[p].specific != b.planes[p].specific)
@@ -446,18 +439,17 @@ inline void difference(const DocumentData &got, const DocumentData &expected) {
             std::cerr << "child " << p << " flags differ\n";
     }
 }
-inline DocumentData replay(const DocumentData &target, const DocumentData &receiver,
-                           const Scope &s) {
+inline DocumentData replay(const DocumentData& target, const DocumentData& receiver, const Scope& s) {
     auto expected = target;
-    auto &owner = expected.layers[0];
-    const auto &live = receiver.layers[0];
+    auto& owner = expected.layers[0];
+    const auto& live = receiver.layers[0];
     auto wanted = graph(owner), backing = graph(live);
     auto copy = selected(wanted, owner, s), release = retired(backing, live, s);
     if (s.full && s.draw) {
         auto p = pools(wanted), b = pools(backing);
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (std::erase_if(std::get<I>(p),
-                           [&](const auto &r) {
+                           [&](const auto& r) {
                                return std::ranges::find(copy[I], r.index) == copy[I].end() &&
                                       (!find(std::get<I>(b), r.index) ||
                                        std::ranges::find(release[I], r.index) != release[I].end());
@@ -472,16 +464,15 @@ inline DocumentData replay(const DocumentData &target, const DocumentData &recei
         owner.planes[p].common = live.planes[p].common;
     auto wp = pools(wanted), bp = pools(backing);
     const auto lane = [&]<std::size_t I>() {
-        auto &out = std::get<I>(wp);
-        const auto &in = std::get<I>(bp);
+        auto& out = std::get<I>(wp);
+        const auto& in = std::get<I>(bp);
         std::set<int> occupied;
-        for (auto &r : in)
+        for (auto& r : in)
             occupied.insert(r.index);
         int cursor = 0;
         while (occupied.contains(cursor))
             ++cursor;
-        int h =
-            live.runtime_vector_high_water[I].value_or(occupied.empty() ? -1 : *occupied.rbegin());
+        int h = live.runtime_vector_high_water[I].value_or(occupied.empty() ? -1 : *occupied.rbegin());
         bool touched = false;
         for (int id : release[I])
             if (occupied.erase(id)) {
@@ -503,17 +494,16 @@ inline DocumentData replay(const DocumentData &target, const DocumentData &recei
                         ++cursor;
             }
         std::set<int> expected_ids;
-        for (const auto &r : out)
+        for (const auto& r : out)
             expected_ids.insert(r.index);
         if (expected_ids != occupied)
-            throw std::runtime_error("history oracle pool membership closure, lane " +
-                                     std::to_string(I));
+            throw std::runtime_error("history oracle pool membership closure, lane " + std::to_string(I));
         if (touched)
             owner.runtime_vector_high_water[I] = h;
-        auto &wire = I < 6 ? wanted.base.high_water[I] : wanted.face_high_water[I - 6];
+        auto& wire = I < 6 ? wanted.base.high_water[I] : wanted.face_high_water[I - 6];
         wire = touched ? h : (I < 6 ? backing.base.high_water[I] : backing.face_high_water[I - 6]);
-        for (auto &r : out) {
-            const auto *old = find(in, r.index);
+        for (auto& r : out) {
+            const auto* old = find(in, r.index);
             if (std::ranges::find(copy[I], r.index) == copy[I].end()) {
                 if (!old)
                     throw std::runtime_error("history oracle uncaptured new record");
@@ -581,9 +571,9 @@ inline DocumentData replay(const DocumentData &target, const DocumentData &recei
     }(std::make_index_sequence<12>{});
     // 59DF00 installs each copied Loop's reciprocal MC side; this follows
     // the MC body copy and can replace a null-source side's retained pointer.
-    const auto link = [&](const VectorArchiveLoop &loop, int id, int kind) {
+    const auto link = [&](const VectorArchiveLoop& loop, int id, int kind) {
         for (auto member : loop.members)
-            for (auto &m : wanted.base.models)
+            for (auto& m : wanted.base.models)
                 if (m.index == member.model) {
                     m.value.targets[member.selector != 0] = id;
                     m.value.target_kinds[member.selector != 0] = kind;
@@ -593,8 +583,7 @@ inline DocumentData replay(const DocumentData &target, const DocumentData &recei
         link(value(wanted.loops, id), id, 0);
     for (int id : copy[7])
         link(value(wanted.regions, id).outer, id, 1);
-    const auto chain = [&](const std::vector<int> &old, const std::vector<int> &packet,
-                           unsigned pool) {
+    const auto chain = [&](const std::vector<int>& old, const std::vector<int>& packet, unsigned pool) {
         std::vector<int> out;
         for (int id : old)
             if (std::ranges::find(release[pool], id) == release[pool].end())
@@ -644,12 +633,12 @@ inline DocumentData replay(const DocumentData &target, const DocumentData &recei
             store(owner.planes[p], original);
             if (std::ranges::find(s.planes, p) != s.planes.end())
                 for (int id : original.lines)
-                    for (auto &r : wanted.base.lines)
+                    for (auto& r : wanted.base.lines)
                         if (r.index == id)
                             r.value.color = live.planes[p].common.color;
         }
-    owner.specific = owner.family == 0x21200000u ? encode_vector_paint_archive(wanted)
-                                                 : encode_vector_line_archive(wanted.base);
+    owner.specific =
+        owner.family == 0x21200000u ? encode_vector_paint_archive(wanted) : encode_vector_line_archive(wanted.base);
     return expected;
 }
-} // namespace clear_history_expectation
+}  // namespace clear_history_expectation

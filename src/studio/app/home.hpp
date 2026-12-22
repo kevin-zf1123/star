@@ -11,18 +11,21 @@ class Project;
 struct RecentDrawing {
     // The path identifies a member of an already opened project. It never
     // grants access to a file or refers to a ZIP extraction directory.
-    std::string member,name,track;
+    std::string member, name, track;
     int bank{-1};
-    std::size_t column{},frame{};
-    bool primary{},unbound{};
+    std::size_t column{}, frame{};
+    bool primary{}, unbound{};
     std::optional<std::size_t> draft;
-    bool operator==(const RecentDrawing&)const=default;
+    std::optional<std::size_t> timeline;
+    bool both_banks{};
+    bool operator==(const RecentDrawing&) const = default;
 };
 struct RestoredDrawing {
     ScoreBank bank{};
-    std::size_t column{},frame{};
+    std::size_t column{}, frame{};
     bool unbound{};
     std::optional<std::size_t> draft;
+    bool both_banks{};
 };
 struct PlaybackSettings {
     std::size_t first{}, last{};
@@ -75,4 +78,4 @@ struct Home {
     void remove(const fs::path&);
     void flush();
 };
-} // namespace retas::studio
+}  // namespace retas::studio

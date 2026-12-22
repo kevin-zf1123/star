@@ -12,10 +12,13 @@ struct Request {
     Transport time;
     std::uint64_t revision{};
     std::vector<MediaClip> tracks;
+    std::uint64_t stream{};
 };
 class Sources {
     struct Entry {
         std::filesystem::path path;
+        std::shared_ptr<const MediaResource> resource;
+        std::shared_ptr<const PlaybackFile> scope;
         std::unique_ptr<Decoder> source;
     };
     std::map<std::uint64_t, Entry> entries;
@@ -29,21 +32,24 @@ public:
         }
         std::erase_if(entries, [&](const auto& e) {
             auto it = std::ranges::find(r.tracks, e.first, &MediaClip::id);
-            return it == r.tracks.end() || it->file != e.second.path;
+            return it == r.tracks.end() || it->playback_file() != e.second.path || it->resource != e.second.resource;
         });
     }
     Decoder& get(const MediaClip& t) {
         auto& item = entries[t.id];
         if (!item.source) {
-            item.path = t.file;
-            item.source = open(t.file);
+            item.path = t.playback_file();
+            item.resource = t.resource;
+            item.scope = t.local;
+            item.source = open(t.playback_file());
         }
         return *item.source;
     }
     void clear() { entries.clear(); }
+    void drop(std::uint64_t id) { entries.erase(id); }
 };
 constexpr int sample_bytes = channels * sizeof(float);
-std::int64_t tick(std::int64_t f, unsigned fps) {
+std::int64_t tick(std::int64_t f, double fps) {
     return std::llround(double(f) * rate / fps);
 }
 class Output {
@@ -99,37 +105,53 @@ public:
         out.stop();
         sources.clear();
     }
-    void play(const Request& r, auto canceled) {
+    void play(const Request& r, auto canceled, std::string& unavailable) {
         auto& t = r.time;
-        if (!t.playing || !t.fps ||
-            std::ranges::none_of(r.tracks, [](auto& clip) { return clip.info.audio && !clip.muted && clip.gain>0; })) {
+        if (!t.playing || !t.fps || std::ranges::none_of(r.tracks, [](auto& clip) {
+                return clip.info.audio && !clip.muted && clip.gain > 0;
+            })) {
             if (previous)
                 silence();
             return;
         }
         out.prepare();
         sources.select(r);
-        if (!previous || previous->serial != t.serial || previous->origin != t.origin || previous->fps != t.fps ||
-            revision != r.revision || next(*previous, previous->frame) != t.frame || out.queued() <= 0) {
+        const bool changed = !previous || previous->serial != t.serial || previous->origin != t.origin ||
+                             previous->fps != t.fps || previous->first != t.first || previous->last != t.last ||
+                             previous->loop != t.loop || revision != r.revision;
+        auto buffered = out.queued();
+        // Frame presentation may cross more than one tick. Keep a continuous
+        // audio queue while the requested frame is still within that queue.
+        const auto gap = changed                      ? 0
+                         : t.frame >= previous->frame ? t.frame - previous->frame
+                         : t.loop                     ? (t.last - previous->frame) + 1 + (t.frame - t.first)
+                                                      : t.last + 1;
+        if (changed || buffered <= 0 || (gap > 1 && gap > std::size_t(std::ceil(.22 * t.fps)) + 1)) {
             out.stop();
             next_frame = t.frame;
         }
         previous = t;
         revision = r.revision;
-        // Buffer through the next frame. Round absolute sample boundaries to avoid
-        // accumulating a fractional sample error at non-divisors of the mix rate.
-        const auto required = std::max<std::int64_t>(1, tick(2, t.fps));
+        // A short lead absorbs a late presentation without delaying a manual
+        // seek (which resets the stream). Round absolute sample boundaries.
+        const auto required = std::max<std::int64_t>(rate / 8, tick(2, t.fps));
         auto pending = std::int64_t(out.queued());
         while (pending < required && next_frame <= t.last && !canceled()) {
             auto count = tick(next_frame + 1, t.fps) - tick(next_frame, t.fps);
             mix.assign(count * channels, 0.f);
             for (auto& item : r.tracks) {
-                if (!item.gain || !item.at(next_frame, t.fps, true))
+                const auto seconds = item.at(next_frame, t.fps, true);
+                if (!item.gain || !seconds)
                     continue;
-                const auto start =
-                    tick(std::int64_t(next_frame) - item.sound_start.value_or(item.start) + item.trim, t.fps);
+                const auto start = std::llround(*seconds * rate);
                 piece.resize(mix.size());
-                sources.get(item).audio(start, piece);
+                try {
+                    sources.get(item).audio(start, piece);
+                } catch (const std::runtime_error& e) {
+                    // One offline reference must not silence other tracks.
+                    unavailable = e.what();
+                    continue;
+                }
                 for (std::size_t j = 0; j < mix.size(); ++j)
                     mix[j] += piece[j] * static_cast<float>(item.gain);
             }
@@ -145,7 +167,7 @@ public:
         }
     }
 };
-} // namespace
+}  // namespace
 struct Player::Impl {
     std::mutex lock;
     std::condition_variable_any changed;
@@ -153,7 +175,6 @@ struct Player::Impl {
     std::shared_ptr<const VideoFrames> ready;
     std::string audio_error;
     std::function<void()> wake;
-    std::jthread video, sound;
     explicit Impl(std::function<void()> w)
         : wake(std::move(w)), video([this](std::stop_token stop) { decode(stop); }),
           sound([this](std::stop_token stop) { mix(stop); }) {}
@@ -166,100 +187,204 @@ struct Player::Impl {
         if (wake)
             wake();
     }
-    bool get(std::stop_token stop, std::shared_ptr<const Request>& request, bool sound_loop=false) {
+    bool get(std::stop_token stop, std::shared_ptr<const Request>& request, bool sound_loop = false) {
         std::unique_lock guard(lock);
         auto fresh = [&] { return latest != request; };
         // A one-frame loop has a stationary visual playhead. Refill the audio
         // queue without waking the UI or redrawing the same frame.
         if (sound_loop && request && request->time.playing && request->time.loop &&
             request->time.first == request->time.last && request->time.fps &&
-            std::ranges::any_of(request->tracks, [](auto& c){return c.info.audio && !c.muted && c.gain>0;}))
-            changed.wait_for(guard,stop,std::chrono::duration<double>(1./request->time.fps),fresh);
+            std::ranges::any_of(request->tracks, [](auto& c) { return c.info.audio && !c.muted && c.gain > 0; }))
+            changed.wait_for(guard, stop, std::chrono::duration<double>(1. / request->time.fps), fresh);
         else
-            changed.wait(guard,stop,fresh);
+            changed.wait(guard, stop, fresh);
         request = latest;
         return !stop.stop_requested() && bool(request);
     }
+    struct Saved {
+        std::shared_ptr<const VideoFrames> frame;
+        std::uint64_t bytes{}, used{};
+    };
+    std::map<std::size_t, Saved> recent;
+    std::uint64_t used_bytes{}, clock{};
+    std::shared_ptr<const VideoFrames> current;
+    bool backwards{};
+    std::uint64_t stream{};
+    bool relevant(const Request& r, std::size_t frame) const {
+        if (!latest || latest->stream != r.stream)
+            return false;
+        const auto& t = latest->time;
+        if (frame == t.frame)
+            return true;
+        if (!(r.time.playing && t.playing) || t.origin != r.time.origin || frame < t.first || frame > t.last ||
+            t.frame > t.last)
+            return false;
+        if (frame > t.frame)
+            return frame - t.frame <= t.prefetch_frames;
+        return t.loop && t.last - t.frame + 1 + (frame - t.first) <= t.prefetch_frames;
+    }
+    std::jthread video, sound;
+    // All fields above are accessed under lock. Only complete sets of
+    // simultaneous tracks can become visible or be reused by the UI.
+    void trim(std::uint64_t budget) {
+        while (!recent.empty() && (used_bytes > budget || recent.size() > 120)) {
+            auto victim = std::ranges::min_element(recent, {}, [](const auto& v) { return v.second.used; });
+            used_bytes -= victim->second.bytes;
+            recent.erase(victim);
+        }
+    }
+    std::shared_ptr<const VideoFrames> find(std::size_t frame) {
+        auto it = recent.find(frame);
+        if (it == recent.end())
+            return {};
+        it->second.used = ++clock;
+        return it->second.frame;
+    }
+    void keep(const std::shared_ptr<const VideoFrames>& result, std::uint64_t budget) {
+        if (!budget || !result->error.empty() || recent.contains(result->frame))
+            return;
+        std::uint64_t bytes = sizeof(VideoFrames);
+        for (auto& [_, image] : result->pictures) {
+            if (!image || image->rgba.size() > budget)
+                return;
+            bytes += image->rgba.size();
+            if (bytes > budget)
+                return;
+        }
+        if (bytes > budget)
+            return;
+        recent.emplace(result->frame, Saved{result, bytes, ++clock});
+        used_bytes += bytes;
+        trim(budget);
+    }
     void decode(std::stop_token stop) {
-        std::shared_ptr<const Request> r, owner;
-        std::shared_ptr<const VideoFrames> active, prepared;
+        std::shared_ptr<const Request> r;
         Sources sources;
         while (get(stop, r)) {
             sources.select(*r);
             const auto& t = r->time;
-            const bool same_source = owner && owner->time.serial == t.serial && owner->time.fps == t.fps &&
-                                     owner->revision == r->revision && owner->tracks == r->tracks;
-            if (!same_source) {
-                active.reset();
-                prepared.reset();
-            }
-            owner = r;
-            auto picture = [&](std::size_t frame) {
+            auto picture = [&](std::size_t frame, bool speculative) {
                 auto result = std::make_shared<VideoFrames>();
                 result->serial = t.serial;
                 result->revision = r->revision;
-                result->frame = frame;
                 result->fps = t.fps;
+                result->frame = frame;
+                bool complete = true;
                 for (const auto& clip : r->tracks) {
                     auto at = clip.at(frame, t.fps);
-                    if (!at)
+                    if (!at || (clip.view == MediaView::Underlay && !clip.opacity))
                         continue;
-                    try {
-                        if (auto img = sources.get(clip).video(*at))
-                            result->pictures.emplace(clip.id, std::move(img));
-                    } catch (const std::exception& e) {
-                        result->error = e.what();
+                    {
+                        std::lock_guard guard(lock);
+                        if (stop.stop_requested() || (r != latest && !relevant(*r, frame)))
+                            return false;
                     }
-                    if (stop.stop_requested())
-                        break;
+                    try {
+                        auto img = sources.get(clip).video(*at);
+                        // Reposition an exhausted reader once. A miss on one
+                        // track must never leave that track parked at EOF.
+                        if (!img && !speculative) {
+                            sources.drop(clip.id);
+                            img = sources.get(clip).video(*at);
+                        }
+                        if (img)
+                            result->pictures.emplace(clip.id, std::move(img));
+                        else
+                            complete = false;
+                    } catch (const std::exception& e) {
+                        sources.drop(clip.id);
+                        result->error = e.what();
+                        complete = false;
+                    }
                 }
-                return result;
+                bool publish = false;
+                {
+                    std::lock_guard guard(lock);
+                    // A prefetch can become the foreground request halfway
+                    // through decoding its tracks. Finish that same set once.
+                    if (stop.stop_requested() || (r != latest && !relevant(*r, frame)))
+                        return false;
+                    if (complete)
+                        keep(result, latest->time.prefetch_bytes);
+                    publish = latest->time.frame == frame && (!speculative || complete);
+                    if (publish)
+                        ready = current = result;
+                }
+                if (publish)
+                    signal();
+                return complete;
             };
-            if (prepared && prepared->frame == t.frame)
-                active = std::move(prepared);
-            else if (!active || active->frame != t.frame)
-                active = picture(t.frame);
-            if (stop.stop_requested())
-                return;
+            bool hit, reverse;
             {
                 std::lock_guard guard(lock);
                 if (r != latest)
                     continue;
-                ready = active;
+                hit = bool(current);
+                reverse = backwards && !t.playing;
             }
-            signal();
-            // Keep the decoder sequential during playback. Only the next
-            // project frame is speculative. A new seek takes precedence,
-            // and an edit or a rate change invalidates the pair.
-            const auto future = next(t, t.frame);
-            if (!t.playing || !t.fps || !t.prefetch_bytes || future > t.last || future == t.frame) {
-                prepared.reset();
+            if (!hit && !picture(t.frame, false))
                 continue;
+            if (!t.fps || !t.prefetch_bytes || !t.prefetch_frames || t.frame < t.first || t.frame > t.last)
+                continue;
+            // Speculation runs outside the UI lock and yields to a newer
+            // playhead between tracks. Always reserve space for the current
+            // set before evicting a recently seen frame for a prediction.
+            std::size_t wanted = t.frame;
+            auto remaining = t.prefetch_bytes;
+            {
+                std::lock_guard guard(lock);
+                if (auto it = recent.find(t.frame); it != recent.end())
+                    remaining -= std::min(remaining, it->second.bytes);
             }
-            if (prepared && prepared->frame == future)
-                continue;
-            prepared.reset();
-            auto bytes = t.prefetch_bytes;
-            bool fits = true, has_video = false;
-            for (const auto& clip : r->tracks) {
-                if (!clip.at(future, t.fps))
-                    continue;
-                const auto pixels = std::uint64_t(clip.info.width) * clip.info.height;
-                if (pixels > bytes / 4) {
-                    fits = false;
-                    break;
+            for (unsigned n = 0; n < std::min(24u, t.prefetch_frames); ++n) {
+                if (reverse) {
+                    if (wanted <= t.first)
+                        break;
+                    --wanted;
+                } else {
+                    if (wanted == t.last && !t.loop)
+                        break;
+                    wanted = next(t, wanted);
                 }
-                bytes -= 4 * pixels;
-                has_video = true;
-            }
-            if (!fits || !has_video)
-                continue;
-            {
-                std::lock_guard guard(lock);
-                if (r != latest)
+                if (wanted == t.frame || wanted > t.last)
+                    break;
+                bool available = false;
+                {
+                    std::lock_guard guard(lock);
+                    if (stop.stop_requested() || r != latest)
+                        break;
+                    // A prefetched frame may be older in the LRU than several
+                    // just-presented images. Promote the entire upcoming window
+                    // before admitting its tail, or the very next tick can evict
+                    // itself, forcing the reader to rewind across a GOP.
+                    if (auto found = recent.find(wanted); found != recent.end()) {
+                        if (found->second.bytes > remaining)
+                            break;
+                        remaining -= found->second.bytes;
+                        found->second.used = ++clock;
+                        available = true;
+                    }
+                }
+                if (available)
                     continue;
+                std::uint64_t required = sizeof(VideoFrames);
+                if (required > remaining)
+                    break;
+                for (const auto& clip : r->tracks)
+                    if (clip.at(wanted, t.fps) && (clip.view == MediaView::Subview || clip.opacity)) {
+                        auto count = std::uint64_t(clip.info.width) * clip.info.height;
+                        if (count > (remaining - required) / 4) {
+                            required = remaining + 1;
+                            break;
+                        }
+                        required += count * 4;
+                    }
+                if (required > remaining)
+                    break;
+                remaining -= required;
+                if (!picture(wanted, true))
+                    break;
             }
-            prepared = picture(future);
         }
     }
     void mix(std::stop_token stop) {
@@ -269,12 +394,21 @@ struct Player::Impl {
         while (get(stop, r, healthy)) {
             try {
                 healthy = true;
-                output.play(*r, [&] {
+                std::string unavailable;
+                output.play(
+                    *r,
+                    [&] {
+                        std::lock_guard guard(lock);
+                        return stop.stop_requested() || !latest->time.playing ||
+                               latest->time.serial != r->time.serial || latest->time.origin != r->time.origin ||
+                               latest->revision != r->revision;
+                    },
+                    unavailable);
+                if (!unavailable.empty()) {
                     std::lock_guard guard(lock);
-                    return stop.stop_requested() || !latest->time.playing ||
-                           latest->time.serial != r->time.serial || latest->time.origin != r->time.origin ||
-                           latest->revision != r->revision;
-                });
+                    if (latest == r)
+                        audio_error = std::move(unavailable);
+                }
             } catch (const std::exception& e) {
                 healthy = false;
                 output.silence();
@@ -291,25 +425,46 @@ struct Player::Impl {
 Player::Player(std::function<void()> w) : impl_(std::make_unique<Impl>(std::move(w))) {
 }
 Player::~Player() = default;
-void Player::update(Transport state, const MediaTimeline& media,const std::optional<MediaClip>& sheet_audio) {
+void Player::update(Transport state, const MediaTimeline& media, const std::optional<MediaClip>& sheet_audio,
+                    const std::vector<MediaClip>* preview) {
     auto& p = *impl_;
     std::lock_guard guard(p.lock);
-    const auto& tracks=media.tracks();
+    const auto& tracks = preview ? *preview : media.tracks();
     if (p.latest && p.latest->time == state && p.latest->revision == media.revision() &&
-        p.latest->tracks.size()==tracks.size()+std::size_t(bool(sheet_audio))&&
-        std::equal(tracks.begin(),tracks.end(),p.latest->tracks.begin())&&
-        (!sheet_audio||p.latest->tracks.back()==*sheet_audio))return;
-    auto request=std::make_shared<Request>(Request{state,media.revision(),tracks});
-    if(sheet_audio)request->tracks.push_back(*sheet_audio);
-    // Only results for this request may be consumed after update().
-    p.ready.reset();
-    p.latest=std::move(request);
+        p.latest->tracks.size() == tracks.size() + std::size_t(bool(sheet_audio)) &&
+        std::equal(tracks.begin(), tracks.end(), p.latest->tracks.begin()) &&
+        (!sheet_audio || p.latest->tracks.back() == *sheet_audio))
+        return;
+    auto request = std::make_shared<Request>(Request{state, media.revision(), tracks});
+    if (sheet_audio)
+        request->tracks.push_back(*sheet_audio);
+    const bool same = p.latest && p.latest->time.serial == state.serial && p.latest->time.fps == state.fps &&
+                      p.latest->revision == request->revision && p.latest->tracks == request->tracks;
+    if (!same) {
+        ++p.stream;
+        p.recent.clear();
+        p.used_bytes = 0;
+        p.current.reset();
+        p.backwards = false;
+    } else if (p.latest->time.frame != state.frame) {
+        p.backwards = state.frame < p.latest->time.frame;
+        p.current.reset();
+    }
+    request->stream = p.stream;
+    p.trim(state.prefetch_bytes);
+    if (!p.current)
+        p.current = p.find(state.frame);
+    // A cached pair is delivered in the same UI tick as the seek.
+    p.ready = p.current;
+    p.latest = std::move(request);
     p.changed.notify_all();
 }
-std::shared_ptr<const VideoFrames> Player::poll(std::string& error) {
+std::shared_ptr<const VideoFrames> Player::poll(std::string& error, bool recall) {
     auto& p = *impl_;
     std::lock_guard guard(p.lock);
     error = std::exchange(p.audio_error, {});
+    if (!p.ready && recall)
+        return p.current;
     return std::exchange(p.ready, {});
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

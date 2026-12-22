@@ -9,6 +9,7 @@ target_sources(retas_core PRIVATE
   edit/vector_gray_line_spatial.cpp
   edit/vector_grouped_face_delete.cpp
   edit/vector_joint_connect.cpp
+  edit/vector_joint_fit.cpp
   edit/vector_joint_line.cpp
   edit/vector_joint_region.cpp
   edit/vector_line_color_cut.cpp

@@ -26,7 +26,8 @@ void clock_cases() {
     v.start = 25;
     require(v.at(0, 24, true) == 1. && !v.at(24, 24), "dragging movie did not move detached audio");
     v.muted = true;
-    require(!v.at(0,24,true)&&v.at(25,24)&&v.position(0,24,true)==1.,"mute removes audio but keeps the lane");
+    require(!v.at(0, 24, true) && v.at(25, 24) && v.position(0, 24, true) == 1.,
+            "mute removes audio but keeps the lane");
     v.sound_start.reset();
     v.visible = false;
     v.muted = false;
@@ -45,7 +46,7 @@ void project_cases(const fs::path& tmp) {
     MediaClip a;
     a.file = sound;
     a.info = {3, 0, 0, true};
-    a.replaces_sheet_audio=true;
+    a.replaces_sheet_audio = true;
     a.start = 20;
     auto music = p.media().add(a);
     const auto recovery = tmp / "session.msgpack";
@@ -58,7 +59,7 @@ void project_cases(const fs::path& tmp) {
     auto edit = *p.media().find(id);
     edit.start = 9;
     edit.sound_start = 12;
-    edit.gain=.18;
+    edit.gain = .18;
     edit.view = MediaView::Subview;
     p.media().update(edit);
     p.finish_cut(first.get());
@@ -69,7 +70,7 @@ void project_cases(const fs::path& tmp) {
     require(q.media().tracks().size() == 2 && q.media().find(id)->start == 3 &&
                 read_file(q.media().find(id)->file) == data,
             "reopen archived video");
-    require(q.media().find(music)->replaces_sheet_audio,"score audio override lost");
+    require(q.media().find(music)->replaces_sheet_audio, "score audio override lost");
     require(q.media().find(music)->file == sound && !q.media().find(music)->embedded, "external link was copied");
     int files = 0;
     for (auto& file : fs::directory_iterator(q.root() / "Media"))
@@ -105,7 +106,7 @@ void project_cases(const fs::path& tmp) {
     refused([&] { (void)p.publish_cut(path, spec.bank, true).get(); }, "missing import silently saved");
     require(read_file(path) == before && p.modified(), "failed media publication changed the archive");
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         Temporary tmp;

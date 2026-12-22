@@ -1,5 +1,6 @@
 #include "../../platform/publish_file.hpp"
 #include "movie_export.hpp"
+#include "../media/projected_image.hpp"
 #include "../project/cut_io.hpp"
 #include "../project/labels.hpp"
 #include "../render/motion_stream.hpp"
@@ -77,8 +78,8 @@ public:
 #endif
             if (!target.number)
                 throw std::runtime_error("movie.exists");
-            name = target.file.parent_path() / path_of(utf8(target.file.stem()) + " (" + std::to_string(index) +
-                                                       ")" + utf8(target.file.extension()));
+            name = target.file.parent_path() / path_of(utf8(target.file.stem()) + " (" + std::to_string(index) + ")" +
+                                                       utf8(target.file.extension()));
         }
     }
 };
@@ -90,7 +91,7 @@ public:
     media::Decoder& get(const MediaClip& t) {
         auto& current = sources[t.id];
         if (!current)
-            current = media::open(t.file);
+            current = media::open(t.playback_file());
         return *current;
     }
 };
@@ -106,11 +107,11 @@ struct Mix {
         const auto length = sample_boundary(frame + 1, fps) - sample_boundary(frame, fps);
         bus.assign(std::size_t(length) * media::channels, 0);
         for (const auto& track : clips) {
-            if (!track.at(frame, fps, true) || !track.gain)
+            const auto seconds = track.at(frame, fps, true);
+            if (!seconds || !track.gain)
                 continue;
-            const auto offset = std::int64_t(frame) - track.sound_start.value_or(track.start) + track.trim;
             part.resize(bus.size());
-            inputs.get(track).audio(sample_boundary(offset, fps), part);
+            inputs.get(track).audio(std::llround(*seconds * media::rate), part);
             for (std::size_t i = 0; i < bus.size(); ++i)
                 bus[i] += part[i] * float(track.gain);
         }
@@ -123,10 +124,13 @@ struct Background {
     Inputs inputs;
     Bytes pixels;
     Rgba compose(const MoviePlan& plan, std::size_t frame, Rgba drawing, std::stop_token stop) {
-        if (plan.underlay.empty())
+        if (!plan.needs_alpha())
             return drawing;
         const auto w = plan.artwork.result.width, h = plan.artwork.result.height;
         pixels.assign(drawing.size(), 255);
+        if (plan.paper != std::array<std::uint8_t, 3>{255, 255, 255})
+            for (std::size_t i = 0; i < pixels.size(); i += 4)
+                std::copy(plan.paper.begin(), plan.paper.end(), pixels.begin() + i);
         for (const auto& track : plan.underlay) {
             auto seconds = track.at(frame, plan.fps);
             if (!seconds)
@@ -134,34 +138,18 @@ struct Background {
             auto pic = inputs.get(track).video(*seconds);
             if (!pic)
                 throw std::runtime_error("media.decode");
-            double x = track.x, y = track.y, width = track.width, height = track.height;
-            if (!width) {
-                const auto s = std::min(double(w) / pic->width, double(h) / pic->height);
-                width = s * pic->width;
-                height = s * pic->height;
-                x = (w - width) * .5;
-                y = (h - height) * .5;
-            }
-            if (!(width > 0 && height > 0))
-                continue;
-            auto edge = [](double value, int limit) {
-                return int(std::clamp(std::ceil(value - .5), 0., double(limit)));
-            };
-            const int left = edge(x, w), right = edge(x + width, w), bottom = edge(y + height, h);
-            for (int j = edge(y, h); j < bottom; ++j) {
-                poll_export(stop);
-                const auto v = std::clamp((j + .5 - y) / height, 0., 1.);
-                const auto sy = std::min(unsigned(v * pic->height), pic->height - 1);
-                for (int i = left; i < right; ++i) {
-                    const auto u = std::clamp((i + .5 - x) / width, 0., 1.);
-                    auto sx = std::min(unsigned(u * pic->width), pic->width - 1);
-                    const auto* src = pic->rgba.data() + (std::size_t(sy) * pic->width + sx) * 4;
+            const auto pose = plan.stage.video_sample(track, double(frame), plan.paper_width, plan.paper_height);
+            const media::ProjectedImage projected(pose.placement);
+            auto [x, y] = pose.inset;
+            projected.visit(
+                {x, y, std::max(0, w - 2 * x), std::max(0, h - 2 * y)}, [&](int) { poll_export(stop); },
+                [&](int i, int j, double u, double v) {
+                    const auto src = media::bicubic_pixel(*pic, u, v);
                     auto* dst = pixels.data() + (std::size_t(j) * w + i) * 4;
-                    const auto alpha = unsigned(std::lround(track.opacity * src[3]));
+                    const auto alpha = unsigned(std::lround(pose.opacity * src[3]));
                     for (int k = 0; k < 3; ++k)
                         dst[k] = std::uint8_t((alpha * src[k] + (255 - alpha) * dst[k] + 127) / 255);
-                }
-            }
+                });
         }
         for (std::size_t i = 0; i < drawing.size(); i += 4) {
             const unsigned alpha = drawing[i + 3];
@@ -171,7 +159,7 @@ struct Background {
         return pixels;
     }
 };
-} // namespace
+}  // namespace
 
 fs::path default_movie_folder(const Project& p) {
     if (p.packed())
@@ -180,13 +168,12 @@ fs::path default_movie_folder(const Project& p) {
         return p.sheet_path().parent_path();
     return p.root();
 }
-std::string
-movie_basename(const Project& project, std::span<const MotionTrack> tracks, const MoviePreferences& options) {
+std::string movie_basename(const Project& project, std::span<const MotionTrack> tracks,
+                           const MoviePreferences& options) {
     std::string name;
     auto add = [&](std::string part) {
         for (auto& c : part)
-            if (static_cast<unsigned char>(c) < 32 ||
-                std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos)
+            if (static_cast<unsigned char>(c) < 32 || std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos)
                 c = '_';
         while (!part.empty() && (part.back() == '.' || part.back() == ' '))
             part.pop_back();
@@ -202,13 +189,15 @@ movie_basename(const Project& project, std::span<const MotionTrack> tracks, cons
         auto dir = project.packed() ? project.source_path().stem() : default_movie_folder(project).filename();
         add(utf8(dir));
     }
-    add(options.base.empty()
-            ? (project.sheet_path().empty() ? project.cut_name() : utf8(project.sheet_path().stem()))
-            : options.base);
+    add(options.base.empty() ? (project.sheet_path().empty() ? project.cut_name() : utf8(project.sheet_path().stem()))
+                             : options.base);
     if (options.layers && project.sheet())
         for (auto [bank, track] : tracks) {
-            const auto& row = layers(project.sheet()->data(), bank).at(track);
-            add(decode_native_preference_text(row.name, project.encoding()));
+            const auto& rows = layers(project.sheet()->data(), bank);
+            if (track < rows.size())
+                add(decode_native_preference_text(rows[track].name, project.encoding()));
+            else if (track - rows.size() < project.draft_tracks().size())
+                add(project.draft_tracks()[track - rows.size()].name);
         }
     if (options.lo)
         add("LO");
@@ -217,16 +206,21 @@ movie_basename(const Project& project, std::span<const MotionTrack> tracks, cons
     return name;
 }
 
-MoviePlan MoviePlan::capture(const Project& p,
-                             std::span<const MotionTrack> tracks,
-                             std::size_t first,
-                             std::size_t last,
-                             const MoviePreferences& options,
-                             std::shared_ptr<FrameStore> store,
-                             std::optional<MediaClip> native) {
+MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> tracks, std::size_t first, std::size_t last,
+                             const MoviePreferences& options, std::shared_ptr<FrameStore> store,
+                             std::optional<MediaClip> native, std::span<const ExposureStyle> styles) {
     MoviePlan job;
-    job.artwork = MotionPlan::capture(p, tracks, first, last);
+    const auto source = options.timeline ? MotionSource::Display : MotionSource::Authored;
+    job.artwork = MotionPlan::capture(p, tracks, first, last, true, source, styles);
     job.show_shadow = options.show_shadow;
+    job.stage = p.stage();
+    job.paper_width = p.active_id() ? p.active().document->data.base.width() : job.artwork.result.width;
+    job.paper_height = p.active_id() ? p.active().document->data.base.height() : job.artwork.result.height;
+    if (auto& color = p.clip_paper(); color && (color->visible || p.clip_file()))
+        for (unsigned i = 0; i < 3; ++i) {
+            auto a = color->opacity;
+            job.paper[i] = std::uint8_t(((color->color[i] >> 24) * a + 255 * (256 - a) + 128) / 256);
+        }
     job.fps = p.sheet()->data().general.fps;
     if (!job.fps)
         throw std::invalid_argument("movie.timing");
@@ -244,6 +238,7 @@ MoviePlan MoviePlan::capture(const Project& p,
         job.sound.push_back(std::move(*native));
     if (options.sound && job.sound.empty())
         throw std::invalid_argument("movie.no_audio");
+    job.transparent_cache = job.needs_alpha();
     auto& result = job.artwork.result;
     if (job.cache) {
         std::map<DrawingId, DrawingKey> keys;
@@ -251,26 +246,26 @@ MoviePlan MoviePlan::capture(const Project& p,
             job.cache->observe(k);
             keys.emplace(k.id, k);
         }
-        const ThumbnailRequest full{result.width, result.height, true, false, !job.underlay.empty(), job.show_shadow};
+        const ThumbnailRequest full{result.width, result.height, true, false, job.needs_alpha(), job.show_shadow};
         for (auto& item : result.unique) {
             std::vector<DrawingKey> sources;
             for (auto id : item.drawings)
                 sources.push_back(keys.at(id));
-            job.keys.push_back(job.cache->exposure(sources, result.width, result.height, full));
+            job.keys.push_back(
+                job.cache->exposure(sources, result.width, result.height, full, item.styles, item.samples));
         }
     }
     return job;
 }
 
-fs::path
-MoviePlan::write(const MovieTarget& target, MovieStatus& status, const fs::path& worker, unsigned threads) && {
+fs::path MoviePlan::write(const MovieTarget& target, MovieStatus& status, const fs::path& worker, unsigned threads) && {
     const auto stop = status.cancel.get_token();
     poll_export(stop);
     const auto format = format_of(target.file);
     Staging staging(target.file);
     auto& result = artwork.result;
     const auto first = result.first;
-    const ThumbnailRequest full{result.width, result.height, true, false, !underlay.empty(), show_shadow};
+    const ThumbnailRequest full{result.width, result.height, true, false, needs_alpha(), show_shadow};
     media::MovieSpec spec{result.width, result.height, fps, result.frames.size()};
     Mix mix;
     if (!sound.empty())
@@ -356,20 +351,42 @@ void MovieQueue::start() {
     if (!job.info->state.compare_exchange_strong(state, State::Running))
         return;
     try {
-        writer_ =
-            std::async(std::launch::async,
-                       [plan = std::move(job.plan),
-                        target = std::move(job.target),
-                        info = job.info,
-                        worker = job.worker,
-                        threads = job.threads] { return std::move(*plan).write(target, *info, worker, threads); });
+        writer_ = std::async(std::launch::async,
+                             [plan = std::move(job.plan), target = std::move(job.target), info = job.info,
+                              worker = job.worker, threads = job.threads, source = std::move(job.recording)]() mutable {
+                                 if (source.valid()) {
+                                     auto stop = info->cancel.get_token();
+                                     auto snapshot = source.get();
+                                     poll_export(stop);
+                                     Staging stage(target.file);
+                                     snapshot(stage.file, stop, info->frames, info->total);
+                                     auto expected = State::Running;
+                                     if (!info->state.compare_exchange_strong(expected, State::Publishing))
+                                         throw std::runtime_error("movie.cancelled");
+                                     return stage.publish(target);
+                                 }
+                                 return std::move(*plan).write(target, *info, worker, threads);
+                             });
     } catch (const std::exception& ex) {
         job.info->error = ex.what();
         job.info->state = State::Failed;
     }
 }
-std::shared_ptr<MovieStatus>
-MovieQueue::submit(MoviePlan plan, MovieTarget target, fs::path worker, unsigned threads) {
+std::shared_ptr<MovieStatus> MovieQueue::submit_recording(std::future<media::RecordingExport> source,
+                                                          MovieTarget target, std::string title, std::size_t count) {
+    if (format_of(target.file) != media::MovieFormat::Mp4 || !source.valid())
+        throw std::invalid_argument("movie.format_error");
+    if (!target.file.is_absolute())
+        throw std::invalid_argument("movie.directory_error");
+    auto info = std::make_shared<MovieStatus>();
+    info->title = std::move(title);
+    info->file = target.file;
+    info->total = count;
+    jobs_.push_back({info, {}, std::move(target), {}, 0, std::move(source)});
+    start();
+    return info;
+}
+std::shared_ptr<MovieStatus> MovieQueue::submit(MoviePlan plan, MovieTarget target, fs::path worker, unsigned threads) {
     (void)format_of(target.file);
     if (!target.file.is_absolute())
         throw std::invalid_argument("movie.directory_error");
@@ -420,4 +437,4 @@ std::shared_ptr<MovieStatus> MovieQueue::poll() {
     start();
     return job;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

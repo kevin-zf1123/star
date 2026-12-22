@@ -3,13 +3,13 @@
 #include "score.hpp"
 
 namespace retas {
-constexpr std::size_t score_csv_max_output_bytes=retas::capacity::bytes;
+constexpr std::size_t score_csv_max_output_bytes = retas::capacity::bytes;
 // Runtime-encoded resource strings, not Unicode text. These six fields map to
 // PaintMan resources427D/427E/427F/42E0/42E1/42E2. Custom fields are bounded to
-//65535 bytes and consumed through their first NUL, like native RCString printf.
+// 65535 bytes and consumed through their first NUL, like native RCString printf.
 struct ScoreCsvResources {
-    Bytes primary_header,derived_header,voice_header;
-    Bytes open_circle,filled_circle,cross;
+    Bytes primary_header, derived_header, voice_header;
+    Bytes open_circle, filled_circle, cross;
 };
 // The shipped PaintMan/share.sys Chinese resource profile (GB18030 bytes).
 ScoreCsvResources native_score_csv_resources();
@@ -26,5 +26,5 @@ Bytes encode_score_csv(const ScoreData&);
 // names expand archive CR, while fixed labels and Voice remain raw bytes.
 // Stateless; ScoreDocument owns successful-save baseline publication.
 Bytes encode_score_csv_native(const ScoreData&);
-Bytes encode_score_csv(const ScoreData&,const ScoreCsvResources&);
-}
+Bytes encode_score_csv(const ScoreData&, const ScoreCsvResources&);
+}  // namespace retas

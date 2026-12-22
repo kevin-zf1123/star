@@ -19,6 +19,7 @@
 #include <stdexcept>
 
 namespace retas::studio::media::clip_detail {
+inline constexpr std::uint64_t max_canvas_pixels = 128u * 1024 * 1024;
 inline void check(bool valid) {
     if (!valid)
         throw std::runtime_error("reference.invalid");
@@ -32,8 +33,17 @@ struct Extent {
     std::uint64_t pos{}, size{};
 };
 class Chunks {
+#ifdef _WIN32
+    struct CloseFile {
+        void operator()(void*) const noexcept;
+    };
+    std::unique_ptr<void, CloseFile> input;
+    void read_bytes(std::uint64_t offset, std::span<std::uint8_t> data);
+#else
     std::ifstream input;
+#endif
     const std::uint64_t length;
+    std::span<const std::uint8_t> memory_;
 
 public:
     Bytes sql;
@@ -41,12 +51,43 @@ public:
     Bytes read(Extent location) {
         auto [pos, n] = location;
         check(pos <= length && n <= length - pos && n <= std::numeric_limits<std::streamsize>::max());
-        input.seekg(std::streamoff(pos));
+        if (!memory_.empty()) {
+            const auto part = memory_.subspan(pos, n);
+            return {part.begin(), part.end()};
+        }
         Bytes data(std::size_t(n), 0);
+#ifdef _WIN32
+        read_bytes(pos, data);
+#else
+        input.seekg(std::streamoff(pos));
         check(bool(input.read(reinterpret_cast<char*>(data.data()), std::streamsize(n))));
+#endif
         return data;
     }
-    explicit Chunks(const fs::path& f) : input(f, std::ios::binary), length(fs::file_size(f)) {
+    void close_reader() {
+#ifdef _WIN32
+        input.reset();
+#else
+        if (input.is_open())
+            input.close();
+#endif
+    }
+#ifdef _WIN32
+    void open_reader(const fs::path&);
+#else
+    void open_reader(const fs::path& path) {
+        input.open(path, std::ios::binary);
+        check(input.good() && fs::file_size(path) == length);
+    }
+#endif
+    explicit Chunks(const fs::path& f) : length(fs::file_size(f)) {
+        open_reader(f);
+        load();
+    }
+    explicit Chunks(std::span<const std::uint8_t> bytes) : length(bytes.size()), memory_(bytes) { load(); }
+
+private:
+    void load() {
         auto magic = read({0, 24});
         check(std::memcmp(magic.data(), "CSFCHUNK", 8) == 0);
         Reader intro(magic);
@@ -94,6 +135,10 @@ public:
         for (int i = 0; i < sqlite3_column_count(p); ++i)
             fields.emplace(sqlite3_column_name(p, i), i);
     }
+    void bind(int n, const Bytes& data) {
+        check(data.size() <= INT_MAX &&
+              sqlite3_bind_blob(handle.get(), n, data.data(), int(data.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+    }
     void bind(int n, sqlite3_int64 id) { check(sqlite3_bind_int64(handle.get(), n, id) == SQLITE_OK); }
     bool step() {
         auto result = sqlite3_step(handle.get());
@@ -110,10 +155,11 @@ public:
             return fallback;
         return sqlite3_column_int64(handle.get(), i);
     }
-    double real(std::string_view name,double fallback=0.) const {
-        int i=index(name);
-        if(i<0 || sqlite3_column_type(handle.get(),i)==SQLITE_NULL)return fallback;
-        double value=sqlite3_column_double(handle.get(),i);
+    double real(std::string_view name, double fallback = 0.) const {
+        int i = index(name);
+        if (i < 0 || sqlite3_column_type(handle.get(), i) == SQLITE_NULL)
+            return fallback;
+        double value = sqlite3_column_double(handle.get(), i);
         check(std::isfinite(value));
         return value;
     }
@@ -135,14 +181,33 @@ public:
 };
 using Id = std::int64_t;
 struct Layer {
-    Id first{}, next{}, type{}, raster{}, embedded{}, stroke{}, x{}, y{};
-    std::string uuid,link,name;
-    Id offset_x{},offset_y{};
-    bool vector{},folder{},line_color{};
-    bool visible{}, animation{}, mask{}, clipped{};
+    Id first{}, next{}, type{}, raster{}, embedded{}, stroke{}, x{}, y{}, thumbnail{};
+    std::string uuid, link, name, item;
+    Id offset_x{}, offset_y{}, mask{}, mask_x{}, mask_y{};
+    bool vector{}, folder{}, line_color{}, locked{};
+    bool visible{}, animation{}, use_mask{}, clipped{}, light_table{}, movie{}, audio{};
     unsigned mode{}, opacity{};
     std::array<std::uint8_t, 3> color{};
-    Bytes placement;
+    Bytes placement, camera;
+    bool keyframes{}, keyframes_disabled{};
+    std::array<double, 2> camera_center{};
+    bool auxiliary() const { return light_table || type == 10016 || type == 800 || audio || movie; }
+    Homography image_placement() const {
+        supports(placement.size() >= 184);
+        Reader reader(std::span{placement}.subspan(120));
+        Quadrilateral corners;
+        for (auto i : {0, 1, 3, 2}) {
+            auto& p = corners[i];
+            p = {reader.f64() + offset_x, reader.f64() + offset_y};
+            supports(std::isfinite(p.x) && std::isfinite(p.y) && std::abs(p.x) <= capacity::extent &&
+                     std::abs(p.y) <= capacity::extent);
+        }
+        const auto [a, b, c, d] = corners;
+        const bool flip = (b.x - a.x) * (d.y - a.y) < (b.y - a.y) * (d.x - a.x);
+        if (!flip)
+            return Homography::unit_to(corners);
+        return Homography::unit_to({b, a, d, c}) * Homography::translate(1, 0) * Homography::scale(-1, 1);
+    }
 };
 inline void over(std::uint8_t* dst, const std::uint8_t* rgb, unsigned alpha) {
     if (!alpha)
@@ -160,30 +225,54 @@ inline void over(std::uint8_t* dst, const std::uint8_t* rgb, unsigned alpha) {
 struct Raster {
     unsigned width{}, height{};
     Extent extent;
+    unsigned channels{5};
+    std::array<std::uint8_t, 4> initial{};
 };
 struct ReaderState {
     Chunks& chunks;
     sqlite3* db;
-    Id root{}, active{}, canvas_id{}, unit{};
-    double dpi{};
+    Id root{}, active{}, canvas_id{}, unit{}, paper_id{};
+    std::int64_t work_time_ms{};
+    std::optional<ClipPaper> paper;
+    double dpi{}, page_width{}, page_height{};
+    ExpressionColor expression{};
     Bytes profile;
-    std::map<Id,Id> parent;
+    std::map<Id, Id> parent;
     unsigned w{}, h{};
     std::map<Id, Layer> nodes;
     std::map<std::string, Id, std::less<>> proxies;
     std::set<Id> active_path;
+    std::map<Id, Id> exposed;
     std::shared_ptr<spiderui::Image> output;
     explicit ReaderState(Chunks& file, sqlite3* db) : chunks(file), db(db) {}
-    Raster raster(Id id) {
+    struct Appearance {
+        bool visible{true};
+        unsigned opacity{256};
+        std::size_t shared_ancestors{};
+    };
+    Appearance appearance(Id id) const {
+        Appearance result;
+        for (std::size_t depth = 0;; ++depth) {
+            check(depth < nodes.size());
+            const auto& layer = nodes.at(id);
+            result.visible &= layer.visible;
+            result.opacity = (result.opacity * layer.opacity + 128) / 256;
+            result.shared_ancestors += active_path.contains(id);
+            auto it = parent.find(id);
+            if (it == parent.end())
+                return result;
+            id = it->second;
+        }
+    }
+    Raster raster(Id id, bool dimensions_only = false, bool allow_empty = false, bool mask = false) {
         supports(id != 0);
-        Query q(db,
-                "SELECT o.Attribute, o.BlockData FROM Mipmap m JOIN MipmapInfo n ON m.BaseMipmapInfo=n.MainId "
-                "JOIN Offscreen o ON n.Offscreen=o.MainId WHERE m.MainId=? LIMIT 1");
+        Query q(db, "SELECT o.Attribute, o.BlockData FROM Mipmap m JOIN MipmapInfo n ON m.BaseMipmapInfo=n.MainId "
+                    "JOIN Offscreen o ON n.Offscreen=o.MainId WHERE m.MainId=? LIMIT 1");
         q.bind(1, id);
         supports(q.step());
         auto key = q.text("BlockData");
         auto found = chunks.items.find(key);
-        supports(found != chunks.items.end());
+        supports(dimensions_only || allow_empty || found != chunks.items.end());
         auto attr = q.data("Attribute");
         Reader r(attr);
         r.take(16);
@@ -192,18 +281,65 @@ struct ReaderState {
         auto width = r.u32(), height = r.u32(), columns = r.u32(), rows = r.u32();
         supports(width > 0 && height > 0 && width <= capacity::extent && height <= capacity::extent);
         supports(columns == (width + 255) / 256 && rows == (height + 255) / 256);
-        supports(r.u32() == 33 && r.u32() == 1 && r.u32() == 4 && r.u32() == 5);
-        check(std::uint64_t(columns) * rows <= found->second.size / 28);
-        return {width, height, found->second};
+        if (dimensions_only)
+            return {width, height, {}};
+        const unsigned channels = mask ? 1 : 5;
+        supports(r.u32() == (mask ? 1u : 33u) && r.u32() == 1 && r.u32() == channels - 1 && r.u32() == channels);
+        Raster result{width, height, {}, channels};
+        if (found != chunks.items.end()) {
+            check(std::uint64_t(columns) * rows <= found->second.size / 28);
+            result.extent = found->second;
+        }
+        // The second named section specifies the contents of omitted blocks.
+        // Blank RGB layers are transparent. A mask can start fully revealed.
+        if (allow_empty) {
+            Reader header(attr);
+            const auto prefix = header.u32();
+            const auto parameter = std::uint64_t(prefix) + header.u32();
+            if (parameter && parameter + 4 <= attr.size()) {
+                Reader colors(std::span<const std::uint8_t>(attr).subspan(std::size_t(parameter)));
+                const auto length = colors.u32();
+                check(length <= colors.remaining() / 2);
+                colors.take(std::size_t(length) * 2);
+                if (colors.remaining() >= 20) {
+                    colors.u32();
+                    const auto initialized = colors.u32();
+                    const auto alpha = colors.u32();
+                    const auto count = colors.u32();
+                    colors.u32();
+                    if (initialized) {
+                        result.initial[3] = std::uint8_t(alpha >> 24);
+                        if (count >= 3 && colors.remaining() >= 12)
+                            for (auto i : {2, 1, 0})
+                                result.initial[i] = std::uint8_t(colors.u32() >> 24);
+                    }
+                }
+            }
+        }
+        return result;
     }
-    void tiles(const Raster& source, Id dx, Id dy, unsigned opacity) {
+    template <class F> void blocks(const Raster& source, F&& paint) {
+        if (!source.extent.size)
+            return;
         const auto columns = (source.width + 255) / 256, rows = (source.height + 255) / 256;
         constexpr unsigned plane = 256 * 256;
-        Bytes block(5 * plane);
-        auto pos = source.extent.pos, end = pos + source.extent.size;
+        Bytes block(source.channels * plane);
+        // A sparse cel may have thousands of tiny empty records. Read their
+        // headers in one pass instead of issuing two file seeks per tile.
+        Bytes buffer, scratch;
+        if (source.extent.size <= 16 * 1024 * 1024)
+            buffer = chunks.read(source.extent);
+        auto read = [&](std::uint64_t offset, std::size_t count) -> std::span<const std::uint8_t> {
+            if (!buffer.empty())
+                return std::span<const std::uint8_t>(buffer).subspan(std::size_t(offset), count);
+            scratch = chunks.read({source.extent.pos + offset, count});
+            return scratch;
+        };
+        std::uint64_t pos = 0;
+        const auto end = source.extent.size;
         for (std::size_t i = 0; i < std::size_t(columns) * rows; ++i) {
             check(pos <= end && end - pos >= 8);
-            auto length = chunks.read({pos, 8});
+            auto length = read(pos, 8);
             Reader first(length);
             auto n = first.u32();
             auto chars = first.u32();
@@ -212,7 +348,7 @@ struct ReaderState {
             const auto bodyStart = pos + label;
             const auto available = n - label;
             pos += n;
-            auto head = chunks.read({bodyStart, std::min(available, 24u)});
+            auto head = read(bodyStart, std::min(available, 24u));
             Reader b(head);
             supports(b.u32() == i && b.u32() == block.size() && b.u32() == 256 && b.u32() == 256);
             if (!b.u32())
@@ -222,7 +358,7 @@ struct ReaderState {
             // This profile stores a single zlib member per fixed-size block.
             // Do not load the block's unrelated trailer into memory.
             supports(count - 4 <= compressBound(block.size()));
-            auto body = chunks.read({bodyStart + 24, count});
+            auto body = read(bodyStart + 24, count);
             Reader little(body, Endian::Little);
             auto payload = little.u32();
             check(payload == little.remaining());
@@ -230,23 +366,30 @@ struct ReaderState {
             uLongf output_bytes = block.size();
             check(uncompress(block.data(), &output_bytes, compressed.data(), payload) == Z_OK &&
                   output_bytes == block.size());
-            const Id left = Id(i % columns) * 256, top = Id(i / columns) * 256;
+            paint(Id(i % columns) * 256, Id(i / columns) * 256, block);
+        }
+    }
+    void tiles(const Raster& source, Id dx, Id dy, unsigned opacity, spiderui::Image* image = nullptr) {
+        auto& target = image ? *image : *output;
+        constexpr unsigned plane = 256 * 256;
+        supports(source.channels == 5);
+        blocks(source, [&](Id left, Id top, const Bytes& block) {
             for (unsigned y = 0; y < 256 && top + y < source.height; ++y) {
                 auto sy = dy + top + y;
-                if (sy < 0 || sy >= h)
+                if (sy < 0 || sy >= target.height)
                     continue;
                 for (unsigned x = 0; x < 256 && left + x < source.width; ++x) {
                     auto sx = dx + left + x;
                     auto offset = y * 256 + x;
-                    if (sx < 0 || sx >= w || !block[offset])
+                    if (sx < 0 || sx >= target.width || !block[offset])
                         continue;
                     auto* c = block.data() + plane + offset * 4;
                     const std::uint8_t rgb[]{c[2], c[1], c[0]};
-                    auto* dest = output->rgba.data() + 4 * (std::size_t(sy) * w + sx);
+                    auto* dest = target.rgba.data() + 4 * (std::size_t(sy) * target.width + sx);
                     over(dest, rgb, (unsigned(block[offset]) * opacity + 128) / 256);
                 }
             }
-        }
+        });
     }
     void stored(const Layer& item, unsigned opacity) {
         auto source = raster(item.embedded);
@@ -257,26 +400,34 @@ struct ReaderState {
             x = r.f64();
             supports(std::isfinite(x) && std::abs(x) <= capacity::extent);
         }
-        // Only translate when the archived grid is one-to-one. An arbitrary
-        // homography requires the saved composite to preserve its resampling.
-        supports(p[0] == std::round(p[0]) && p[1] == std::round(p[1]) && p[2] == p[0] + source.width &&
-                 p[3] == p[1] && p[4] == p[0] && p[5] == p[1] + source.height && p[6] == p[2] && p[7] == p[5]);
-        tiles(source, Id(p[0]), Id(p[1]), opacity);
+        if (p[0] == std::round(p[0]) && p[1] == std::round(p[1]) && p[2] == p[0] + source.width && p[3] == p[1] &&
+            p[4] == p[0] && p[5] == p[1] + source.height && p[6] == p[2] && p[7] == p[5]) {
+            tiles(source, Id(p[0]) + item.offset_x, Id(p[1]) + item.offset_y, opacity);
+            return;
+        }
+        placed(source, p, item.offset_x, item.offset_y, opacity);
     }
+    void placed(const Raster&, const std::array<double, 8>&, Id, Id, unsigned);
     void load() {
         Query c(db, "SELECT * FROM Canvas ORDER BY MainId LIMIT 1");
         supports(c.step());
-        canvas_id=c.integer("MainId");
-        dpi=c.real("CanvasResolution",144);
-        unit=c.integer("CanvasUnit");
-        profile=c.data("CanvasSimulateSrcProfile");
+        canvas_id = c.integer("MainId");
+        work_time_ms = std::max<std::int64_t>(0, c.integer("CanvasWorkTime"));
+        dpi = c.real("CanvasResolution", 144);
+        unit = c.integer("CanvasUnit");
+        profile = c.data("CanvasSimulateSrcProfile");
         root = c.integer("CanvasRootFolder");
         active = c.integer("CanvasCurrentLayer");
-        auto width = c.integer("CanvasWidth"), height = c.integer("CanvasHeight");
-        supports(width > 0 && height > 0 && width <= capacity::extent && height <= capacity::extent &&
-                 c.integer("CanvasChannelBytes", 1) == 1 && c.integer("CanvasDefaultChannelOrder", 33) == 33);
-        w = unsigned(width);
-        h = unsigned(height);
+        page_width = c.real("CanvasWidth");
+        page_height = c.real("CanvasHeight");
+        const auto color = c.integer("CanvasDefaultColorTypeIndex");
+        if (color >= 0 && color <= int(ExpressionColor::Monochrome))
+            expression = ExpressionColor(color);
+        supports(page_width > 0 && page_height > 0 && page_width <= capacity::extent &&
+                 page_height <= capacity::extent && c.integer("CanvasChannelBytes", 1) == 1 &&
+                 c.integer("CanvasDefaultChannelOrder", 33) == 33);
+        w = unsigned(page_width);
+        h = unsigned(page_height);
         Query rows(db, "SELECT * FROM Layer WHERE CanvasId=?");
         rows.bind(1, c.integer("MainId"));
         parent.clear();
@@ -284,55 +435,94 @@ struct ReaderState {
             auto id = rows.integer("MainId");
             check(id > 0 && !nodes.contains(id));
             auto& l = nodes[id];
-            l.name=rows.text("LayerName");
-            l.offset_x=rows.integer("LayerOffsetX");l.offset_y=rows.integer("LayerOffsetY");
-            l.folder=rows.integer("LayerFolder")!=0;
-            l.line_color=rows.integer("DrawColorEnable")!=0;
+            l.name = rows.text("LayerName");
+            l.offset_x = rows.integer("LayerOffsetX");
+            l.offset_y = rows.integer("LayerOffsetY");
+            l.folder = rows.integer("LayerFolder") != 0;
+            l.line_color = rows.integer("DrawColorEnable") != 0;
             l.type = rows.integer("LayerType");
             l.next = rows.integer("LayerNextIndex");
             l.first = rows.integer("LayerFirstChildIndex");
             l.visible = rows.integer("LayerVisibility", 1) & 1;
+            l.locked = rows.integer("LayerLock") & 1;
             l.mode = unsigned(rows.integer("LayerComposite"));
-            l.mask = rows.integer("LayerLayerMaskMipmap") != 0;
+            l.mask = rows.integer("LayerLayerMaskMipmap");
+            l.use_mask = l.mask && (rows.integer("LayerVisibility", 1) & 2);
             l.clipped = rows.integer("LayerClip") != 0;
             auto alpha = rows.integer("LayerOpacity", 256);
             check(alpha >= 0 && alpha <= 256);
             l.opacity = unsigned(alpha);
             l.uuid = rows.text("LayerUuid");
             l.link = rows.text("LinkLayerUUID");
+            l.item = rows.text("LinkLayerItemUUID");
+            if (l.item.empty())
+                l.item = rows.text("BankItemUuid");
+            l.light_table = rows.integer("LightTableReferCell") != 0;
+            l.audio = l.type == 8720 || rows.integer("AudioLayer") != 0;
             l.animation = rows.integer("AnimationFolder") != 0;
             l.raster = rows.integer("LayerRenderMipmap");
+            l.thumbnail = rows.integer("LayerRenderThumbnail");
             l.embedded = rows.integer("ResizableOriginalMipmap");
             l.stroke = rows.integer("VectorNormalStrokeIndex");
-            l.vector=l.stroke || rows.integer("DrawToRenderOffscreenType")==10;
+            l.vector = l.stroke || rows.integer("DrawToRenderOffscreenType") == 10;
             l.placement = rows.data("ResizableImageInfo");
+            l.keyframes = rows.integer("TimeLineLayerKeyFrameEnabled") != 0;
+            l.keyframes_disabled = rows.integer("TimeLineLayerKeyFrameEnabled", -1) == 0;
+            if (l.type == 512) {
+                l.camera = rows.data("Camera2DResizableImageInfo");
+                l.camera_center = {rows.real("Camera2DOriginalFrameCenterX", w * .5),
+                                   rows.real("Camera2DOriginalFrameCenterY", h * .5)};
+            }
             auto xy = [&](const char* a, const char* b) {
                 auto x = rows.integer(a), y = rows.integer(b);
                 supports(x >= INT_MIN && x <= INT_MAX && y >= INT_MIN && y <= INT_MAX);
                 return x + y;
             };
+            l.mask_x = xy("LayerMaskOffsetX", "LayerMaskOffscrOffsetX") + l.offset_x;
+            l.mask_y = xy("LayerMaskOffsetY", "LayerMaskOffscrOffsetY") + l.offset_y;
             l.x = xy("LayerOffsetX", "LayerRenderOffscrOffsetX");
             l.y = xy("LayerOffsetY", "LayerRenderOffscrOffsetY");
             l.color = {std::uint8_t(rows.integer("DrawColorMainRed") >> 24),
                        std::uint8_t(rows.integer("DrawColorMainGreen") >> 24),
                        std::uint8_t(rows.integer("DrawColorMainBlue") >> 24)};
-            if (rows.integer("LightTableReferCell") && l.embedded && !l.link.empty())
+            if (l.light_table && l.embedded && !l.link.empty())
                 proxies.emplace(l.link, id);
         }
         supports(nodes.contains(root));
+        // The bottom canvas child is the special paper object. Other
+        // monochrome fills, including white ones inside cels, are artwork.
+        const auto first = nodes.at(root).first;
+        if (first && nodes.contains(first) && nodes.at(first).type == 1584) {
+            Query item(db, "SELECT * FROM Layer WHERE MainId=?");
+            item.bind(1, first);
+            check(item.step());
+            const auto& p = nodes.at(first);
+            paper_id = first;
+            paper = ClipPaper{p.name,
+                              {std::uint32_t(item.integer("DrawColorMainRed")),
+                               std::uint32_t(item.integer("DrawColorMainGreen")),
+                               std::uint32_t(item.integer("DrawColorMainBlue"))},
+                              p.opacity,
+                              p.visible};
+        }
         // Non-pixel canvas dimensions (for example A4 in millimetres)
         // must not be used as pixel counts. Use the stored canvas grid.
-        if(unit) {
+        if (unit) {
             try {
-                auto grid=raster(nodes.at(root).raster);
-                w=grid.width;h=grid.height;
+                auto grid = raster(nodes.at(root).raster, true);
+                w = grid.width;
+                h = grid.height;
             } catch (const Unsupported&) {
-                supports(unit==2 && dpi>0);
-                double x=std::round(c.real("CanvasWidth")*dpi/25.4),y=std::round(c.real("CanvasHeight")*dpi/25.4);
-                supports(x>=1 && x<=capacity::extent && y>=1 && y<=capacity::extent);
-                w=unsigned(x);h=unsigned(y);
+                supports((unit == 2 || unit == 3) && dpi > 0);
+                const auto units_per_inch = unit == 2 ? 25.4 : 1.;
+                double x = std::round(c.real("CanvasWidth") * dpi / units_per_inch),
+                       y = std::round(c.real("CanvasHeight") * dpi / units_per_inch);
+                supports(x >= 1 && x <= capacity::extent && y >= 1 && y <= capacity::extent);
+                w = unsigned(x);
+                h = unsigned(y);
             }
         }
+        supports(w && h && std::uint64_t(w) * h <= max_canvas_pixels);
         for (auto& [id, l] : nodes)
             for (Id child = l.first; child; child = nodes.at(child).next) {
                 check(nodes.contains(child) && child != root && parent.emplace(child, id).second);
@@ -343,95 +533,10 @@ struct ReaderState {
             id = it == parent.end() ? 0 : it->second;
         }
     }
-    spiderui::Picture composite() {
-        if (nodes.empty())load();
-        // An image with no actual tile data may still be an arbitrarily large
-        // empty canvas. In that case retain the embedded small preview.
-        const auto covers = [&](const Raster& grid) {
-            // Cropping transparent borders can leave the last block partly empty.
-            return (grid.width + 255) / 256 >= (w + 255) / 256 && (grid.height + 255) / 256 >= (h + 255) / 256;
-        };
-        bool has_grid = false;
-        for (auto& [id, l] : nodes) {
-            if (has_grid)
-                break;
-            if (!l.visible && l.link.empty())
-                continue;
-            for (auto bitmap : {l.embedded, l.raster})
-                if (bitmap) {
-                    try {
-                        if (covers(raster(bitmap))) {
-                            has_grid = true;
-                            break;
-                        }
-                    } catch (const Unsupported&) {
-                    }
-                }
-        }
-        supports(has_grid);
-        output = std::make_shared<spiderui::Image>(w, h);
-        output->color_space = 1;
-        std::vector<Id> todo{root};
-        std::set<Id> visited;
-        bool art = false;
-        while (!todo.empty()) {
-            auto id = todo.back();
-            todo.pop_back();
-            check(visited.insert(id).second);
-            const auto& l = nodes.at(id);
-            if (!l.visible || !l.opacity || l.type == 8720 || l.type == 10016 || l.type == 800)
-                continue;
-            supports(l.mode == 0 && !l.mask && !l.clipped);
-            if (l.type == 1584) {
-                for (std::size_t i = 0; i < output->rgba.size(); i += 4)
-                    over(output->rgba.data() + i, l.color.data(), (255 * l.opacity + 128) / 256);
-            } else if (l.first) {
-                supports(l.opacity == 256);
-                if (l.animation) {
-                    Id visible{};
-                    for (auto child = l.first; child; child = nodes.at(child).next)
-                        if (active_path.contains(child)) {
-                            visible = child;
-                            break;
-                        }
-                    supports(visible && nodes.at(visible).visible);
-                    auto linked = proxies.find(nodes.at(visible).uuid);
-                    if (linked != proxies.end()) {
-                        stored(nodes.at(linked->second), nodes.at(visible).opacity);
-                        art = true;
-                    } else
-                        todo.push_back(visible);
-                } else {
-                    auto at = todo.size();
-                    for (auto child = l.first; child; child = nodes.at(child).next)
-                        todo.push_back(child);
-                    std::reverse(todo.begin() + at, todo.end());
-                }
-            } else if (l.embedded) {
-                stored(l, l.opacity);
-                art = true;
-            } else if (l.type == 1 || l.stroke) {
-                try {
-                    tiles(raster(l.raster), l.x, l.y, l.opacity);
-                    art = true;
-                } catch (const Unsupported&) {
-                    if (l.stroke)
-                        throw;
-                    // No stored data for an empty raster layer.
-                    Query q(db,
-                            "SELECT o.BlockData FROM Mipmap m JOIN MipmapInfo n ON m.BaseMipmapInfo=n.MainId "
-                            "JOIN Offscreen o ON n.Offscreen=o.MainId WHERE m.MainId=?");
-                    q.bind(1, l.raster);
-                    supports(q.step() && !chunks.items.contains(q.text("BlockData")));
-                }
-            } else
-                supports(l.type == 0 && !l.stroke);
-        }
-        supports(art);
-        return output;
-    }
 };
-using Db=std::unique_ptr<sqlite3,decltype(&sqlite3_close)>;
+using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 Db database(Chunks&);
-spiderui::Picture animation_preview(ReaderState&);
-} // namespace retas::studio::media::clip_detail
+void select_exposures(ReaderState&);
+spiderui::Picture vector_preview(ReaderState&, Id layer);
+spiderui::Picture native_preview(ReaderState&, Id owner, const TimelineStage* stage = nullptr, double frame = 0);
+}  // namespace retas::studio::media::clip_detail

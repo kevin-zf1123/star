@@ -36,9 +36,7 @@ struct IncludeFillSettings {
     // Rebuild extension: the original first three slots are now editable.
     // Keep the three legacy CustomColor values and their indices unchanged.
     std::array<Pixel, 3> primary_colors{fixed_include_colors()};
-    Pixel& color(std::size_t index) {
-        return index < 3 ? primary_colors.at(index) : custom_colors.at(index - 3);
-    }
+    Pixel& color(std::size_t index) { return index < 3 ? primary_colors.at(index) : custom_colors.at(index - 3); }
     const Pixel& color(std::size_t index) const {
         return index < 3 ? primary_colors.at(index) : custom_colors.at(index - 3);
     }
@@ -66,9 +64,7 @@ struct CloseFillSettings {
         IncludeFillMode::None,
         0,
         {},
-        {Pixel{65535, 65535, 65535, 65535},
-         Pixel{65535, 65535, 65535, 65535},
-         Pixel{65535, 65535, 65535, 65535}},
+        {Pixel{65535, 65535, 65535, 65535}, Pixel{65535, 65535, 65535, 65535}, Pixel{65535, 65535, 65535, 65535}},
     };
     std::int32_t pen_type{};
     double pen_width_mm{3.0};
@@ -126,15 +122,14 @@ struct FillReference {
     const Raster* raster{};
     // target-local (x,y) -> reference-local (m11*x + m12*y + dx,
     //                                        m21*x + m22*y + dy)
-    std::array<double, 6> target_to_reference{1.0, 0.0, 0.0,
-                                              0.0, 1.0, 0.0};
+    std::array<double, 6> target_to_reference{1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
     bool white_is_empty{};
 };
 
 // Borrowed immutable native vector source. Translation uses target-local raw16.
 struct FillVectorReference {
     const Layer* owner{};
-    std::array<std::int32_t,2> source_to_target_translation{};
+    std::array<std::int32_t, 2> source_to_target_translation{};
     bool enabled{true};
 };
 
@@ -179,11 +174,14 @@ public:
     // words without allocating a second bitmap or iterating every pixel.
     Rect extent(Rect region) const noexcept;
     void set(int x, int y, bool value = true);
+    // Set [left, right) on one row with the same clipping and block
+    // materialization as repeated set(x, y).
+    void set_span(int y, int left, int right) noexcept;
     // Coordinates here name physical 256x256 blocks. Materializing a block
     // does not select any pixels; clearing a bit does not release its block.
-    bool block_present(int x,int y) const noexcept;
-    void materialize_block(int x,int y) noexcept;
-    void release_block(int x,int y) noexcept;
+    bool block_present(int x, int y) const noexcept;
+    void materialize_block(int x, int y) noexcept;
+    void release_block(int x, int y) noexcept;
     // Scan complete logical blocks touched by region, including pixels
     // outside region. Empty blocks are released, not merely filled with zero.
     void optimize_blocks(Rect region) noexcept;
@@ -199,33 +197,24 @@ public:
 // cancellation leaves the raster unchanged. RasterSelection supports an immutable
 // translated mask; normal flood treats holes as barriers, separated fill as
 // per-pixel vetoes. This lower entry retains the explicit leak-stop flag.
-FillResult fill_raster(Raster& target,
-                       Point seed,
-                       Pixel color,
-                       const BucketFillSettings& settings,
-                       const Raster* line = nullptr,
-                       const std::optional<RasterSelection>& selection = {},
-                       std::stop_token stop = {},
-                       const FillReferences& references = {});
+FillResult fill_raster(Raster& target, Point seed, Pixel color, const BucketFillSettings& settings,
+                       const Raster* line = nullptr, const std::optional<RasterSelection>& selection = {},
+                       std::stop_token stop = {}, const FillReferences& references = {});
 
 // The seed is active-plane-local.  When the active plane is a raster paint
 // plane, line siblings share its owner-local raster origin. Stored plane
 // coordinates are metadata; siblings are protected from paint-plane writes,
 // except in FillSeparated mode. A supplied selection disables the live host
 // StopIfLeaked policy without changing the saved settings.
-FillResult fill_document(DocumentData& document,
-                         Point seed,
-                         Pixel color,
-                         const FillSettings& settings,
-                         const std::optional<RasterSelection>& selection = {},
-                         std::stop_token stop = {},
+FillResult fill_document(DocumentData& document, Point seed, Pixel color, const FillSettings& settings,
+                         const std::optional<RasterSelection>& selection = {}, std::stop_token stop = {},
                          const FillReferences& references = {});
 
 // Ordinary vector Bucket: seed retains subpixel precision until truncation
 // to the native raw16 POINT. Consume the actual selection/cache, not a
 // projected raster rectangle. Changes are staged before publication.
-FillResult fill_vector_document(DocumentData&,Point,Pixel,const FillSettings&,
-    const RegionSelection& selection={},std::stop_token stop={},const FillReferences& references={});
+FillResult fill_vector_document(DocumentData&, Point, Pixel, const FillSettings&, const RegionSelection& selection = {},
+                                std::stop_token stop = {}, const FillReferences& references = {});
 
 // BFIL-only normal Bucket entry. The caller temporarily binds its last
 // matching target plane and supplies owner-local integral seeds and the final
@@ -242,10 +231,14 @@ FillResult fill_vector_document(DocumentData&,Point,Pixel,const FillSettings&,
 // runs here. pixels.changed_pixels remains a difference count; performed/scan
 // report the native successful solver/writeback boundary independently.
 // The normal same-DPI 32/64 profile applies.
-struct ConsecutiveBucketResult {FillResult pixels;bool performed{},storage_changed{};Rect scan;};
-ConsecutiveBucketResult fill_consecutive_document(DocumentData& document,
-    Point seed,Pixel raw_color,const FillSettings& settings,
-    std::stop_token stop={},const FillReferences& references={});
+struct ConsecutiveBucketResult {
+    FillResult pixels;
+    bool performed{}, storage_changed{};
+    Rect scan;
+};
+ConsecutiveBucketResult fill_consecutive_document(DocumentData& document, Point seed, Pixel raw_color,
+                                                  const FillSettings& settings, std::stop_token stop = {},
+                                                  const FillReferences& references = {});
 
 // Direct Close Fill (CLFL) consumes a target-sized one-bit request/candidate
 // surface, not a line-evidence image. request_bounds is an active-plane-local
@@ -254,34 +247,25 @@ ConsecutiveBucketResult fill_consecutive_document(DocumentData& document,
 // protected-colour exclusion policy. Selection first cleans request coverage;
 // IncludeFill support may subsequently regenerate cleared bits. It is not a
 // final write clip, and does not narrow the original work/support bounds.
-FillResult close_fill_raster(Raster& target,
-                             const BinaryMask& request,
-                             Rect request_bounds,
-                             Pixel color,
-                             const CloseFillSettings& settings,
-                             int target_mode = 1,
-                             const Raster* companion = nullptr,
-                             bool structural_black_guard = false,
-                             const std::optional<RasterSelection>& selection = {},
+FillResult close_fill_raster(Raster& target, const BinaryMask& request, Rect request_bounds, Pixel color,
+                             const CloseFillSettings& settings, int target_mode = 1, const Raster* companion = nullptr,
+                             bool structural_black_guard = false, const std::optional<RasterSelection>& selection = {},
                              std::stop_token stop = {});
 
-FillResult close_fill_document(DocumentData& document,
-                               const BinaryMask& request,
-                               Rect request_bounds,
-                               Pixel color,
-                               const CloseFillSettings& settings,
-                               const std::optional<RasterSelection>& selection = {},
+FillResult close_fill_document(DocumentData& document, const BinaryMask& request, Rect request_bounds, Pixel color,
+                               const CloseFillSettings& settings, const std::optional<RasterSelection>& selection = {},
                                std::stop_token stop = {});
 
-FillResult close_fill_vector_document(DocumentData&,const BinaryMask&,Rect,Pixel,
-    const CloseFillSettings&,const std::optional<RasterSelection>& selection={},
-    std::stop_token stop={},bool rectangle_scope=false);
+FillResult close_fill_vector_document(DocumentData&, const BinaryMask&, Rect, Pixel, const CloseFillSettings&,
+                                      const std::optional<RasterSelection>& selection = {}, std::stop_token stop = {},
+                                      bool rectangle_scope = false);
 
 // Face identity is frozen at SPFL press; segment writes copy its complete
 // same-plane material, including gradient/texture ownership backlinks.
-std::optional<int> capture_vector_spread_fill_face(const DocumentData&,Point,std::stop_token stop={});
-FillResult spread_fill_vector_document(DocumentData&,const BinaryMask&,Rect,int sampled_face,
-    const SpreadFillSettings&,const std::optional<RasterSelection>& selection={},std::stop_token stop={});
+std::optional<int> capture_vector_spread_fill_face(const DocumentData&, Point, std::stop_token stop = {});
+FillResult spread_fill_vector_document(DocumentData&, const BinaryMask&, Rect, int sampled_face,
+                                       const SpreadFillSettings&, const std::optional<RasterSelection>& selection = {},
+                                       std::stop_token stop = {});
 
 // SPFL's exact raster worker also starts after gesture rasterization. Set bits
 // are the current width-controlled segment after any AreaMask cleanup.
@@ -290,22 +274,13 @@ FillResult spread_fill_vector_document(DocumentData&,const BinaryMask&,Rect,int 
 // while accepted pixels are written. sampled_color is the encoded target
 // sample locked at pointer-down, not the current foreground color. Selection
 // vetoes candidate writes but does not clip the occupancy snapshot bounds.
-FillResult spread_fill_raster(Raster& target,
-                              const BinaryMask& scratch,
-                              Rect work_bounds,
-                              Pixel sampled_color,
-                              const SpreadFillSettings& settings,
-                              int target_mode = 1,
-                              const Raster* companion = nullptr,
-                              const std::optional<RasterSelection>& selection = {},
+FillResult spread_fill_raster(Raster& target, const BinaryMask& scratch, Rect work_bounds, Pixel sampled_color,
+                              const SpreadFillSettings& settings, int target_mode = 1,
+                              const Raster* companion = nullptr, const std::optional<RasterSelection>& selection = {},
                               std::stop_token stop = {});
 
-FillResult spread_fill_document(DocumentData& document,
-                                const BinaryMask& scratch,
-                                Rect work_bounds,
-                                Pixel sampled_color,
-                                const SpreadFillSettings& settings,
-                                const std::optional<RasterSelection>& selection = {},
-                                std::stop_token stop = {});
+FillResult spread_fill_document(DocumentData& document, const BinaryMask& scratch, Rect work_bounds,
+                                Pixel sampled_color, const SpreadFillSettings& settings,
+                                const std::optional<RasterSelection>& selection = {}, std::stop_token stop = {});
 
-} // namespace retas
+}  // namespace retas

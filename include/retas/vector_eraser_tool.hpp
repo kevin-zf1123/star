@@ -17,17 +17,17 @@ struct VectorEraserPacket {
     double mask_dpi{};
     StylosInputPlatform input_platform{StylosInputPlatform::Win32};
 };
-//Grouped Whole/Trim uses Paint212 actual4x or Select208 actual1x mask,
-//physical Region order,
-//and raw context dirty as the native history gate independently of performed.
+// Grouped Whole/Trim uses Paint212 actual4x or Select208 actual1x mask,
+// physical Region order,
+// and raw context dirty as the native history gate independently of performed.
 struct VectorEraserResult {
-    bool handled{true},performed{},storage_changed{},cancelled{},history_recorded{};
-    std::size_t erased_lines{},erased_faces{};
+    bool handled{true}, performed{}, storage_changed{}, cancelled{}, history_recorded{};
+    std::size_t erased_lines{}, erased_faces{};
     std::uint32_t mode_bits{};
-    VectorBounds immediate_dirty{},context_dirty{};
+    VectorBounds immediate_dirty{}, context_dirty{};
     // Half-open owner-pixel coverage of context_dirty, before host refresh
     // inflation. Layer origin is applied only to document_damage.
-    Rect dirty{},document_damage{};
+    Rect dirty{}, document_damage{};
     std::string error;
 };
 // Native53B9B0 modes Point0/seed1, Whole1/seed0x22, Trim2/seed0x12
@@ -48,12 +48,12 @@ struct VectorEraserResult {
 // the producer of the frozen packet. Failure/cancellation publishes nothing.
 // Modern Document output must satisfy its actual normal RGBA consumer profile,
 // including hidden siblings.
-VectorEraserResult apply_vector_eraser(DocumentData&,const EraserSettings&,
-    const VectorEraserPacket&,std::stop_token={});
-//One private candidate. Line hits record a PreserveCurrent item; grouped
-//Whole/Trim uses positive raw context dirty independently of delete BOOL.
-//Changed storage with empty context publishes without history, preserving Redo.
+VectorEraserResult apply_vector_eraser(DocumentData&, const EraserSettings&, const VectorEraserPacket&,
+                                       std::stop_token = {});
+// One private candidate. Line hits record a PreserveCurrent item; grouped
+// Whole/Trim uses positive raw context dirty independently of delete BOOL.
+// Changed storage with empty context publishes without history, preserving Redo.
 // Floating/transform/frame/vanishing sessions must be settled first.
-VectorEraserResult execute_vector_eraser(Document&,const EraserSettings&,
-    const VectorEraserPacket&,std::stop_token={});
-}
+VectorEraserResult execute_vector_eraser(Document&, const EraserSettings&, const VectorEraserPacket&,
+                                         std::stop_token = {});
+}  // namespace retas

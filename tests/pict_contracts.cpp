@@ -14,11 +14,11 @@ int checks{};
 
 void check(bool value, const char* message) {
     ++checks;
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
-template <class Action>
-void rejects(Action action, const char* message) {
+template <class Action> void rejects(Action action, const char* message) {
     bool failed = false;
     try {
         action();
@@ -28,8 +28,7 @@ void rejects(Action action, const char* message) {
     check(failed, message);
 }
 
-template <class Action>
-void rejects_with(Action action, const std::string& fragment, const char* message) {
+template <class Action> void rejects_with(Action action, const std::string& fragment, const char* message) {
     bool matched = false;
     try {
         action();
@@ -48,7 +47,8 @@ void rect(retas::Writer& writer, int top, int left, int bottom, int right) {
 
 retas::Writer picture(int width, int height, bool file_header) {
     retas::Writer writer;
-    if (file_header) writer.data.resize(512, 0);
+    if (file_header)
+        writer.data.resize(512, 0);
     writer.u16(0);
     rect(writer, 0, 0, height, width);
     writer.u16(0x0011);
@@ -65,7 +65,8 @@ retas::Writer picture(int width, int height, bool file_header) {
 
 retas::Bytes finish(retas::Writer writer, bool file_header) {
     const std::size_t payload = file_header ? 512 : 0;
-    if ((writer.data.size() - payload) & 1U) writer.u8(0);
+    if ((writer.data.size() - payload) & 1U)
+        writer.u8(0);
     writer.u16(0x00ff);
     const auto size = writer.data.size() - payload;
     if (size <= 65535) {
@@ -75,9 +76,8 @@ retas::Bytes finish(retas::Writer writer, bool file_header) {
     return std::move(writer.data);
 }
 
-void direct_header(retas::Writer& writer, int width, int height, unsigned row_bytes,
-                   unsigned depth, unsigned packing, unsigned components,
-                   unsigned opcode = 0x009a) {
+void direct_header(retas::Writer& writer, int width, int height, unsigned row_bytes, unsigned depth, unsigned packing,
+                   unsigned components, unsigned opcode = 0x009a) {
     writer.u16(static_cast<std::uint16_t>(opcode));
     writer.u32(0x000000ff);
     writer.u16(static_cast<std::uint16_t>(0x8000U | row_bytes));
@@ -99,9 +99,8 @@ void direct_header(retas::Writer& writer, int width, int height, unsigned row_by
     writer.u16(0);
 }
 
-retas::Bytes direct_picture(int width, int height, unsigned row_bytes, unsigned depth,
-                            unsigned packing, unsigned components,
-                            std::span<const std::uint8_t> pixels, bool file_header = false) {
+retas::Bytes direct_picture(int width, int height, unsigned row_bytes, unsigned depth, unsigned packing,
+                            unsigned components, std::span<const std::uint8_t> pixels, bool file_header = false) {
     auto writer = picture(width, height, file_header);
     direct_header(writer, width, height, row_bytes, depth, packing, components);
     writer.raw(pixels);
@@ -164,13 +163,12 @@ retas::Bytes clipped_picture() {
     writer.u16(0x0001);
     writer.u16(40);
     rect(writer, 0, 0, 2, 4);
-    for (auto value : {0, 1, 3, 0x7fff,
-                       1, 0, 1, 3, 4, 0x7fff,
-                       2, 0, 4, 0x7fff, 0x7fff}) {
+    for (auto value : {0, 1, 3, 0x7fff, 1, 0, 1, 3, 4, 0x7fff, 2, 0, 4, 0x7fff, 0x7fff}) {
         writer.u16(static_cast<std::uint16_t>(value));
     }
     direct_header(writer, 4, 2, 16, 32, 1, 4);
-    for (int i = 0; i < 8; ++i) writer.raw(retas::Bytes{0xff, 0xff, 0, 0});
+    for (int i = 0; i < 8; ++i)
+        writer.raw(retas::Bytes{0xff, 0xff, 0, 0});
     return finish(std::move(writer), false);
 }
 
@@ -194,7 +192,8 @@ retas::Bytes reserved_then_raster(unsigned opcode, const retas::Bytes& operands)
     auto writer = picture(1, 1, false);
     writer.u16(static_cast<std::uint16_t>(opcode));
     writer.raw(operands);
-    if (writer.data.size() & 1U) writer.u8(0);
+    if (writer.data.size() & 1U)
+        writer.u8(0);
     direct_header(writer, 1, 1, 4, 32, 1, 4);
     writer.raw(retas::Bytes{0xff, 0x12, 0x34, 0x56});
     return finish(std::move(writer), false);
@@ -203,7 +202,7 @@ retas::Bytes reserved_then_raster(unsigned opcode, const retas::Bytes& operands)
 retas::Bytes high_dpi_picture() {
     retas::Writer writer;
     writer.u16(0);
-    rect(writer, 0, 0, 1, 1); // 72-dpi presentation frame
+    rect(writer, 0, 0, 1, 1);  // 72-dpi presentation frame
     writer.u16(0x0011);
     writer.u16(0x02ff);
     writer.u16(0x0c00);
@@ -211,7 +210,7 @@ retas::Bytes high_dpi_picture() {
     writer.u16(0);
     writer.u32(0x00900000);
     writer.u32(0x00900000);
-    rect(writer, 10, 20, 12, 22); // native 2x2 bounds at 144 dpi
+    rect(writer, 10, 20, 12, 22);  // native 2x2 bounds at 144 dpi
     writer.u32(0);
     writer.u16(0x0001);
     writer.u16(10);
@@ -236,19 +235,32 @@ retas::Bytes high_dpi_picture() {
     rect(writer, 10, 20, 12, 22);
     writer.u16(0);
     writer.raw(retas::Bytes{
-        0x10, 0xff, 0x00, 0x00, 0x20, 0x00, 0xff, 0x00,
-        0x30, 0x00, 0x00, 0xff, 0x40, 0xff, 0xff, 0xff,
+        0x10,
+        0xff,
+        0x00,
+        0x00,
+        0x20,
+        0x00,
+        0xff,
+        0x00,
+        0x30,
+        0x00,
+        0x00,
+        0xff,
+        0x40,
+        0xff,
+        0xff,
+        0xff,
     });
     return finish(std::move(writer), false);
 }
 
-retas::Bytes quicktime_wrapper(const retas::Bytes& chunk, int width, int height,
-                               std::uint32_t codec = 0x726c6520U,
+retas::Bytes quicktime_wrapper(const retas::Bytes& chunk, int width, int height, std::uint32_t codec = 0x726c6520U,
                                bool fallback = false, unsigned depth = 32) {
     retas::Writer payload;
     payload.u16(0);
-    for (auto value : {0x00010000U, 0U, 0U, 0U, 0x00010000U, 0U,
-                       0U, 0U, 0x40000000U}) payload.u32(value);
+    for (auto value : {0x00010000U, 0U, 0U, 0U, 0x00010000U, 0U, 0U, 0U, 0x40000000U})
+        payload.u32(value);
     payload.u32(0);
     rect(payload, 0, 0, 0, 0);
     payload.u16(0);
@@ -281,7 +293,8 @@ retas::Bytes quicktime_wrapper(const retas::Bytes& chunk, int width, int height,
     writer.u32(static_cast<std::uint32_t>(payload.data.size()));
     writer.raw(payload.data);
     if (fallback) {
-        if ((writer.data.size() - 512U) & 1U) writer.u8(0);
+        if ((writer.data.size() - 512U) & 1U)
+            writer.u8(0);
         writer.raw(retas::Bytes{0x00, 0x07, 0x00, 0xae, 0x00, 0x7c});
         writer.data.resize(writer.data.size() + 124U, 0xa5);
     }
@@ -294,8 +307,7 @@ retas::Bytes quicktime_animation(std::uint32_t codec = 0x726c6520U) {
     chunk.u16(0);
     chunk.u8(1);
     chunk.u8(2);
-    chunk.raw(retas::Bytes{0x40, 0x11, 0x22, 0x33,
-                           0x80, 0xaa, 0xbb, 0xcc});
+    chunk.raw(retas::Bytes{0x40, 0x11, 0x22, 0x33, 0x80, 0xaa, 0xbb, 0xcc});
     chunk.u8(0xff);
     chunk.u8(0);
     const auto chunk_size = chunk.data.size();
@@ -315,56 +327,50 @@ retas::Raster sample() {
     return image;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     using namespace retas;
     try {
         if (argc == 2 && std::string(argv[1]) == "--emit") {
             const auto bytes = encode_pict(sample());
-            std::cout.write(reinterpret_cast<const char*>(bytes.data()),
-                            static_cast<std::streamsize>(bytes.size()));
+            std::cout.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--decode-stdin") {
             const Bytes bytes(std::istreambuf_iterator<char>(std::cin), {});
             const auto image = decode_pict(bytes);
             std::cout << image.width << ' ' << image.height;
-            for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
-                const auto pixel = image.pixel(x, y);
-                std::cout << ' ' << std::hex << unsigned(pixel.r >> 8U)
-                          << unsigned(pixel.g >> 8U) << unsigned(pixel.b >> 8U)
-                          << unsigned(pixel.a >> 8U);
-            }
+            for (int y = 0; y < image.height; ++y)
+                for (int x = 0; x < image.width; ++x) {
+                    const auto pixel = image.pixel(x, y);
+                    std::cout << ' ' << std::hex << unsigned(pixel.r >> 8U) << unsigned(pixel.g >> 8U)
+                              << unsigned(pixel.b >> 8U) << unsigned(pixel.a >> 8U);
+                }
             std::cout << '\n';
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--wrap-qtrle-stdin") {
             const Bytes chunk(std::istreambuf_iterator<char>(std::cin), {});
             const auto bytes = quicktime_wrapper(chunk, 2, 2);
-            std::cout.write(reinterpret_cast<const char*>(bytes.data()),
-                            static_cast<std::streamsize>(bytes.size()));
+            std::cout.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
             return 0;
         }
 
-        const auto raw32 = direct_picture(
-            1, 1, 4, 32, 1, 4, Bytes{0x44, 0x11, 0x22, 0x33});
+        const auto raw32 = direct_picture(1, 1, 4, 32, 1, 4, Bytes{0x44, 0x11, 0x22, 0x33});
         auto image = decode_pict(raw32);
-        check(image.pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
-              "independent raw ARGB DirectBits vector");
+        check(image.pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x33, 0x44), "independent raw ARGB DirectBits vector");
         auto byte_swapped_base = raw32;
         byte_swapped_base[42] = 0xff;
         byte_swapped_base[43] = byte_swapped_base[44] = byte_swapped_base[45] = 0;
-        check(decode_pict(byte_swapped_base).pixel(0, 0) ==
-                  Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
+        check(decode_pict(byte_swapped_base).pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
               "classic little-endian PICT baseAddr placeholder is accepted");
         auto canonical_v2_header = raw32;
         std::fill(canonical_v2_header.begin() + 16, canonical_v2_header.begin() + 40, 0);
         std::fill(canonical_v2_header.begin() + 16, canonical_v2_header.begin() + 20, 0xff);
         canonical_v2_header[29] = 1;
         canonical_v2_header[33] = 1;
-        check(decode_pict(canonical_v2_header).pixel(0, 0) ==
-                  Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
+        check(decode_pict(canonical_v2_header).pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
               "canonical nonextended version-2 HeaderOp is accepted");
         auto sized_v2_header = raw32;
         std::fill(sized_v2_header.begin() + 16, sized_v2_header.begin() + 40, 0);
@@ -372,8 +378,7 @@ int main(int argc, char** argv) {
         sized_v2_header[19] = sized_v2_header[1];
         sized_v2_header[29] = 1;
         sized_v2_header[33] = 1;
-        check(decode_pict(sized_v2_header).pixel(0, 0) ==
-                  Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
+        check(decode_pict(sized_v2_header).pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x33, 0x44),
               "version-2 HeaderOp accepts the widespread full-size field form");
         auto unknown_v2_header = raw32;
         unknown_v2_header[16] = 0xff;
@@ -390,19 +395,15 @@ int main(int argc, char** argv) {
                   image.pixel(1, 1) == Pixel::rgba8(255, 255, 255, 0x40),
               "extended HeaderOp native bounds control high-DPI raster dimensions");
 
-        const auto packed24 = direct_picture(
-            2, 1, 8, 32, 2, 3, Bytes{0x10, 0x20, 0x30, 0xa0, 0xb0, 0xc0});
+        const auto packed24 = direct_picture(2, 1, 8, 32, 2, 3, Bytes{0x10, 0x20, 0x30, 0xa0, 0xb0, 0xc0});
         image = decode_pict(packed24);
         check(image.pixel(0, 0) == Pixel::rgba8(0x10, 0x20, 0x30) &&
                   image.pixel(1, 0) == Pixel::rgba8(0xa0, 0xb0, 0xc0),
               "independent drop-pad RGB DirectBits vector");
-        rejects([&] {
-            decode_pict(direct_picture(2, 1, 8, 32, 2, 4,
-                                       Bytes{0x10, 0x20, 0x30, 0xa0, 0xb0, 0xc0}));
-        }, "drop-pad PICT packing accepted a declared fourth component");
+        rejects([&] { decode_pict(direct_picture(2, 1, 8, 32, 2, 4, Bytes{0x10, 0x20, 0x30, 0xa0, 0xb0, 0xc0})); },
+                "drop-pad PICT packing accepted a declared fourth component");
 
-        const Bytes planar{13, 11, 0x40, 0x80, 0xff, 0x11, 0x11, 0x11,
-                           0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+        const Bytes planar{13, 11, 0x40, 0x80, 0xff, 0x11, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
         image = decode_pict(direct_picture(3, 1, 12, 32, 4, 4, planar));
         check(image.pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x55, 0x40) &&
                   image.pixel(2, 0) == Pixel::rgba8(0x11, 0x44, 0x77),
@@ -410,50 +411,38 @@ int main(int argc, char** argv) {
         auto planar_with_nop = planar;
         ++planar_with_nop.front();
         planar_with_nop.push_back(0x80);
-        check(decode_pict(direct_picture(3, 1, 12, 32, 4, 4, planar_with_nop))
-                      .pixel(0, 0) == Pixel::rgba8(0x11, 0x22, 0x55, 0x40),
+        check(decode_pict(direct_picture(3, 1, 12, 32, 4, 4, planar_with_nop)).pixel(0, 0) ==
+                  Pixel::rgba8(0x11, 0x22, 0x55, 0x40),
               "PackBits permits a trailing no-op inside the declared row");
         planar_with_nop.back() = 0;
-        rejects([&] {
-            decode_pict(direct_picture(3, 1, 12, 32, 4, 4, planar_with_nop));
-        }, "PackBits accepts a trailing non-no-op inside the declared row");
+        rejects([&] { decode_pict(direct_picture(3, 1, 12, 32, 4, 4, planar_with_nop)); },
+                "PackBits accepts a trailing non-no-op inside the declared row");
 
-        const Bytes words{9, 3, 0x7c, 0x00, 0x03, 0xe0,
-                          0x00, 0x1f, 0x7f, 0xff};
+        const Bytes words{9, 3, 0x7c, 0x00, 0x03, 0xe0, 0x00, 0x1f, 0x7f, 0xff};
         image = decode_pict(direct_picture(4, 1, 8, 16, 3, 3, words));
-        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
-                  image.pixel(2, 0) == Pixel::rgba8(0, 0, 255) &&
-                  image.pixel(3, 0) == Pixel::rgba8(255, 255, 255),
+        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) && image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
+                  image.pixel(2, 0) == Pixel::rgba8(0, 0, 255) && image.pixel(3, 0) == Pixel::rgba8(255, 255, 255),
               "independent word-PackBits RGB555 DirectBits vector");
 
         image = decode_pict(indexed_picture());
-        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
-                  image.pixel(2, 0) == Pixel::rgba8(0, 0, 255) &&
-                  image.pixel(3, 0) == Pixel::rgba8(255, 255, 255),
+        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) && image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
+                  image.pixel(2, 0) == Pixel::rgba8(0, 0, 255) && image.pixel(3, 0) == Pixel::rgba8(255, 255, 255),
               "indexed PixMap resolves ColorSpec values rather than entry order");
         image = decode_pict(indexed_picture(0x8000));
-        check(image.pixel(0, 0) == Pixel::rgba8(0, 0, 255) &&
-                  image.pixel(1, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(2, 0) == Pixel::rgba8(255, 255, 255) &&
-                  image.pixel(3, 0) == Pixel::rgba8(0, 255, 0),
+        check(image.pixel(0, 0) == Pixel::rgba8(0, 0, 255) && image.pixel(1, 0) == Pixel::rgba8(255, 0, 0) &&
+                  image.pixel(2, 0) == Pixel::rgba8(255, 255, 255) && image.pixel(3, 0) == Pixel::rgba8(0, 255, 0),
               "device ColorTable flag resolves colors by entry order");
 
         image = decode_pict(bitmap_picture());
         for (int x = 0; x < 8; ++x) {
-            check(image.pixel(x, 0) ==
-                      (x % 2 == 0 ? Pixel::rgba8(0, 0, 0) : Pixel::rgba8(255, 255, 255)),
+            check(image.pixel(x, 0) == (x % 2 == 0 ? Pixel::rgba8(0, 0, 0) : Pixel::rgba8(255, 255, 255)),
                   "one-bit BitsRect uses MSB-first QuickDraw foreground/background");
         }
 
         image = decode_pict(clipped_picture());
-        check(image.pixel(0, 0) == Pixel{} &&
-                  image.pixel(1, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(2, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(3, 0) == Pixel{} &&
-                  image.pixel(0, 1) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(3, 1) == Pixel::rgba8(255, 0, 0),
+        check(image.pixel(0, 0) == Pixel{} && image.pixel(1, 0) == Pixel::rgba8(255, 0, 0) &&
+                  image.pixel(2, 0) == Pixel::rgba8(255, 0, 0) && image.pixel(3, 0) == Pixel{} &&
+                  image.pixel(0, 1) == Pixel::rgba8(255, 0, 0) && image.pixel(3, 1) == Pixel::rgba8(255, 0, 0),
               "complex QuickDraw clip region uses XOR endpoint bands");
         image = decode_pict(empty_region_picture(false));
         check(image.pixel(0, 0) == Pixel{} && image.pixel(1, 0) == Pixel{},
@@ -461,8 +450,7 @@ int main(int argc, char** argv) {
         image = decode_pict(empty_region_picture(true));
         check(image.pixel(0, 0) == Pixel{} && image.pixel(1, 0) == Pixel{},
               "empty QuickDraw bitmap mask draws no pixels");
-        rejects([&] { decode_pict(empty_region_picture(false, true)); },
-                "inverted QuickDraw region bounds accepted");
+        rejects([&] { decode_pict(empty_region_picture(false, true)); }, "inverted QuickDraw region bounds accepted");
 
         const std::array<std::pair<unsigned, Bytes>, 8> reserved_vectors{{
             {0x0024, Bytes{0, 3, 1, 2, 3}},
@@ -475,15 +463,13 @@ int main(int argc, char** argv) {
             {0xffff, Bytes{0, 0, 0, 3, 1, 2, 3}},
         }};
         for (const auto& [opcode, operands] : reserved_vectors) {
-            check(decode_pict(reserved_then_raster(opcode, operands)).pixel(0, 0) ==
-                      Pixel::rgba8(0x12, 0x34, 0x56),
+            check(decode_pict(reserved_then_raster(opcode, operands)).pixel(0, 0) == Pixel::rgba8(0x12, 0x34, 0x56),
                   "bounded reserved PICT opcode is skipped");
         }
-        const auto check_fixed_reserved_range = [&](unsigned first, unsigned last,
-                                                    std::size_t size) {
+        const auto check_fixed_reserved_range = [&](unsigned first, unsigned last, std::size_t size) {
             for (unsigned opcode = first; opcode <= last; ++opcode) {
-                check(decode_pict(reserved_then_raster(opcode, Bytes(size, 0xa5)))
-                              .pixel(0, 0) == Pixel::rgba8(0x12, 0x34, 0x56),
+                check(decode_pict(reserved_then_raster(opcode, Bytes(size, 0xa5))).pixel(0, 0) ==
+                          Pixel::rgba8(0x12, 0x34, 0x56),
                       "fixed-size reserved PICT opcode is skipped");
             }
         };
@@ -502,27 +488,21 @@ int main(int argc, char** argv) {
         shape.u16(10);
         rect(shape, 0, 0, 1, 1);
         for (unsigned opcode = 0x0075; opcode <= 0x0077; ++opcode) {
-            check(decode_pict(reserved_then_raster(opcode, shape.data)).pixel(0, 0) ==
-                      Pixel::rgba8(0x12, 0x34, 0x56),
+            check(decode_pict(reserved_then_raster(opcode, shape.data)).pixel(0, 0) == Pixel::rgba8(0x12, 0x34, 0x56),
                   "polygon-sized reserved PICT opcode is skipped");
         }
         for (unsigned opcode = 0x0085; opcode <= 0x0087; ++opcode) {
-            check(decode_pict(reserved_then_raster(opcode, shape.data)).pixel(0, 0) ==
-                      Pixel::rgba8(0x12, 0x34, 0x56),
+            check(decode_pict(reserved_then_raster(opcode, shape.data)).pixel(0, 0) == Pixel::rgba8(0x12, 0x34, 0x56),
                   "region-sized reserved PICT opcode is skipped");
         }
-        rejects([&] {
-            decode_pict(reserved_then_raster(0x0024, Bytes{0xff, 0xff}));
-        }, "oversized word-length reserved PICT opcode accepted");
-        rejects([&] {
-            decode_pict(reserved_then_raster(0x8100, Bytes{0xff, 0xff, 0xff, 0xff}));
-        }, "oversized long-length reserved PICT opcode accepted");
-        rejects([&] {
-            decode_pict(reserved_then_raster(0x0075, Bytes{0, 9, 0, 0, 0, 0, 0, 1, 0}));
-        }, "malformed reserved PICT polygon accepted");
-        rejects([&] {
-            decode_pict(reserved_then_raster(0x0085, Bytes{0, 8, 0, 0, 0, 0, 0, 0}));
-        }, "malformed reserved PICT region accepted");
+        rejects([&] { decode_pict(reserved_then_raster(0x0024, Bytes{0xff, 0xff})); },
+                "oversized word-length reserved PICT opcode accepted");
+        rejects([&] { decode_pict(reserved_then_raster(0x8100, Bytes{0xff, 0xff, 0xff, 0xff})); },
+                "oversized long-length reserved PICT opcode accepted");
+        rejects([&] { decode_pict(reserved_then_raster(0x0075, Bytes{0, 9, 0, 0, 0, 0, 0, 1, 0})); },
+                "malformed reserved PICT polygon accepted");
+        rejects([&] { decode_pict(reserved_then_raster(0x0085, Bytes{0, 8, 0, 0, 0, 0, 0, 0})); },
+                "malformed reserved PICT region accepted");
 
         const auto original_style = quicktime_animation();
         image = decode_pict(original_style);
@@ -531,25 +511,19 @@ int main(int argc, char** argv) {
               "original-style QuickTime Animation ARGB keyframe vector");
 
         const Bytes qtrle24_repeat{
-            0x40, 0, 0, 20, 0, 8,
-            0, 0, 0, 0, 0, 1, 0, 0,
-            1, 0xfd, 0x12, 0x34, 0x56, 0xff,
+            0x40, 0, 0, 20, 0, 8, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0xfd, 0x12, 0x34, 0x56, 0xff,
         };
-        image = decode_pict(quicktime_wrapper(qtrle24_repeat, 3, 1,
-                                              0x726c6520U, false, 24));
+        image = decode_pict(quicktime_wrapper(qtrle24_repeat, 3, 1, 0x726c6520U, false, 24));
         check(image.pixel(0, 0) == Pixel::rgba8(0x12, 0x34, 0x56) &&
                   image.pixel(1, 0) == Pixel::rgba8(0x12, 0x34, 0x56) &&
                   image.pixel(2, 0) == Pixel::rgba8(0x12, 0x34, 0x56),
               "independent 24-bit QuickTime Animation repeat-packet vector");
 
         const Bytes qtrle16_literal{
-            0, 0, 0, 15, 0, 0, 1, 3,
-            0x7c, 0, 0x03, 0xe0, 0, 0x1f, 0xff,
+            0, 0, 0, 15, 0, 0, 1, 3, 0x7c, 0, 0x03, 0xe0, 0, 0x1f, 0xff,
         };
-        image = decode_pict(quicktime_wrapper(qtrle16_literal, 3, 1,
-                                              0x726c6520U, false, 16));
-        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) &&
-                  image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
+        image = decode_pict(quicktime_wrapper(qtrle16_literal, 3, 1, 0x726c6520U, false, 16));
+        check(image.pixel(0, 0) == Pixel::rgba8(255, 0, 0) && image.pixel(1, 0) == Pixel::rgba8(0, 255, 0) &&
                   image.pixel(2, 0) == Pixel::rgba8(0, 0, 255),
               "independent RGB555 QuickTime Animation literal-packet vector");
         for (std::size_t length = 0; length < original_style.size(); ++length) {
@@ -558,25 +532,20 @@ int main(int argc, char** argv) {
         }
         auto oversized_fallback = original_style;
         const Bytes sentinel{0x00, 0x07, 0x00, 0xae, 0x00, 0x7c};
-        const auto sentinel_at = std::search(oversized_fallback.begin(),
-                                             oversized_fallback.end(),
-                                             sentinel.begin(), sentinel.end());
-        check(sentinel_at != oversized_fallback.end(),
-              "fixed QuickTime fallback sentinel is present");
+        const auto sentinel_at =
+            std::search(oversized_fallback.begin(), oversized_fallback.end(), sentinel.begin(), sentinel.end());
+        check(sentinel_at != oversized_fallback.end(), "fixed QuickTime fallback sentinel is present");
         *(sentinel_at + 5) = 0x7d;
-        rejects([&] { decode_pict(oversized_fallback); },
-                "QuickTime fallback byte-count overrun accepted");
-        rejects_with([&] { decode_pict(quicktime_animation(0x6a706567)); },
-                     "compression codec", "unsupported QuickTime codec is explicit");
+        rejects([&] { decode_pict(oversized_fallback); }, "QuickTime fallback byte-count overrun accepted");
+        rejects_with([&] { decode_pict(quicktime_animation(0x6a706567)); }, "compression codec",
+                     "unsupported QuickTime codec is explicit");
 
         auto source = sample();
         const auto encoded = encode_pict(source);
         check(encoded.size() > 512 &&
-                  std::all_of(encoded.begin(), encoded.begin() + 512,
-                              [](auto byte) { return byte == 0; }),
+                  std::all_of(encoded.begin(), encoded.begin() + 512, [](auto byte) { return byte == 0; }),
               "encoder writes historical 512-byte zero header");
-        check(encoded[522] == 0x00 && encoded[523] == 0x11 &&
-                  encoded[524] == 0x02 && encoded[525] == 0xff &&
+        check(encoded[522] == 0x00 && encoded[523] == 0x11 && encoded[524] == 0x02 && encoded[525] == 0xff &&
                   encoded[526] == 0x0c && encoded[527] == 0x00,
               "encoder writes extended PICT version-2 stanza in big endian");
         image = decode_pict(encoded);
@@ -586,21 +555,17 @@ int main(int argc, char** argv) {
 
         Raster one(1, 1);
         one.set_pixel(0, 0, Pixel::rgba8(1, 2, 3, 4));
-        check(decode_pict(encode_pict(one)).same_pixels(one),
-              "sub-eight-byte DirectBits rows remain unpacked");
+        check(decode_pict(encode_pict(one)).same_pixels(one), "sub-eight-byte DirectBits rows remain unpacked");
 
         for (std::size_t length = 0; length < raw32.size(); ++length) {
-            rejects([&] { decode_pict(std::span(raw32).first(length)); },
-                    "truncated PICT accepted");
+            rejects([&] { decode_pict(std::span(raw32).first(length)); }, "truncated PICT accepted");
         }
         auto malformed = raw32;
         malformed[108] = 0x7f;
         rejects([&] { decode_pict(malformed); }, "unsupported PICT opcode accepted");
         malformed = planar;
         malformed[1] = 0xff;
-        rejects([&] {
-            decode_pict(direct_picture(3, 1, 12, 32, 4, 4, malformed));
-        }, "PackBits row overflow accepted");
+        rejects([&] { decode_pict(direct_picture(3, 1, 12, 32, 4, 4, malformed)); }, "PackBits row overflow accepted");
 
         auto boundary = one;
         boundary.width = 4095;

@@ -21,7 +21,7 @@ std::string display_chip(const ColorChartItem& item) {
 fs::path drafts(const Options& opts) {
     return opts.settings.parent_path() / "ColorCharts" / "drafts.msgpack";
 }
-} // namespace
+}  // namespace
 ColorChartDocument& Charts::current() {
     if (open.empty()) {
         open.push_back(std::make_shared<ColorChartDocument>());
@@ -35,43 +35,55 @@ void Charts::select(ColorChartPosition item) {
     notice.clear();
 }
 void App::chart_read_drafts() {
-    if (charts.initialized || opts.settings.empty() || opts.demo || !opts.capture.empty())return;
-    charts.initialized=true;
-    auto file=drafts(opts);
-    try{
-        if (fs::is_symlink(file.parent_path()) || fs::is_symlink(file)) throw std::runtime_error("chart.recovery_error");
-        if(!fs::is_regular_file(file))return;
-        auto bytes=read_file(file);
-        auto records=exchange::Json::from_msgpack(bytes);
-        if (!records.is_array())throw std::runtime_error("chart.recovery_error");
+    if (charts.initialized || opts.settings.empty() || opts.demo || !opts.capture.empty())
+        return;
+    charts.initialized = true;
+    auto file = drafts(opts);
+    try {
+        if (fs::is_symlink(file.parent_path()) || fs::is_symlink(file))
+            throw std::runtime_error("chart.recovery_error");
+        if (!fs::is_regular_file(file))
+            return;
+        auto bytes = read_file(file);
+        auto records = exchange::Json::from_msgpack(bytes);
+        if (!records.is_array())
+            throw std::runtime_error("chart.recovery_error");
         std::vector<std::shared_ptr<ColorChartDocument>> restored;
-        for(auto& record:records){
-            auto& data=record.get_binary();
-            auto chart=std::make_shared<ColorChartDocument>(decode_rcc(data));
+        for (auto& record : records) {
+            auto& data = record.get_binary();
+            auto chart = std::make_shared<ColorChartDocument>(decode_rcc(data));
             chart->mark_extracted();
             restored.push_back(std::move(chart));
         }
-        charts.open=std::move(restored);
-        charts.original=std::move(bytes);
-        if(!charts.open.empty())charts.select({});
-    }catch(const std::exception&){message(tr("chart.recovery_error"));}
+        charts.open = std::move(restored);
+        charts.original = std::move(bytes);
+        if (!charts.open.empty())
+            charts.select({});
+    } catch (const std::exception&) {
+        message(tr("chart.recovery_error"));
+    }
 }
 void App::chart_save_drafts() {
-    if(!charts.initialized || opts.settings.empty() || opts.demo || !opts.capture.empty())return;
-    auto file=drafts(opts);
-    if(fs::is_symlink(file.parent_path())||fs::is_symlink(file))throw std::runtime_error(tr("chart.recovery_error"));
-    auto records=exchange::Json::array();
-    for(auto& doc:charts.open)if(doc->modified()){
-        auto raw=encode_rcc(doc->data,ColorChartSavePolicy::SafeCanonical);
-        records.push_back(exchange::Json::binary(std::vector<std::uint8_t>(raw.begin(),raw.end())));
-    }
-    if(records.empty() && charts.original.empty())return;
-    auto encoded=exchange::Json::to_msgpack(records);
-    Bytes bytes(encoded.begin(),encoded.end());
-    if(bytes==charts.original)return;
+    if (!charts.initialized || opts.settings.empty() || opts.demo || !opts.capture.empty())
+        return;
+    auto file = drafts(opts);
+    if (fs::is_symlink(file.parent_path()) || fs::is_symlink(file))
+        throw std::runtime_error(tr("chart.recovery_error"));
+    auto records = exchange::Json::array();
+    for (auto& doc : charts.open)
+        if (doc->modified()) {
+            auto raw = encode_rcc(doc->data, ColorChartSavePolicy::SafeCanonical);
+            records.push_back(exchange::Json::binary(std::vector<std::uint8_t>(raw.begin(), raw.end())));
+        }
+    if (records.empty() && charts.original.empty())
+        return;
+    auto encoded = exchange::Json::to_msgpack(records);
+    Bytes bytes(encoded.begin(), encoded.end());
+    if (bytes == charts.original)
+        return;
     fs::create_directories(file.parent_path());
-    storage_detail::write_matching(file,bytes,charts.original.empty()?nullptr:&charts.original);
-    charts.original=std::move(bytes);
+    storage_detail::write_matching(file, bytes, charts.original.empty() ? nullptr : &charts.original);
+    charts.original = std::move(bytes);
 }
 void App::chart_file(bool save, fs::path file) {
     chart_read_drafts();
@@ -176,9 +188,7 @@ void App::chart_panel(ui::Rect area) {
     add(1, Glyph::Folder, "chart.open", [this] { chart_file(false); });
     add(2, Glyph::SaveAs, "chart.save", [this] { chart_file(true); });
     add(
-        3,
-        Glyph::Undo,
-        "chart.undo",
+        3, Glyph::Undo, "chart.undo",
         [this] {
             charts.current().undo();
             charts.select(charts.index);
@@ -187,9 +197,7 @@ void App::chart_panel(ui::Rect area) {
         },
         doc.can_undo());
     add(
-        4,
-        Glyph::Redo,
-        "chart.redo",
+        4, Glyph::Redo, "chart.redo",
         [this] {
             charts.current().redo();
             charts.select(charts.index);
@@ -243,10 +251,7 @@ void App::chart_panel(ui::Rect area) {
     });
     y += 34;
     button(
-        21914,
-        PanelScroll,
-        {8, y, w, 28},
-        tr("reference.replace"),
+        21914, PanelScroll, {8, y, w, 28}, tr("reference.replace"),
         [this] {
             auto from = charts.current().data.at(charts.index).color;
             open_replace();
@@ -257,8 +262,7 @@ void App::chart_panel(ui::Rect area) {
                 replace_select(0);
             }
         },
-        false,
-        project.active_id() && !project.blank() && !motion);
+        false, project.active_id() && !project.blank() && !motion);
     y += 34;
     if (!charts.notice.empty()) {
         label(21915, PanelScroll, {8, y, w, 25}, charts.notice, 12);
@@ -269,10 +273,8 @@ void App::chart_panel(ui::Rect area) {
     for (std::size_t i = 0; i < color_chart_items_per_page; ++i) {
         ColorChartPosition at{charts.index.page, i};
         const auto& swatch = doc.data.at(at);
-        Widget box{22000 + i,
-                   PanelScroll,
-                   Kind::Button,
-                   {8 + (i % cols) * step, y + (i / cols) * step, step - 1, step - 1}};
+        Widget box{
+            22000 + i, PanelScroll, Kind::Button, {8 + (i % cols) * step, y + (i / cols) * step, step - 1, step - 1}};
         auto c = color(swatch.color);
         box.tip = box.accessible_name = std::to_string(i + 1) + "  " + display_chip(swatch);
         bool selected = i == charts.index.item;
@@ -294,8 +296,7 @@ void App::chart_panel(ui::Rect area) {
         };
         box.on_event = [this, at](auto& s, Id id, const auto& e) {
             if (e.type == ui::Input::Context) {
-                s.context_menu(id,
-                               e.position,
+                s.context_menu(id, e.position,
                                {{tr("chart.register"), "set"},
                                 {tr("key_manager.copy"), "copy"},
                                 {tr("drawing_tools.paste"), "paste", "", bool(charts.copied)},
@@ -329,4 +330,4 @@ void App::chart_panel(ui::Rect area) {
     }
     scroll_panel(PanelScroll, y + step * (color_chart_items_per_page / cols) + 5, step * 2);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -7,11 +7,11 @@
 #include <tuple>
 
 namespace retas::svd_detail {
-Vertex project_point(Point point, const Projection &p, int samples, bool corner) {
+Vertex project_point(Point point, const Projection& p, int samples, bool corner) {
     return {sample_coordinate((sample_coordinate(point.x) / 4800. * p.dpi - p.x) * samples),
             sample_coordinate((sample_coordinate(point.y) / 4800. * p.dpi - p.y) * samples), corner};
 }
-Polygon smooth(const Polygon &input) {
+Polygon smooth(const Polygon& input) {
     Polygon output;
     const auto append = [&](Vertex v) {
         if (output.empty() || output.back().x != v.x || output.back().y != v.y)
@@ -85,7 +85,7 @@ std::array<Point, 2> cap_controls(Point a, Point e, Point b, Point f) {
         return {*c1, *c2};
     return {e, f};
 }
-Polygon outline(const Edge &edge, const Projection &p, int samples) {
+Polygon outline(const Edge& edge, const Projection& p, int samples) {
     const Point a{float(edge.start.x), float(edge.start.y)}, b{float(edge.end.x), float(edge.end.y)};
     const double distance = std::hypot(b.x - a.x, b.y - a.y);
     if (!distance)
@@ -94,8 +94,7 @@ Polygon outline(const Edge &edge, const Projection &p, int samples) {
     const double rb = std::max(2.f, edge.radius * edge.end_scale);
     const bool short_segment = std::max(ra, rb) > distance;
     const double forward = rotation(a, b) - std::numbers::pi / 2;
-    const double backward =
-        short_segment ? forward + std::numbers::pi : rotation(b, a) - std::numbers::pi / 2;
+    const double backward = short_segment ? forward + std::numbers::pi : rotation(b, a) - std::numbers::pi / 2;
     const auto side = [&](Point center, double direction, double radius) {
         auto pt = offset(center, direction, radius);
         if (!short_segment) {
@@ -131,8 +130,8 @@ struct StrokeHead {
     Polygon contour;
     bool dot{};
 };
-StrokeHead make_head(std::span<const Knot> knots, const Projection &p, int samples, bool cap_begin,
-                     bool cap_end, bool first_head = false, bool last_head = false) {
+StrokeHead make_head(std::span<const Knot> knots, const Projection& p, int samples, bool cap_begin, bool cap_end,
+                     bool first_head = false, bool last_head = false) {
     const auto n = knots.size();
     StrokeHead head;
     head.left.resize(n);
@@ -143,8 +142,7 @@ StrokeHead make_head(std::span<const Knot> knots, const Projection &p, int sampl
         const double out = next < n ? rotation(pos, knots[next].point) : rotation(knots[prev].point, pos);
         double angle = out, radius = knots[i].radius;
         if (prev < n && next < n) {
-            const double half =
-                std::remainder(rotation(knots[prev].point, pos) - out, 2 * std::numbers::pi) * .5;
+            const double half = std::remainder(rotation(knots[prev].point, pos) - out, 2 * std::numbers::pi) * .5;
             angle += half;
             radius = std::min(2 * radius, radius / std::max(.0001, std::abs(std::cos(half))));
         }
@@ -156,8 +154,8 @@ StrokeHead make_head(std::span<const Knot> knots, const Projection &p, int sampl
         head.left[i] = side(i, false);
         head.right[i] = side(i, true);
         max_radius = std::max(max_radius, knots[i].radius);
-        extent = std::max(extent, std::hypot(knots[i].point.x - knots.front().point.x,
-                                             knots[i].point.y - knots.front().point.y));
+        extent = std::max(
+            extent, std::hypot(knots[i].point.x - knots.front().point.x, knots[i].point.y - knots.front().point.y));
     }
     if (max_radius > extent) {
         Edge dot;
@@ -204,8 +202,7 @@ std::optional<Point> intersect(Point a, Point b, Point c, Point d, bool segment 
         return {};
     return Point{std::trunc(a.x + t * ab.x), std::trunc(a.y + t * ab.y)};
 }
-Polygon sharp_join(const StrokeHead &prev, const StrokeHead &next, double radius, const Projection &p,
-                   int samples) {
+Polygon sharp_join(const StrokeHead& prev, const StrokeHead& next, double radius, const Projection& p, int samples) {
     if (prev.dot || next.dot)
         return {};
     const auto l0 = prev.left.back(), r0 = prev.right.back(), l1 = next.left.front(), r1 = next.right.front();
@@ -217,9 +214,7 @@ Polygon sharp_join(const StrokeHead &prev, const StrokeHead &next, double radius
     const auto ta = turn > 0 ? prev.left[prev.left.size() - 2] : next.right[1];
     const auto tb = turn > 0 ? next.left[1] : prev.right[prev.right.size() - 2];
     Polygon controls;
-    const auto add = [&](Point pt, bool corner) {
-        controls.push_back(project_point(pt, p, samples, corner));
-    };
+    const auto add = [&](Point pt, bool corner) { controls.push_back(project_point(pt, p, samples, corner)); };
     for (auto pt : turn > 0 ? std::array{l1, r0, r1, l0} : std::array{r0, l1, l0, r1})
         add(pt, true);
     if (const auto miter = intersect(a, ta, b, tb)) {
@@ -243,29 +238,27 @@ Polygon sharp_join(const StrokeHead &prev, const StrokeHead &next, double radius
 // A closed smooth centerline has no cap. Divide the quadratic spline at
 // its seam and whenever its tangent turns more than ninety degrees from
 // the start of the current run. The three cut controls retain float precision.
-std::vector<Polygon> smooth_loop(std::span<const Knot> knots, const Projection &p, int samples) {
+std::vector<Polygon> smooth_loop(std::span<const Knot> knots, const Projection& p, int samples) {
     const auto n = knots.size();
     std::vector<std::vector<Knot>> sections(1);
     unsigned run = 0;
     double baseline = 0;
     for (std::size_t i = 0; i <= n; ++i) {
-        const auto &a = knots[(i + n - 1) % n];
-        const auto &b = knots[i % n];
-        const auto &c = knots[(i + 1) % n];
+        const auto& a = knots[(i + n - 1) % n];
+        const auto& b = knots[i % n];
+        const auto& c = knots[(i + 1) % n];
         const double angle = rotation(a.point, b.point);
         if (run == 1)
             baseline = angle;
         if (i != 0 && i != n &&
-            (run <= 1 ||
-             std::abs(std::remainder(angle - baseline, 2 * std::numbers::pi)) <= std::numbers::pi / 2)) {
+            (run <= 1 || std::abs(std::remainder(angle - baseline, 2 * std::numbers::pi)) <= std::numbers::pi / 2)) {
             sections.back().push_back(b);
             ++run;
             continue;
         }
         const auto part = [](float a, float b, float c) {
             const float mid = (a + c) * .5f, center = mid + (b - mid) * 3.f * .25f;
-            return std::array{(a + b) * .5f, a + (b - a) * 3.f * .25f, center, c + (b - c) * 3.f * .25f,
-                              (c + b) * .5f};
+            return std::array{(a + b) * .5f, a + (b - a) * 3.f * .25f, center, c + (b - c) * 3.f * .25f, (c + b) * .5f};
         };
         const auto x = part(a.point.x, b.point.x, c.point.x), y = part(a.point.y, b.point.y, c.point.y);
         auto radius = part(a.radius, b.radius, c.radius);
@@ -291,11 +284,11 @@ std::vector<Polygon> smooth_loop(std::span<const Knot> knots, const Projection &
     }
     return contours;
 }
-std::vector<Polygon> chain_outline(const std::vector<Edge> &chain, const Projection &p, int samples) {
+std::vector<Polygon> chain_outline(const std::vector<Edge>& chain, const Projection& p, int samples) {
     if (chain.size() == 1)
         return {outline(chain.front(), p, samples)};
     std::vector<Knot> knots;
-    for (const auto &edge : chain) {
+    for (const auto& edge : chain) {
         const double r = std::max(2.f, edge.radius * edge.start_scale);
         if (knots.empty())
             knots.push_back({{float(edge.start.x), float(edge.start.y)}, r, true, bool(edge.flags & 0x40)});
@@ -308,8 +301,7 @@ std::vector<Polygon> chain_outline(const std::vector<Edge> &chain, const Project
                          bool(edge.flags & 0x80),
                          bool(edge.flags & 0x100)});
     }
-    const bool closed =
-        knots.front().point.x == knots.back().point.x && knots.front().point.y == knots.back().point.y;
+    const bool closed = knots.front().point.x == knots.back().point.x && knots.front().point.y == knots.back().point.y;
     if (closed) {
         knots.pop_back();
         knots.front().sharp = bool(chain.front().flags & 0x20) || bool(chain.back().flags & 0x80);
@@ -317,9 +309,9 @@ std::vector<Polygon> chain_outline(const std::vector<Edge> &chain, const Project
         std::size_t cut_at = n;
         for (std::size_t i = 0; i < n; ++i) {
             const auto pos = knots[i].point;
-            const double angle = std::remainder(rotation(pos, knots[(i + 1) % n].point) -
-                                                    rotation(knots[(i + n - 1) % n].point, pos),
-                                                2 * std::numbers::pi);
+            const double angle =
+                std::remainder(rotation(pos, knots[(i + 1) % n].point) - rotation(knots[(i + n - 1) % n].point, pos),
+                               2 * std::numbers::pi);
             if (std::abs(angle) > std::numbers::pi / 3) {
                 cut_at = i;
                 break;
@@ -343,8 +335,8 @@ std::vector<Polygon> chain_outline(const std::vector<Edge> &chain, const Project
             if (std::abs(turn) <= std::numbers::pi / 3)
                 continue;
         }
-        auto head = make_head(std::span(knots).subspan(begin, i - begin + 1), p, samples,
-                              !closed && begin == 0, !closed && last);
+        auto head = make_head(std::span(knots).subspan(begin, i - begin + 1), p, samples, !closed && begin == 0,
+                              !closed && last);
         if (previous)
             result.push_back(sharp_join(*previous, head, knots[begin].radius, p, samples));
         result.push_back(std::move(head.contour));
@@ -357,11 +349,11 @@ std::vector<Polygon> chain_outline(const std::vector<Edge> &chain, const Project
         result.push_back(sharp_join(*previous, *first, knots.front().radius, p, samples));
     return result;
 }
-} // namespace
-std::vector<Shape> stroke_shapes(const std::vector<const Edge *> &records, const Projection &p, int samples) {
+}  // namespace
+std::vector<Shape> stroke_shapes(const std::vector<const Edge*>& records, const Projection& p, int samples) {
     using Key = std::tuple<double, double, Pixel, float>;
     std::map<Key, std::vector<std::size_t>> nodes;
-    const auto key = [](Point pt, const Edge &e) { return Key{pt.x, pt.y, e.ink, e.radius}; };
+    const auto key = [](Point pt, const Edge& e) { return Key{pt.x, pt.y, e.ink, e.radius}; };
     for (std::size_t i = 0; i < records.size(); ++i) {
         nodes[key(records[i]->start, *records[i])].push_back(i);
         nodes[key(records[i]->end, *records[i])].push_back(i);
@@ -376,9 +368,9 @@ std::vector<Shape> stroke_shapes(const std::vector<const Edge *> &records, const
         // The first forward record fixes the spline seam of a closed chain.
         for (bool front : {false, true}) {
             for (;;) {
-                const auto &tip = front ? chain.front() : chain.back();
+                const auto& tip = front ? chain.front() : chain.back();
                 const Point v = front ? tip.start : tip.end;
-                const auto &adjacent = nodes.at(key(v, tip));
+                const auto& adjacent = nodes.at(key(v, tip));
                 if (adjacent.size() != 2)
                     break;
                 const auto i = used[adjacent[0]] ? adjacent[1] : adjacent[0];
@@ -398,7 +390,7 @@ std::vector<Shape> stroke_shapes(const std::vector<const Edge *> &records, const
                     chain.push_back(e);
             }
         }
-        for (auto &contour : chain_outline({chain.begin(), chain.end()}, p, samples)) {
+        for (auto& contour : chain_outline({chain.begin(), chain.end()}, p, samples)) {
             Shape shape{records[root]->ink, {}};
             shape.contours.push_back(std::move(contour));
             shapes.push_back(std::move(shape));
@@ -406,4 +398,4 @@ std::vector<Shape> stroke_shapes(const std::vector<const Edge *> &records, const
     }
     return shapes;
 }
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

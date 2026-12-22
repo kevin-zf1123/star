@@ -8,15 +8,14 @@ namespace {
 struct Position {
     int x, y;
 };
-void line(Raster &image, const Projection &projection, Position a, Position b, int pen, Pixel color,
-          std::uint64_t &budget) {
+void line(Raster& image, const Projection& projection, Position a, Position b, int pen, Pixel color,
+          std::uint64_t& budget) {
     const int dx = std::abs(b.x - a.x), dy = std::abs(b.y - a.y);
     const int sx = b.x >= a.x ? 1 : -1, sy = b.y >= a.y ? 1 : -1;
     const bool steep = dy > dx;
     const int major = std::max(dx, dy), minor = std::min(dx, dy);
     // Skip offscreen steps without restarting the Bresenham error at the border.
-    const int origin = steep ? a.y : a.x, sign = steep ? sy : sx,
-              extent = steep ? projection.height : projection.width;
+    const int origin = steep ? a.y : a.x, sign = steep ? sy : sx, extent = steep ? projection.height : projection.width;
     const int first = std::max(0, sign > 0 ? -origin : origin - extent);
     const int last = std::min(major, sign > 0 ? extent - origin : origin);
     if (first > last)
@@ -34,7 +33,7 @@ void line(Raster &image, const Projection &projection, Position a, Position b, i
     }
 }
 
-void frame(Raster &image, const Projection &p, Box b, double angle, bool safe, std::uint64_t &budget) {
+void frame(Raster& image, const Projection& p, Box b, double angle, bool safe, std::uint64_t& budget) {
     constexpr double tick = 0.5 / 2.54;
     const double cx = b.left + (b.right - b.left) * 0.5, cy = b.top + (b.bottom - b.top) * 0.5;
     const Position center{sample_coordinate(cx * p.dpi), sample_coordinate(cy * p.dpi)};
@@ -54,9 +53,8 @@ void frame(Raster &image, const Projection &p, Box b, double angle, bool safe, s
         line(image, p, transform(a), transform(end), safe ? 1 : 2, color, budget);
     };
     if (safe) {
-        const Point points[] = {{b.left + tick, b.top},     {b.right - tick, b.top},
-                                {b.right, b.top + tick},    {b.right, b.bottom - tick},
-                                {b.right - tick, b.bottom}, {b.left + tick, b.bottom},
+        const Point points[] = {{b.left + tick, b.top},     {b.right - tick, b.top},    {b.right, b.top + tick},
+                                {b.right, b.bottom - tick}, {b.right - tick, b.bottom}, {b.left + tick, b.bottom},
                                 {b.left, b.bottom - tick},  {b.left, b.top + tick}};
         for (int i = 0; i < 8; ++i)
             segment(points[i], points[(i + 1) % 8]);
@@ -72,16 +70,16 @@ void frame(Raster &image, const Projection &p, Box b, double angle, bool safe, s
         segment({b.left, cy}, {b.left + tick, cy});
     }
 }
-} // namespace
+}  // namespace
 
-void render_frames(Raster &image, const Document &doc, const Projection &projection, std::uint64_t &budget) {
+void render_frames(Raster& image, const Document& doc, const Projection& projection, std::uint64_t& budget) {
     frame(image, projection, projection.outer, 0, false, budget);
     frame(image, projection, projection.safe, 0, true, budget);
-    for (const auto &f : doc.frames) {
+    for (const auto& f : doc.frames) {
         frame(image, projection,
               {f.origin.x, f.origin.y, f.origin.x + f.size.x * f.percent / 100.,
                f.origin.y + f.size.y * f.percent / 100.},
               f.angle, false, budget);
     }
 }
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

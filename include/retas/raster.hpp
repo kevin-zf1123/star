@@ -28,9 +28,9 @@ class RasterTile {
     std::shared_ptr<Bytes> bytes_;
     std::shared_ptr<Packed> packed_;
     friend class Raster;
-    bool planar_pixel(int x,int y,int depth,Pixel&) const;
-    void put_planar(int x,int y,int width,int height,int depth,Pixel color);
-    void ensure_planar(int width,int height,int depth);
+    bool planar_pixel(int x, int y, int depth, Pixel&) const;
+    void put_planar(int x, int y, int width, int height, int depth, Pixel color);
+    void ensure_planar(int width, int height, int depth);
     friend struct storage_detail::TileReader;
     RasterTile(std::span<const std::uint8_t> encoded, std::size_t size);
     const std::shared_ptr<Bytes>& expand() const;
@@ -68,9 +68,10 @@ struct ColorRead8 {
     const std::uint8_t *r{}, *g{}, *b{}, *a{};
     int count{}, stride{};
     Pixel at(int i) const {
-        if (!r) return {};
-        const int offset=i*stride;
-        return Pixel::rgba8(r[offset],g[offset],b[offset],a[offset]);
+        if (!r)
+            return {};
+        const int offset = i * stride;
+        return Pixel::rgba8(r[offset], g[offset], b[offset], a[offset]);
     }
 };
 struct ColorRow8 {
@@ -93,8 +94,8 @@ public:
     void set_pixel(int x, int y, Pixel color);
     // Borrow the contiguous, writable part of one planar row. Valid only
     // until the next raster mutation or snapshot. The caller owns the edit.
-    ColorRead8 read_row8(int x,int y) const;
-    ColorRow8 writable_row8(int x,int y);
+    ColorRead8 read_row8(int x, int y) const;
+    ColorRow8 writable_row8(int x, int y);
     void blend_pixel(int x, int y, Pixel color, std::uint16_t coverage = 65535);
     void erase_pixel(int x, int y, std::uint16_t coverage = 65535);
     bool same_pixels(const Raster& other) const;
@@ -109,5 +110,5 @@ Pixel over(Pixel destination, Pixel source, std::uint16_t opacity = 65535);
 Raster decode_offscreen(Reader& parent);
 // Pure canonical host-save encoding, including native logical Optimize.
 // This is not the DLL's raw Write-without-Optimize export.
-Bytes encode_offscreen(const Raster& image,int compression_level=6);
-}
+Bytes encode_offscreen(const Raster& image, int compression_level = 6);
+}  // namespace retas

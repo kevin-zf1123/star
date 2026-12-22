@@ -65,7 +65,7 @@ struct TipColors {
     bool alpha_only{};
     // Canonical tip tones before projecting the two live drawing colors.
     std::span<std::uint8_t> record{};
-    void shade(std::size_t at,unsigned channels,unsigned red,unsigned green,unsigned blue)const;
+    void shade(std::size_t at, unsigned channels, unsigned red, unsigned green, unsigned blue) const;
 };
 struct TipSample {
     unsigned alpha{}, red{}, green{}, blue{}, count{};
@@ -89,8 +89,8 @@ struct Shape {
 int hardness_sample(double hardness, bool raised, unsigned u, unsigned v);
 
 // Write changed coverage only. Input and output are Q15, inclusive of 32768.
-void accumulate(
-    std::span<std::uint16_t> covered, std::span<std::uint16_t> weights, int ceiling, bool maximum, bool refresh);
+void accumulate(std::span<std::uint16_t> covered, std::span<std::uint16_t> weights, int ceiling, bool maximum,
+                bool refresh);
 struct TipChoice {
     std::size_t index{};
     bool horizontal{}, vertical{};
@@ -108,7 +108,7 @@ struct RibbonNode {
 };
 struct RibbonSpan {
     RibbonNode from, to;
-    double first{}, last{}; // normalized position along the source strip
+    double first{}, last{};  // normalized position along the source strip
     unsigned turn{};
 };
 struct Stamp {
@@ -133,17 +133,17 @@ public:
     // a bounded coverage map, before applying it in original paint order.
     std::size_t coverage_limit{};
     explicit Program(const Stroke&);
-    Rect paint(const Stamp&, const Raster& base, Raster& output, MaskTiles&, WetState&,bool prepare_only=false);
+    Rect paint(const Stamp&, const Raster& base, Raster& output, MaskTiles&, WetState&, bool prepare_only = false);
 };
-} // namespace plot
+}  // namespace plot
 struct CoverageFull {};
 struct DryPrefix;
 struct DryCoverage {
     Rect bounds;
     plot::MaskTiles masks;
     static bool accepts(const Stroke&);
-    static std::optional<DryCoverage> prepare(const Raster&,const Stroke&,std::size_t limit,
-                                               const Stroke* original,std::shared_ptr<DryPrefix>* cursor);
-    void composite_into(Raster&,const Stroke&)const;
+    static std::optional<DryCoverage> prepare(const Raster&, const Stroke&, std::size_t limit, const Stroke* original,
+                                              std::shared_ptr<DryPrefix>* cursor);
+    void composite_into(Raster&, const Stroke&) const;
 };
-} // namespace retas::brush
+}  // namespace retas::brush

@@ -3,13 +3,13 @@
 #include "viewport.hpp"
 
 namespace retas {
-enum class VectorLineCurveKind { Line,Quadratic };
+enum class VectorLineCurveKind { Line, Quadratic };
 struct VectorLineCurveSeed {
     VectorLineCurveKind kind{VectorLineCurveKind::Line};
-    VectorPoint start,control,end;
+    VectorPoint start, control, end;
 };
 struct VectorLineCurveMaterial {
-    float raw_half_width{},raw_inlet_length{},raw_outlet_length{};
+    float raw_half_width{}, raw_inlet_length{}, raw_outlet_length{};
     std::uint64_t runtime_color{};
     bool pattern_rect{};
     bool minimum_width{};
@@ -24,7 +24,6 @@ struct VectorLineCurveMaterial {
 // are retained; the strict archived geometry projector is not invoked.
 // Invalid inputs, resource limits and stop throw before publication. Native
 // runtime/FPU and FSIN hardware precision are not asserted by this API.
-VectorCurvePathContour build_vector_line_curve_contour(
-    const VectorLineCurveSeed&,const VectorLineCurveMaterial&,
-    std::stop_token stop={});
-}
+VectorCurvePathContour build_vector_line_curve_contour(const VectorLineCurveSeed&, const VectorLineCurveMaterial&,
+                                                       std::stop_token stop = {});
+}  // namespace retas

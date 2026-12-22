@@ -35,4 +35,4 @@ struct StrokeHit {
 };
 VectorPoint point_on_span(const NativeSpan&, double parameter);
 std::optional<StrokeHit> nearest_span(std::span<const NativeStroke>, VectorPoint owner_grid);
-} // namespace retas::brush
+}  // namespace retas::brush

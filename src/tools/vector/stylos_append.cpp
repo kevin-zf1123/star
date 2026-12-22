@@ -78,7 +78,7 @@ Bytes children(const Plane& target, const Plane& addition, const Offsets& base) 
     copy_tail(out, a);
     return std::move(out.data);
 }
-} // namespace
+}  // namespace
 std::unique_ptr<Document> isolated_owner(const DocumentData& d) {
     auto& layer = d.layers.at(d.current_layer);
     auto& plane = layer.planes.at(layer.current_plane);
@@ -154,10 +154,10 @@ bool append_line(Layer& target, const Layer& line) {
     if (result.data.size() > retas::capacity::section || ids.size() > retas::capacity::section)
         return false;
     for (unsigned i = 0; i < 6; ++i)
-        target.runtime_vector_high_water[i] = std::max(target.runtime_vector_high_water[i].value_or(-1),
-                                                       std::max(int(base[i] - 1), graph.high_water[i]));
+        target.runtime_vector_high_water[i] =
+            std::max(target.runtime_vector_high_water[i].value_or(-1), std::max(int(base[i] - 1), graph.high_water[i]));
     target.specific = std::move(result.data);
     p.specific = std::move(ids);
     return true;
 }
-} // namespace retas::ink_detail
+}  // namespace retas::ink_detail

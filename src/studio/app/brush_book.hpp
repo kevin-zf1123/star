@@ -1,5 +1,5 @@
 #pragma once
-#include "../../io/brush/sut.hpp"
+#include "../../io/brush/sut_catalog.hpp"
 #include "retas/brush/archive.hpp"
 #include <spiderui/ui.hpp>
 #include <deque>
@@ -12,7 +12,23 @@ struct InstalledBrushes {
     brush::Library bundled, edited;
     bool failed{};
 };
+struct ShelfBox {
+    Tool owner{};
+    std::string name;
+    bool operator==(const ShelfBox&) const = default;
+};
+struct LocalToolPicker {
+    std::string shelf, search, group, chosen, error;
+    bool focus{true};
+};
 struct BrushBook {
+    std::optional<brush::sut::Catalog> installed;
+    std::future<std::vector<brush::sut::CatalogEntry>> listing;
+    std::vector<brush::sut::CatalogEntry> choices;
+    std::optional<LocalToolPicker> picker;
+#ifdef __ANDROID__
+    std::optional<bool> selecting_materials;
+#endif
     std::filesystem::path path;
     brush::Library factory, edited;
     std::future<InstalledBrushes> loading;
@@ -20,16 +36,18 @@ struct BrushBook {
         std::filesystem::path file;
         std::shared_ptr<void> lease;
         bool sut{}, normalize{};
-        std::string shelf;
+        std::optional<ShelfBox> target;
     };
     std::deque<Incoming> imports;
-    std::string importing_name,importing_shelf;
+    std::optional<ShelfBox> importing_box;
+    std::string importing_name, importing_shelf, importing_group;
     bool importer_busy() const { return !imports.empty() || importing.valid(); }
     std::future<brush::sut::Collection> importing;
     std::future<brush::Style> baking;
     std::string baking_id;
     std::uint64_t baking_revision{};
     std::future<void> saving;
+    std::future<std::filesystem::path> exporting;
     std::string restore, notice;
     bool dirty{}, protected_file{}, quit{}, ready{};
     void start(const std::filesystem::path& bundle, const std::filesystem::path& settings);
@@ -55,4 +73,4 @@ spiderui::Picture material_sample(const brush::Style&);
 std::vector<std::string> blend_labels();
 std::size_t blend_row(brush::Composite);
 brush::Composite blend_value(std::size_t row);
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -37,6 +37,6 @@ struct VectorDrawing {
     unsigned effects{};
 };
 VectorDrawing read_drawing(std::span<const std::uint8_t>, std::uint64_t workspace);
-std::array<int, 2> image_size(const Geometry &, const SvdImportSettings &);
+std::array<int, 2> image_size(const Geometry&, const SvdImportSettings&);
 Document read_document(std::span<const std::uint8_t>);
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

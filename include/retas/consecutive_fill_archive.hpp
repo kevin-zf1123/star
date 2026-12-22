@@ -17,14 +17,13 @@ class NativePreferenceHost;
 // C-string labels and shares one bounded scan budget; append leaves Close
 // and the caller-selected BatchSet item path to its caller.
 ConsecutiveFillItem load_consecutive_fill_preferences(std::span<const PrefRecord>,
-    const ConsecutiveFillItem& current={});
-ConsecutiveFillItem load_consecutive_fill_preferences(NativePreferenceHost&,
-    const ConsecutiveFillItem& current={});
-ConsecutiveFillItem load_consecutive_fill_preferences(NativePreferenceHost&,
-    const ConsecutiveFillItem& current,std::uint64_t& used_work);
-void append_consecutive_fill_preferences(NativePreferenceHost&,const ConsecutiveFillItem&);
-PrefArchive store_consecutive_fill_preferences(const ConsecutiveFillItem&,
-    std::span<const PrefRecord> old={},PrefMergeMode mode=PrefMergeMode::PreserveUnshadowed);
+                                                      const ConsecutiveFillItem& current = {});
+ConsecutiveFillItem load_consecutive_fill_preferences(NativePreferenceHost&, const ConsecutiveFillItem& current = {});
+ConsecutiveFillItem load_consecutive_fill_preferences(NativePreferenceHost&, const ConsecutiveFillItem& current,
+                                                      std::uint64_t& used_work);
+void append_consecutive_fill_preferences(NativePreferenceHost&, const ConsecutiveFillItem&);
+PrefArchive store_consecutive_fill_preferences(const ConsecutiveFillItem&, std::span<const PrefRecord> old = {},
+                                               PrefMergeMode mode = PrefMergeMode::PreserveUnshadowed);
 struct ConsecutiveFillArchive {
     PrefArchive records;
     ConsecutiveFillItem item;
@@ -35,6 +34,5 @@ ConsecutiveFillArchive decode_consecutive_fill_archive(std::span<const std::uint
 // are unchanged. Runtime-only fields do not force a rewrite. A typed edit
 // emits native fields followed by unshadowed original records. LegacyCanonical
 // always emits typed fields.
-Bytes encode_consecutive_fill_archive(const ConsecutiveFillArchive&,
-    SavePolicy policy=SavePolicy::ExactRaw);
-}
+Bytes encode_consecutive_fill_archive(const ConsecutiveFillArchive&, SavePolicy policy = SavePolicy::ExactRaw);
+}  // namespace retas

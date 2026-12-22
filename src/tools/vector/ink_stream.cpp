@@ -40,8 +40,8 @@ struct Line {
                 if (critical.empty() || critical.back().length != q.length)
                     critical.push_back(q);
         for (const auto& span : step.emitted)
-            vector_eraser_stroke_detail::append_pen_span(
-                edit, line, model, endpoint, span, critical, variable, sharpen);
+            vector_eraser_stroke_detail::append_pen_span(edit, line, model, endpoint, span, critical, variable,
+                                                         sharpen);
     }
     std::size_t count() const { return graph.subcurves.size(); }
     void fork_head(Line& dst) {
@@ -109,8 +109,7 @@ struct Line {
             s.round_end = closed && i + 1 == count();
             for (auto index : sc.scales) {
                 const auto& n = edit.value(graph.scales, index);
-                s.width_nodes.push_back(
-                    {std::bit_cast<float>(n.parameter_bits), std::bit_cast<float>(n.scale_bits)});
+                s.width_nodes.push_back({std::bit_cast<float>(n.parameter_bits), std::bit_cast<float>(n.scale_bits)});
             }
             if (!s.width_nodes.empty()) {
                 s.width_nodes.front().parameter = 0;
@@ -136,8 +135,7 @@ struct Line {
                         for (int k : {4, 6, 8, 10, 12}) {
                             if ((k == 6 && w[0] != 2) || (k == 10 && w[1] != 2))
                                 continue;
-                            if (k == 8 && w[0] != 1 && w[0] != 2 && w[0] != 4 && w[1] != 1 && w[1] != 2 &&
-                                w[1] != 4)
+                            if (k == 8 && w[0] != 1 && w[0] != 2 && w[0] != 4 && w[1] != 1 && w[1] != 2 && w[1] != 4)
                                 continue;
                             const int x = std::bit_cast<int>(w[k]), y = std::bit_cast<int>(w[k + 1]);
                             if (x == INT32_MAX || y == INT32_MAX)
@@ -161,7 +159,7 @@ struct Line {
         return std::move(layer);
     }
 };
-} // namespace
+}  // namespace
 struct PenStream::State {
     Parameters params;
     Layer shell;
@@ -170,24 +168,14 @@ struct PenStream::State {
     vector_mask_detail::StrokeSampler sampler;
     std::size_t settled{};
     bool closed{};
-    State(const DocumentData& data,
-          const StylosPenSettings& settings,
-          const VectorBrushStrokeView& view,
-          std::uint64_t color,
-          VectorBrushStrokeSample down)
+    State(const DocumentData& data, const StylosPenSettings& settings, const VectorBrushStrokeView& view,
+          std::uint64_t color, VectorBrushStrokeSample down)
         : params(parameters(data.layers.at(data.current_layer), settings, view)),
           shell(std::move(isolated_owner(data)->data.layers.front())), current(shell, params, color),
-          input(shell,
-                down,
-                view,
-                settings.pressure,
-                params.mean,
-                current.edit.budget,
-                nullptr,
-                params.input_platform,
+          input(shell, down, view, settings.pressure, params.mean, current.edit.budget, nullptr, params.input_platform,
                 params.guides),
           sampler(params.sampling, current.storage, current.edit.budget) {
-        if(outside_page(data.base,down.client))
+        if (outside_page(data.base, down.client))
             current.consume(sampler.append(input.begin_at_press()));
         move(down);
     }
@@ -230,11 +218,8 @@ struct PenStream::State {
         return result;
     }
 };
-PenStream::PenStream(const DocumentData& d,
-                     const StylosPenSettings& s,
-                     const VectorBrushStrokeView& view,
-                     std::uint64_t color,
-                     VectorBrushStrokeSample press)
+PenStream::PenStream(const DocumentData& d, const StylosPenSettings& s, const VectorBrushStrokeView& view,
+                     std::uint64_t color, VectorBrushStrokeSample press)
     : state_(std::make_unique<State>(d, s, view, color, press)) {
 }
 PenStream::~PenStream() = default;
@@ -247,4 +232,4 @@ Run PenStream::extend(VectorBrushStrokeSample end, bool tablet, bool release) {
 Layer PenStream::finish() {
     return state_->current.finish();
 }
-} // namespace retas::ink_detail
+}  // namespace retas::ink_detail

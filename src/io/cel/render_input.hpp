@@ -5,4 +5,4 @@ namespace retas::studio {
 // stacks, paths and originals. Live vector pools bypass save/load normalization.
 Bytes encode_render_input(const DocumentData&);
 DocumentData decode_render_input(std::span<const std::uint8_t>);
-}
+}  // namespace retas::studio

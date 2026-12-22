@@ -33,6 +33,19 @@ void exercise(const fs::path& dir) {
         return cache.exposure(std::array<DrawingKey, 1>{{{id, 3}}}, 80, 80, {80, 80, true});
     };
     auto ka = key(1), kb = key(2), kc = key(3);
+    const std::array<DrawingKey, 1> cel{{{1, 3}}};
+    auto camera = [&](StageSample pose) { return cache.exposure(cel, 80, 80, {80, 80, true}, {}, std::array{pose}); };
+    StageSample move;
+    move.inverse[2] = .125;
+    auto turned = move;
+    turned.inverse[1] = .007;
+    auto masked = move;
+    masked.inset[0] = 2;
+    auto faded = move;
+    faded.opacity = .85;
+    require(camera(move) == camera(move) && camera(move) != camera({}) && camera(move) != camera(turned) &&
+                camera(move) != camera(masked) && camera(move) != camera(faded) && camera(move) != ka,
+            "exposure cache confused distinct camera positions, gates, opacity or native drawings");
     cache.publish(ka, a);
     cache.publish(kb, b);
     require(cache.picture(ka) == a, "memory hit did not retain image identity");
@@ -71,10 +84,10 @@ void exercise(const fs::path& dir) {
     auto painted = solid;
     painted.show_shadow = true;
     const std::array one{DrawingKey{1, 3}};
-    require(cache.exposure(one,80,80,painted) != cache.exposure(one,80,80,solid),
+    require(cache.exposure(one, 80, 80, painted) != cache.exposure(one, 80, 80, solid),
             "back-paint reused a line-only composite");
     solid.transparent = true;
-    require(cache.exposure(one,80,80,painted) != cache.exposure(one,80,80,solid),
+    require(cache.exposure(one, 80, 80, painted) != cache.exposure(one, 80, 80, solid),
             "back-paint aliased a transparent video exposure");
     Result next;
     next.key = ink.key;
@@ -229,7 +242,7 @@ void reopen(const fs::path& dir) {
             write_file_atomic(d.path(), ascii("cut off"));
     require(!later.load_picture(next), "truncated compressed cache entry is not authoritative");
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         Temporary tmp;

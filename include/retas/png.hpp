@@ -8,7 +8,7 @@ enum class PngFilter : unsigned { None = 8, Sub = 16, Up = 32, Average = 64, Pae
 struct PngSettings {
     PngFilter filter{PngFilter::None};
     bool write_16bit{};
-    std::span<const std::uint8_t> icc{}; // optional RGB working space, borrowed for this encoding
+    std::span<const std::uint8_t> icc{};  // optional RGB working space, borrowed for this encoding
 };
 struct PngWriteContext {
     // Invoked before row 100, 200, ... only when either dimension exceeds
@@ -21,4 +21,4 @@ public:
     PngWriteCancelled() : std::runtime_error("PNG write cancelled") {}
 };
 Bytes encode_png(const Raster& image, PngSettings settings = {}, const PngWriteContext& context = {});
-}
+}  // namespace retas

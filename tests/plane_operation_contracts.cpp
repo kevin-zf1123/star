@@ -10,32 +10,33 @@
 #include <stop_token>
 #include <thread>
 
-
 namespace {
 
 int checks{};
 
 void check(bool value, const char* label) {
     ++checks;
-    if (!value) throw std::runtime_error(label);
+    if (!value)
+        throw std::runtime_error(label);
 }
 
 const retas::Plane& plane(const retas::Layer& layer, std::uint32_t family) {
     for (const auto& value : layer.planes) {
-        if (value.family == family) return value;
+        if (value.family == family)
+            return value;
     }
     throw std::runtime_error("expected plane family");
 }
 
 retas::Plane& plane(retas::Layer& layer, std::uint32_t family) {
     for (auto& value : layer.planes) {
-        if (value.family == family) return value;
+        if (value.family == family)
+            return value;
     }
     throw std::runtime_error("expected plane family");
 }
 
-retas::PlaneSplitSettings select(retas::Pixel color,
-                                 retas::PlaneSplitTarget target) {
+retas::PlaneSplitSettings select(retas::Pixel color, retas::PlaneSplitTarget target) {
     auto settings = retas::default_plane_split_settings();
     settings.colors[0] = {color, 1};
     settings.target = target;
@@ -46,8 +47,7 @@ void defaults_and_flat_split() {
     using namespace retas;
     const auto defaults = default_plane_split_settings();
     check(defaults.colors.size() == 7, "BatchSplit starts with seven rows");
-    check(defaults.colors[0].color == Pixel{65535, 65535, 65535, 65535} &&
-              defaults.colors[0].done == 0,
+    check(defaults.colors[0].color == Pixel{65535, 65535, 65535, 65535} && defaults.colors[0].done == 0,
           "BatchSplit rows start as disabled opaque white");
 
     auto document = make_document(8, 2, 32, 144);
@@ -64,43 +64,33 @@ void defaults_and_flat_split() {
     raster.set_pixel(3, 0, Pixel::rgba8(255, 255, 255));
     raster.set_pixel(4, 0, Pixel::rgba8(90, 10, 20, 0));
 
-    auto result = split_document(
-        document, select(black, PlaneSplitTarget::MainLine));
-    check(result.handled && !result.changed && !result.cancelled &&
-              document.layers[0].family == 0x10000100,
+    auto result = split_document(document, select(black, PlaneSplitTarget::MainLine));
+    check(result.handled && !result.changed && !result.cancelled && document.layers[0].family == 0x10000100,
           "original BatchSplit send mode is a handled no-op on a flat raster");
     result = prepare_binary_color_layer(document);
     check(result.handled && result.changed && result.topology_changed,
           "flat-image preparation explicitly creates the binary-color pair");
     result = split_document(document, select(black, PlaneSplitTarget::MainLine));
-    check(result.handled && result.changed && !result.cancelled &&
-              result.moved_pixels == 1,
+    check(result.handled && result.changed && !result.cancelled && result.moved_pixels == 1,
           "flat split reports selected main-line pixels");
-    check(document.layers[0].family == 0x11000800 &&
-              document.layers[0].planes.size() == 2 &&
-              document.layers[0].planes[0].family == 0x12100001 &&
-              document.layers[0].planes[1].family == 0x11110002,
+    check(document.layers[0].family == 0x11000800 && document.layers[0].planes.size() == 2 &&
+              document.layers[0].planes[0].family == 0x12100001 && document.layers[0].planes[1].family == 0x11110002,
           "flat split creates canonical binary-color topology");
     auto converted_name = ascii("Imported A0013");
     const auto converted_suffix = encode_cp936("的转换");
-    converted_name.insert(converted_name.end(), converted_suffix.begin(),
-                          converted_suffix.end());
-    check(document.layers[0].common.name == converted_name &&
-              document.layers[0].common.x == 17 &&
+    converted_name.insert(converted_name.end(), converted_suffix.begin(), converted_suffix.end());
+    check(document.layers[0].common.name == converted_name && document.layers[0].common.x == 17 &&
               document.layers[0].planes[0].common.x == 3 &&
               document.layers[0].planes[0].common.name == encode_cp936("彩色平面") &&
               document.layers[0].planes[1].common.name == encode_cp936("主线平面"),
           "flat preparation applies native conversion names and retains placement");
     const auto& color = *plane(document.layers[0], 0x12100001).raster;
     const auto& line = *plane(document.layers[0], 0x11110002).raster;
-    check(line.pixel(0, 0) == black && !color.pixel(0, 0).a,
-          "selected black enters main-line plane");
+    check(line.pixel(0, 0) == black && !color.pixel(0, 0).a, "selected black enters main-line plane");
     check(color.pixel(1, 0) == red && color.pixel(2, 0) == dark_trace,
           "nonselected colors stay in color plane without black thresholding");
-    check(color.pixel(3, 0) == Pixel::rgba8(255, 255, 255) &&
-              !line.pixel(3, 0).a &&
-              color.pixel(4, 0) == Pixel::rgba8(90, 10, 20, 0) &&
-              !line.pixel(4, 0).a,
+    check(color.pixel(3, 0) == Pixel::rgba8(255, 255, 255) && !line.pixel(3, 0).a &&
+              color.pixel(4, 0) == Pixel::rgba8(90, 10, 20, 0) && !line.pixel(4, 0).a,
           "flat preparation preserves source payload while the new line plane stays empty");
 
     const auto reopened = decode_cel(encode_cel(document));
@@ -135,8 +125,7 @@ void inverse_and_existing_pair_transfer() {
     source.set_pixel(2, 0, blue);
 
     auto result = prepare_binary_color_layer(document);
-    check(result.changed && result.topology_changed,
-          "flat conversion is separate from original BatchSplit");
+    check(result.changed && result.topology_changed, "flat conversion is separate from original BatchSplit");
     auto settings = select(black, PlaneSplitTarget::MainLine);
     result = split_document(document, settings);
     check(result.changed && result.moved_pixels == 1 &&
@@ -150,8 +139,7 @@ void inverse_and_existing_pair_transfer() {
     document.layers[0].planes[1].common.color = 0x123456789abcdef0ull;
     settings = select(red, PlaneSplitTarget::Color);
     result = split_document(document, settings);
-    check(result.changed && result.moved_pixels == 1,
-          "existing pair reports a one-pixel transfer");
+    check(result.changed && result.moved_pixels == 1, "existing pair reports a one-pixel transfer");
     check(plane(document.layers[0], 0x12100001).raster->pixel(3, 0) == red &&
               !plane(document.layers[0], 0x11110002).raster->pixel(3, 0).a &&
               plane(document.layers[0], 0x12100001).raster->pixel(2, 0) == blue,
@@ -168,20 +156,17 @@ void masking_and_wide_color() {
     const Pixel replacement{0x0a0b, 0x1c1d, 0x2e2f, 0x9091};
     document.active_plane()->raster->set_pixel(0, 0, wide);
     document.active_plane()->raster->set_pixel(1, 0, other);
-    document.active_plane()->raster->set_pixel(
-        2, 0, Pixel{65535, 65535, 65535, 65535});
+    document.active_plane()->raster->set_pixel(2, 0, Pixel{65535, 65535, 65535, 65535});
 
     auto settings = select(wide, PlaneSplitTarget::MaskCurrent);
     settings.specify_color_enabled = 1;
     settings.specify_color = replacement;
     const auto result = split_document(document, settings);
-    check(result.changed && result.recolored_pixels == 1 &&
-              result.cleared_pixels == 2,
+    check(result.changed && result.recolored_pixels == 1 && result.cleared_pixels == 2,
           "masking distinguishes exact 16-bit RGBA and reports both operations");
     check(document.active_plane()->raster->pixel(0, 0) == replacement,
           "masking preserves full-width replacement color");
-    check(!document.active_plane()->raster->pixel(1, 0).a &&
-              !document.active_plane()->raster->pixel(2, 0).a,
+    check(!document.active_plane()->raster->pixel(1, 0).a && !document.active_plane()->raster->pixel(2, 0).a,
           "masking clears unlisted nonwhite and opaque-white pixels");
 }
 
@@ -194,8 +179,7 @@ void mask_polarity_and_grad_line_contracts() {
     selected.active_plane()->raster->set_pixel(1, 0, blue);
     auto settings = select(red, PlaneSplitTarget::MaskCurrent);
     auto result = split_document(selected, settings);
-    check(result.changed && result.cleared_pixels == 1 &&
-              selected.active_plane()->raster->pixel(0, 0) == red &&
+    check(result.changed && result.cleared_pixels == 1 && selected.active_plane()->raster->pixel(0, 0) == red &&
               !selected.active_plane()->raster->pixel(1, 0).a,
           "mask without SpecifyColor keeps listed color and clears its complement");
 
@@ -204,8 +188,7 @@ void mask_polarity_and_grad_line_contracts() {
     inverse.active_plane()->raster->set_pixel(1, 0, blue);
     settings.other_colors = 1;
     result = split_document(inverse, settings);
-    check(result.changed && result.cleared_pixels == 1 &&
-              !inverse.active_plane()->raster->pixel(0, 0).a &&
+    check(result.changed && result.cleared_pixels == 1 && !inverse.active_plane()->raster->pixel(0, 0).a &&
               inverse.active_plane()->raster->pixel(1, 0) == blue,
           "mask OtherColor keeps the complement and clears listed color");
 
@@ -217,15 +200,13 @@ void mask_polarity_and_grad_line_contracts() {
     grad.active_plane()->raster->set_pixel(0, 0, alpha_a);
     grad.active_plane()->raster->set_pixel(1, 0, alpha_b);
     grad.active_plane()->raster->set_pixel(2, 0, blue);
-    settings = select(Pixel::rgba8(10, 20, 30, 255),
-                      PlaneSplitTarget::MaskCurrent);
+    settings = select(Pixel::rgba8(10, 20, 30, 255), PlaneSplitTarget::MaskCurrent);
     settings.specify_color_enabled = 1;
     settings.specify_color = Pixel{0x0100, 0x02ff, 0x0301, 0x0400};
     result = split_document(grad, settings);
     const Pixel expected_a{0x0101, 0x0202, 0x0303, alpha_a.a};
     const Pixel expected_b{0x0101, 0x0202, 0x0303, alpha_b.a};
-    check(result.changed && result.recolored_pixels == 2 &&
-              result.cleared_pixels == 1,
+    check(result.changed && result.recolored_pixels == 2 && result.cleared_pixels == 1,
           "color-scale main line uses RGB-only membership");
     check(grad.active_plane()->raster->pixel(0, 0) == expected_a &&
               grad.active_plane()->raster->pixel(1, 0) == expected_b,
@@ -255,21 +236,17 @@ void color_scale_multi_plane_transfer() {
     Plane line_last = line_first;
     line_last.raster.emplace(5, 1, 32, 144);
     line_last.raster->set_pixel(1, 0, blue);
-    layer.planes = {std::move(color_first), std::move(line_first),
-                    std::move(color_last), std::move(line_last)};
+    layer.planes = {std::move(color_first), std::move(line_first), std::move(color_last), std::move(line_last)};
 
     auto settings = select(red, PlaneSplitTarget::Color);
     settings.colors[1] = {blue, 1};
     const auto result = split_document(document, settings);
-    check(result.changed && result.moved_pixels == 2,
-          "color-scale split enumerates every source-category plane");
+    check(result.changed && result.moved_pixels == 2, "color-scale split enumerates every source-category plane");
     const auto& changed_layer = document.layers[0];
-    check(!changed_layer.planes[0].raster->pixel(0, 0).a &&
-              changed_layer.planes[2].raster->pixel(0, 0) == red &&
+    check(!changed_layer.planes[0].raster->pixel(0, 0).a && changed_layer.planes[2].raster->pixel(0, 0) == red &&
               changed_layer.planes[2].raster->pixel(1, 0) == blue,
           "send mode chooses the final matching destination plane");
-    check(!changed_layer.planes[1].raster->pixel(0, 0).a &&
-              !changed_layer.planes[3].raster->pixel(1, 0).a,
+    check(!changed_layer.planes[1].raster->pixel(0, 0).a && !changed_layer.planes[3].raster->pixel(1, 0).a,
           "all moved color-scale sources are cleared atomically");
 }
 
@@ -277,8 +254,7 @@ void mid_operation_cancel_is_atomic() {
     using namespace retas;
     constexpr int size = 4096;
     auto document = make_document(size, size);
-    check(prepare_binary_color_layer(document).changed,
-          "cancellation fixture preparation");
+    check(prepare_binary_color_layer(document).changed, "cancellation fixture preparation");
     auto& color = *plane(document.layers[0], 0x12100001).raster;
     auto red_tile = std::make_shared<Bytes>(color.tile_bytes(), 0);
     for (std::size_t offset = 0; offset < red_tile->size(); offset += 4) {
@@ -295,21 +271,19 @@ void mid_operation_cancel_is_atomic() {
     PlaneSplitResult result;
     std::jthread worker([&] {
         started.store(true, std::memory_order_release);
-        result = split_document(document,
-                                select(Pixel::rgba8(255, 0, 0),
-                                       PlaneSplitTarget::MainLine),
-                                stop.get_token());
+        result =
+            split_document(document, select(Pixel::rgba8(255, 0, 0), PlaneSplitTarget::MainLine), stop.get_token());
         finished.store(true, std::memory_order_release);
     });
-    while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+    while (!started.load(std::memory_order_acquire))
+        std::this_thread::yield();
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     const bool was_running = !finished.load(std::memory_order_acquire);
     stop.request_stop();
     worker.join();
     check(was_running && result.handled && result.cancelled && !result.changed,
           "in-flight cancellation is observed before the worker completes");
-    check(color.tiles.begin()->second == red_tile &&
-              color.pixel(0, 0) == Pixel::rgba8(255, 0, 0) &&
+    check(color.tiles.begin()->second == red_tile && color.pixel(0, 0) == Pixel::rgba8(255, 0, 0) &&
               !plane(document.layers[0], 0x11110002).raster->pixel(0, 0).a,
           "in-flight cancellation publishes no partial raster or graph change");
 }
@@ -322,22 +296,16 @@ void no_match_cancel_failure_and_undo() {
     initial.active_plane()->raster->set_pixel(0, 0, black);
 
     auto no_match = initial;
-    auto result = split_document(
-        no_match, select(red, PlaneSplitTarget::MainLine));
-    check(result.handled && !result.changed && !result.cancelled &&
-              no_match.layers[0].family == 0x10000100 &&
-              no_match.layers[0].planes.size() == 1 &&
-              no_match.active_plane()->raster->pixel(0, 0) == black,
+    auto result = split_document(no_match, select(red, PlaneSplitTarget::MainLine));
+    check(result.handled && !result.changed && !result.cancelled && no_match.layers[0].family == 0x10000100 &&
+              no_match.layers[0].planes.size() == 1 && no_match.active_plane()->raster->pixel(0, 0) == black,
           "send-to-plane no-match leaves flat topology untouched");
 
     std::stop_source stop;
     stop.request_stop();
     auto cancelled = initial;
-    result = split_document(cancelled,
-                            select(black, PlaneSplitTarget::MainLine),
-                            stop.get_token());
-    check(result.handled && result.cancelled && !result.changed &&
-              cancelled.layers[0].family == 0x10000100 &&
+    result = split_document(cancelled, select(black, PlaneSplitTarget::MainLine), stop.get_token());
+    check(result.handled && result.cancelled && !result.changed && cancelled.layers[0].family == 0x10000100 &&
               cancelled.active_plane()->raster->pixel(0, 0) == black,
           "pre-cancel leaves document and topology unchanged");
 
@@ -345,8 +313,7 @@ void no_match_cancel_failure_and_undo() {
     const auto before_family = unsupported.layers[0].family;
     result = prepare_binary_color_layer(unsupported);
     check(!result.handled && !result.changed && !result.error.empty() &&
-              unsupported.layers[0].family == before_family &&
-              unsupported.layers[0].planes.size() == 1,
+              unsupported.layers[0].family == before_family && unsupported.layers[0].planes.size() == 1,
           "unsupported raster failure is atomic and returns an error");
 
     auto vector = make_document(8, 1);
@@ -357,8 +324,7 @@ void no_match_cancel_failure_and_undo() {
     vector_color.family = 0x22100001;
     vector_color.raster.emplace(8, 1, 32, 144);
     vector.layers[0].planes.push_back(std::move(vector_color));
-    result = split_document(vector,
-                            select(black, PlaneSplitTarget::Color));
+    result = split_document(vector, select(black, PlaneSplitTarget::Color));
     check(result.handled && !result.changed && !result.cancelled &&
               vector.layers[0].planes[0].raster->pixel(0, 0) == black &&
               !vector.layers[0].planes[1].raster->pixel(0, 0).a,
@@ -368,20 +334,17 @@ void no_match_cancel_failure_and_undo() {
     auto before = editor.data;
     result = prepare_binary_color_layer(editor.data);
     check(result.changed, "flat preparation produces caller-committable result");
-    result = split_document(editor.data,
-                            select(black, PlaneSplitTarget::MainLine));
+    result = split_document(editor.data, select(black, PlaneSplitTarget::MainLine));
     check(result.changed, "split produces caller-committable result");
     editor.commit(std::move(before), "分离");
-    check(editor.modified() && editor.can_undo(),
-          "caller-owned transaction records split as one edit");
+    check(editor.modified() && editor.can_undo(), "caller-owned transaction records split as one edit");
     editor.undo();
     check(!editor.modified() && editor.data.layers[0].family == 0x10000100 &&
               editor.data.active_plane()->raster->pixel(0, 0) == black,
           "one undo restores pre-split pixels and plane graph");
 }
 
-
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     try {

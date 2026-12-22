@@ -294,8 +294,8 @@ bool App::touch_finish(const ui::TouchGesture& event) {
         pinch.reset();
         if (!finishing.visible || !finishing.details || dialog || scene().popup() || event.start.size() != 2)
             return false;
-        const auto pane = scene().hit(event.start[0]);
-        if ((pane != 23858 && pane != 23859) || scene().hit(event.start[1]) != pane)
+        const auto pane = scene().hit(event.start[0], event.surface);
+        if ((pane != 23858 && pane != 23859) || scene().hit(event.start[1], event.surface) != pane)
             return false;
         pinch = finish::Dialog::Pinch{pane, finish_zoom, finish_pan};
         liquid.navigation.reset();

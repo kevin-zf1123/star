@@ -30,8 +30,8 @@ struct PrefLookupResult {
 // Comparison is raw byte equality, not CRT __mbscmp or RCString semantics.
 // The source archive must outlive the returned span; changing its matching
 // payload may invalidate the span.
-PrefLookupResult lookup_preference_record(std::span<const PrefRecord> records,
-    std::span<const std::uint8_t> label, std::size_t expected_width);
+PrefLookupResult lookup_preference_record(std::span<const PrefRecord> records, std::span<const std::uint8_t> label,
+                                          std::size_t expected_width);
 
 Bytes pref_i32_payload(std::int32_t value);
 Bytes pref_u64_payload(std::uint64_t value);
@@ -47,6 +47,6 @@ enum class PrefMergeMode { NativeClose, PreserveUnshadowed };
 // records after them. Matching here is exact raw-byte equality, while native
 // labels use an NUL-terminated multibyte scan. Newline/locale semantics,
 // unsafe old tails, and the native empty-pending lifecycle are not modeled.
-PrefArchive merge_preference_archives(std::span<const PrefRecord> pending,
-    std::span<const PrefRecord> old_records, PrefMergeMode mode);
-}
+PrefArchive merge_preference_archives(std::span<const PrefRecord> pending, std::span<const PrefRecord> old_records,
+                                      PrefMergeMode mode);
+}  // namespace retas

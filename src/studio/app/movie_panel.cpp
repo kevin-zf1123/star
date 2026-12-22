@@ -34,13 +34,13 @@ std::string job_label(const MovieStatus& job) {
     return {};
 }
 std::string proposed(const Project& project, const MovieDialog& d) {
-    auto stem = movie_basename(project, d.tracks, d.draft);
+    auto stem = movie_basename(project, d.source().visible_tracks(), d.draft);
     const auto ext = ascii_lower(utf8(path_of(stem).extension()));
     if (ext == ".mp4" || ext == ".avi" || ext == ".mkv")
         stem.resize(stem.size() - 4);
     return stem + std::string(media::movie_extension(d.draft.format));
 }
-} // namespace
+}  // namespace
 void App::open_movie(bool settings, bool from_playback) {
     if (dialog || gesture || opening.valid())
         return;
@@ -54,18 +54,21 @@ void App::open_movie(bool settings, bool from_playback) {
         state.draft = preferences_.video_export;
         if (from_playback)
             state.draft.show_shadow = draft_shadow;
-        else if (motion && !settings)
+        else if ((motion || state.draft.timeline) && !settings)
             state.draft.show_shadow = preferences_.motion_shadow;
         state.visible = true;
         state.settings = settings;
         state.from_playback = from_playback;
         if (!settings) {
             auto& data = project.sheet()->data();
-            state.tracks = from_playback              ? motion_draft.resolve(data, bank, track)
-                           : motion && playing_preset ? playing_preset->tracks
-                                                      : motion_selection.resolve(data, bank, track);
-            if (state.tracks.empty())
+            const auto& selection = from_playback ? motion_draft : motion_selection;
+            const auto* preset = !from_playback && motion && playing_preset ? &*playing_preset : nullptr;
+            state.authored.tracks = preset ? preset->tracks : selection.resolve(data, bank, track);
+            collect_playback_layers(state.playback, selection, preset);
+            if (state.authored.tracks.empty() && state.playback.tracks.empty())
                 throw std::invalid_argument("motion.select_at_least_one_track");
+            if (state.source().tracks.empty())
+                state.draft.timeline = !state.draft.timeline;
             auto range = std::pair{range_begin, range_end};
             if (from_playback)
                 range = motion_draft_range();
@@ -130,7 +133,17 @@ void App::export_movie() {
                     throw std::invalid_argument("movie.exists");
                 if (!fs::is_directory(file.parent_path()))
                     throw std::invalid_argument("movie.directory_error");
-                auto work = MoviePlan::capture(project, d.tracks, begin, end, d.draft, frames, native_audio());
+                const auto& source = d.source();
+                auto work = MoviePlan::capture(project, source.tracks, begin, end, d.draft, frames, native_audio(),
+                                               source.styles);
+                if (d.draft.timeline) {
+                    std::erase_if(work.underlay, [&](auto& item) {
+                        auto style = video_appearance(item);
+                        item.opacity *= style.opacity / 100.;
+                        return !stage_video(item.id) || !style.visible.value_or(item.visible);
+                    });
+                    std::erase_if(work.sound, [&](auto& item) { return item.id && !stage_video(item.id); });
+                }
                 work.artwork.accelerate = preferences_.gpu_exposures;
                 auto item = movies.submit(std::move(work), {file, number, scope}, opts.worker, opts.threads);
                 d.visible = false;
@@ -179,10 +192,9 @@ void App::movie_status(Id parent, Rect area) {
         const auto count = current->frames.load();
         const auto phase = current->state.load();
         std::string line = phase == State::Complete ? utf8(current->file)
-                           : phase == State::Failed
-                               ? tr(current->error)
-                               : std::to_string(count) + " / " + std::to_string(current->total) + " · " +
-                                     utf8(current->file.filename());
+                           : phase == State::Failed ? tr(current->error)
+                                                    : std::to_string(count) + " / " + std::to_string(current->total) +
+                                                          " · " + utf8(current->file.filename());
         p.text({r.x, r.y + 26, r.w, 23}, line, phase == State::Failed ? ui::Color::rgb(0xe67665) : c.secondary, 11);
         p.box({r.x, r.y + 52, r.w, 4}, c.edge, 2);
         if (count && current->total)
@@ -193,44 +205,31 @@ void App::movie_status(Id parent, Rect area) {
         float top = area.y;
         for (auto& job : movies.jobs()) {
             if (job != current)
-                label(dynamic_id++,
-                      parent,
-                      {area.x, top, area.w - w - 4, 26},
-                      job_label(*job) + " · " + utf8(job->file.filename()),
-                      12);
+                label(dynamic_id++, parent, {area.x, top, area.w - w - 4, 26},
+                      job_label(*job) + " · " + utf8(job->file.filename()), 12);
             button(
-                job == current ? 23641 : dynamic_id++,
-                parent,
-                {area.x + area.w - w, top, w, 26},
-                tr("dialogs.cancel"),
+                job == current ? 23641 : dynamic_id++, parent, {area.x + area.w - w, top, w, 26}, tr("dialogs.cancel"),
                 [this, job] {
                     job->stop();
                     rebuild = true;
                 },
-                false,
-                job->state == State::Pending || job->state == State::Running);
+                false, job->state == State::Pending || job->state == State::Running);
             top += job == current ? 66 : 30;
         }
     } else
         icon(
-            23642,
-            parent,
-            {area.x + area.w - 27, area.y, 26, 26},
-            Glyph::Close,
-            tr("dialogs.off"),
+            23642, parent, {area.x + area.w - 27, area.y, 26, 26}, Glyph::Close, tr("dialogs.off"),
             [this] {
                 movies.clear_result();
                 rebuild = true;
             },
-            false,
-            true,
-            14);
+            false, true, 14);
 }
 
 void App::movie_panel(Rect screen) {
     auto& d = movie_dialog;
     auto& m = d.draft;
-    const auto w = std::min(594.f, screen.w - 24), h = std::min(507.f, screen.h - 24);
+    const auto w = std::min(594.f, screen.w - 24), h = std::min(548.f, screen.h - 24);
     auto close = [this] {
         if (dialog)
             return;
@@ -244,17 +243,19 @@ void App::movie_panel(Rect screen) {
     ui::Widget panel{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 32};
     panel.radius = 18;
     panel.translucent = preferences_.placement != GlassPlacement::Off;
-    settings_modal(std::move(panel), 23601, [this, close] {
-        request_settings_exit(SettingsArea::Movie, movie_dialog.draft != movie_dialog.initial,
-                              [this, close](SettingsChoice choice) {
-            if (choice != SettingsChoice::Discard) {
-                auto prefs = preferences_;
-                prefs.video_export = movie_dialog.draft;
-                apply_preferences(SettingsArea::Movie, std::move(prefs), choice);
-            }
-            close();
-        });
-    }, {w-48, 10, 30, 30});
+    settings_modal(std::move(panel), 23601,
+                   [this, close] {
+                       request_settings_exit(SettingsArea::Movie, movie_dialog.draft != movie_dialog.initial,
+                                             [this, close](SettingsChoice choice) {
+                                                 if (choice != SettingsChoice::Discard) {
+                                                     auto prefs = preferences_;
+                                                     prefs.video_export = movie_dialog.draft;
+                                                     apply_preferences(SettingsArea::Movie, std::move(prefs), choice);
+                                                 }
+                                                 close();
+                                             });
+                   },
+                   {w - 48, 10, 30, 30});
     label(23600, Dlg, {20, 10, w - 80, 34}, tr(d.settings ? "movie.settings" : "movie.title"), 19);
     const float inner = w - 40;
     const float field = inner - 118;
@@ -266,10 +267,7 @@ void App::movie_panel(Rect screen) {
     const auto part = (field + 5) / 3;
     for (unsigned i = 0; i < 3; ++i) {
         button(
-            23603 + i,
-            body,
-            {x + 118 + i * part, 0, part - 5, 32},
-            std::array{"MP4", "AVI", "MKV"}[i],
+            23603 + i, body, {x + 118 + i * part, 0, part - 5, 32}, std::array{"MP4", "AVI", "MKV"}[i],
             [this, i] {
                 movie_dialog.draft.format = media::MovieFormat(i);
                 movie_dialog.error.clear();
@@ -277,26 +275,37 @@ void App::movie_panel(Rect screen) {
             },
             unsigned(m.format) == i);
     }
-    title(42, "movie.range");
+    title(42, "movie.source");
     const auto half = (field - 6) / 2;
+    for (int i = 0; i < 2; ++i) {
+        const bool timeline = i != 0;
+        button(
+            23624 + i, body, {x + 118 + i * (half + 6), 42, half, 31},
+            tr(timeline ? "movie.timeline" : "movie.authored"),
+            [this, timeline] {
+                auto& state = movie_dialog;
+                if (timeline && !state.draft.timeline && !state.settings)
+                    state.draft.show_shadow = state.from_playback ? draft_shadow : preferences_.motion_shadow;
+                state.draft.timeline = timeline;
+                state.error.clear();
+                rebuild = true;
+            },
+            m.timeline == timeline, d.settings || !(timeline ? d.playback : d.authored).tracks.empty(),
+            tr(timeline ? "movie.timeline_hint" : "movie.authored_hint"));
+    }
+    title(83, "movie.range");
     auto range = tr("movie.range_play");
     if (!d.settings)
         range += " · " + frames_text(d.first, d.last);
     button(
-        23606,
-        body,
-        {x + 118, 42, half, 31},
-        tr("movie.range_full"),
+        23606, body, {x + 118, 83, half, 31}, tr(m.timeline ? "movie.range_all_frames" : "movie.range_full"),
         [this] {
             movie_dialog.draft.range = false;
             rebuild = true;
         },
         !m.range);
     button(
-        23607,
-        body,
-        {x + 124 + half, 42, half, 31},
-        range,
+        23607, body, {x + 124 + half, 83, half, 31}, range,
         [this] {
             movie_dialog.draft.range = true;
             rebuild = true;
@@ -304,25 +313,21 @@ void App::movie_panel(Rect screen) {
         m.range);
     auto toggle = [&](Id id, Rect box, const char* key, bool MoviePreferences::* member, bool enabled = true) {
         button(
-            id,
-            body,
-            box,
-            tr(key),
+            id, body, box, tr(key),
             [this, member] {
                 auto& opt = movie_dialog.draft;
                 opt.*member = !(opt.*member);
                 movie_dialog.error.clear();
                 rebuild = true;
             },
-            m.*member,
-            enabled);
+            m.*member, enabled);
     };
-    title(83, "movie.media");
-    toggle(23608, {x + 118, 83, part - 5, 31}, "movie.include_sound", &MoviePreferences::sound);
-    toggle(23609, {x + 118 + part, 83, part - 5, 31}, "movie.include_video", &MoviePreferences::underlay);
-    toggle(23623, {x + 118 + 2 * part, 83, part - 5, 31}, "motion.shadow_short", &MoviePreferences::show_shadow);
-    title(124, "movie.filename");
-    ui::Widget name{23610, body, Kind::TextField, {x + 118, 124, field, 31}, 0, m.base};
+    title(124, "movie.media");
+    toggle(23608, {x + 118, 124, part - 5, 31}, "movie.include_sound", &MoviePreferences::sound);
+    toggle(23609, {x + 118 + part, 124, part - 5, 31}, "movie.include_video", &MoviePreferences::underlay);
+    toggle(23623, {x + 118 + 2 * part, 124, part - 5, 31}, "motion.shadow_short", &MoviePreferences::show_shadow);
+    title(165, "movie.filename");
+    ui::Widget name{23610, body, Kind::TextField, {x + 118, 165, field, 31}, 0, m.base};
     name.accessible_name = tr("movie.filename");
     name.on_event = [this](auto& s, Id id, const auto& e) {
         if (e.type == ui::Input::Change) {
@@ -333,17 +338,14 @@ void App::movie_panel(Rect screen) {
         }
     };
     put(std::move(name));
-    title(165, "movie.tags");
-    toggle(23611, {x + 118, 165, part - 5, 30}, "movie.tag_folder", &MoviePreferences::folder);
-    toggle(23612, {x + 118 + part, 165, part - 5, 30}, "movie.tag_layers", &MoviePreferences::layers);
-    toggle(23613, {x + 118 + 2 * part, 165, part - 5, 30}, "movie.tag_lo", &MoviePreferences::lo);
+    title(206, "movie.tags");
+    toggle(23611, {x + 118, 206, part - 5, 30}, "movie.tag_folder", &MoviePreferences::folder);
+    toggle(23612, {x + 118 + part, 206, part - 5, 30}, "movie.tag_layers", &MoviePreferences::layers);
+    toggle(23613, {x + 118 + 2 * part, 206, part - 5, 30}, "movie.tag_lo", &MoviePreferences::lo);
     const auto directory = m.directory.empty() ? default_movie_folder(project) : m.directory;
-    title(206, "movie.location");
+    title(247, "movie.location");
     button(
-        23614,
-        body,
-        {x + 118, 206, field - 36, 31},
-        m.directory.empty() ? tr("movie.same_folder") : utf8(m.directory),
+        23614, body, {x + 118, 247, field - 36, 31}, m.directory.empty() ? tr("movie.same_folder") : utf8(m.directory),
         [this] {
             if (dialog)
                 return;
@@ -359,53 +361,47 @@ void App::movie_panel(Rect screen) {
                 rebuild = true;
             });
         },
-        false,
-        true,
-        utf8(directory));
-    icon(23615, body, {inner - 26, 206, 30, 31}, Glyph::Reset, tr("movie.same_folder"), [this] {
+        false, true, utf8(directory));
+    icon(23615, body, {inner - 26, 247, 30, 31}, Glyph::Reset, tr("movie.same_folder"), [this] {
         movie_dialog.draft.directory.clear();
         movie_dialog.draft.bookmark.clear();
         rebuild = true;
     });
-    title(247, "movie.dest");
+    title(288, "movie.dest");
     button(
-        23616,
-        body,
-        {x + 118, 247, field, 31},
-        tr(m.ask ? "movie.ask" : "movie.number"),
+        23616, body, {x + 118, 288, field, 31}, tr(m.ask ? "movie.ask" : "movie.number"),
         [this] {
             movie_dialog.draft.ask = !movie_dialog.draft.ask;
             rebuild = true;
         },
         m.ask);
-    label(23617, body, {x, 287, inner, 24}, proposed(project, d), 14);
+    label(23617, body, {x, 328, inner, 24}, proposed(project, d), 14);
     auto description = tr("movie.name_hint");
     if (!d.settings && project.sheet()) {
         auto& meta = project.sheet()->data().general;
         const auto count = m.range ? d.last - d.first + 1 : std::size_t(meta.frame_count);
         description = std::to_string(count) + tr("motion.frames") + std::to_string(meta.fps) + " fps   ·   " +
-                      tr("motion.selected_count") + std::to_string(d.tracks.size());
+                      tr("motion.selected_count") + std::to_string(d.source().visible_tracks().size());
         if (!m.sound)
             description += "   ·   " + tr("movie.silent");
         if (project.modified())
             description += "   ·   " + tr("movie.unsaved");
     }
-    label(23618, body, {x, 314, inner, 23}, description, 12);
-    label(23619,
-          body,
-          {x, 340, inner, 32},
-          d.error.empty() ? tr(d.settings ? "movie.save_hint" : "movie.task_hint") : d.error,
-          12);
-    scene().set_vertical_scroll(body, 378, 0, 34);
+    label(23618, body, {x, 355, inner, 23}, description, 12);
+    label(23619, body, {x, 381, inner, 32},
+          d.error.empty() ? tr(d.settings ? "movie.save_hint" : "movie.task_hint") : d.error, 12);
+    scene().set_vertical_scroll(body, 419, 0, 34);
     const auto save = [this] {
         try {
             auto prefs = preferences_;
             prefs.video_export = movie_dialog.draft;
             if (movie_dialog.settings) {
                 apply_preferences(SettingsArea::Movie, std::move(prefs),
-                                  !opts.settings.empty() && !settings_error ? SettingsChoice::Save : SettingsChoice::Session);
+                                  !opts.settings.empty() && !settings_error ? SettingsChoice::Save
+                                                                            : SettingsChoice::Session);
             } else {
-                if (!opts.settings.empty() && !settings_error) prefs.save(opts.settings);
+                if (!opts.settings.empty() && !settings_error)
+                    prefs.save(opts.settings);
                 preferences_.video_export = std::move(prefs.video_export);
             }
             return true;
@@ -421,12 +417,9 @@ void App::movie_panel(Rect screen) {
             show_panel(Panel::Tasks);
             rebuild = true;
         });
-    button(23621, Dlg, {w - 247, h - 49, 95, 32}, tr("settings.close"), [this]{dismiss_settings();});
+    button(23621, Dlg, {w - 247, h - 49, 95, 32}, tr("settings.close"), [this] { dismiss_settings(); });
     button(
-        23622,
-        Dlg,
-        {w - 145, h - 49, 125, 32},
-        tr(d.settings ? "top.save" : "movie.queue"),
+        23622, Dlg, {w - 145, h - 49, 125, 32}, tr(d.settings ? "top.save" : "movie.queue"),
         [this, save, close] {
             if (!save())
                 return;
@@ -435,7 +428,6 @@ void App::movie_panel(Rect screen) {
             else
                 export_movie();
         },
-        true,
-        !dialog);
+        true, !dialog);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

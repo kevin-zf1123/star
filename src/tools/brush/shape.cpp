@@ -52,15 +52,18 @@ public:
         }
         return *row;
     }
-    int sample(Row& row,unsigned x,unsigned y) const {
-        if(x>=side)return 0;
-        auto& cell=row[x];
-        if(cell==std::numeric_limits<Word>::max())cell=Word(compute(x,y));
+    int sample(Row& row, unsigned x, unsigned y) const {
+        if (x >= side)
+            return 0;
+        auto& cell = row[x];
+        if (cell == std::numeric_limits<Word>::max())
+            cell = Word(compute(x, y));
         return cell;
     }
-    int sample(unsigned x,unsigned y) {
-        if(x>=side || y>=side)return 0;
-        return sample(scan(y),x,y);
+    int sample(unsigned x, unsigned y) {
+        if (x >= side || y >= side)
+            return 0;
+        return sample(scan(y), x, y);
     }
 };
 template <class Word> RadialTable<Word>& table(double hardness) {
@@ -73,46 +76,55 @@ template <class Word> RadialTable<Word>& table(double hardness) {
 // A circle maps a complete scanline to one radial lookup row. Combine
 // antialiasing and the pressure-dependent feather in a single pass while
 // retaining the two original fixed-point truncations.
-template<class Word> void circle_row(const Shape& s,int x0,int y,std::span<std::uint16_t> dst,
-                                     int flow,double dy,double edge,double disk) {
-    auto scale=rounded((side<<8)/s.radius);
-    const double phase=s.aa?.5:0.;
-    auto magnitude=[](std::uint64_t v){
-        auto q=std::uint32_t(v>>8);
-        return q&0x80000000u?0u-q:q;
+template <class Word>
+void circle_row(const Shape& s, int x0, int y, std::span<std::uint16_t> dst, int flow, double dy, double edge,
+                double disk) {
+    auto scale = rounded((side << 8) / s.radius);
+    const double phase = s.aa ? .5 : 0.;
+    auto magnitude = [](std::uint64_t v) {
+        auto q = std::uint32_t(v >> 8);
+        return q & 0x80000000u ? 0u - q : q;
     };
-    auto oy=std::uint64_t(rounded((s.cy-phase)*scale));
-    auto v=magnitude(std::uint64_t(scale)*y-oy);
-    if(v>=side){std::ranges::fill(dst,0);return;}
-    auto& lut=table<Word>(s.hardness);
-    auto& row=lut.scan(v);
-    auto pos=std::uint64_t(scale)*x0-std::uint64_t(rounded((s.cx-phase)*scale));
-    auto write=[&](int i,unsigned weight) {
-        auto u=magnitude(pos);
-        auto amount=std::uint64_t(weight)*lut.sample(row,u,v)>>15;
-        dst[i]=std::uint16_t(std::min<std::uint64_t>(Q,amount));
+    auto oy = std::uint64_t(rounded((s.cy - phase) * scale));
+    auto v = magnitude(std::uint64_t(scale) * y - oy);
+    if (v >= side) {
+        std::ranges::fill(dst, 0);
+        return;
+    }
+    auto& lut = table<Word>(s.hardness);
+    auto& row = lut.scan(v);
+    auto pos = std::uint64_t(scale) * x0 - std::uint64_t(rounded((s.cx - phase) * scale));
+    auto write = [&](int i, unsigned weight) {
+        auto u = magnitude(pos);
+        auto amount = std::uint64_t(weight) * lut.sample(row, u, v) >> 15;
+        dst[i] = std::uint16_t(std::min<std::uint64_t>(Q, amount));
     };
-    if(!s.aa) {
-        auto extent=std::max(0.,std::sqrt(disk)-.4);
-        auto low=std::trunc(s.cx-extent),high=std::trunc(s.cx+extent);
-        for(int i=0;i<int(dst.size());++i,pos+=scale) {
-            auto x=x0+i;
-            if(x>=low && x<=high)write(i,flow);
-            else dst[i]=0;
+    if (!s.aa) {
+        auto extent = std::max(0., std::sqrt(disk) - .4);
+        auto low = std::trunc(s.cx - extent), high = std::trunc(s.cx + extent);
+        for (int i = 0; i < int(dst.size()); ++i, pos += scale) {
+            auto x = x0 + i;
+            if (x >= low && x <= high)
+                write(i, flow);
+            else
+                dst[i] = 0;
         }
         return;
     }
-    const auto inner=std::max(0.,s.radius-edge);
-    for(int i=0;i<int(dst.size());++i,pos+=scale) {
-        auto dx=x0+i-s.cx+.5;
-        auto square=dx*dx+dy*dy;
-        if(square>=s.radius*s.radius){dst[i]=0;continue;}
-        auto weight=flow;
-        if(square>inner*inner) {
-            auto units=int(Q*std::min(1.,(s.radius-std::sqrt(square))/edge));
-            weight=units*flow>>15;
+    const auto inner = std::max(0., s.radius - edge);
+    for (int i = 0; i < int(dst.size()); ++i, pos += scale) {
+        auto dx = x0 + i - s.cx + .5;
+        auto square = dx * dx + dy * dy;
+        if (square >= s.radius * s.radius) {
+            dst[i] = 0;
+            continue;
         }
-        write(i,weight);
+        auto weight = flow;
+        if (square > inner * inner) {
+            auto units = int(Q * std::min(1., (s.radius - std::sqrt(square)) / edge));
+            weight = units * flow >> 15;
+        }
+        write(i, weight);
     }
 }
 template <class Word> void shade(const Shape& shape, int x, int y, std::span<std::uint16_t> weights) {
@@ -129,8 +141,7 @@ template <class Word> void shade(const Shape& shape, int x, int y, std::span<std
     auto magnitude = [](std::uint32_t t) { return t & 0x80000000u ? 0u - t : t; };
     const bool circle = std::abs(shape.aspect - 1) <= epsilon;
     const auto [c, s] = shape.axes;
-    const auto a = std::uint32_t(rounded(256 * c / shape.aspect)),
-               b = std::uint32_t(rounded(256 * s / shape.aspect));
+    const auto a = std::uint32_t(rounded(256 * c / shape.aspect)), b = std::uint32_t(rounded(256 * s / shape.aspect));
     const auto d = std::uint32_t(rounded(-256 * s)), e = std::uint32_t(rounded(256 * c));
     for (auto& weight : weights) {
         const auto X = grid(x++, ox);
@@ -237,7 +248,7 @@ template <class Put> void ellipse_row(const Shape& shape, double t, double w, in
         put(x, int(Q * std::clamp(k, 0., 1.)));
     }
 }
-} // namespace
+}  // namespace
 int hardness_sample(double hardness, bool raised, unsigned u, unsigned v) {
     if (u >= side || v >= side)
         return 0;
@@ -247,7 +258,7 @@ int hardness_sample(double hardness, bool raised, unsigned u, unsigned v) {
 }
 void Shape::row(int x0, int y, std::span<std::uint16_t> weights, int flow) const {
     if (aspect < epsilon) {
-        std::ranges::fill(weights,0);
+        std::ranges::fill(weights, 0);
         return;
     }
     const auto end = x0 + int(weights.size());
@@ -257,32 +268,37 @@ void Shape::row(int x0, int y, std::span<std::uint16_t> weights, int flow) const
     if (std::abs(aspect - 1.) <= epsilon) {
         const auto disc = radius * radius - t * t;
         if (!(disc > 0)) {
-            std::ranges::fill(weights,0);
+            std::ranges::fill(weights, 0);
             return;
         }
-        if(hardness < 1-epsilon) {
-            if(raised)circle_row<std::uint32_t>(*this,x0,y,weights,flow,t,w,disc);
-            else circle_row<std::uint16_t>(*this,x0,y,weights,flow,t,w,disc);
+        if (hardness < 1 - epsilon) {
+            if (raised)
+                circle_row<std::uint32_t>(*this, x0, y, weights, flow, t, w, disc);
+            else
+                circle_row<std::uint16_t>(*this, x0, y, weights, flow, t, w, disc);
             return;
         }
         if (!aa) {
             const double u = std::max(std::sqrt(disc) - .4, 0.);
             const auto l = std::trunc(cx - u), r = std::trunc(cx + u);
-            auto first=int(std::clamp(l,double(x0),double(end)));
-            auto last=int(std::clamp(r+1.,double(first),double(end)));
-            std::fill_n(weights.begin(),first-x0,0);
-            std::fill_n(weights.begin()+(first-x0),last-first,std::uint16_t(flow));
-            std::fill_n(weights.begin()+(last-x0),end-last,0);
+            auto first = int(std::clamp(l, double(x0), double(end)));
+            auto last = int(std::clamp(r + 1., double(first), double(end)));
+            std::fill_n(weights.begin(), first - x0, 0);
+            std::fill_n(weights.begin() + (first - x0), last - first, std::uint16_t(flow));
+            std::fill_n(weights.begin() + (last - x0), end - last, 0);
         } else {
             const auto inner = std::max(0., radius - w);
             for (int x = x0; x < end; ++x) {
                 const auto d = x - cx + .5, d2 = d * d + t * t;
-                if (d2 >= radius * radius) {weights[x-x0]=0;continue;}
+                if (d2 >= radius * radius) {
+                    weights[x - x0] = 0;
+                    continue;
+                }
                 put(x, d2 <= inner * inner ? Q : int(Q * std::min(1., (radius - std::sqrt(d2)) / w)));
             }
         }
     } else {
-        std::ranges::fill(weights,0);
+        std::ranges::fill(weights, 0);
         ellipse_row(*this, t, w, x0, end, put);
     }
     if (hardness < 1 - epsilon) {
@@ -292,4 +308,4 @@ void Shape::row(int x0, int y, std::span<std::uint16_t> weights, int flow) const
             shade<std::uint16_t>(*this, x0, y, weights);
     }
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

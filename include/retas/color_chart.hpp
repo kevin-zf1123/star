@@ -19,8 +19,7 @@ namespace retas {
 
 inline constexpr std::size_t color_chart_page_count = 10;
 inline constexpr std::size_t color_chart_items_per_page = 128;
-inline constexpr std::size_t color_chart_item_count =
-    color_chart_page_count * color_chart_items_per_page;
+inline constexpr std::size_t color_chart_item_count = color_chart_page_count * color_chart_items_per_page;
 
 enum class ColorChartFormat { Rcc, Ccf };
 enum class ColorChartSavePolicy { ExactRaw, NativeCanonical, SafeCanonical };
@@ -39,9 +38,7 @@ struct ColorChartItem {
 
 struct ColorChartData {
     std::uint16_t mode{2};
-    std::array<std::array<ColorChartItem, color_chart_items_per_page>,
-               color_chart_page_count>
-        pages{};
+    std::array<std::array<ColorChartItem, color_chart_items_per_page>, color_chart_page_count> pages{};
     std::shared_ptr<const Bytes> original;
     std::optional<ColorChartFormat> original_format;
 
@@ -56,17 +53,11 @@ Bytes encode_color_chart_name(std::string_view utf8);
 
 ColorChartData decode_rcc(std::span<const std::uint8_t> bytes);
 ColorChartData decode_ccf(std::span<const std::uint8_t> bytes);
-Bytes encode_rcc(
-    const ColorChartData& chart,
-    ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
-Bytes encode_ccf(
-    const ColorChartData& chart,
-    ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
-ColorChartData decode_color_chart(std::span<const std::uint8_t> bytes,
-                                  ColorChartFormat format);
-Bytes encode_color_chart(
-    const ColorChartData& chart, ColorChartFormat format,
-    ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
+Bytes encode_rcc(const ColorChartData& chart, ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
+Bytes encode_ccf(const ColorChartData& chart, ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
+ColorChartData decode_color_chart(std::span<const std::uint8_t> bytes, ColorChartFormat format);
+Bytes encode_color_chart(const ColorChartData& chart, ColorChartFormat format,
+                         ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
 ColorChartFormat color_chart_format_from_path(const std::filesystem::path& path);
 
 class ColorChartDocument {
@@ -84,8 +75,7 @@ class ColorChartDocument {
     std::uint32_t modified_count_{};
     std::uint64_t state_generation_{};
 
-    bool commit(std::vector<ColorChartPosition> positions,
-                std::vector<ColorChartItem> values, std::string label,
+    bool commit(std::vector<ColorChartPosition> positions, std::vector<ColorChartItem> values, std::string label,
                 bool include_equal = false);
     void apply(const Change& change, bool after);
 
@@ -104,20 +94,14 @@ public:
     bool can_redo() const { return !redo_.empty(); }
     bool can_save_exact(ColorChartFormat format) const;
 
-    bool set_item(ColorChartPosition position, ColorChartItem item,
-                  std::string label = "Edit Color Chart");
-    bool set_color(ColorChartPosition position, Pixel color,
-                   std::string label = "Edit Color Chart Color");
+    bool set_item(ColorChartPosition position, ColorChartItem item, std::string label = "Edit Color Chart");
+    bool set_color(ColorChartPosition position, Pixel color, std::string label = "Edit Color Chart Color");
     // Native Alt-copy preserves the name and records history even for an equal
     // color. Mode bit4 rejects this operation without modifying the document.
-    bool copy_current_color(ColorChartPosition position, Pixel color,
-                            std::string label = "Set chart color");
-    bool rename(ColorChartPosition position, Bytes name,
-                std::string label = "Rename Color Chart Item");
-    std::vector<ColorChartItem> copy_items(
-        std::span<const ColorChartPosition> positions) const;
-    std::vector<ColorChartItem> copy_items(ColorChartPosition first,
-                                           std::size_t count) const;
+    bool copy_current_color(ColorChartPosition position, Pixel color, std::string label = "Set chart color");
+    bool rename(ColorChartPosition position, Bytes name, std::string label = "Rename Color Chart Item");
+    std::vector<ColorChartItem> copy_items(std::span<const ColorChartPosition> positions) const;
+    std::vector<ColorChartItem> copy_items(ColorChartPosition first, std::size_t count) const;
     bool paste_items(ColorChartPosition first, std::span<const ColorChartItem> items,
                      std::string label = "Paste Color Chart Items");
 
@@ -130,12 +114,11 @@ public:
     // count one and no undo entry.
     void mark_extracted();
     void save(const std::filesystem::path& destination, ColorChartFormat format,
-              ColorChartSavePolicy policy =
-                  ColorChartSavePolicy::NativeCanonical);
+              ColorChartSavePolicy policy = ColorChartSavePolicy::NativeCanonical);
 };
 
 ColorChartDocument load_color_chart(const std::filesystem::path& path);
 std::optional<ColorChartDocument> extract_color_chart(const Raster& raster);
 std::optional<ColorChartDocument> extract_color_chart(const DocumentData& document);
 
-} // namespace retas
+}  // namespace retas

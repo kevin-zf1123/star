@@ -36,10 +36,10 @@ void extend(Rect& a, Rect b) {
     a = {x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
 }
 bool touches(Rect a, Rect b) {
-    return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.x < b.x + b.width &&
-           b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.x < b.x + b.width && b.x < a.x + a.width &&
+           a.y < b.y + b.height && b.y < a.y + a.height;
 }
-} // namespace
+}  // namespace
 void update(InkLayer& ink) {
     lines(ink);
     ink.rendered = ink.base;
@@ -53,7 +53,7 @@ void update(InkLayer& ink) {
 // A material sampler reads the same bounded footprint that it marks,
 // even when there is no pigment underneath. A wet stroke may carry it
 // the length of its path. See the forward and backward walks below.
-Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
+Rect repaint(InkLayer& ink, const InkLayer& previous, Replay* cache) {
     if (ink.strokes == previous.strokes)
         return {};
     auto full = [&]() -> Rect {
@@ -72,36 +72,43 @@ Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
     // Fixed-color dry marks have no dependency on earlier colors. Resolve
     // dab overlap once per changed stroke in parallel. Keep pigment feedback,
     // dual brushes, edge filters and arbitrary blending in strict paint order.
-    std::map<std::size_t,std::optional<DryCoverage>> deposits;
+    std::map<std::size_t, std::optional<DryCoverage>> deposits;
     std::vector<std::size_t> independent;
-    for(std::size_t i=prefix;i<ink.strokes.size();++i) {
-        auto& s=*ink.strokes[i];
-        if(old.contains(&s) || !DryCoverage::accepts(s))continue;
+    for (std::size_t i = prefix; i < ink.strokes.size(); ++i) {
+        auto& s = *ink.strokes[i];
+        if (old.contains(&s) || !DryCoverage::accepts(s))
+            continue;
         independent.push_back(i);
-        if(independent.size()==16)break;
+        if (independent.size() == 16)
+            break;
     }
-    if(!independent.empty()) {
-        constexpr std::size_t max_tiles=(40u<<20)/(Raster::tile_side*Raster::tile_side*sizeof(std::uint16_t));
+    if (!independent.empty()) {
+        constexpr std::size_t max_tiles = (40u << 20) / (Raster::tile_side * Raster::tile_side * sizeof(std::uint16_t));
         std::vector<std::optional<DryCoverage>> work(independent.size());
         std::vector<std::shared_ptr<DryPrefix>*> cursors(work.size());
         std::vector<const Stroke*> source(work.size());
-        if(cache)for(std::size_t k=0;k<independent.size();++k) {
-            auto i=independent[k];
-            if(i>=previous.strokes.size())continue;
-            const auto& prior=previous.strokes[i];
-            const auto id=ink.strokes[i]->path->geometry.line;
-            if(!prior->path || prior->path->geometry.line!=id)continue;
-            if(!cache->starts.contains(id) && cache->starts.size()>=16)continue;
-            source[k]=prior.get();
-            cursors[k]=&cache->starts[id];
-        }
-        canvas::parallel_tiles(work.size(),!cache || cache->parallel,cache?cache->stop:std::stop_token{},
-            [&](std::size_t n) {
-                work[n]=DryCoverage::prepare(ink.base,*ink.strokes[independent[n]],max_tiles/independent.size(),
-                                             source[n],cursors[n]);
+        if (cache)
+            for (std::size_t k = 0; k < independent.size(); ++k) {
+                auto i = independent[k];
+                if (i >= previous.strokes.size())
+                    continue;
+                const auto& prior = previous.strokes[i];
+                const auto id = ink.strokes[i]->path->geometry.line;
+                if (!prior->path || prior->path->geometry.line != id)
+                    continue;
+                if (!cache->starts.contains(id) && cache->starts.size() >= 16)
+                    continue;
+                source[k] = prior.get();
+                cursors[k] = &cache->starts[id];
+            }
+        canvas::parallel_tiles(
+            work.size(), !cache || cache->parallel, cache ? cache->stop : std::stop_token{}, [&](std::size_t n) {
+                work[n] = DryCoverage::prepare(ink.base, *ink.strokes[independent[n]], max_tiles / independent.size(),
+                                               source[n], cursors[n]);
             });
-        for(std::size_t i=0;i<work.size();++i)if(work[i])
-            deposits.emplace(independent[i],std::move(work[i]));
+        for (std::size_t i = 0; i < work.size(); ++i)
+            if (work[i])
+                deposits.emplace(independent[i], std::move(work[i]));
     }
     Rect damage{};
     std::optional<std::pair<std::size_t, Raster>> first;
@@ -121,9 +128,9 @@ Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
             prior_position = prior->second + 1;
             footprint = previous.footprints[prior->second];
             old.erase(prior);
-        } else if(auto cached=deposits.find(i);cached!=deposits.end()) {
-            footprint=cached->second->bounds;
-            extend(damage,footprint);
+        } else if (auto cached = deposits.find(i); cached != deposits.end()) {
+            footprint = cached->second->bounds;
+            extend(damage, footprint);
         } else {
             // Measure the real deposit, including spray, texture, pressure,
             // taper, dual stamps and any edge filtering outside the centreline.
@@ -147,8 +154,7 @@ Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
     }
     constexpr int n = Raster::tile_side;
     int l = damage.x / n * n, t = damage.y / n * n;
-    Rect tiles{
-        l, t, ((damage.x + damage.width - 1) / n + 1) * n - l, ((damage.y + damage.height - 1) / n + 1) * n - t};
+    Rect tiles{l, t, ((damage.x + damage.width - 1) / n + 1) * n - l, ((damage.y + damage.height - 1) / n + 1) * n - t};
     // Rebuild whole destination tiles. A stroke crossing the tile edge
     // may have picked up ink from an earlier stroke on another tile.
     // Include those prerequisites without publishing the other tile.
@@ -169,7 +175,8 @@ Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
         auto i = *it;
         if (!started && first && first->first == i)
             scratch = std::move(first->second);
-        else if(auto j=deposits.find(i);j!=deposits.end())j->second->composite_into(scratch,*ink.strokes[i]);
+        else if (auto j = deposits.find(i); j != deposits.end())
+            j->second->composite_into(scratch, *ink.strokes[i]);
         else
             run(scratch, *ink.strokes[i]);
         started = true;
@@ -181,4 +188,4 @@ Rect repaint(InkLayer& ink, const InkLayer& previous,Replay* cache) {
             ink.rendered.tiles.emplace(coord, std::move(tile));
     return damage;
 }
-} // namespace retas::brush::vector_ink
+}  // namespace retas::brush::vector_ink

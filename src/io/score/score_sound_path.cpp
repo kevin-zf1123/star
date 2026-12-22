@@ -26,7 +26,7 @@ std::string utf8(const std::filesystem::path& p) {
 std::filesystem::path physical(const std::filesystem::path& p) {
     return std::filesystem::weakly_canonical(std::filesystem::absolute(p));
 }
-} // namespace
+}  // namespace
 ScoreSoundPathEncoding normalize_score_sound_path_encoding(ScoreSoundPathEncoding encoding) {
 #ifdef _WIN32
     if (!encoding.code_page)
@@ -45,8 +45,7 @@ ScoreSoundPathEncoding normalize_score_sound_path_encoding(ScoreSoundPathEncodin
         throw std::invalid_argument("Unsupported Score sound code page");
     }
 }
-Bytes score_sound_relative_reference(const std::filesystem::path& score_file,
-                                     const std::filesystem::path& audio_file,
+Bytes score_sound_relative_reference(const std::filesystem::path& score_file, const std::filesystem::path& audio_file,
                                      ScoreSoundPathEncoding encoding) {
     encoding = normalize_score_sound_path_encoding(encoding);
     const auto folder =
@@ -91,4 +90,4 @@ std::filesystem::path resolve_score_sound_reference(std::span<const std::uint8_t
     require(!relative.is_absolute(), "Unsupported absolute Score sound reference");
     return physical(score_file.parent_path() / relative);
 }
-} // namespace retas
+}  // namespace retas

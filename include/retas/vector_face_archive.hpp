@@ -9,37 +9,37 @@ struct VectorArchiveLoop {
     std::vector<VectorLineMember> members;
     std::int32_t region{};
     VectorBounds archived_bounds;
-    Bytes suffix; // embedded-loop suffix; standalone record suffix is separate
+    Bytes suffix;  // embedded-loop suffix; standalone record suffix is separate
 };
 struct VectorArchiveRegion {
     VectorArchiveLoop outer;
-    std::vector<std::int32_t> holes,faces;
+    std::vector<std::int32_t> holes, faces;
 };
 struct VectorArchiveFace {
     std::int32_t region{};
     std::uint32_t flags{};
-    std::uint64_t color{}; // only exact low nibble 1 has a color on the wire
-    std::int32_t material{}; // low nibble 2/4: nullable gradation/texture index
+    std::uint64_t color{};    // only exact low nibble 1 has a color on the wire
+    std::int32_t material{};  // low nibble 2/4: nullable gradation/texture index
 };
 struct VectorArchiveBorder {
     CommonElement common;
-    std::vector<std::int32_t> vertices,models,regions;
-    Bytes topology_suffix,specific_suffix,record_suffix;
+    std::vector<std::int32_t> vertices, models, regions;
+    Bytes topology_suffix, specific_suffix, record_suffix;
 };
 struct VectorPaintArchive {
     // Base header/body suffixes belong to their own children. base.layer_suffix
     // is unused here: the face owner's core/outer suffixes are separate below.
     VectorLineArchive base;
-    std::array<std::int32_t,6> face_high_water{};
+    std::array<std::int32_t, 6> face_high_water{};
     std::vector<VectorPoolRecord<VectorArchiveLoop>> loops;
     std::vector<VectorPoolRecord<VectorArchiveRegion>> regions;
     std::vector<VectorPoolRecord<VectorArchiveFace>> faces;
     // Bounded typed pool identities and complete raw leaf payloads. This codec
     // retains even malformed inactive leaves. Active gradients/textures are
     // typed only during projection; unrelated raw leaves remain uninterpreted.
-    std::vector<VectorPoolRecord<Bytes>> gradnodes,gradations,textures;
+    std::vector<VectorPoolRecord<Bytes>> gradnodes, gradations, textures;
     VectorArchiveBorder border;
-    Bytes face_header_suffix,face_body_suffix,core_suffix,outer_suffix;
+    Bytes face_header_suffix, face_body_suffix, core_suffix, outer_suffix;
 };
 // Paint/select owners only; shape adds another persistent extension grammar.
 // All framing, pool identities and known references are validated atomically.
@@ -47,9 +47,9 @@ struct VectorPaintArchive {
 // flags, scalar/float bits, negative sentinels, order and suffixes are retained.
 VectorPaintArchive decode_vector_paint_archive(const Layer&);
 Bytes encode_vector_paint_archive(const VectorPaintArchive&);
-//Publish validated wire plus live non-solid Color64. Retired/solid IDs leave
-//the runtime map. The byte-only encoder remains a pure persistent codec.
-void store_vector_paint_archive(Layer&,const VectorPaintArchive&);
+// Publish validated wire plus live non-solid Color64. Retired/solid IDs leave
+// the runtime map. The byte-only encoder remains a pure persistent codec.
+void store_vector_paint_archive(Layer&, const VectorPaintArchive&);
 
 struct VectorArchiveGradNode {
     std::uint64_t color{};
@@ -59,8 +59,8 @@ struct VectorArchiveGradNode {
 };
 struct VectorArchiveGradation {
     std::uint32_t flags{};
-    std::vector<std::int32_t> stops,faces;
-    std::int32_t start_x{},start_y{},end_x{},end_y{};
+    std::vector<std::int32_t> stops, faces;
+    std::int32_t start_x{}, start_y{}, end_x{}, end_y{};
     std::uint32_t minor_ratio_bits{};
     Bytes suffix;
     bool operator==(const VectorArchiveGradation&) const = default;
@@ -75,12 +75,12 @@ VectorArchiveGradation decode_vector_gradation(const Bytes&);
 Bytes encode_vector_gradation(const VectorArchiveGradation&);
 
 struct VectorArchiveTexture {
-    Bytes offscreen; // complete framed embedded image, including nested suffixes
-    Bytes metadata; // RCString raw bytes, without CR/DBCS or Unicode rewriting
+    Bytes offscreen;  // complete framed embedded image, including nested suffixes
+    Bytes metadata;   // RCString raw bytes, without CR/DBCS or Unicode rewriting
     std::uint32_t flags{};
-    std::vector<std::int32_t> faces; // nullable fresh pointer nodes, file order
-    std::int32_t origin_x{},origin_y{};
-    std::uint32_t scale_x_bits{},scale_y_bits{},rotation_bits{},shear_x_bits{};
+    std::vector<std::int32_t> faces;  // nullable fresh pointer nodes, file order
+    std::int32_t origin_x{}, origin_y{};
+    std::uint32_t scale_x_bits{}, scale_y_bits{}, rotation_bits{}, shear_x_bits{};
     Bytes suffix;
     bool operator==(const VectorArchiveTexture&) const = default;
 };
@@ -88,11 +88,11 @@ VectorArchiveTexture decode_vector_texture(const Bytes&);
 Bytes encode_vector_texture(const VectorArchiveTexture&);
 
 struct VectorPaintFaceGeometry {
-    std::int32_t face_index{},region_index{};
+    std::int32_t face_index{}, region_index{};
     VectorFaceGeometry geometry;
 };
 struct VectorPaintPlaneGeometry {
-    std::vector<VectorPaintFaceGeometry> faces; // native forward face order
+    std::vector<VectorPaintFaceGeometry> faces;  // native forward face order
 };
 // Parse once, then project each native paint-plane alias. Global plane list
 // ownership is checked, including hidden paint siblings. Dense runtime IDs
@@ -133,15 +133,14 @@ struct VectorPaintPlaneGeometry {
 // canonical empty main outer (no members, empty/inverted saved box) yields an
 // empty draw plan. A positive saved box on empty members rejects.
 // No AA, opacity, DPI, raster publication or Document cache policy is inferred.
-VectorPaintPlaneGeometry project_vector_paint_plane(
-    const VectorPaintArchive&,const Layer&,std::size_t plane);
+VectorPaintPlaneGeometry project_vector_paint_plane(const VectorPaintArchive&, const Layer&, std::size_t plane);
 // Saved plane order; non-paint slots are empty and require the caller's
 // companion-family admission. All active materials, including hidden siblings,
 // are checked/billed before image decompression. Each unique image is decoded
 // once and shared by its faces. Selected-plane wrapper retains its geometry
 // certification scope; this entry certifies the complete owner jointly.
-//Storage accounting includes two wire copies, source and snapshot images,
+// Storage accounting includes two wire copies, source and snapshot images,
 // gradient metadata, two AA scratch surfaces and caller-reserved output bytes.
-std::vector<VectorPaintPlaneGeometry> project_vector_paint_planes(
-    const VectorPaintArchive&,const Layer&,std::uint64_t reserved_storage=0);
-}
+std::vector<VectorPaintPlaneGeometry> project_vector_paint_planes(const VectorPaintArchive&, const Layer&,
+                                                                  std::uint64_t reserved_storage = 0);
+}  // namespace retas

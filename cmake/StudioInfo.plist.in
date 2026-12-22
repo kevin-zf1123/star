@@ -10,6 +10,7 @@
   <key>CFBundleShortVersionString</key><string>@RETAS_STUDIO_MARKETING_VERSION@</string>
   <key>CFBundleVersion</key><string>@RETAS_STUDIO_BUILD_NUMBER@</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSIsTouchNative</key><true/>
   <key>UTExportedTypeDeclarations</key>
   <array><dict>
     <key>UTTypeIdentifier</key><string>org.retas-rebuild.star-project</string>
@@ -37,7 +38,7 @@
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>CFBundleTypeExtensions</key>
-      <array><string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string></array>
+      <array><string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string><string>clip</string></array>
     </dict>
   </array>
 </dict>

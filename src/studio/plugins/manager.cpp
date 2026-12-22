@@ -26,8 +26,8 @@ struct Library {
             FreeLibrary(handle);
     }
     retas_load_v1 open(const fs::path& path) {
-        handle = LoadLibraryExW(
-            path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        handle =
+            LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!handle)
             throw std::system_error(GetLastError(), std::system_category(), "Cannot load extension");
         return reinterpret_cast<retas_load_v1>(GetProcAddress(handle, "retas_plugin_load"));
@@ -77,9 +77,7 @@ struct Module {
             }
         }
     }
-    bool can(unsigned bit) const {
-        return std::this_thread::get_id() == owner && (host.capabilities & bit) && inside;
-    }
+    bool can(unsigned bit) const { return std::this_thread::get_id() == owner && (host.capabilities & bit) && inside; }
     static int32_t RETAS_CALL add(void* ptr, const retas_control_v1* c) noexcept {
         try {
             auto& m = *static_cast<Module*>(ptr);
@@ -95,16 +93,8 @@ struct Module {
                 return RETAS_INVALID;
             if (c->kind == RETAS_SLIDER && c->minimum == c->maximum)
                 return RETAS_INVALID;
-            Control control{m.id,
-                            c->id,
-                            c->kind,
-                            c->slot,
-                            c->label,
-                            c->tip ? c->tip : "",
-                            c->minimum,
-                            c->maximum,
-                            c->initial,
-                            {}};
+            Control control{m.id,       c->id,      c->kind,    c->slot, c->label, c->tip ? c->tip : "",
+                            c->minimum, c->maximum, c->initial, {}};
             if (c->kind == RETAS_DROPDOWN) {
                 if (!c->items || !c->count || std::trunc(c->initial) != c->initial || c->initial < 0 ||
                     c->initial >= c->count)
@@ -145,12 +135,8 @@ struct Module {
             return RETAS_FAILED;
         }
     }
-    static int32_t RETAS_CALL pen(void* ptr,
-                                  const retas_context_v1* key,
-                                  const retas_sample_v1* points,
-                                  std::uint32_t count,
-                                  std::uint64_t color,
-                                  double width) noexcept {
+    static int32_t RETAS_CALL pen(void* ptr, const retas_context_v1* key, const retas_sample_v1* points,
+                                  std::uint32_t count, std::uint64_t color, double width) noexcept {
         try {
             auto& m = *static_cast<Module*>(ptr);
             if (!m.can(RETAS_DRAW) || m.loading || !m.actions.pen || !m.actions.context)
@@ -223,7 +209,7 @@ PluginInfo read_manifest(const fs::path& root, const fs::path& path) {
     }
     return item;
 }
-} // namespace
+}  // namespace
 struct Plugins::State {
     bool busy{};
     std::thread::id owner = std::this_thread::get_id();
@@ -292,14 +278,8 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
         throw std::invalid_argument("Required capabilities not granted");
     valid_path(s.root, info.library);
     auto m = std::make_unique<Module>(s.actions, info.id);
-    m->host = {sizeof(retas_host_v1),
-               RETAS_ABI_V1,
-               info.capabilities,
-               m.get(),
-               Module::add,
-               Module::context,
-               Module::command,
-               Module::pen};
+    m->host = {sizeof(retas_host_v1), RETAS_ABI_V1,    info.capabilities, m.get(),
+               Module::add,           Module::context, Module::command,   Module::pen};
     if (mode == PluginMode::SeparateProcess) {
         if (s.program.empty())
             throw std::runtime_error("An extension host executable is required");
@@ -349,8 +329,7 @@ int Plugins::activate(std::string_view name, unsigned id, double value) {
         return RETAS_INVALID;
     if (control->kind == RETAS_SLIDER && (value < control->minimum || value > control->maximum))
         return RETAS_INVALID;
-    if (control->kind == RETAS_DROPDOWN &&
-        (value < 0 || value >= control->items.size() || std::trunc(value) != value))
+    if (control->kind == RETAS_DROPDOWN && (value < 0 || value >= control->items.size() || std::trunc(value) != value))
         return RETAS_INVALID;
     int status = RETAS_FAILED;
     {
@@ -367,4 +346,4 @@ int Plugins::activate(std::string_view name, unsigned id, double value) {
         control->value = value;
     return status;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

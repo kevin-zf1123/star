@@ -4,7 +4,10 @@
 #include <string_view>
 
 namespace retas {
-struct ElementFamily {std::uint32_t id;std::string_view name;};
+struct ElementFamily {
+    std::uint32_t id;
+    std::string_view name;
+};
 std::span<const ElementFamily> new_layer_families();
 std::vector<std::uint32_t> new_layer_families(const DocumentData&);
 // Native document mode follows its successful open/save path, not CEL flags.
@@ -16,28 +19,32 @@ std::vector<std::uint32_t> new_plane_families(const Layer&);
 std::vector<std::uint32_t> convert_plane_families(const Layer&);
 std::vector<std::uint32_t> convert_layer_families(const Layer&);
 std::vector<std::uint32_t> convert_layer_families(const DocumentData&);
-bool plane_conversion_keep_source(const Layer&,std::uint32_t target,bool requested);
-bool layer_conversion_keep_source(const DocumentData&,std::uint32_t target,bool requested);
+bool plane_conversion_keep_source(const Layer&, std::uint32_t target, bool requested);
+bool layer_conversion_keep_source(const DocumentData&, std::uint32_t target, bool requested);
 struct LayerCreateOptions {
     std::uint32_t family{0x10000100};
-    int depth{32};Bytes name;
+    int depth{32};
+    Bytes name;
     std::uint64_t color{0xffff000000000000ull};
     AdjustParameters adjust;
 };
-Layer make_layer(const BaseInfo&,const LayerCreateOptions&);
-Plane make_plane(const Layer&,std::uint32_t family,Bytes name={},std::uint64_t color=0xffff000000000000ull,
-                 const AdjustParameters& adjust={});
+Layer make_layer(const BaseInfo&, const LayerCreateOptions&);
+Plane make_plane(const Layer&, std::uint32_t family, Bytes name = {}, std::uint64_t color = 0xffff000000000000ull,
+                 const AdjustParameters& adjust = {});
 enum class ElementConvertTextFonts { None, Platform };
 struct ElementConvertOptions {
-    std::uint32_t family{};Bytes name;bool keep_source{};int depth{32};
+    std::uint32_t family{};
+    Bytes name;
+    bool keep_source{};
+    int depth{32};
     // Optional, lazy native Text mask consumer for ordinary Text/Indication.
     // Font processing is enabled only when a platform backend was built.
     ElementConvertTextFonts text_fonts{ElementConvertTextFonts::None};
 };
 // Candidate workers publish only complete results; Document owns history.
-bool convert_layer(DocumentData&,const ElementConvertOptions&,bool batch=false);
-bool convert_planes(DocumentData&,const ElementConvertOptions&);
+bool convert_layer(DocumentData&, const ElementConvertOptions&, bool batch = false);
+bool convert_planes(DocumentData&, const ElementConvertOptions&);
 bool merge_same_layers(DocumentData&);
 bool merge_same_planes(DocumentData&);
 bool can_set_current_plane(const DocumentData&) noexcept;
-}
+}  // namespace retas

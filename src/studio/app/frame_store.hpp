@@ -66,6 +66,10 @@ class FrameStore final : public RenderCache {
     std::map<FrameToken, Value> spilling_;
     std::array<Queue, 2> lru_;
     std::deque<FrameToken> pending_, film_pending_;
+    // Pin only the next few expanded sparse frames. Compressed entries
+    // otherwise lose the expanded image as soon as it leaves the display.
+    std::map<FrameToken, spiderui::Picture> decoded_;
+    std::set<FrameToken> display_window_;
     std::optional<FrameToken> wanted_;
     std::optional<FrameToken> missed_;
     std::optional<FrameToken> loading_;
@@ -102,7 +106,8 @@ public:
     void forget_project(const Project&);
     void register_project(const Project&);
     FrameToken token(const RenderKey&) const;
-    FrameToken exposure(std::span<const DrawingKey>, int width, int height, ThumbnailRequest) const;
+    FrameToken exposure(std::span<const DrawingKey>, int width, int height, ThumbnailRequest,
+                        std::span<const ExposureStyle> styles = {}, std::span<const StageSample> samples = {}) const;
     bool read(Result&) override;
     void retain(Result&) override;
     bool resident(Result&);
@@ -115,4 +120,4 @@ public:
     void prefetch(std::span<const FrameToken>);
     bool missed(const FrameToken&) const;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

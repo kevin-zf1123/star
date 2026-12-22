@@ -24,7 +24,7 @@ struct AssignmentGrid {
         if (track >= cells.size() || frame >= cells[track].size())
             return nullptr;
         const auto n = cells[track][frame];
-        return n ? &drawings.at(n-1) : nullptr;
+        return n ? &drawings.at(n - 1) : nullptr;
     }
 };
 struct DrawingTask {
@@ -98,8 +98,7 @@ public:
     std::string author() const;
     std::string native_track(std::size_t) const;
     std::string catalog_track(std::size_t, std::string_view displayed) const;
-    OriginalSource
-    original_source(std::size_t, std::string_view drawing_id, std::string_view original_number) const;
+    OriginalSource original_source(std::size_t, std::string_view drawing_id, std::string_view original_number) const;
     std::string original_folder(std::size_t) const;
     std::vector<std::string> original_numbers(std::size_t, std::string_view drawing_id) const;
     void check_native_write(const ScoreData&, NativePreferenceEncoding) const;
@@ -111,8 +110,8 @@ public:
     std::span<const Person> people() const;
     ScoreDocument make_sheet(NativePreferenceEncoding) const;
     bool fits(const ScoreData&, NativePreferenceEncoding) const;
-    std::optional<Assignment>
-    assignment(const ScoreData&, NativePreferenceEncoding, std::size_t track, std::size_t frame) const;
+    std::optional<Assignment> assignment(const ScoreData&, NativePreferenceEncoding, std::size_t track,
+                                         std::size_t frame) const;
     Bytes edited(std::string_view drawing, const std::optional<std::string>& assignee, bool complete) const;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -15,24 +15,23 @@ class ColorReplaceTransaction {
         DocumentData witness;
         Document candidate;
     };
-    enum class Stage {Captured,Executed,Published,Failed};
+    enum class Stage { Captured, Executed, Published, Failed };
     Stage stage_{Stage::Captured};
     std::vector<Target> targets_;
     ColorReplaceRules rules_;
     std::vector<ColorReplaceResult> results_;
     std::string label_;
+
 public:
-    ColorReplaceTransaction(std::span<const std::shared_ptr<Document>> targets,
-                            std::span<const ColorReplaceRule> rules,
-                            std::string label="Replace colors",
-                            std::stop_token stop={});
-    ColorReplaceTransaction(const ColorReplaceTransaction&)=delete;
-    ColorReplaceTransaction& operator=(const ColorReplaceTransaction&)=delete;
-    ColorReplaceTransaction(ColorReplaceTransaction&&) noexcept=default;
-    ColorReplaceTransaction& operator=(ColorReplaceTransaction&&) noexcept=default;
-    void execute(std::stop_token stop={});
-    void publish(std::stop_token stop={});
+    ColorReplaceTransaction(std::span<const std::shared_ptr<Document>> targets, std::span<const ColorReplaceRule> rules,
+                            std::string label = "Replace colors", std::stop_token stop = {});
+    ColorReplaceTransaction(const ColorReplaceTransaction&) = delete;
+    ColorReplaceTransaction& operator=(const ColorReplaceTransaction&) = delete;
+    ColorReplaceTransaction(ColorReplaceTransaction&&) noexcept = default;
+    ColorReplaceTransaction& operator=(ColorReplaceTransaction&&) noexcept = default;
+    void execute(std::stop_token stop = {});
+    void publish(std::stop_token stop = {});
     // Deduplicated by Document identity, retaining first input order.
-    std::span<const ColorReplaceResult> results() const noexcept{return results_;}
+    std::span<const ColorReplaceResult> results() const noexcept { return results_; }
 };
-}
+}  // namespace retas

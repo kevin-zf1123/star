@@ -19,7 +19,11 @@ inline constexpr auto desktop_input_platform = StylosInputPlatform::MacI386;
 inline constexpr auto desktop_input_platform = StylosInputPlatform::Win32;
 #endif
 StylosInputPlatform stylos_platform(std::string_view);
-struct BucketReference { DocumentData data; Reference ref; };
+std::shared_ptr<const brush::Style> mixing_style(const ProcessSettings&);
+struct BucketReference {
+    DocumentData data;
+    Reference ref;
+};
 struct PointEdit {
     Output operation{};
     int subcurve{-1};
@@ -29,6 +33,8 @@ struct StrokeOptions {
     Tool tool{Tool::Pen};
     bool tablet{}, physical_width{}, live_antialias{true}, touch{};
     StylosPenSettings pen;
+    int pencil_px{1};
+    double pencil_mm{.1};
     LinePushSettings push;
     LineVolumeSettings width = [] {
         LineVolumeSettings width;
@@ -46,7 +52,7 @@ struct StrokeOptions {
     PointEdit point;
     bool replace_material{};
     std::shared_ptr<const brush::PressureCurve> pressure_response;
-    bool clear_selection{},paint_mask{},implicit_full{};
+    bool clear_selection{}, paint_mask{}, implicit_full{};
     std::shared_ptr<const ArtTargets> targets;
 
     unsigned clear_flags{};
@@ -57,18 +63,29 @@ struct StrokeOptions {
     std::shared_ptr<const brush::Style> ink_style;
     std::string ink_title;
     double view_scale{1};
-    // A zero interval preserves unmodified input. Measured in the original
-    // tablet clock, independent of frame delivery and brush stabilization.
+    // Temporal gap bridging uses the acquisition clock, never frame delivery.
     std::uint64_t midpoint_interval_ns{};
     std::shared_ptr<const std::vector<ToolPoint>> input_path;
     LineToolSettings line;
     ProcessSettings process;
     std::stop_token cancellation;
     std::shared_ptr<const SnapGuide> guide;
-    bool erase_ink{},material_eraser{};
+    bool erase_ink{}, material_eraser{};
     bool slide_fill{true}, fill_over{};
     std::shared_ptr<const BucketReference> fill_reference;
     FillSettings fill;
+    // Optional screen-space tolerance for turns in freehand tablet input.
+    // Zero retains the original time-only drag rule for explicit replays.
+    double turn_tolerance{};
+    int stabilization() const {
+        if (tool == Tool::Pen)
+            return pen.sampling && !pen.direct_draw ? pen.sampling_level : 0;
+        if (tool == Tool::Ink && ink_style)
+            return ink_style->stabilization;
+        if (tool == Tool::Brush)
+            return brush.sampling_on ? brush.sampling_level : 0;
+        return -1;
+    }
 };
 struct PenAxes {
     double tilt_x{}, tilt_y{}, rotation{};
@@ -94,10 +111,7 @@ class Gesture {
     std::unique_ptr<State> state_;
 
 public:
-    Gesture(Project&,
-            const StrokeOptions&,
-            VectorBrushStrokeSample press,
-            PenAxes = {},
+    Gesture(Project&, const StrokeOptions&, VectorBrushStrokeSample press, PenAxes = {},
             std::shared_ptr<StrokeSurface> = {});
     ~Gesture();
     Gesture(const Gesture&) = delete;
@@ -107,4 +121,4 @@ public:
     std::optional<Patch> append(VectorBrushStrokeSample);
     bool finish(VectorBrushStrokeSample release, std::optional<Patch>* committed = nullptr, PenAxes = {});
 };
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -8,6 +8,6 @@ namespace retas::vector_smooth_detail {
 // The actual immutable mask keeps its own carrier dimensions and selection
 // origin. Return the kernel's native public dirty in owner-local pixels, with
 // no extra expansion or document-origin addition at this private boundary.
-VectorLineSmoothResult apply_command_scope(DocumentData&,
-    const VectorLineSmoothSettings&,const RegionSelection&,std::stop_token stop={});
-}
+VectorLineSmoothResult apply_command_scope(DocumentData&, const VectorLineSmoothSettings&, const RegionSelection&,
+                                           std::stop_token stop = {});
+}  // namespace retas::vector_smooth_detail

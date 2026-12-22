@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "subview_navigation.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -26,6 +27,7 @@ void constrain(PagePose& pose, Rect viewport, const ui::Picture& image) {
     if (!image || viewport.empty())
         return;
     auto r = page_rect(viewport, image, pose);
+    r = subview_navigation::transform(pose, r).bounds(r);
     const auto dx = std::max(0.f, (r.w - viewport.w + 6) * .5f), dy = std::max(0.f, (r.h - viewport.h + 6) * .5f);
     pose.pan = {std::clamp(pose.pan.x, -dx, dx), std::clamp(pose.pan.y, -dy, dy)};
 }
@@ -43,10 +45,10 @@ void zoom_page(PagePose& pose, Rect viewport, const ui::Picture& image, double f
     pose.zoom = next;
     constrain(pose, viewport, image);
 }
-} // namespace
+}  // namespace
 
 void App::sheet_display(SheetDisplay mode) {
-    if(!project.sheet() && xview.open && mode==SheetDisplay::Grid) {
+    if (!project.sheet() && xview.open && mode == SheetDisplay::Grid) {
         toggle_sheet();
         return;
     }
@@ -134,24 +136,18 @@ void App::sheet_image_view(Id view, Id parent, Rect area) {
     if (area.w >= 128) {
         area.w -= 31;
         icon(
-            base + 7,
-            parent,
-            {area.x + area.w + 3, area.y, 28, 28},
-            Glyph::Close,
-            tr("sheet_pages.hide"),
+            base + 7, parent, {area.x + area.w + 3, area.y, 28, 28}, Glyph::Close, tr("sheet_pages.hide"),
             [this, view] {
                 if (view) {
                     xview.readers[view].original = false;
-                    if(!project.sheet() && panels.layout.panels.contains(view))
-                        panels.layout.panels.at(view).subview_mode=SubviewMode::Drawing;
+                    if (!project.sheet() && panels.layout.panels.contains(view))
+                        panels.layout.panels.at(view).subview_mode = SubviewMode::Drawing;
                     rebuild = true;
                 } else {
                     sheet_display(SheetDisplay::Grid);
                 }
             },
-            false,
-            true,
-            16);
+            false, true, 16);
     }
     const bool second = area.w < 235 && area.h > 125;
     const bool zoom_controls = second || area.w >= 235;
@@ -166,34 +162,17 @@ void App::sheet_image_view(Id view, Id parent, Rect area) {
         names.push_back(std::to_string(names.size() + 1) + " / " + std::to_string(pages.size()) + "   " + name);
     }
     icon(
-        base + 1,
-        parent,
-        {area.x, area.y, h, h},
-        Glyph::Back,
-        tr("sheet_pages.previous"),
+        base + 1, parent, {area.x, area.y, h, h}, Glyph::Back, tr("sheet_pages.previous"),
         [this, view, index] {
             if (index)
                 change_sheet_image(view, index - 1);
         },
-        false,
-        index != 0,
-        15);
-    dropdown(base + 2,
-             parent,
-             {area.x + h + 2, area.y, width - h * 2 - 4, h},
-             std::move(names),
-             index,
+        false, index != 0, 15);
+    dropdown(base + 2, parent, {area.x + h + 2, area.y, width - h * 2 - 4, h}, std::move(names), index,
              [this, view](std::size_t i) { change_sheet_image(view, i); });
     icon(
-        base + 3,
-        parent,
-        {area.x + width - h, area.y, h, h},
-        Glyph::Forward,
-        tr("sheet_pages.next"),
-        [this, view, index] { change_sheet_image(view, index + 1); },
-        false,
-        index + 1 < pages.size(),
-        15);
+        base + 3, parent, {area.x + width - h, area.y, h, h}, Glyph::Forward, tr("sheet_pages.next"),
+        [this, view, index] { change_sheet_image(view, index + 1); }, false, index + 1 < pages.size(), 15);
     auto zoom = [this, view](double factor) {
         auto found = page_images.canvases.find(view);
         if (found == page_images.canvases.end() || !scene().contains(found->second))
@@ -211,23 +190,9 @@ void App::sheet_image_view(Id view, Id parent, Rect area) {
         const auto x = second ? area.x + (area.w - 88) / 2 : area.x + width + 3, y = area.y + (second ? 31 : 0);
         button(base + 4, parent, {x, y, h, h}, "−", [zoom] { zoom(.8); }, false, true, tr("sheet_pages.zoom_out"));
         button(
-            base + 5,
-            parent,
-            {x + 30, y, h, h},
-            "+",
-            [zoom] { zoom(1.25); },
-            false,
-            true,
-            tr("sheet_pages.zoom_in"));
+            base + 5, parent, {x + 30, y, h, h}, "+", [zoom] { zoom(1.25); }, false, true, tr("sheet_pages.zoom_in"));
         icon(
-            base + 6,
-            parent,
-            {x + 60, y, h, h},
-            Glyph::Fit,
-            tr("sheet_pages.fit"),
-            [zoom] { zoom(0); },
-            false,
-            true,
+            base + 6, parent, {x + 60, y, h, h}, Glyph::Fit, tr("sheet_pages.fit"), [zoom] { zoom(0); }, false, true,
             16);
     }
     const auto top = second ? 62.f : 31.f;
@@ -248,11 +213,14 @@ void App::sheet_image_view(Id view, Id parent, Rect area) {
         }
         auto& image = item->second.image;
         constrain(r.pose, bounds, image);
-        pen.image(page_rect(bounds, image, r.pose), image, 1, ui::Sampling::Linear);
+        const auto paper = page_rect(bounds, image, r.pose);
+        pen.transformed_image(paper, image, subview_navigation::transform(r.pose, paper), {1, 1, 1, 1},
+                              ui::Sampling::Linear);
     };
     box.on_event = [this, view](ui::Scene& s, Id id, const ui::Event& e) {
         using enum ui::Input;
-        if (!s.contains(id) || !xview.readers.contains(view)) return;
+        if (!s.contains(id) || !xview.readers.contains(view))
+            return;
         auto& r = xview.readers.at(view);
         auto item = page_images.cache.find(r.page);
         if (item == page_images.cache.end() || !item->second.image)
@@ -271,13 +239,11 @@ void App::sheet_image_view(Id view, Id parent, Rect area) {
             r.pose.pan.x += e.wheel.x;
             r.pose.pan.y += e.wheel.y;
         } else if (e.type == Wheel || e.type == Magnify) {
-            zoom_page(r.pose,
-                      bounds,
-                      image,
-                      e.type == Magnify ? e.wheel.y : std::exp(e.wheel.y * .1),
-                      e.position,
+            zoom_page(r.pose, bounds, image, e.type == Magnify ? e.wheel.y : std::exp(e.wheel.y * .1), e.position,
                       e.position);
-        } else if (e.type == SmartMagnify)
+        } else if (e.type == Rotate && view && preferences_.trackpad_rotate)
+            subview_navigation::adjust(r.pose, bounds, e.position, e.position, 1, e.rotation, 1);
+        else if (e.type == SmartMagnify)
             r.pose = {};
         else
             return;
@@ -295,8 +261,8 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
         pinch.reset();
         if (event.start.size() != 2 || scene().modal() || scene().popup() || dialog)
             return false;
-        const auto hit = scene().hit(event.start[0]);
-        if (!hit || scene().hit(event.start[1]) != hit)
+        const auto hit = scene().hit(event.start[0], event.surface);
+        if (!hit || scene().hit(event.start[1], event.surface) != hit)
             return false;
         for (auto [view, id] : page_images.canvases)
             if (id == hit)
@@ -305,7 +271,8 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
             for (const auto& [view, panel] : panels.layout.panels)
                 if (panel.kind == Panel::Subview && panel.subview_mode != SubviewMode::Sheet &&
                     panels.control(view, SubviewImage) == hit) {
-                    pinch = PageImages::Pinch{view, {panel.zoom, panel.pan}, true};
+                    pinch = PageImages::Pinch{
+                        view, {panel.zoom, panel.pan, panel.rotation, panel.mirror_x, panel.mirror_y}, true};
                     break;
                 }
         if (!pinch)
@@ -319,8 +286,7 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
     const auto view = pinch->view;
     std::optional<Id> canvas;
     if (pinch->picture) {
-        if (panels.layout.panels.contains(view) &&
-            panels.layout.panels.at(view).subview_mode != SubviewMode::Sheet)
+        if (panels.layout.panels.contains(view) && panels.layout.panels.at(view).subview_mode != SubviewMode::Sheet)
             canvas = panels.control(view, SubviewImage);
     } else if (auto i = page_images.canvases.find(view); i != page_images.canvases.end()) {
         canvas = i->second;
@@ -336,12 +302,14 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
         return true;
     auto pose = pinch->start;
     auto apply = [&](const ui::Picture& image) {
-        zoom_page(pose,
-                  scene().bounds(*canvas),
-                  image,
-                  dist(event.current) / dist(event.start),
-                  mid(event.start),
-                  mid(event.current));
+        const auto rotation = [](auto pts) { return std::atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x); };
+        auto angle = view && preferences_.liquid.rotate
+                         ? (rotation(event.current) - rotation(event.start)) * 180. / std::numbers::pi
+                         : 0.;
+        const auto bounds = scene().bounds(*canvas);
+        subview_navigation::adjust(pose, bounds, mid(event.start), mid(event.current),
+                                   dist(event.current) / dist(event.start), angle, image ? 1. : .1);
+        constrain(pose, bounds, image);
         scene().invalidate(*canvas);
     };
     if (pinch->picture) {
@@ -349,6 +317,7 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
         auto& panel = panels.layout.panels.at(view);
         panel.zoom = pose.zoom;
         panel.pan = pose.pan;
+        panel.rotation = pose.rotation;
         panels.changed = true;
         return true;
     }
@@ -360,4 +329,4 @@ bool App::touch_reference_image(const ui::TouchGesture& event) {
     }
     return true;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

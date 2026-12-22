@@ -4,68 +4,100 @@
 namespace retas::studio {
 
 namespace {
-std::string write_problem(const std::error_code& code,std::string_view reason) {
-    if(!code)return tr(reason);
-    const char* message="save.io";
-    if(code==std::errc::permission_denied || code==std::errc::operation_not_permitted ||
-       code==std::errc::read_only_file_system)message="save.access";
-    if(code==std::errc::no_space_on_device)message="save.space";
-    if(code==std::errc::device_or_resource_busy || code==std::errc::text_file_busy)message="save.locked";
-    if(code==std::errc::filename_too_long)message="save.longPath";
+std::string write_problem(const std::error_code& code, std::string_view reason) {
+    if (!code)
+        return tr(reason);
+    const char* message = "save.io";
+    if (code == std::errc::permission_denied || code == std::errc::operation_not_permitted ||
+        code == std::errc::read_only_file_system)
+        message = "save.access";
+    if (code == std::errc::no_space_on_device)
+        message = "save.space";
+    if (code == std::errc::device_or_resource_busy || code == std::errc::text_file_busy)
+        message = "save.locked";
+    if (code == std::errc::filename_too_long)
+        message = "save.longPath";
 #ifdef _WIN32
-    if(code.category()==std::system_category()) {
+    if (code.category() == std::system_category()) {
         // Win32 codes can map to the same portable errc. Preserve the
         // difference between an open handle and a denied replacement.
-        switch(code.value()) {
-        case 5: case 19: case 1314:message="save.access";break;
-        case 32: case 33: case 1224:message="save.locked";break;
-        case 39: case 112:message="save.space";break;
-        case 206:message="save.longPath";break;
+        switch (code.value()) {
+        case 5:
+        case 19:
+        case 1314:
+            message = "save.access";
+            break;
+        case 32:
+        case 33:
+        case 1224:
+            message = "save.locked";
+            break;
+        case 39:
+        case 112:
+            message = "save.space";
+            break;
+        case 206:
+            message = "save.longPath";
+            break;
         }
-        return tr(message)+" (Win32 "+std::to_string(code.value())+")";
+        return tr(message) + " (Win32 " + std::to_string(code.value()) + ")";
     }
 #endif
-    return tr(message)+" ("+std::to_string(code.value())+")";
+    return tr(message) + " (" + std::to_string(code.value()) + ")";
 }
-}
+}  // namespace
 fs::path ProjectSession::write_destination() const {
-    if(project.packed())return project.source_path();
-    if(project.working_cut() && !project.root().empty())return project.root();
-    if(project.active_id() && !project.active().document->path.empty())return project.active().document->path;
+    if (project.packed() || project.clip_file())
+        return project.source_path();
+    if (project.working_cut() && !project.root().empty())
+        return project.root();
+    if (project.active_id() && !project.active().document->path.empty())
+        return project.active().document->path;
     return project.source_path();
 }
 void ProjectSession::clear_write_error() {
-    save_target.clear();save_error.clear();recovery=Recovery::None;
+    save_target.clear();
+    save_warning = SaveWarning::Closed;
+    save_error.clear();
+    recovery = Recovery::None;
 }
 std::string ProjectSession::recovery_notice() const {
-    switch(recovery) {
-    case Recovery::Pending:case Recovery::Writing:return tr("save.recovering");
-    case Recovery::Local:return tr("save.localOnly");
-    case Recovery::Failed:return tr("save.noRecovery");
-    case Recovery::None:break;
+    switch (recovery) {
+    case Recovery::Pending:
+    case Recovery::Writing:
+        return tr("save.recovering");
+    case Recovery::Local:
+        return tr("save.localOnly");
+    case Recovery::Failed:
+        return tr("save.noRecovery");
+    case Recovery::None:
+        break;
     }
     return tr("save.notWritten");
 }
 void ProjectSession::checkpoint_notice(const Checkpoint& result) {
-    if(!result.error.empty()) {
-        save_target=project.packed()?project.source_path():result.failed_path;
-        if(save_target.empty())save_target=write_destination();
-        save_error=write_problem(result.failed_code,result.error);
-        recovery=result.published && result.recovered?Recovery::Local:Recovery::Failed;
-    } else if(recovery==Recovery::Writing && project.modified()) {
-        recovery=result.published && result.recovered?Recovery::Local:Recovery::Failed;
-    } else if(!project.modified() && !project.light_modified())clear_write_error();
+    if (!result.error.empty()) {
+        save_warning = SaveWarning::Options;
+        save_target = (project.packed() || project.clip_file()) ? project.source_path() : result.failed_path;
+        if (save_target.empty())
+            save_target = write_destination();
+        save_error = write_problem(result.failed_code, result.error);
+        recovery = result.published && result.recovered ? Recovery::Local : Recovery::Failed;
+    } else if (recovery == Recovery::Writing && project.modified()) {
+        recovery = result.published && result.recovered ? Recovery::Local : Recovery::Failed;
+    } else if (!project.modified() && !project.light_modified())
+        clear_write_error();
 }
 bool App::recovery_pending() const {
-    return recovery==Recovery::Pending ||
-        std::ranges::any_of(parked,[](auto& row){return row.second.recovery==Recovery::Pending;});
+    return recovery == Recovery::Pending ||
+           std::ranges::any_of(parked, [](auto& row) { return row.second.recovery == Recovery::Pending; });
 }
 void ProjectSession::enqueue_save(DrawingId id, fs::path path, std::optional<bool> minimum) {
     if (shadows.contains(id)) {
-        auto [it,inserted]=shadows.saves.emplace(id,path);
-        if (!inserted && it->second!=path)
+        auto [it, inserted] = shadows.saves.emplace(id, path);
+        if (!inserted && it->second != path)
             throw std::logic_error(tr("app.wait_for_this_save_to_finish_before_using"));
-        last_notice=tr("shadow.save_after");
+        last_notice = tr("shadow.save_after");
         return;
     }
     if (auto it = saving.find(id); it != saving.end()) {
@@ -148,14 +180,14 @@ void ProjectSession::advance_batch(std::optional<bool> minimum) {
         return;
     }
     if (project.media().modified() && !project.packed() && !project.sheet_path().empty()) {
-        autosave.media = std::async(std::launch::async, [media = project.media(), path = project.sheet_path()] {
-            return media.save(path);
-        });
+        autosave.media = std::async(
+            std::launch::async, [media = project.media(), path = project.sheet_path()] { return media.save(path); });
         last_notice = tr("cut.writing");
         return;
     }
     project.save_mappings();
-    if(!project.modified() && !project.light_modified())clear_write_error();
+    if (!project.modified() && !project.light_modified())
+        clear_write_error();
     last_notice = (project.modified() ? tr("app.saved_there_are_more_recent_changes")
                                       : tr("app.saved_all_drawings_and_the_timing_sheet"));
 }
@@ -174,7 +206,8 @@ std::vector<DrawingId> ProjectSession::poll_saved(std::optional<bool> minimum) {
         try {
             bool clean = project.finish_save(current.job.get());
             ++saved_drawings;
-            if(clean && (current.path==save_target || !project.modified()))clear_write_error();
+            if (clean && (current.path == save_target || !project.modified()))
+                clear_write_error();
             if (!batch)
                 project.save_registrations();
             if (current.pending && !clean)
@@ -186,23 +219,25 @@ std::vector<DrawingId> ProjectSession::poll_saved(std::optional<bool> minimum) {
                 advance_batch(minimum);
             updated.push_back(id);
         } catch (const std::exception& e) {
-            fail_saves(e,current.path);
+            fail_saves(e, current.path);
         }
     }
     return updated;
 }
-void ProjectSession::fail_saves(const std::exception& e,const fs::path& target) {
+void ProjectSession::fail_saves(const std::exception& e, const fs::path& target) {
     save_batch.clear();
     batch_sheet.reset();
     cut.save_again = false;
-    save_target=target;
-    if(auto fs_error=dynamic_cast<const fs::filesystem_error*>(&e);fs_error && !fs_error->path1().empty())
-        save_target=fs_error->path1();
-    if(save_target.empty() || project.packed())save_target=write_destination();
-    const auto* system=dynamic_cast<const std::system_error*>(&e);
-    save_error=write_problem(system?system->code():std::error_code{},e.what());
-    recovery=project.modified()?Recovery::Pending:Recovery::None;
-    last_notice=tr("save.notWritten")+"  "+utf8(save_target.filename())+"  ·  "+save_error;
+    save_warning = SaveWarning::Options;
+    save_target = target;
+    if (auto fs_error = dynamic_cast<const fs::filesystem_error*>(&e); fs_error && !fs_error->path1().empty())
+        save_target = fs_error->path1();
+    if (save_target.empty() || project.packed() || project.clip_file())
+        save_target = write_destination();
+    const auto* system = dynamic_cast<const std::system_error*>(&e);
+    save_error = write_problem(system ? system->code() : std::error_code{}, e.what());
+    recovery = project.modified() ? Recovery::Pending : Recovery::None;
+    last_notice = tr("save.notWritten") + "  " + utf8(save_target.filename()) + "  ·  " + save_error;
 }
 void ProjectSession::poll_media_save(std::optional<bool> minimum) {
     try {
@@ -217,7 +252,8 @@ void ProjectSession::poll_sheet(std::optional<bool> minimum) {
         auto result = autosave.score.get();
         auto name = utf8(result.path);
         bool current = project.finish_sheet(std::move(result));
-        if(current && (!project.modified() || project.sheet_path()==save_target))clear_write_error();
+        if (current && (!project.modified() || project.sheet_path() == save_target))
+            clear_write_error();
         if (autosave.manual_sheet)
             last_notice = tr(current ? "app.saved" : "app.saved_an_earlier_revision_new_edits_remain") + name;
         else
@@ -243,6 +279,8 @@ SessionView ProjectSession::session_view() const {
     v.mode = mode;
     v.playback = playback;
     v.closed = closed_tabs;
+    if (project.source_path().empty())
+        v.local_recording = recovery_key;
     return v;
 }
 bool App::has_background_writes() const {
@@ -262,23 +300,23 @@ bool App::receive_parked(Result& reply) {
         c.key = reply.key.drawing;
         c.error = reply.error;
         if (c.error.empty()) {
-            c.background = reply.background;
+            c.background = paper_background(s.project, reply.background);
             auto& thumb = reply.thumbnail;
             if (!thumb.rgba.empty()) {
-                auto image = std::make_shared<ui::Image>(thumb.width, thumb.height);
-                image->color_space = 1;
-                std::ranges::copy(thumb.rgba, image->rgba.begin());
-                c.thumb = std::move(image);
+                c.set_thumbnail(thumb);
                 c.thumb_used = ++last_use;
             }
-            if (!reply.pixels.empty() && std::ranges::any_of(documents, [&](auto& view) {
-                    const auto& pos = view.second;
-                    return pos.serial == serial && !pos.sheet && !pos.hidden && pos.drawing == id;
-                })) {
+            if (!reply.pixels.empty() &&
+                ((s.recording && s.recording->pending(c.key)) || std::ranges::any_of(documents, [&](auto& view) {
+                     const auto& pos = view.second;
+                     return pos.serial == serial && !pos.sheet && !pos.hidden && pos.drawing == id;
+                 }))) {
                 c.pixels = std::move(reply.pixels);
                 c.picture = picture(c.pixels, reply.key.region.width, reply.key.region.height, c.background);
             }
         }
+        if (s.recording && (!reply.key.thumbnail || !reply.key.thumbnail->only))
+            s.recording->complete(c.key, c.picture);
         s.prepared.insert(id);
         trim_thumbnails();
         for (auto& [host, view] : passive_documents)
@@ -291,9 +329,7 @@ bool App::receive_parked(Result& reply) {
 void App::service_parked() {
     if (parked.empty())
         return;
-    auto ready = [](auto& f) {
-        return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-    };
+    auto ready = [](auto& f) { return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
     const auto minimum = preferences_.saved_minimum_width;
     bool warming_film = !requested.empty();
     for (auto& [serial, s] : parked) {
@@ -309,7 +345,8 @@ void App::service_parked() {
                 if (!result.published || !clean || !result.error.empty())
                     s.autosave.captured = {};
                 s.checkpoint_notice(result);
-                if (!result.error.empty())s.last_notice=s.recovery_notice()+"  "+s.save_error;
+                if (!result.error.empty())
+                    s.last_notice = s.recovery_notice() + "  " + s.save_error;
             }
             if (ready(s.work_job)) {
                 s.project.finish_production(s.work_job.get());
@@ -325,12 +362,20 @@ void App::service_parked() {
                 s.last_notice = tr("app.png_exported_the_original_drawing_remains_editable");
             }
             if (ready(s.cut.job)) {
+                s.cut.clip_job = s.cut.saving_original = false;
+                auto backup = std::exchange(s.cut.local_backup, false);
                 auto result = s.cut.job.get();
+                if (backup) {
+                    s.recovery = Recovery::Local;
+                    s.last_notice = tr("save.backedUp") + utf8(result.project_file);
+                    continue;
+                }
                 s.cut.completed = result.project_file;
                 s.cut.missing = result.missing_labels;
                 if (result.working) {
                     s.project.finish_cut(std::move(result));
-                    if(!s.project.modified())s.clear_write_error();
+                    if (!s.project.modified())
+                        s.clear_write_error();
                     s.last_notice = tr("cut.saved") + utf8(s.cut.completed.filename());
                 } else
                     s.last_notice = tr("cut.delivered") + utf8(s.cut.completed.filename());
@@ -342,10 +387,17 @@ void App::service_parked() {
             }
             if (s.cut.save_again && !s.writing() && !s.xview.adding.valid() && !s.cut.job.valid()) {
                 s.cut.save_again = false;
-                if(s.project.packed() || (s.project.pending_relocations() && !s.project.sheet_path().empty())){
-                    s.cut.work_save=true;
-                    s.cut.job=s.project.publish_cut(s.project.source_path(),s.bank,true,minimum,s.stored_profile());
-                }else s.prepare_batch({}, minimum);
+                if (s.project.clip_file()) {
+                    s.cut.clip_job = s.cut.work_save = true;
+                    s.cut.job = s.project.publish_clip(s.project.source_path(), s.bank, true, s.stored_profile());
+                } else if (s.project.packed() || s.project.first_sheet_pending() ||
+                           ((s.project.pending_relocations() || s.project.timeline_count() > 1) &&
+                            !s.project.sheet_path().empty())) {
+                    s.cut.work_save = true;
+                    s.cut.job =
+                        s.project.publish_cut(s.project.source_path(), s.bank, true, minimum, s.stored_profile());
+                } else
+                    s.prepare_batch({}, minimum);
             }
             if (ready(s.checking)) {
                 auto results = s.checking.get();
@@ -391,7 +443,7 @@ void App::service_parked() {
                               {0, 0, base.width(), base.height()},
                               false,
                               preferences_.canvas_antialias,
-                              ThumbnailRequest{184, 120, d.id != s.project.active_id()}};
+                              ThumbnailRequest{400, 320, d.id != s.project.active_id(), false, false, false, true}};
                 renderer.submit(key, *d.document, false);
                 s.requested.emplace(d.id, key);
                 break;
@@ -400,4 +452,4 @@ void App::service_parked() {
         warming_film |= !s.requested.empty();
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -34,13 +34,10 @@ RibbonPatch::RibbonPatch(const Stamp& stamp, const Pattern& texture) {
             throw std::invalid_argument("Brush strip orientation");
         }
         return Vertex{node.position.x - sign * node.radius * std::sin(node.direction),
-                      node.position.y + sign * node.radius * std::cos(node.direction),
-                      bitmap_.width * u,
+                      node.position.y + sign * node.radius * std::cos(node.direction), bitmap_.width * u,
                       bitmap_.height * v};
     };
-    corners_ = {cross_section(r.from, r.first, 1),
-                cross_section(r.from, r.first, -1),
-                cross_section(r.to, r.last, -1),
+    corners_ = {cross_section(r.from, r.first, 1), cross_section(r.from, r.first, -1), cross_section(r.to, r.last, -1),
                 cross_section(r.to, r.last, 1)};
 }
 Point RibbonPatch::extent(double x, double y) const {
@@ -125,4 +122,4 @@ void RibbonPatch::row(int left, int y, std::span<std::uint16_t> weights, int flo
     for (auto& q : weights)
         q = std::uint16_t(int(q) * flow / (255 * samples * samples));
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

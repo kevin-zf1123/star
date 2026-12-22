@@ -76,7 +76,7 @@ spiderui::Picture avif(const fs::path& file) {
     return out;
 }
 #endif
-} // namespace
+}  // namespace
 spiderui::Picture system_image(const fs::path& file) {
     auto ext = ascii_lower(utf8(file.extension()));
 #ifdef STAR_WEBP
@@ -103,4 +103,4 @@ spiderui::Picture system_image(const fs::path& file) {
 #endif
     return {};
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

@@ -33,8 +33,7 @@ struct Header final : nlohmann::json_sax<Json> {
             source = value;
             return false;
         }
-        if (current == "projects" && value.size() == 32 &&
-            value.find_first_not_of("0123456789abcdef") == value.npos)
+        if (current == "projects" && value.size() == 32 && value.find_first_not_of("0123456789abcdef") == value.npos)
             projects.push_back(value);
         return true;
     }
@@ -58,14 +57,13 @@ fs::path apple_container_path(fs::path path) {
     return value.starts_with("/private/var/") ? path_of(value.substr(8)) : path;
 }
 #endif
-template<class List> auto recent_entry(List& list, const fs::path& path) {
+template <class List> auto recent_entry(List& list, const fs::path& path) {
 #ifdef __APPLE__
     const auto key = apple_container_path(path);
-    return std::ranges::find_if(list,[&](const RecentProject& item){
-        return apple_container_path(item.path)==key;
-    });
+    return std::ranges::find_if(list,
+                                [&](const RecentProject& item) { return apple_container_path(item.path) == key; });
 #else
-    return std::ranges::find(list,path,&RecentProject::path);
+    return std::ranges::find(list, path, &RecentProject::path);
 #endif
 }
 fs::path local_path(const std::string& s) {
@@ -120,19 +118,24 @@ std::string display_folder(const fs::path& file) {
 TrackMix read_track_mix(const Json& values) {
     TrackMix result;
     for (const auto& item : values) {
-        if (!item.is_object()) continue;
+        if (!item.is_object())
+            continue;
         auto number = [&](std::string_view key, unsigned limit) {
             auto it = item.find(key);
             return it != item.end() && it->is_number_unsigned() && it->get<std::uint64_t>() <= limit;
         };
         auto name = item.find("track");
-        if (name == item.end() || !name->is_binary() || !item.contains("primary") ||
-            !item.at("primary").is_boolean() || !number("order", score_max_layers - 1) ||
-            !number("percent", 100) || !number("mode", unsigned(PreviewReferenceMode::Halftone)))
+        if (name == item.end() || !name->is_binary() || !item.contains("primary") || !item.at("primary").is_boolean() ||
+            !number("order", score_max_layers - 1) || !number("percent", 100) ||
+            !number("mode", unsigned(PreviewReferenceMode::Halftone)))
             continue;
         const auto& bytes = name->get_binary();
         TrackKey key{item.at("primary").get<bool>() ? ScoreBank::Primary : ScoreBank::Derived,
                      Bytes(bytes.begin(), bytes.end()), item.at("order").get<std::size_t>()};
+        if (number("timeline", 255))
+            key.timeline = item.at("timeline").get<std::size_t>();
+        if (auto video = item.find("media"); video != item.end() && video->is_number_unsigned())
+            key.media = video->get<std::uint64_t>();
         TrackAppearance style;
         style.opacity = item.at("percent").get<unsigned>();
         style.mode = PreviewReferenceMode(item.at("mode").get<unsigned>());
@@ -140,84 +143,121 @@ TrackMix read_track_mix(const Json& values) {
             style.visible = flag->get<bool>();
         if (number("tint", 0xffffff))
             style.tint = item.at("tint").get<unsigned>();
-        result.emplace(std::move(key),style);
+        result.emplace(std::move(key), style);
     }
     return result;
 }
 Json write_track_mix(const TrackMix& settings) {
     Json items = Json::array();
     for (const auto& [key, style] : settings) {
-        Json row = {{"primary",key.bank==ScoreBank::Primary},{"track", Json::binary(std::vector<std::uint8_t>(key.name.begin(),key.name.end()))},
-                    {"order",key.occurrence},{"percent",style.opacity},{"mode",unsigned(style.mode)}};
-        if (style.visible) row["show"]=*style.visible;
-        if (style.tint) row["tint"]=*style.tint;
+        Json row = {{"primary", key.bank == ScoreBank::Primary},
+                    {"track", Json::binary(std::vector<std::uint8_t>(key.name.begin(), key.name.end()))},
+                    {"order", key.occurrence},
+                    {"percent", style.opacity},
+                    {"mode", unsigned(style.mode)}};
+        if (key.timeline)
+            row["timeline"] = key.timeline;
+        if (key.media)
+            row["media"] = *key.media;
+        if (style.visible)
+            row["show"] = *style.visible;
+        if (style.tint)
+            row["tint"] = *style.tint;
         items.push_back(std::move(row));
     }
     return items;
 }
 const fs::path& recent_path(const Project& project) {
-    return project.source_path().empty()?project.import_origin():project.source_path();
+    return project.source_path().empty() ? project.import_origin() : project.source_path();
 }
-std::string member_name(const Project& project,const Drawing& drawing) {
-    if(project.root().empty() || drawing.document->path.empty() || drawing.relocating)return {};
-    const auto name=drawing.document->path.lexically_relative(project.root());
-    return name.empty() || name.has_root_path() || *name.begin()==".." ? std::string{}:utf8(name);
+std::string member_name(const Project& project, const Drawing& drawing) {
+    if (project.root().empty() || drawing.document->path.empty() || drawing.relocating)
+        return {};
+    const auto name = drawing.document->path.lexically_relative(project.root());
+    return name.empty() || name.has_root_path() || *name.begin() == ".." ? std::string{} : utf8(name);
 }
 std::optional<RecentDrawing> current_drawing(const App& state) {
-    const auto& p=state.project;
-    if(!p.active_id() || p.blank() || state.motion || state.playing || state.in_light_page())return {};
-    const auto& d=p.active();
-    if(d.pinned || d.name.empty())return {};
-    return RecentDrawing{member_name(p,d),d.name,d.track,d.bank?int(*d.bank):-1,
-                         state.track,state.frame,state.bank==ScoreBank::Primary,state.unbound || state.draft_row.has_value(),state.draft_row};
+    const auto& p = state.project;
+    if (!p.active_id() || p.blank() || state.motion || state.playing || state.in_light_page())
+        return {};
+    const auto& d = p.active();
+    if (d.pinned || d.name.empty())
+        return {};
+    bool both = state.both_banks;
+    if (state.temporary_timing && state.temporary_timing->project == state.project_serial)
+        both = state.temporary_timing->both;
+    else if (state.timing_edit_start && state.timing_edit_start->view.project == state.project_serial)
+        both = state.timing_edit_start->view.both;
+    return RecentDrawing{member_name(p, d),
+                         d.name,
+                         d.track,
+                         d.bank ? int(*d.bank) : -1,
+                         state.track,
+                         state.frame,
+                         state.bank == ScoreBank::Primary,
+                         state.unbound || state.draft_row.has_value(),
+                         state.draft_row,
+                         p.timeline_count() > 1 ? std::optional{p.current_timeline()} : std::nullopt,
+                         both};
 }
 std::optional<RecentDrawing> read_drawing(const Json& item) {
     try {
-        const auto& row=item.at("lastDrawing");
-        RecentDrawing d{row.at("member").get<std::string>(),row.at("name").get<std::string>(),
+        const auto& row = item.at("lastDrawing");
+        RecentDrawing d{row.at("member").get<std::string>(), row.at("name").get<std::string>(),
                         row.at("track").get<std::string>()};
-        if(!row.at("bank").is_number_integer() || !row.at("frame").is_number_unsigned() ||
-           !row.at("column").is_number_unsigned())return {};
-        const auto bank=row.at("bank").get<std::int64_t>();
-        if(bank< -1 || bank>1 || d.name.empty() || d.name.find('\0')!=d.name.npos ||
-           d.member.find('\0')!=d.member.npos)return {};
-        d.bank=int(bank);
-        d.column=row.at("column").get<std::size_t>();
-        d.frame=row.at("frame").get<std::size_t>();
-        d.primary=row.value("primary",false);
-        d.unbound=row.value("unbound",false);
-        if(auto it=row.find("draft"); it!=row.end() && it->is_number_unsigned())
-            d.draft=it->get<std::size_t>();
+        if (!row.at("bank").is_number_integer() || !row.at("frame").is_number_unsigned() ||
+            !row.at("column").is_number_unsigned())
+            return {};
+        const auto bank = row.at("bank").get<std::int64_t>();
+        if (bank < -1 || bank > 1 || d.name.empty() || d.name.find('\0') != d.name.npos ||
+            d.member.find('\0') != d.member.npos)
+            return {};
+        d.bank = int(bank);
+        d.column = row.at("column").get<std::size_t>();
+        d.frame = row.at("frame").get<std::size_t>();
+        d.primary = row.value("primary", false);
+        d.unbound = row.value("unbound", false);
+        d.both_banks = row.value("bothBanks", false);
+        if (auto it = row.find("draft"); it != row.end() && it->is_number_unsigned())
+            d.draft = it->get<std::size_t>();
+        if (auto it = row.find("timeline"); it != row.end() && it->is_number_unsigned())
+            d.timeline = it->get<std::size_t>();
         return d;
-    } catch(const Json::exception&) { return {}; }
+    } catch (const Json::exception&) {
+        return {};
+    }
 }
 // A pre-bookmark installation may already have an active film in its
 // recovery index. Limit this optional import to small local indexes. Do
 // not open the project or decode any drawing on the welcome screen.
-void migrate_last_drawing(std::vector<RecentProject>& list,const fs::path& session) {
-    if(list.empty() || session.empty() ||
-       std::ranges::all_of(list,[](const auto& e){return bool(e.drawing);}))return;
+void migrate_last_drawing(std::vector<RecentProject>& list, const fs::path& session) {
+    if (list.empty() || session.empty() || std::ranges::all_of(list, [](const auto& e) { return bool(e.drawing); }))
+        return;
     try {
-        if(!fs::is_regular_file(fs::symlink_status(session)) || fs::file_size(session)>(8u<<20))return;
-        const auto index=Json::from_msgpack(read_file(session));
-        const auto path=local_path(index.at("source").get<std::string>());
-        auto it=recent_entry(list,path);
-        if(it==list.end() || it->drawing || index.value("hidden",false))return;
-        const auto active=index.at("active").get<DrawingId>();
-        for(const auto& art:index.at("art")) {
-            if(art.at("id").get<DrawingId>()!=active || art.value("closed",false))continue;
+        if (!fs::is_regular_file(fs::symlink_status(session)) || fs::file_size(session) > (8u << 20))
+            return;
+        const auto index = Json::from_msgpack(read_file(session));
+        const auto path = local_path(index.at("source").get<std::string>());
+        auto it = recent_entry(list, path);
+        if (it == list.end() || it->drawing || index.value("hidden", false))
+            return;
+        const auto active = index.at("active").get<DrawingId>();
+        for (const auto& art : index.at("art")) {
+            if (art.at("id").get<DrawingId>() != active || art.value("closed", false))
+                continue;
             RecentDrawing d;
-            d.name=art.at("name").get<std::string>();
-            d.track=art.at("track").get<std::string>();
-            d.bank=art.at("bank").get<int>();
-            d.column=index.at("track").get<std::size_t>();
-            d.frame=index.at("frame").get<std::size_t>();
-            d.primary=index.at("primary").get<bool>();
-            d.unbound=index.at("unbound").get<bool>();
-            if(!d.name.empty() && d.bank>=-1 && d.bank<=1)it->drawing=std::move(d);
+            d.name = art.at("name").get<std::string>();
+            d.track = art.at("track").get<std::string>();
+            d.bank = art.at("bank").get<int>();
+            d.column = index.at("track").get<std::size_t>();
+            d.frame = index.at("frame").get<std::size_t>();
+            d.primary = index.at("primary").get<bool>();
+            d.unbound = index.at("unbound").get<bool>();
+            if (!d.name.empty() && d.bank >= -1 && d.bank <= 1)
+                it->drawing = std::move(d);
             break;
         }
-    } catch(const std::exception&) {
+    } catch (const std::exception&) {
         // A missing or partial recovery must not hide a recent project.
     }
 }
@@ -230,8 +270,9 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
             if (file.empty())
                 continue;
             RecentProject entry{file, item.value("name", ""), item.value("detail", "")};
-            if(item.contains("lastDrawing"))entry.drawing=read_drawing(item);
-            if (auto rows=item.find("trackPreview"); rows!=item.end() && rows->is_array())
+            if (item.contains("lastDrawing"))
+                entry.drawing = read_drawing(item);
+            if (auto rows = item.find("trackPreview"); rows != item.end() && rows->is_array())
                 entry.preview = read_track_mix(*rows);
             if (auto row = item.find("playback"); row != item.end() && row->is_object()) {
                 try {
@@ -274,7 +315,7 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
     } else if (!restore.empty()) {
         auto add = [&](const Header& header) {
             auto path = local_path(header.source);
-            if (!path.empty() && recent_entry(recent,path) == recent.end())
+            if (!path.empty() && recent_entry(recent, path) == recent.end())
                 recent.push_back({path, utf8(path.filename())});
         };
         Header index(restore);
@@ -285,7 +326,7 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
             for (auto& entry : index.projects)
                 add(Header(folder / (entry + ".msgpack")));
     }
-    migrate_last_drawing(recent,restore);
+    migrate_last_drawing(recent, restore);
     return recent;
 }
 void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
@@ -296,21 +337,27 @@ void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
             item["trackPreview"] = write_track_mix(*recent.preview);
         if (const auto& play = recent.playback) {
             auto tracks = Json::array();
-            for (auto [bank, index] : play->custom) tracks.push_back({bank == ScoreBank::Primary, index});
-            item["playback"] = {{"first", play->first}, {"last", play->last}, {"visible", play->visible},
-                                {"loop", play->loop}, {"mode", unsigned(play->mode)}, {"tracks", std::move(tracks)}};
+            for (auto [bank, index] : play->custom)
+                tracks.push_back({bank == ScoreBank::Primary, index});
+            item["playback"] = {{"first", play->first}, {"last", play->last},           {"visible", play->visible},
+                                {"loop", play->loop},   {"mode", unsigned(play->mode)}, {"tracks", std::move(tracks)}};
         }
-        if(recent.drawing) {
-            auto& d=*recent.drawing;
-            item["lastDrawing"]={{"member",d.member},{"name",d.name},{"track",d.track},{"bank",d.bank},
-                                 {"column",d.column},{"frame",d.frame},{"primary",d.primary},{"unbound",d.unbound}};
-            if(d.draft)item["lastDrawing"]["draft"]=*d.draft;
+        if (recent.drawing) {
+            auto& d = *recent.drawing;
+            item["lastDrawing"] = {{"member", d.member},   {"name", d.name},      {"track", d.track},
+                                   {"bank", d.bank},       {"column", d.column},  {"frame", d.frame},
+                                   {"primary", d.primary}, {"unbound", d.unbound}};
+            if (d.draft)
+                item["lastDrawing"]["draft"] = *d.draft;
+            if (d.timeline)
+                item["lastDrawing"]["timeline"] = *d.timeline;
+            if (d.both_banks)
+                item["lastDrawing"]["bothBanks"] = true;
         }
         if (recent.frames)
             item["frames"] = recent.frames;
         if (!recent.bookmark.empty())
-            item["bookmark"] =
-                Json::binary(std::vector<std::uint8_t>(recent.bookmark.begin(), recent.bookmark.end()));
+            item["bookmark"] = Json::binary(std::vector<std::uint8_t>(recent.bookmark.begin(), recent.bookmark.end()));
         if (recent.image) {
             item["width"] = recent.image->width;
             item["height"] = recent.image->height;
@@ -323,7 +370,7 @@ void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
         throw std::runtime_error("home.error");
     write_file_atomic(file, Json::to_msgpack({{"version", 1}, {"recent", std::move(rows)}}));
 }
-} // namespace
+}  // namespace
 void Home::start(const fs::path& settings, const fs::path& session_path) {
     if (settings.empty())
         return;
@@ -341,13 +388,16 @@ bool Home::poll() {
         try {
             auto list = reading.get();
             for (auto& item : list) {
-                auto existing = recent_entry(recent,item.path);
+                auto existing = recent_entry(recent, item.path);
                 if (existing == recent.end())
                     recent.push_back(std::move(item));
                 else {
-                    if(!existing->preview)existing->preview=std::move(item.preview);
-                    if(!existing->playback)existing->playback=std::move(item.playback);
-                    if(!existing->drawing)existing->drawing=std::move(item.drawing);
+                    if (!existing->preview)
+                        existing->preview = std::move(item.preview);
+                    if (!existing->playback)
+                        existing->playback = std::move(item.playback);
+                    if (!existing->drawing)
+                        existing->drawing = std::move(item.drawing);
                 }
             }
         } catch (const std::exception&) {
@@ -381,7 +431,7 @@ void Home::flush() {
 void Home::remember(RecentProject entry) {
     if (entry.path.empty() || location.empty())
         return;
-    auto found = recent_entry(recent,entry.path);
+    auto found = recent_entry(recent, entry.path);
     if (found != recent.end()) {
         if (!entry.image)
             entry.image = found->image;
@@ -389,8 +439,10 @@ void Home::remember(RecentProject entry) {
             entry.bookmark = found->bookmark;
         if (!entry.preview)
             entry.preview = std::move(found->preview);
-        if(!entry.drawing)entry.drawing=std::move(found->drawing);
-        if(!entry.playback)entry.playback=std::move(found->playback);
+        if (!entry.drawing)
+            entry.drawing = std::move(found->drawing);
+        if (!entry.playback)
+            entry.playback = std::move(found->playback);
         recent.erase(found);
     }
     recent.insert(recent.begin(), std::move(entry));
@@ -398,30 +450,36 @@ void Home::remember(RecentProject entry) {
 }
 const TrackMix& Home::preview(const fs::path& path) const {
     static const TrackMix empty;
-    if (path.empty()) return empty;
-    auto found = recent_entry(recent,path);
-    return found!=recent.end() && found->preview ? *found->preview : empty;
+    if (path.empty())
+        return empty;
+    auto found = recent_entry(recent, path);
+    return found != recent.end() && found->preview ? *found->preview : empty;
 }
 void Home::save_preview(const fs::path& path, const TrackMix& mix) {
-    if (path.empty() || location.empty()) return;
-    auto found = recent_entry(recent,path);
-    if (found!=recent.end()) {
-        found->preview=mix;
-        dirty=true;
+    if (path.empty() || location.empty())
+        return;
+    auto found = recent_entry(recent, path);
+    if (found != recent.end()) {
+        found->preview = mix;
+        dirty = true;
     }
 }
 const PlaybackSettings* Home::playback(const Project& project) const {
     auto found = recent_entry(recent, recent_path(project));
-    if (found == recent.end() || !found->playback || !project.sheet()) return nullptr;
+    if (found == recent.end() || !found->playback || !project.sheet())
+        return nullptr;
     auto& value = *found->playback;
     const auto& score = project.sheet()->data();
-    if (value.last >= std::size_t(score.general.frame_count)) return nullptr;
+    if (value.last >= std::size_t(score.general.frame_count))
+        return nullptr;
     for (auto [bank, index] : value.custom)
-        if (index >= layers(score, bank).size()) return nullptr;
+        if (index >= layers(score, bank).size())
+            return nullptr;
     return &value;
 }
 void Home::save_playback(const Project& project, const PlaybackSettings& play) {
-    if (location.empty() || recent_path(project).empty()) return;
+    if (location.empty() || recent_path(project).empty())
+        return;
     auto found = recent_entry(recent, recent_path(project));
     if (found != recent.end()) {
         found->playback = play;
@@ -433,69 +491,84 @@ void Home::remove(const fs::path& path) {
     dirty = true;
 }
 void Home::remember_drawing(const App& state) {
-    if(location.empty() || !state.project_serial)return;
-    auto it=recent_entry(recent,recent_path(state.project));
-    if(it==recent.end())return;
-    auto next=current_drawing(state);
-    if(!next || it->drawing==next)return;
-    it->drawing=std::move(next);
-    if(auto view=state.cache.find(state.project.active_id());view!=state.cache.end() && view->second.thumb &&
-       state.project.current(view->second.key))it->image=view->second.thumb;
-    dirty=true;
+    if (location.empty() || !state.project_serial)
+        return;
+    auto it = recent_entry(recent, recent_path(state.project));
+    if (it == recent.end())
+        return;
+    auto next = current_drawing(state);
+    if (!next || it->drawing == next)
+        return;
+    it->drawing = std::move(next);
+    if (auto view = state.cache.find(state.project.active_id());
+        view != state.cache.end() && view->second.thumb && state.project.current(view->second.key))
+        it->image = view->second.thumb;
+    dirty = true;
 }
 std::optional<RestoredDrawing> Home::restore_drawing(Project& p) const {
-    const auto& path=recent_path(p);
-    if(location.empty() || path.empty())return {};
-    auto it=recent_entry(recent,path);
-    if(it==recent.end() || !it->drawing)return {};
-    const auto& saved=*it->drawing;
+    const auto& path = recent_path(p);
+    if (location.empty() || path.empty())
+        return {};
+    auto it = recent_entry(recent, path);
+    if (it == recent.end() || !it->drawing)
+        return {};
+    const auto& saved = *it->drawing;
     const Drawing* match{};
-    for(const auto& d:p.drawings()) {
-        if(d.pinned || (d.bank?int(*d.bank):-1)!=saved.bank)continue;
-        if(!saved.member.empty()) {
-            if(member_name(p,d)!=saved.member)continue;
-        } else if(d.name!=saved.name || d.track!=saved.track)continue;
-        if(match)return {};
-        match=&d;
+    for (const auto& d : p.drawings()) {
+        if (d.pinned || (d.bank ? int(*d.bank) : -1) != saved.bank)
+            continue;
+        if (!saved.member.empty()) {
+            if (member_name(p, d) != saved.member)
+                continue;
+        } else if (d.name != saved.name || d.track != saved.track)
+            continue;
+        if (match)
+            return {};
+        match = &d;
     }
-    if(!match)return {};
-    RestoredDrawing result{saved.primary?ScoreBank::Primary:ScoreBank::Derived};
-    if(auto* sheet=p.sheet()) {
-        const auto& rows=layers(sheet->data(),result.bank);
-        const bool valid=saved.column<rows.size() && saved.frame<rows[saved.column].cells.size();
-        if(valid) {
-            result.column=saved.column;
-            result.frame=saved.frame;
-            if(saved.draft && *saved.draft>=sheet->data().derived_layers.size() &&
-               *saved.draft<p.timeline_tracks() && p.displayed(result.bank,*saved.draft,saved.frame)==match->id)
-                result.draft=saved.draft;
+    if (!match)
+        return {};
+    if (saved.timeline && *saved.timeline < p.timeline_count())
+        p.select_timeline(*saved.timeline);
+    RestoredDrawing result{saved.primary ? ScoreBank::Primary : ScoreBank::Derived};
+    result.both_banks = saved.both_banks && p.sheet();
+    if (auto* sheet = p.sheet()) {
+        const auto& rows = layers(sheet->data(), result.bank);
+        const bool valid = saved.column < rows.size() && saved.frame < rows[saved.column].cells.size();
+        if (valid) {
+            result.column = saved.column;
+            result.frame = saved.frame;
+            if (saved.draft && *saved.draft >= sheet->data().derived_layers.size() &&
+                *saved.draft < p.timeline_tracks() && p.displayed(result.bank, *saved.draft, saved.frame) == match->id)
+                result.draft = saved.draft;
         }
-        if(!saved.unbound && !result.draft) {
-            if(valid && p.displayed(result.bank,saved.column,saved.frame)==match->id) {
-                p.seek_display(result.bank,saved.column,saved.frame);
+        if (!saved.unbound && !result.draft) {
+            if (valid && p.displayed(result.bank, saved.column, saved.frame) == match->id) {
+                p.seek_display(result.bank, saved.column, saved.frame);
                 return result;
             }
             // After retiming, find the drawing again instead of opening the
             // new occupant of its old frame.
-            if(auto at=p.locate(match->id,result.bank);at && p.displayed(at->bank,at->track,at->frame)==match->id) {
-                p.seek_display(at->bank,at->track,at->frame);
-                return RestoredDrawing{at->bank,at->track,at->frame};
+            if (auto at = p.locate(match->id, result.bank);
+                at && p.displayed(at->bank, at->track, at->frame) == match->id) {
+                p.seek_display(at->bank, at->track, at->frame);
+                return RestoredDrawing{at->bank, at->track, at->frame, false, {}, saved.both_banks};
             }
         }
         // Keep the playhead independent of an unexposed film. Never write
         // a cell or register a new exposure when restoring a view.
-        if(!valid) {
-            result.column=std::size_t(sheet->data().general.current_layer);
-            result.frame=std::size_t(sheet->data().general.current_frame);
+        if (!valid) {
+            result.column = std::size_t(sheet->data().general.current_layer);
+            result.frame = std::size_t(sheet->data().general.current_frame);
         }
-        sheet->set_cursor(int(result.frame),int(result.column));
-        result.unbound=true;
+        sheet->set_cursor(int(result.frame), int(result.column));
+        result.unbound = true;
     }
     p.activate(match->id);
     return result;
 }
 void App::remember_recent() {
-    const auto& path = project.source_path().empty()?project.import_origin():project.source_path();
+    const auto& path = project.source_path().empty() ? project.import_origin() : project.source_path();
     if (path.empty() || opts.settings.empty() || !opts.capture.empty() || opts.demo)
         return;
     RecentProject item{path, project.cut_name()};
@@ -508,22 +581,22 @@ void App::remember_recent() {
             item.image = it->second.thumb;
     }
     if (project.sheet()) {
-        auto& meta = project.sheet()->data().general;
-        item.detail += "    " + std::to_string(meta.fps) + " fps";
-        item.frames = unsigned(meta.frame_count);
+        item.detail += "    " + frame_rate_text() + " fps";
+        item.frames = unsigned(project.frame_count());
     }
 #ifdef RETAS_IPAD
     item.bookmark = media::bookmark(path);
 #endif
     item.preview = track_mix;
-    item.drawing=current_drawing(*this);
+    item.drawing = current_drawing(*this);
     home.remember(std::move(item));
 }
 void App::open_recent(const fs::path& path) {
     // Use the same file-provider grant and project focus logic from both
     // surfaces. A stale menu must never open the new occupant of an MRU slot.
-    auto it = recent_entry(home.recent,path);
-    if (it == home.recent.end() || opening.valid()) return;
+    auto it = recent_entry(home.recent, path);
+    if (it == home.recent.end() || opening.valid())
+        return;
     auto access = media::resolve(path, it->bookmark);
     auto file = access.file;
     if (access.scope && std::ranges::find(home.grants, file, &media::Access::file) == home.grants.end())
@@ -568,7 +641,7 @@ void App::show_home() {
     close_popup_panel();
     if (project_serial)
         remember_recent();
-    liquid.modifiers={};
+    liquid.modifiers = {};
     home.version = {};
     home.visible = true;
     status.clear();
@@ -587,6 +660,10 @@ void App::show_home() {
     update_caption();
 }
 void App::continue_project() {
+    if (file_view.standalone) {
+        show_files(false);
+        return;
+    }
     if (project_serial) {
         home.visible = false;
         rebuild = true;
@@ -603,10 +680,10 @@ void App::home_page(Box b) {
     const bool portrait = b.w < 560 && b.h >= 490;
     const bool low = b.h < 420;
     const float side = portrait ? b.w : narrow ? 184.f : 232.f;
-    const float shelf = portrait ? 277.f : 0.f;
+    const float shelf = portrait ? 323.f : 0.f;
     Widget page{21000, 0, Kind::Canvas, b, -2};
     page.paint = [this, colors, dark, side, shelf](Painter& p, Box r) {
-        paint_background(p,r,.35f);
+        paint_background(p, r, .35f);
         p.box({r.x, r.y, side, shelf ? shelf : r.h}, dark ? Color::rgb(0x222730) : Color::rgb(0xe9eef5));
         p.box(shelf ? Box{r.x, r.y + shelf, side, 1} : Box{r.x + side, r.y, 1, r.h}, colors.edge);
     };
@@ -644,7 +721,8 @@ void App::home_page(Box b) {
     int slot = 0;
     auto action = [&](Id id, Glyph mark, const char* key, auto run, bool main = false, bool enabled = true) {
         const float cell = (side - 24) * .5f;
-        const float step = low ? std::clamp((b.h - 78) / 5.f, 34.f, 46.f) : 48.f;
+        const float step = low ? std::clamp((b.h - 78) / 7.f, 23.f, 46.f)
+                               : std::min(48.f, (b.h - 121 - (b.h > 445 ? 104 : 8)) / (b.h > 476 ? 7.f : 6.f));
         Box bounds = portrait ? Box{b.x + 12 + slot % 2 * cell, action_y + (slot / 2) * 48, cell - 4, 43}
                               : Box{b.x + 16, action_y, side - 32, std::min(41.f, step - 2)};
         Widget button{id, 0, Kind::Button, bounds};
@@ -671,12 +749,14 @@ void App::home_page(Box b) {
     if (project_serial)
         action(21005, Glyph::Back, "home.back", [this] { continue_project(); }, true);
     action(21002, Glyph::New, "cut.new", [this] { new_dialog(); }, !project_serial);
+    action(21013, Glyph::File, "cut.single", [this] { cut_page(CutPage::Single); });
     action(21003, Glyph::File, "key_manager.open_file", [this] { pick_file(false); });
 #ifdef __ANDROID__
     action(21004, Glyph::Folder, "cut.local", [this] { cut_page(CutPage::Local); });
 #else
     action(21004, Glyph::Folder, "layout.open_project_folder", [this] { pick_file(true); });
 #endif
+    action(HomeFiles, Glyph::Layout, "files.browser", [this] { show_files(); }, false, file_view.pending.empty());
     if (!project_serial)
         action(21005, Glyph::History, "home.resume", [this] { continue_project(); }, false, home.session);
     if (b.h > 476 || low)
@@ -700,10 +780,7 @@ void App::home_page(Box b) {
         empty.paint = [this, colors](Painter& p, Box r) {
             auto center = r.y + r.h * .44f;
             glyph(p, {r.x + r.w / 2 - 38, center - 59, 76, 55}, Glyph::Film, colors.secondary, 39);
-            p.text({r.x, center + 4, r.w, 30},
-                   tr(home.read_error ? "home.error" : "home.none"),
-                   colors.secondary,
-                   14,
+            p.text({r.x, center + 4, r.w, 30}, tr(home.read_error ? "home.error" : "home.none"), colors.secondary, 14,
                    Align::Center);
         };
         put(empty);
@@ -714,12 +791,13 @@ void App::home_page(Box b) {
         Widget row{dynamic_id++, 21011, Kind::Button, {0, y, width - 13, 88}};
         row.enabled = idle;
         row.radius = 12;
-        auto title=item.name;
-        const auto leaf=utf8(path.filename());
-        const auto ext=ascii_lower(utf8(path.extension()));
-        if(ext==".zip" || ext==".star")
-            title=title==leaf || title==utf8(path.stem())?leaf:title+" ["+leaf+"]";
-        else if(ext.empty())title+="  ·  "+tr("save.folder");
+        auto title = item.name;
+        const auto leaf = utf8(path.filename());
+        const auto ext = ascii_lower(utf8(path.extension()));
+        if (ext == ".zip" || ext == ".star" || ext == ".clip")
+            title = title == leaf || title == utf8(path.stem()) ? leaf : title + " [" + leaf + "]";
+        else if (ext.empty())
+            title += "  ·  " + tr("save.folder");
         row.accessible_name = title;
         row.tip = portable_path(path);
 #ifdef RETAS_MOBILE
@@ -736,12 +814,11 @@ void App::home_page(Box b) {
             p.text({x, r.y + 9, w, 25}, title, colors.ink, 15);
             // Show the film identity separately from the editable exposure label.
             auto detail = item.detail;
-            if(item.drawing && (item.frames || utf8(item.path.filename())!=item.drawing->name))
-                detail=item.drawing->name+(detail.empty()?std::string{}:"   ·   "+detail);
+            if (item.drawing && (item.frames || utf8(item.path.filename()) != item.drawing->name))
+                detail = item.drawing->name + (detail.empty() ? std::string{} : "   ·   " + detail);
             if (item.frames)
                 detail += "   ·   " + std::to_string(item.frames) + " " + tr("xsheet.frames");
-            p.text(
-                {x, r.y + 34, w, 20}, detail.empty() ? utf8(item.path.filename()) : detail, colors.secondary, 12);
+            p.text({x, r.y + 34, w, 20}, detail.empty() ? utf8(item.path.filename()) : detail, colors.secondary, 12);
             p.text({x, r.y + 54, w, 21}, display_folder(item.path), colors.secondary, 11);
         };
         row.on_event = [this, path](auto&, Id, const Event& e) {
@@ -751,21 +828,15 @@ void App::home_page(Box b) {
         };
         put(std::move(row));
         icon(
-            dynamic_id++,
-            21011,
-            {width - 47, y + 30, 28, 28},
-            Glyph::Close,
-            tr("home.forget"),
+            dynamic_id++, 21011, {width - 47, y + 30, 28, 28}, Glyph::Close, tr("home.forget"),
             [this, path] {
                 home.remove(path);
                 rebuild = true;
             },
-            false,
-            idle,
-            15);
+            false, idle, 15);
         y += 96;
     }
     scene().set_vertical_scroll(21011, y, home.scroll, 44);
     label(Info, 0, {left, b.y + b.h - 40, width, 26}, status, 12);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

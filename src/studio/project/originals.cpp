@@ -44,9 +44,8 @@ std::string source_name(std::string value, const std::string& root) {
     return key;
 }
 bool in_source(std::string_view file, std::string_view source) {
-    return !source.empty() &&
-           (source == "." || file == source ||
-            (file.size() > source.size() && file.starts_with(source) && file[source.size()] == '/'));
+    return !source.empty() && (source == "." || file == source ||
+                               (file.size() > source.size() && file.starts_with(source) && file[source.size()] == '/'));
 }
 std::string unpadded(std::string name) {
     std::string result;
@@ -79,13 +78,18 @@ struct MatchSet {
             match = resolved(id);
     }
 };
-} // namespace
+}  // namespace
 OriginalMatch Project::original_at(std::size_t t, std::size_t f) const {
-    if (!sheet_)
+    if (!sheet())
         return {};
-    const auto& data = sheet_->data();
+    const auto& data = sheet()->data();
     if (t >= data.primary_layers.size() || f >= data.primary_layers[t].cells.size())
         return {};
+    if (!track_roles_.empty())
+        if (auto base = resolve(ScoreBank::Derived, t, f))
+            for (auto [role, id] : related_films(*base, f))
+                if (role == FilmStage::Key)
+                    return resolved(id);
     const auto key = binding(ScoreBank::Primary, t, f);
     if (key) {
         if (auto mapped = mappings_.find(*key); mapped != mappings_.end())
@@ -102,8 +106,8 @@ OriginalMatch Project::original_at(std::size_t t, std::size_t f) const {
         --start;
     const auto& cell = data.primary_layers[t].cells.at(start);
     const auto original = (cell.marker & 15) == 1 ? exposure(cell, encoding()) : Exposure{};
-    auto source = production_->original_source(
-        t, entry ? entry->id : "", original.mark == Mark::Drawing ? original.label : "");
+    auto source =
+        production_->original_source(t, entry ? entry->id : "", original.mark == Mark::Drawing ? original.label : "");
     if (source.conflict && source.manual.empty())
         return {Status::DuplicateNumber, {}};
     if (source.number.empty() && source.manual.empty())
@@ -152,4 +156,4 @@ OriginalMatch Project::original_at(std::size_t t, std::size_t f) const {
             return id;
     return named.match;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

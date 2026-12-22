@@ -6,19 +6,19 @@
 
 namespace retas::svd_detail {
 namespace {
-Bytes inflate_block(Reader &reader, std::uint64_t remaining) {
+Bytes inflate_block(Reader& reader, std::uint64_t remaining) {
     const auto length = reader.u32();
     if (!length || length > std::min<std::uint64_t>(remaining, retas::capacity::bytes))
         throw FormatError(reader.offset(), "Invalid WCEL vector block size");
     auto compressed = reader.section();
     auto input = compressed.take(compressed.remaining());
-    return image_codec_detail::inflate_exact(input,length,reader.offset(),"Invalid compressed WCEL vector block");
+    return image_codec_detail::inflate_exact(input, length, reader.offset(), "Invalid compressed WCEL vector block");
 }
-Pixel argb(Reader &reader) {
+Pixel argb(Reader& reader) {
     const auto alpha = reader.u16();
     return {reader.u16(), reader.u16(), reader.u16(), alpha};
 }
-Edge read_edge(Reader &records, const Edge *forward, bool compressed, int units) {
+Edge read_edge(Reader& records, const Edge* forward, bool compressed, int units) {
     auto record = records.section();
     Edge edge;
     edge.flags = record.u32();
@@ -53,7 +53,7 @@ Edge read_edge(Reader &records, const Edge *forward, bool compressed, int units)
     edge.effect = record.i32();
     return edge;
 }
-} // namespace
+}  // namespace
 
 VectorDrawing read_drawing(std::span<const std::uint8_t> bytes, std::uint64_t workspace) {
     Reader database(bytes);
@@ -85,7 +85,7 @@ VectorDrawing read_drawing(std::span<const std::uint8_t> bytes, std::uint64_t wo
         records.require_count(int(count), 28);
         drawing.edges.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
-            const Edge *forward = i % 2 ? &drawing.edges.back() : nullptr;
+            const Edge* forward = i % 2 ? &drawing.edges.back() : nullptr;
             drawing.edges.push_back(read_edge(records, forward, compressed, units));
         }
         if (!compressed)
@@ -103,4 +103,4 @@ VectorDrawing read_drawing(std::span<const std::uint8_t> bytes, std::uint64_t wo
     }
     return drawing;
 }
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

@@ -5,10 +5,10 @@
 namespace retas {
 struct AirbrushEffectSamplePair {
     Point point;
-    Pixel color; // Captured native 16-bit lanes, in click order.
+    Pixel color;  // Captured native 16-bit lanes, in click order.
 };
 struct AirbrushEffectToolResult : AirbrushEffectResult {
-    bool accepted{},stale{};
+    bool accepted{}, stale{};
     // Document-space tight damage, with native active-tool right/bottom +1.
     Rect document_damage{};
 };
@@ -21,9 +21,10 @@ struct AirbrushEffectToolResult : AirbrushEffectResult {
 // <=250 supplied pairs match the ordered captured color classes; >250 uses
 // the native direct scratch fallback. At most 16 Mi source pixels and 4096
 // pairs are admitted as a clean-room resource policy.
-AirbrushEffectResult apply_airbrush_effect_points(DocumentData&,
-    std::span<const AirbrushEffectSamplePair>,int radius_pixels,
-    const std::optional<RasterSelection>& area_selection={},std::stop_token stop={});
+AirbrushEffectResult apply_airbrush_effect_points(DocumentData&, std::span<const AirbrushEffectSamplePair>,
+                                                  int radius_pixels,
+                                                  const std::optional<RasterSelection>& area_selection = {},
+                                                  std::stop_token stop = {});
 
 // View-independent functional ABEF session, bound to one Document/target.
 // Inputs and nudge deltas use document coordinates. There is no continuous
@@ -36,29 +37,29 @@ class AirbrushEffectToolSession {
     DocumentData captured_;
     RegionSelection selection_;
     AirbrushEffectSettings settings_;
-    bool metric_{},terminal_{};
-    std::uint64_t generation_{},selection_generation_{};
+    bool metric_{}, terminal_{};
+    std::uint64_t generation_{}, selection_generation_{};
     std::vector<AirbrushEffectSamplePair> samples_;
     bool current() const noexcept;
-    AirbrushEffectToolResult reject(const char*,bool stale=false);
+    AirbrushEffectToolResult reject(const char*, bool stale = false);
+
 public:
-    AirbrushEffectToolSession(Document&,AirbrushEffectSettings,bool use_millimeters);
-    AirbrushEffectToolSession(const AirbrushEffectToolSession&)=delete;
-    AirbrushEffectToolSession& operator=(const AirbrushEffectToolSession&)=delete;
-    AirbrushEffectToolResult append(Point document_point,std::stop_token stop={});
-    AirbrushEffectToolResult move(Point document_point,std::stop_token stop={});
+    AirbrushEffectToolSession(Document&, AirbrushEffectSettings, bool use_millimeters);
+    AirbrushEffectToolSession(const AirbrushEffectToolSession&) = delete;
+    AirbrushEffectToolSession& operator=(const AirbrushEffectToolSession&) = delete;
+    AirbrushEffectToolResult append(Point document_point, std::stop_token stop = {});
+    AirbrushEffectToolResult move(Point document_point, std::stop_token stop = {});
     // A sole point is cancelled; otherwise pop exactly one point/color pair.
     AirbrushEffectToolResult remove_last();
-    AirbrushEffectToolResult escape(){return remove_last();}
+    AirbrushEffectToolResult escape() { return remove_last(); }
     AirbrushEffectToolResult nudge(Point document_delta);
-    AirbrushEffectToolResult finish(std::stop_token stop={});
+    AirbrushEffectToolResult finish(std::stop_token stop = {});
     // Native finalization consumes the current provider and application unit.
-    AirbrushEffectToolResult finish(AirbrushEffectSettings,bool use_millimeters,
-        std::stop_token stop={});
+    AirbrushEffectToolResult finish(AirbrushEffectSettings, bool use_millimeters, std::stop_token stop = {});
     void cancel() noexcept;
-    bool active() const noexcept{return !terminal_&&!samples_.empty();}
-    bool finished() const noexcept{return terminal_;}
-    std::span<const AirbrushEffectSamplePair> samples() const noexcept{return samples_;}
-    const AirbrushEffectSettings& settings() const noexcept{return settings_;}
+    bool active() const noexcept { return !terminal_ && !samples_.empty(); }
+    bool finished() const noexcept { return terminal_; }
+    std::span<const AirbrushEffectSamplePair> samples() const noexcept { return samples_; }
+    const AirbrushEffectSettings& settings() const noexcept { return settings_; }
 };
-}
+}  // namespace retas

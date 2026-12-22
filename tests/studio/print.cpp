@@ -17,8 +17,7 @@ void check_pdf(const print::Book& pages, const fs::path& output) {
     auto row = bytes.find("0000000000 65535 f \n", xref);
     for (std::size_t i = 1; i <= pages.pages.size() * 3 + 2; ++i) {
         auto at = std::stoull(std::string(bytes.substr(row + 20 * i, 10)));
-        require(bytes.substr(at).starts_with(std::to_string(i) + " 0 obj"),
-                "invalid page, image or stream reference");
+        require(bytes.substr(at).starts_with(std::to_string(i) + " 0 obj"), "invalid page, image or stream reference");
     }
     if (!output.empty() && !fs::exists(output))
         write_file_atomic(output, encoded);
@@ -75,7 +74,7 @@ void run(fs::path destination) {
     prefs.rows = 0;
     refused([&] { print::sheet(cut.sheet()->data(), ScoreBank::Derived, cut.encoding(), prefs, ""); }, "zero rows");
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         run(argc > 1 ? fs::absolute(argv[1]) : fs::path{});

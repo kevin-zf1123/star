@@ -25,9 +25,7 @@ inline void layout(const DocumentData& root, Costs& c) {
             bytes(v.name);
             bytes(v.suffix);
         };
-        add(c.bytes,
-            sizeof(DocumentData) + d.layers.size() * sizeof(Layer),
-            max_storage,
+        add(c.bytes, sizeof(DocumentData) + d.layers.size() * sizeof(Layer), max_storage,
             "SHAP capture metadata size overflow");
         bytes(d.base.suffix);
         bytes(d.preview);
@@ -37,9 +35,7 @@ inline void layout(const DocumentData& root, Costs& c) {
             ++c.shared_references;
         for (const auto& l : d.layers) {
             common(l.common);
-            add(c.bytes,
-                vector_runtime_detail::face_colors_storage(l),
-                max_storage,
+            add(c.bytes, vector_runtime_detail::face_colors_storage(l), max_storage,
                 "SHAP runtime Face colors size overflow");
             bytes(l.specific);
             bytes(l.suffix);
@@ -53,18 +49,11 @@ inline void layout(const DocumentData& root, Costs& c) {
                 bytes(p.specific);
                 bytes(p.suffix);
                 bytes(p.opaque_record);
-                add(c.bytes,
-                    adjust_render_detail::cache_storage(p),
-                    max_storage,
-                    "SHAP Adjust cache size overflow");
+                add(c.bytes, adjust_render_detail::cache_storage(p), max_storage, "SHAP Adjust cache size overflow");
                 if (p.raster) {
-                    add(c.bytes,
-                        p.raster->tiles.size() * 96ull,
-                        max_storage,
+                    add(c.bytes, p.raster->tiles.size() * 96ull, max_storage,
                         "SHAP capture tile metadata size overflow");
-                    add(c.shared_references,
-                        p.raster->tiles.size(),
-                        max_storage / 96,
+                    add(c.shared_references, p.raster->tiles.size(), max_storage / 96,
                         "SHAP capture backing references exceed budget");
                     for (const auto& [key, tile] : p.raster->tiles) {
                         (void)key;
@@ -104,9 +93,7 @@ inline Costs raster_costs(const DocumentData& d) {
     add(c.storage, 96 * c.shared_references + 1024, max_storage, "SHAP witness metadata size overflow");
     if (c.shared_references && c.shared_references > max_work / c.shared_references)
         throw std::length_error("SHAP witness reference work overflow");
-    add(c.work,
-        c.bytes + 64 * c.shared_references + c.shared_references * c.shared_references,
-        max_work,
+    add(c.work, c.bytes + 64 * c.shared_references + c.shared_references * c.shared_references, max_work,
         "SHAP witness metadata work overflow");
     std::vector<const Bytes*> pointers;
     pointers.reserve(std::size_t(c.shared_references));
@@ -124,7 +111,7 @@ inline Costs raster_costs(const DocumentData& d) {
 }
 inline Costs vector_costs(const DocumentData& d, bool drawing = false) {
     Costs c;
-    modal_detail::data_charge(d, c.bytes); // A drawing witness compares two unaligned 64-bit words at a time
+    modal_detail::data_charge(d, c.bytes);  // A drawing witness compares two unaligned 64-bit words at a time
     // (two loads and one comparison). Structural fields and short tails
     // are covered separately for each owner and child.
     if (drawing) {
@@ -209,7 +196,7 @@ struct Comparison {
     }
     bool backing(const Bytes& a, const Bytes& b) {
         if (words)
-            return bytes(a, b); // The drawing ledger includes every logical reference.
+            return bytes(a, b);  // The drawing ledger includes every logical reference.
         const Pair pair{&a, &b};
         for (std::size_t i = 0; i < used; ++i)
             if (pairs[i] == pair)
@@ -289,4 +276,4 @@ struct Comparison {
         });
     }
 };
-} // namespace retas::shape_capture_detail
+}  // namespace retas::shape_capture_detail

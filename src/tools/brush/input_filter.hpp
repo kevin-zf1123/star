@@ -29,4 +29,4 @@ public:
 // each retained point to the endpoint. The adjustment never moves a knot.
 std::size_t flick_points(const Stroke&);
 void finish_flick(std::span<Sample>, std::size_t points);
-} // namespace retas::brush::input
+}  // namespace retas::brush::input

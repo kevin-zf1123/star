@@ -54,15 +54,13 @@ struct PlaneSplitResult {
 // validation failure, and worker failure leave document byte-for-byte
 // unchanged at the DocumentData level. Undo/redo ownership remains with the
 // caller's Document transaction.
-PlaneSplitResult split_document(DocumentData& document,
-                                const PlaneSplitSettings& settings,
-                                std::stop_token stop = {},bool batch = false,std::array<std::uint64_t,2>* cumulative = nullptr);
+PlaneSplitResult split_document(DocumentData& document, const PlaneSplitSettings& settings, std::stop_token stop = {},
+                                bool batch = false, std::array<std::uint64_t, 2>* cumulative = nullptr);
 
 // Modern preparation used by the flat-image UI workflow. PaintMan's original
 // BatchSplit send modes are a no-op until this binary-color pair already
 // exists, so conversion is exposed separately and can be grouped with the
 // subsequent BatchSplit call in one caller-owned undo transaction.
-PlaneSplitResult prepare_binary_color_layer(DocumentData& document,
-                                            std::stop_token stop = {});
+PlaneSplitResult prepare_binary_color_layer(DocumentData& document, std::stop_token stop = {});
 
-} // namespace retas
+}  // namespace retas

@@ -11,7 +11,7 @@ struct Settings {
 };
 struct Page {
     int width{}, height{};
-    double x{}, y{}, w{}, h{}; // placement in PostScript points relative to the top left
+    double x{}, y{}, w{}, h{};  // placement in PostScript points relative to the top left
     Bytes deflated;
     Bytes rgb() const;
 };
@@ -26,11 +26,7 @@ struct CueLegend {
     std::array<std::string, 5> kinds;
     std::vector<MediaClip> media;
 };
-Book sheet(const ScoreData&,
-           ScoreBank,
-           NativePreferenceEncoding,
-           const Settings&,
-           const std::string& title,
+Book sheet(const ScoreData&, ScoreBank, NativePreferenceEncoding, const Settings&, const std::string& title,
            const CueLegend& legend = {});
 bool present(const Book&);
 struct Editor {
@@ -42,4 +38,4 @@ struct Editor {
     std::future<Book> prepare;
     std::filesystem::path file;
 };
-} // namespace retas::studio::print
+}  // namespace retas::studio::print

@@ -4,11 +4,11 @@
 namespace retas {
 struct VectorLineSmoothCommandContext {
     std::uint32_t app_flags{1};
-    bool target_enabled{true}; // Captured runtime+0x1c gate; not CEL storage.
+    bool target_enabled{true};  // Captured runtime+0x1c gate; not CEL storage.
     bool operator==(const VectorLineSmoothCommandContext&) const = default;
 };
 struct VectorLineSmoothCommandResult : VectorLineSmoothResult {
-    bool whole_line_mode{},marked_curve_mode{},context_skipped{};
+    bool whole_line_mode{}, marked_curve_mode{}, context_skipped{};
 };
 // Local9009 lowers raw tool fields and a direct host runtime context snapshot.
 // A disabled target gate skips before consuming tool/selection fields.
@@ -21,10 +21,10 @@ struct VectorLineSmoothCommandResult : VectorLineSmoothResult {
 // and state3/4 use the immutable mask. Dirty output is in document pixels.
 // Native preview flush/partial-abort behavior is outside this settled,
 // same-DPI32/64 command adapter. Rejection/cancellation publish atomically.
-VectorLineSmoothCommandResult apply_vector_line_smooth_command(DocumentData&,
-    const LineSmoothToolSettings&,const VectorLineSmoothCommandContext& = {},
-    const RegionSelection& = {},std::stop_token stop={});
-VectorLineSmoothCommandResult execute_vector_line_smooth_command(Document&,
-    const LineSmoothToolSettings&,const VectorLineSmoothCommandContext& = {},
-    std::stop_token stop={});
-}
+VectorLineSmoothCommandResult apply_vector_line_smooth_command(DocumentData&, const LineSmoothToolSettings&,
+                                                               const VectorLineSmoothCommandContext& = {},
+                                                               const RegionSelection& = {}, std::stop_token stop = {});
+VectorLineSmoothCommandResult execute_vector_line_smooth_command(Document&, const LineSmoothToolSettings&,
+                                                                 const VectorLineSmoothCommandContext& = {},
+                                                                 std::stop_token stop = {});
+}  // namespace retas

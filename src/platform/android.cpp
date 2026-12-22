@@ -1,6 +1,9 @@
 #include "android.hpp"
 #include <SDL3/SDL_system.h>
 #include <jni.h>
+#include <cstdio>
+#include <memory>
+#include <unistd.h>
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -16,6 +19,19 @@ struct Frame {
         check(env->PushLocalFrame(16) == 0);
     }
     ~Frame() { env->PopLocalFrame(nullptr); }
+    std::optional<std::string> text(jbyteArray data) const {
+        check();
+        if (!data)
+            return {};
+        auto length = env->GetArrayLength(data);
+        check();
+        std::string result(length, '\0');
+        if (length) {
+            env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(result.data()));
+            check();
+        }
+        return result;
+    }
     void check(bool valid = true) const {
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -26,6 +42,83 @@ struct Frame {
     }
 };
 }  // namespace
+
+void choose_csp_folder(bool materials, std::string_view language) {
+    Frame frame;
+    auto* env = frame.env;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(activity);
+    auto type = env->GetObjectClass(activity);
+    frame.check(type);
+    auto open = env->GetMethodID(type, "chooseCspFolder", "(ZLjava/lang/String;)V");
+    frame.check(open);
+    const auto locale = language == "ja" ? "japanese" : language == "zh-Hans" ? "chinese_sc" : "english";
+    auto name = env->NewStringUTF(locale);
+    frame.check(name);
+    env->CallVoidMethod(activity, open, static_cast<jboolean>(materials), name);
+    frame.check();
+}
+
+std::optional<std::string> picked_csp_folder() {
+    Frame frame;
+    auto* env = frame.env;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(activity);
+    auto type = env->GetObjectClass(activity);
+    frame.check(type);
+    auto poll = env->GetMethodID(type, "pickedCspFolder", "()[B");
+    frame.check(poll);
+    return frame.text(static_cast<jbyteArray>(env->CallObjectMethod(activity, poll)));
+}
+
+std::string csp_folder_title(bool materials) {
+    Frame frame;
+    auto* env = frame.env;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(activity);
+    auto type = env->GetObjectClass(activity);
+    frame.check(type);
+    auto title = env->GetMethodID(type, "cspFolderTitle", "(Z)[B");
+    frame.check(title);
+    return frame.text(static_cast<jbyteArray>(env->CallObjectMethod(activity, title, static_cast<jboolean>(materials))))
+        .value_or("");
+}
+
+std::optional<std::vector<std::uint8_t>> csp_material(std::string_view root, std::string_view file) {
+    Frame frame;
+    auto* env = frame.env;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(activity);
+    auto type = env->GetObjectClass(activity);
+    frame.check(type);
+    auto read = env->GetMethodID(type, "openCspMaterial", "(Ljava/lang/String;Ljava/lang/String;)I");
+    frame.check(read);
+    // Both paths come from STAR's private ASCII directory name and the
+    // validated CSP member path, never a provider's Unicode display name.
+    auto from = env->NewStringUTF(std::string(root).c_str());
+    frame.check(from);
+    auto member = env->NewStringUTF(std::string(file).c_str());
+    frame.check(member);
+    const int fd = env->CallIntMethod(activity, read, from, member);
+    frame.check();
+    if (fd < 0)
+        return {};
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> input(fdopen(fd, "rb"), std::fclose);
+    if (!input) {
+        close(fd);
+        return {};
+    }
+    std::vector<std::uint8_t> result;
+    std::uint8_t chunk[65536];
+    while (auto n = std::fread(chunk, 1, sizeof(chunk), input.get())) {
+        if (result.size() + n > 128u * 1024 * 1024)
+            throw std::length_error("brush.sut_missing");
+        result.insert(result.end(), chunk, chunk + n);
+    }
+    if (std::ferror(input.get()))
+        throw std::runtime_error("brush.sut_missing");
+    return result;
+}
 
 void export_project(std::string_view path, std::string_view success, std::string_view failure) {
     Frame frame;

@@ -16,17 +16,14 @@ constexpr std::size_t ccf_record_size = 22;
 constexpr std::size_t ccf_size = 2 + color_chart_item_count * ccf_record_size;
 
 ColorChartItem& linear_item(ColorChartData& chart, std::size_t index) {
-    return chart.pages[index / color_chart_items_per_page]
-                      [index % color_chart_items_per_page];
+    return chart.pages[index / color_chart_items_per_page][index % color_chart_items_per_page];
 }
 
 const ColorChartItem& linear_item(const ColorChartData& chart, std::size_t index) {
-    return chart.pages[index / color_chart_items_per_page]
-                      [index % color_chart_items_per_page];
+    return chart.pages[index / color_chart_items_per_page][index % color_chart_items_per_page];
 }
 
-void remember_original(ColorChartData& chart, std::span<const std::uint8_t> bytes,
-                       ColorChartFormat format) {
+void remember_original(ColorChartData& chart, std::span<const std::uint8_t> bytes, ColorChartFormat format) {
     chart.original = std::make_shared<Bytes>(bytes.begin(), bytes.end());
     chart.original_format = format;
 }
@@ -35,12 +32,10 @@ std::uint16_t ccf_expand(std::uint16_t value) {
     return static_cast<std::uint16_t>(std::uint32_t(value) * 0x101u);
 }
 
-std::uint16_t ccf_word(std::span<const std::uint8_t> record, std::size_t offset,
-                       bool byte_channels) {
+std::uint16_t ccf_word(std::span<const std::uint8_t> record, std::size_t offset, bool byte_channels) {
     const auto value = byte_channels
                            ? std::uint16_t(record[offset + 1])
-                           : std::uint16_t(std::uint16_t(record[offset]) |
-                                           (std::uint16_t(record[offset + 1]) << 8));
+                           : std::uint16_t(std::uint16_t(record[offset]) | (std::uint16_t(record[offset + 1]) << 8));
     return ccf_expand(value);
 }
 
@@ -49,7 +44,8 @@ Bytes decode_rcc_name(Bytes wire) {
     model.reserve(wire.size());
     for (const auto value : wire) {
         model.push_back(value);
-        if (value == '\r') model.push_back('\n');
+        if (value == '\r')
+            model.push_back('\n');
     }
     return model;
 }
@@ -61,8 +57,7 @@ Bytes encode_rcc_name(std::span<const std::uint8_t> model) {
         const auto value = model[index];
         if (value == '\r') {
             if (index + 1 >= model.size() || model[index + 1] != '\n')
-                throw std::invalid_argument(
-                    "RCC Color Chart names require CRLF pairs; lone CR is unsafe");
+                throw std::invalid_argument("RCC Color Chart names require CRLF pairs; lone CR is unsafe");
             wire.push_back('\r');
             ++index;
         } else {
@@ -76,11 +71,10 @@ Bytes encode_rcc_name(std::span<const std::uint8_t> model) {
 
 void require_canonical(ColorChartSavePolicy policy) {
     if (policy == ColorChartSavePolicy::ExactRaw)
-        throw std::invalid_argument(
-            "ExactRaw Color Chart output requires a ColorChartDocument baseline");
+        throw std::invalid_argument("ExactRaw Color Chart output requires a ColorChartDocument baseline");
 }
 
-} // namespace
+}  // namespace
 
 std::string decode_color_chart_name(std::span<const std::uint8_t> name) {
     return decode_cp936(name);
@@ -115,16 +109,14 @@ ColorChartData decode_rcc(std::span<const std::uint8_t> bytes) {
     for (std::size_t page = 0; page < page_count; ++page) {
         for (std::size_t item = 0; item < item_count; ++item) {
             auto record = items.section();
-            if (page >= color_chart_page_count ||
-                item >= color_chart_items_per_page)
+            if (page >= color_chart_page_count || item >= color_chart_items_per_page)
                 continue;
             const auto name_offset = record.offset();
             auto& destination = chart.pages[page][item];
             destination.name = decode_rcc_name(record.string());
             if (record.remaining() < 8)
                 throw FormatError(name_offset, "Truncated RCC Color Chart item");
-            destination.color = {record.u16(), record.u16(), record.u16(),
-                                 record.u16()};
+            destination.color = {record.u16(), record.u16(), record.u16(), record.u16()};
         }
     }
     remember_original(chart, bytes, ColorChartFormat::Rcc);
@@ -139,8 +131,7 @@ ColorChartData decode_ccf(std::span<const std::uint8_t> bytes) {
 
     bool byte_channels = true;
     for (std::size_t index = 0; index < color_chart_item_count; ++index) {
-        const auto record = bytes.subspan(2 + index * ccf_record_size,
-                                          ccf_record_size);
+        const auto record = bytes.subspan(2 + index * ccf_record_size, ccf_record_size);
         if (record[0] || record[2] || record[4]) {
             byte_channels = false;
             break;
@@ -155,8 +146,7 @@ ColorChartData decode_ccf(std::span<const std::uint8_t> bytes) {
         if (name_size > 15)
             throw FormatError(offset + 6, "CCF Color Chart name exceeds 15 bytes");
         auto& item = linear_item(chart, index);
-        item.color = {ccf_word(record, 0, byte_channels),
-                      ccf_word(record, 2, byte_channels),
+        item.color = {ccf_word(record, 0, byte_channels), ccf_word(record, 2, byte_channels),
                       ccf_word(record, 4, byte_channels), 65535};
         item.name.assign(record.begin() + 7, record.begin() + 7 + name_size);
     }
@@ -204,21 +194,16 @@ Bytes encode_ccf(const ColorChartData& chart, ColorChartSavePolicy policy) {
             throw std::length_error("CCF Color Chart names are limited to 15 bytes");
         if (policy == ColorChartSavePolicy::SafeCanonical) {
             if (item.color.a != 65535)
-                throw std::invalid_argument(
-                    "Safe CCF export refuses to discard Color Chart alpha");
-            if (item.color.r % 257u || item.color.g % 257u ||
-                item.color.b % 257u)
-                throw std::invalid_argument(
-                    "Safe CCF export refuses to quantize 16-bit Color Chart RGB");
+                throw std::invalid_argument("Safe CCF export refuses to discard Color Chart alpha");
+            if (item.color.r % 257u || item.color.g % 257u || item.color.b % 257u)
+                throw std::invalid_argument("Safe CCF export refuses to quantize 16-bit Color Chart RGB");
         }
         for (const auto channel : {item.color.r, item.color.g, item.color.b}) {
             const auto compact = static_cast<std::uint8_t>(channel / 257u);
             // NativeCanonical reproduces PaintMan's duplicated pair, including
             // its v8*513 reload quirk. SafeCanonical selects the accepted
             // zero-first variant so a PaintMan reload expands v8 by 257.
-            result.push_back(policy == ColorChartSavePolicy::NativeCanonical
-                                 ? compact
-                                 : 0);
+            result.push_back(policy == ColorChartSavePolicy::NativeCanonical ? compact : 0);
             result.push_back(compact);
         }
         result.push_back(static_cast<std::uint8_t>(item.name.size()));
@@ -230,25 +215,22 @@ Bytes encode_ccf(const ColorChartData& chart, ColorChartSavePolicy policy) {
     return result;
 }
 
-ColorChartData decode_color_chart(std::span<const std::uint8_t> bytes,
-                                  ColorChartFormat format) {
+ColorChartData decode_color_chart(std::span<const std::uint8_t> bytes, ColorChartFormat format) {
     return format == ColorChartFormat::Rcc ? decode_rcc(bytes) : decode_ccf(bytes);
 }
 
-Bytes encode_color_chart(const ColorChartData& chart, ColorChartFormat format,
-                         ColorChartSavePolicy policy) {
-    return format == ColorChartFormat::Rcc ? encode_rcc(chart, policy)
-                                           : encode_ccf(chart, policy);
+Bytes encode_color_chart(const ColorChartData& chart, ColorChartFormat format, ColorChartSavePolicy policy) {
+    return format == ColorChartFormat::Rcc ? encode_rcc(chart, policy) : encode_ccf(chart, policy);
 }
 
 ColorChartFormat color_chart_format_from_path(const std::filesystem::path& path) {
     auto extension = path.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
-                   [](unsigned char value) {
-                       return static_cast<char>(std::tolower(value));
-                   });
-    if (extension == ".rcc") return ColorChartFormat::Rcc;
-    if (extension == ".ccf") return ColorChartFormat::Ccf;
+                   [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+    if (extension == ".rcc")
+        return ColorChartFormat::Rcc;
+    if (extension == ".ccf")
+        return ColorChartFormat::Ccf;
     throw std::invalid_argument("Unsupported Color Chart file extension");
 }
 
@@ -260,13 +242,11 @@ ColorChartDocument load_color_chart(const std::filesystem::path& source) {
     return document;
 }
 
-void ColorChartDocument::save(const std::filesystem::path& destination,
-                              ColorChartFormat format,
+void ColorChartDocument::save(const std::filesystem::path& destination, ColorChartFormat format,
                               ColorChartSavePolicy policy) {
     if (policy == ColorChartSavePolicy::ExactRaw) {
         if (!can_save_exact(format))
-            throw std::logic_error(
-                "Exact Color Chart save requires an unchanged source in the same format");
+            throw std::logic_error("Exact Color Chart save requires an unchanged source in the same format");
         write_file_atomic(destination, *data.original);
         return;
     }
@@ -283,4 +263,4 @@ void ColorChartDocument::save(const std::filesystem::path& destination,
     ++state_generation_;
 }
 
-} // namespace retas
+}  // namespace retas

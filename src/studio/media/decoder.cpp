@@ -14,4 +14,4 @@ MediaInfo inspect(const std::filesystem::path& path) {
     }
     return info;
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

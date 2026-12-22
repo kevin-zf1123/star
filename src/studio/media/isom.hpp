@@ -110,4 +110,4 @@ struct Movie {
     double duration{};
     explicit Movie(File&);
 };
-} // namespace retas::studio::media::iso
+}  // namespace retas::studio::media::iso

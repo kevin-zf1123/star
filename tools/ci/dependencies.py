@@ -60,6 +60,23 @@ def fetch(name, directory):
     return destination
 
 
+def pen_sdl(source, directory):
+    """Keep the pinned archive pristine and build the JNI and native sides together."""
+    patch = Path(__file__).with_name("sdl-pen.patch").resolve()
+    target = directory / ("pen-" + source.name)
+    marker = target / ".star-pen.patch"
+    if marker.is_file() and marker.read_bytes() == patch.read_bytes():
+        return target
+    # A copy also works for source distributions without a .git directory.
+    # Stop git from treating the SDK build directory as part of a parent checkout.
+    marker.unlink(missing_ok=True)
+    shutil.copytree(source, target, dirs_exist_ok=True, copy_function=shutil.copy)
+    run("git", "apply", "--no-index", patch, cwd=target,
+        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(directory.resolve())})
+    shutil.copyfile(patch, marker)
+    return target
+
+
 class SDK:
     def __init__(self, options):
         self.target = options.target
@@ -72,7 +89,15 @@ class SDK:
         self.jobs = options.jobs
         self.build = options.directory.resolve()
         self.prefix = self.build / "sdk"
-        self.sources = self.build / "sources"
+        cache = self.build
+        if self.mobile:
+            platform = self.target.replace("ipados", "ipad") + "-arm64"
+            if home := os.getenv("STAR_SDK_HOME"):
+                self.prefix = Path(home).expanduser().resolve() / platform
+            if home := os.getenv("STAR_BUILD_CACHE"):
+                cache = Path(home).expanduser().resolve() / platform
+        self.sources = cache / "sources"
+        self.deps = cache / "deps"
         self.shaders = options.shaders.resolve() if options.shaders else None
         self.compiler = []
         if self.ios and not self.apple:
@@ -109,15 +134,17 @@ class SDK:
             "--target", *targets, *extra)
 
     def install(self, name, source, *flags):
-        build = self.build / "deps" / name
+        build = self.deps / name
         self.configure(source, build, *flags)
         self.compile(build, "install")
 
     def prepare(self):
         self.build.mkdir(parents=True, exist_ok=True)
-        # Only archives are shared between CI runs. Validate each digest before
-        # extracting, and keep configured SDK paths local to this checkout.
+        # CI keeps dependencies inside its build directory. Local mobile
+        # builds can reuse a separate installation and cache for each target.
         names = ["sdl", "zlib", "libpng", "libjpeg-turbo", "json"]
+        if self.android or self.windows:
+            names.append("lcms2")
         if self.windows:
             names += ["compiler-rt", "Imath", "openexr"]
         if self.android:
@@ -127,12 +154,14 @@ class SDK:
             for name, task in downloads.items():
                 setattr(self, name.lower().replace("-", "_"), task.result())
         if self.simulator:
-            simulated = self.build / "deps" / ("simulated-" + self.sdl.name)
+            simulated = self.deps / ("simulated-" + self.sdl.name)
             if not simulated.exists():
                 simulated.parent.mkdir(parents=True, exist_ok=True)
                 run(sys.executable, UI / "tools/prepare_simulator_sdl.py", self.sdl, simulated)
             self.sdl = simulated
         shared_sdl = self.windows or self.android
+        if shared_sdl:
+            self.sdl = pen_sdl(self.sdl, self.deps)
         flags = ["-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_INSTALL=ON",
                  "-DSDL_SHARED=" + ("ON" if shared_sdl else "OFF"),
                  "-DSDL_STATIC=" + ("OFF" if shared_sdl else "ON")]
@@ -140,7 +169,7 @@ class SDK:
             flags += ["-DSDL_OPENGL=OFF", "-DSDL_OPENGLES=OFF", "-DSDL_METAL=ON"]
         else:
             flags += ["-DSDL_VULKAN=ON"]
-        self.install("sdl", self.sdl, *flags)
+        self.install("sdl-pen" if shared_sdl else "sdl", self.sdl, *flags)
         self.libs = []
         if self.windows:
             self.libs += [f"-DFETCHCONTENT_SOURCE_DIR_STAR_COMPILER_RT={self.compiler_rt}"]
@@ -168,6 +197,12 @@ class SDK:
             self.install("imath", self.imath, *common)
             self.install("openexr", self.openexr, *common, "-DOPENEXR_BUILD_TOOLS=OFF", "-DOPENEXR_INSTALL_TOOLS=OFF",
                          "-DOPENEXR_BUILD_EXAMPLES=OFF", "-DOPENEXR_BUILD_PYTHON=OFF", "-DOPENEXR_TEST_LIBRARIES=OFF")
+        if self.android or self.windows:
+            self.install("lcms2", self.lcms2, "-DLCMS2_BUILD_SHARED=OFF", "-DLCMS2_BUILD_STATIC=ON",
+                         "-DLCMS2_BUILD_TESTS=OFF", "-DLCMS2_BUILD_TOOLS=OFF", "-DCMAKE_INSTALL_LIBDIR=lib")
+            name = "lcms2.lib" if self.windows else "liblcms2.a"
+            self.libs += [f"-DSTUDIO_LCMS_INCLUDE={self.prefix}/include",
+                          f"-DSTUDIO_LCMS_LIBRARY={self.prefix}/lib/{name}"]
         if self.android:
             self.libs += [f"-DSTAR_SQLITE_SOURCE={self.sqlite}"]
         self.libs += [f"-DSDL3_DIR={self.prefix}/lib/cmake/SDL3"]
@@ -183,6 +218,8 @@ class SDK:
         licenses = {"SDL3": self.sdl / "LICENSE.txt", "libpng": self.libpng / "LICENSE",
                     "libjpeg-turbo": self.libjpeg_turbo / "LICENSE.md", "README.ijg": self.libjpeg_turbo / "README.ijg",
                     "nlohmann-json": self.json / "LICENSE.MIT", "zlib": self.zlib / "LICENSE"}
+        if self.android or self.windows:
+            licenses["LittleCMS"] = self.lcms2 / "LICENSE"
         if self.windows:
             licenses.update({"LLVM": self.compiler_rt / "LICENSE.TXT",
                              "Imath": self.imath / "LICENSE.md", "OpenEXR": self.openexr / "LICENSE.md",
@@ -194,5 +231,6 @@ class SDK:
         (self.notices / "Credits.txt").write_text(
             "This software is based in part on the work of the Independent JPEG Group.\n"
             "SQLite is in the public domain. See https://sqlite.org/copyright.html\n"
-            + ("SDL Metal is adapted for the Apple2 simulator GPU.\n" if self.simulator else ""),
+            + ("SDL Metal is adapted for the Apple2 simulator GPU.\n" if self.simulator else "")
+            + ("STAR adapts SDL pen input to retain sample history and timestamps.\n" if shared_sdl else ""),
             encoding="utf-8")

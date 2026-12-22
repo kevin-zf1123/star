@@ -20,6 +20,7 @@ bool action_allowed(std::string_view name) {
                                                     "VIEW_ZOOMOUT",
                                                     "VIEW_SELECTEDGE",
                                                     "STUDIO_ONION",
+                                                    "STUDIO_LIGHT_TOGGLE",
                                                     "LIGHTTABLEPALETTE_HIDEALL",
                                                     "LIGHTTABLEPALETTE_SHOWALL",
                                                     "STUDIO_NEXT_FRAME",
@@ -39,7 +40,7 @@ void App::show_popup_panel(Panel type) {
     close_popup_panel();
     const auto v = scene().viewport();
     popup_location = last_pointer.value_or(ui::Point{v.w / 2, v.h / 2});
-    popup_rect={};
+    popup_rect = {};
     popup_view = panels.layout.make(type);
     rebuild = true;
 }
@@ -52,21 +53,23 @@ void App::close_popup_panel() {
 }
 void App::popup_panel(Box screen) {
     auto type = panels.layout.panels.at(popup_view).kind;
-    auto w = std::min(screen.w - 20, type == Panel::Timing || type == Panel::Filmstrip ? 600.f : 306.f);
-    auto h = std::min(screen.h - 20,
-                      type == Panel::Assignments || type==Panel::Versions || type==Panel::LightTable || type==Panel::Batch ? 548.f
-                      : type == Panel::Timing      ? 248.f
-                      : type == Panel::Filmstrip ? 150.f
-                      : type == Panel::Channels  ? 186.f
-                                                 : 360.f);
+    auto w = std::min(screen.w - 20,
+                      type == Panel::Timing || type == Panel::Filmstrip || type == Panel::ToolDetail ? 600.f : 306.f);
+    auto h =
+        std::min(screen.h - 20, type == Panel::ToolDetail || type == Panel::Assignments || type == Panel::Versions ||
+                                        type == Panel::LightTable || type == Panel::Batch
+                                    ? 548.f
+                                : type == Panel::Timing    ? 248.f
+                                : type == Panel::Filmstrip ? 150.f
+                                : type == Panel::Channels  ? 186.f
+                                                           : 360.f);
     Box box{std::clamp(popup_location.x - 25, 10.f, screen.w - w - 10),
-            std::clamp(popup_location.y - 38, 10.f, screen.h - h - 10),
-            w,
-            h};
+            std::clamp(popup_location.y - 38, 10.f, screen.h - h - 10), w, h};
     if (!popup_rect.empty()) {
-        w=std::min(screen.w-20,popup_rect.w);
-        h=std::min(screen.h-20,popup_rect.h);
-        box={std::clamp(popup_rect.x,10.f,screen.w-w-10),std::clamp(popup_rect.y,10.f,screen.h-h-10),w,h};
+        w = std::min(screen.w - 20, popup_rect.w);
+        h = std::min(screen.h - 20, popup_rect.h);
+        box = {std::clamp(popup_rect.x, 10.f, screen.w - w - 10), std::clamp(popup_rect.y, 10.f, screen.h - h - 10), w,
+               h};
     }
     Widget modal{Dlg, 0, Kind::Modal, box, 35};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
@@ -76,55 +79,80 @@ void App::popup_panel(Box screen) {
             close_popup_panel();
     };
     put(modal);
-    const bool rotate=type==Panel::Timing || type==Panel::Filmstrip;
-    label(965, Dlg, {15, 6, w - (rotate?92.f:64.f), 26}, panel_type(type).title(), 14);
+    const bool rotate = type == Panel::Timing || type == Panel::Filmstrip;
+    label(965, Dlg, {15, 6, w - (rotate ? 92.f : 64.f), 26}, panel_type(type).title(), 14);
     icon(966, Dlg, {w - 39, 5, 28, 27}, Glyph::Close, tr("actions.close_pop_up"), [this] { close_popup_panel(); });
     panels.building = popup_view;
-    if(rotate)
-        icon(PanelOrientation,Dlg,{w-71,5,28,27},Glyph::Orientation,
-             tr(panels.layout.panels.at(popup_view).vertical?"panel_menu.horizontal":"panel_menu.vertical"),
-             [this,view=popup_view]{rotate_floating_panel(view);});
+    if (rotate)
+        icon(PanelOrientation, Dlg, {w - 71, 5, 28, 27}, Glyph::Orientation,
+             tr(panels.layout.panels.at(popup_view).vertical ? "panel_menu.horizontal" : "panel_menu.vertical"),
+             [this, view = popup_view] { rotate_floating_panel(view); });
     auto id = type == Panel::Tools                                  ? ToolsBody
-              : type == Panel::Properties                           ? PropertyBody
+              : property_panel(type)                                ? PropertyBody
               : (type == Panel::Exposure || type == Panel::Drawing) ? InspectorBody
                                                                     : PanelScroll;
     put({id, Dlg, Kind::Group, {5, 37, w - 10, h - 45}});
     panel_contents(type, {0, 0, w - 10, h - 45});
-    if(panels.layout.liquid)
-        panel_sizer(popup_view,Dlg,box,screen.inset(10),popup_location.x>screen.w/2,popup_location.y>screen.h/2);
+    if (panels.layout.liquid)
+        panel_sizer(popup_view, Dlg, box, screen.inset(10), popup_location.x > screen.w / 2,
+                    popup_location.y > screen.h / 2);
     panels.building = 0;
+}
+double App::next_width(ToolSize size, bool larger) {
+    if (preferences_.exponential_size)
+        return size_steps.next(keys.current(options.tool), size.value(), preferences_.brush_size_base, size.step(),
+                               size.maximum(), larger);
+    return size.metric ? size.value() + (larger ? 1 : -1) * size.step()
+                       : next_pixel_size(size.value(), larger, size.maximum(), true);
+}
+double App::next_tip_size(const brush::Style& style, bool larger) {
+    if (preferences_.exponential_size)
+        return size_steps.next(keys.current(options.tool), style.size, preferences_.brush_size_base,
+                               style.unit ? .01 : .1, std::max(2000., style.size), larger);
+    return next_material_size(style.size, style.unit, larger);
 }
 void App::option_command(std::string_view name) {
     auto& o = options;
     auto t = o.tool;
-    if(auto* slot=keys.routed(t,t);slot && name!="OPTION_COLOR_PREVIOUS" &&
-       name!="OPTION_ERASE_POINT" && name!="OPTION_ERASE_WHOLE" && name!="OPTION_ERASE_TRIM") {
-        auto output=slot->target();
-        auto& cfg=slot->options.process;
-        if(name=="OPTION_SMALLER" || name=="OPTION_LARGER") {
-            const bool larger=name=="OPTION_LARGER";
-            if(output==Tool::Ink && slot->options.ink_style) {
-                auto& style=*slot->options.ink_style;
-                slot->scale_material(next_material_size(style.size,style.unit,larger));
-            } else if(auto size=tool_size(t,o,keys))
-                size.set(size.metric?size.value()+(larger?1:-1)*size.step():
-                         next_pixel_size(size.value(),larger,size.maximum(),true));
-            else {message(tr("actions.unavailable_for")+tool_name(output));return;}
+    if (auto* slot = keys.routed(t, t); slot && name != "OPTION_COLOR_PREVIOUS" && name != "OPTION_ERASE_POINT" &&
+                                        name != "OPTION_ERASE_WHOLE" && name != "OPTION_ERASE_TRIM") {
+        auto output = slot->target();
+        auto& cfg = slot->options.process;
+        if (name == "OPTION_SMALLER" || name == "OPTION_LARGER") {
+            const bool larger = name == "OPTION_LARGER";
+            if (output == Tool::Ink && slot->options.ink_style) {
+                auto& style = *slot->options.ink_style;
+                slot->scale_material(next_tip_size(style, larger));
+            } else if (auto size = tool_size(t, o, keys))
+                size.set(next_width(size, larger));
+            else {
+                message(tr("actions.unavailable_for") + tool_name(output));
+                return;
+            }
             preview_brush_size();
-        } else if(name=="OPTION_PRESSURE" && (output==Tool::Pen || output==Tool::Brush ||
-                    output==Tool::Eraser || output==Tool::Mix || output==Tool::Liquify))cfg.pressure=!cfg.pressure;
-        else if((name=="OPTION_OPACITY_UP" || name=="OPTION_OPACITY_DOWN") &&
-                 (output==Tool::Ink || output==Tool::Pen || output==Tool::Brush || output==Tool::Dot ||
-                  output==Tool::Mix || output==Tool::FillRegion || output==Tool::Gradient || output==Tool::Clone))
-            cfg.opacity=unsigned(std::clamp(int(cfg.opacity)+(name=="OPTION_OPACITY_UP"?5:-5),0,100));
-        else {message(tr("actions.unavailable_for")+tool_name(output));return;}
+        } else if (name == "OPTION_PRESSURE" &&
+                   (output == Tool::Pen || output == Tool::Brush || output == Tool::Eraser || output == Tool::Mix ||
+                    output == Tool::Liquify))
+            cfg.pressure = !cfg.pressure;
+        else if ((name == "OPTION_OPACITY_UP" || name == "OPTION_OPACITY_DOWN") &&
+                 (output == Tool::Ink || output == Tool::Pen || output == Tool::Brush || output == Tool::Dot ||
+                  output == Tool::Mix || output == Tool::FillRegion || output == Tool::Gradient ||
+                  output == Tool::Clone))
+            cfg.opacity = unsigned(std::clamp(int(cfg.opacity) + (name == "OPTION_OPACITY_UP" ? 5 : -5), 0, 100));
+        else {
+            message(tr("actions.unavailable_for") + tool_name(output));
+            return;
+        }
         queue_input_settings();
-        cursor_dirty=rebuild=true;
+        cursor_dirty = rebuild = true;
         return;
     }
-    if (keys.target(t)==Tool::Ink && (name == "OPTION_SMALLER" || name == "OPTION_LARGER" || name == "OPTION_PRESSURE" ||
-                           name == "OPTION_SYNC_SIZE" || name == "OPTION_OPACITY_DOWN" ||
-                           name == "OPTION_OPACITY_UP" || name == "OPTION_STABILIZE")) {
+    if (((keys.target(t) == Tool::Eraser && active_tip() && active_tip()->eraser_tip() &&
+          (name == "OPTION_SMALLER" || name == "OPTION_LARGER")) ||
+         keys.target(t) == Tool::Ink) &&
+        (name == "OPTION_SMALLER" || name == "OPTION_LARGER" || name == "OPTION_PRESSURE" ||
+         name == "OPTION_SYNC_SIZE" || name == "OPTION_OPACITY_DOWN" || name == "OPTION_OPACITY_UP" ||
+         name == "OPTION_STABILIZE")) {
         ink_action(name);
         return;
     }
@@ -135,9 +163,8 @@ void App::option_command(std::string_view name) {
             unavailable();
             return;
         }
-        const bool larger=name=="OPTION_LARGER";
-        width.set(width.metric?width.value()+(larger?1:-1)*width.step():
-                  next_pixel_size(width.value(),larger,width.maximum(),true));
+        const bool larger = name == "OPTION_LARGER";
+        width.set(next_width(width, larger));
         preview_brush_size();
         message(tool_name(t) + " · " + width.text());
     } else if (name == "OPTION_PRESSURE") {
@@ -176,12 +203,17 @@ void App::option_command(std::string_view name) {
             return;
         }
         select_tool(Tool::Eraser);
-        const auto method=name=="OPTION_ERASE_POINT"?0:name=="OPTION_ERASE_WHOLE"?1:2;
-        if(auto* slot=keys.edit_slot(keys.current(Tool::Eraser));slot && slot->eraser_tip() && slot->route.empty()) {
-            update_brush([&](auto& style){style.vector_erase=true;style.erase_mode=method==2?1:method==1?2:0;});
-        } else if(slot && !slot->route.empty() && slot->target()==Tool::Eraser)
-            slot->options.process.erase_method=unsigned(method);
-        else o.eraser.vector_eraser_type=method;
+        const auto method = name == "OPTION_ERASE_POINT" ? 0 : name == "OPTION_ERASE_WHOLE" ? 1 : 2;
+        if (auto* slot = keys.edit_slot(keys.current(Tool::Eraser));
+            slot && slot->eraser_tip() && slot->route.empty()) {
+            update_brush([&](auto& style) {
+                style.vector_erase = true;
+                style.erase_mode = method == 2 ? 1 : method == 1 ? 2 : 0;
+            });
+        } else if (slot && !slot->route.empty() && slot->target() == Tool::Eraser)
+            slot->options.process.erase_method = unsigned(method);
+        else
+            o.eraser.vector_eraser_type = method;
     } else if (name == "OPTION_COLOR_PREVIOUS" && recent_colors.size() > 1)
         set_color(recent_colors[1]);
     else {
@@ -223,4 +255,4 @@ void App::execute_action(std::string_view id) {
     }
     message(tr("actions.ran") + display_title(sequence.title));
 }
-} // namespace retas::studio
+}  // namespace retas::studio

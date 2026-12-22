@@ -10,9 +10,8 @@ double distance(const Sample& a, const Sample& b) {
 bool pressure_sensitive(const Style& s) {
     return std::ranges::any_of(s.dynamics, [](const auto& d) { return d.flags & 16; });
 }
-} // namespace
-Filter::Filter(const Style& style, ContactSource device, double zoom)
-    : style_(style), device_(device), zoom_(zoom) {
+}  // namespace
+Filter::Filter(const Style& style, ContactSource device, double zoom) : style_(style), device_(device), zoom_(zoom) {
     const int f = style_.stabilization;
     window_ = f < 3 ? f : std::clamp(std::min(f, style_.flick) / 2, 2, 15);
 }
@@ -96,7 +95,7 @@ Sample Filter::process(Sample q) {
         }
     }
     q.pressure = std::clamp(q.pressure, 0., 1.);
-    const auto clock = q.time_ns / 1'000'000;
+    const auto clock = q.time_ns;
     q.velocity = 0;
     if (!previous_) {
         history_ = style_.adjust_velocity && device_ != ContactSource::Pointer && clock;
@@ -104,18 +103,18 @@ Sample Filter::process(Sample q) {
             times_.push_back(clock);
     } else if (history_) {
         const auto first = times_.front();
-        if (clock > first) {
+        if (clock > first && clock >= times_.back()) {
             const auto window = std::max(2, style_.stabilization / 2);
             if (times_.back() < clock) {
                 if (times_.size() >= std::size_t(window))
                     times_.pop_front();
                 times_.push_back(clock);
             }
-            // Both positions are in canvas pixels. Zoom converts their
-            // distance to logical display points, independent of Retina DPI.
-            q.velocity = std::min(1.,
-                                  zoom_ * .125 * distance(q, older_ ? *older_ : *previous_) * times_.size() /
-                                      double(clock - first));
+            // Measure both legs of a reversal. A chord across the last two
+            // steps would report zero speed at a fast out-and-back turn.
+            const double travel = distance(q, *previous_) + (older_ ? distance(*previous_, *older_) : 0.);
+            const double milliseconds = double(clock - first) / 1e6;
+            q.velocity = std::min(1., zoom_ * .125 * travel * times_.size() / milliseconds);
         }
     } else {
         const double base = device_ == ContactSource::Tablet ? 20. : 100.;
@@ -184,4 +183,4 @@ void finish_flick(std::span<Sample> input, std::size_t points) {
         input[at].pressure *= std::sin(.5 * std::numbers::pi * phase);
     }
 }
-} // namespace retas::brush::input
+}  // namespace retas::brush::input

@@ -14,36 +14,45 @@ struct DocumentData;
 struct RegionSelection;
 struct FloatingSelection;
 struct FloatingMaterialization;
-namespace raster_history_detail { struct Edit; struct Budget; struct FloatingBinding; }
-enum class FloatingTransformOperation : std::uint32_t { Scale=2,Rotate=4 };
-enum class FloatingTransformBegin { Started,NoSelection,NoUsablePayload,Unsupported };
+namespace raster_history_detail {
+struct Edit;
+struct Budget;
+struct FloatingBinding;
+}  // namespace raster_history_detail
+enum class FloatingTransformOperation : std::uint32_t { Scale = 2, Rotate = 4 };
+enum class FloatingTransformBegin { Started, NoSelection, NoUsablePayload, Unsupported };
 struct FloatingTransformPoint {
-    double x{},y{};
+    double x{}, y{};
     bool operator==(const FloatingTransformPoint&) const = default;
 };
-using FloatingTransformQuad=std::array<FloatingTransformPoint,4>;
+using FloatingTransformQuad = std::array<FloatingTransformPoint, 4>;
 struct FloatingTransformPacket {
     FloatingTransformQuad quad{};
     FloatingTransformPoint pivot{};
-    std::int32_t angle{}; // numeric preview value; RotateRelease has its own explicit angle
-    std::uint32_t reversals{}; // scale crossing bits 0x10/0x20
+    std::int32_t angle{};       // numeric preview value; RotateRelease has its own explicit angle
+    std::uint32_t reversals{};  // scale crossing bits 0x10/0x20
     bool operator==(const FloatingTransformPacket&) const = default;
 };
 struct FloatingTransformState {
     FloatingTransformPacket packet;
     Rect bounds;
-    std::array<int,2> delta{},base_compensation{};
+    std::array<int, 2> delta{}, base_compensation{};
     FloatingTransformOperation operation{FloatingTransformOperation::Scale};
     std::uint64_t origin{};
     std::size_t records{};
 };
-struct FloatingTransformOutcome {bool accepted{},changed{},history{};};
+struct FloatingTransformOutcome {
+    bool accepted{}, changed{}, history{};
+};
 // Native public IDs, distinct from whole-page CEL_ROTATE/MIRRER.
 enum class FloatingTransformCommand : std::uint32_t {
-    Scale=40084,Rotate=40085,ReverseHorizontal=40087,ReverseVertical=40082
+    Scale = 40084,
+    Rotate = 40085,
+    ReverseHorizontal = 40087,
+    ReverseVertical = 40082
 };
 struct FloatingTransformCommandResult {
-    bool handled{},state_changed{},session_active{};
+    bool handled{}, state_changed{}, session_active{};
     std::optional<FloatingTransformBegin> begin;
     FloatingTransformOutcome outcome;
     std::size_t records{};
@@ -55,11 +64,11 @@ int query_floating_transform_command(const Document&) noexcept;
 
 // Double geometry producers. Release is separate from numeric Preview; these
 // functions only compute packets and never publish content or append records.
-FloatingTransformPacket floating_transform_scale_packet(const FloatingTransformPacket&,
-    double x_scale,double y_scale,FloatingTransformPoint anchor);
-FloatingTransformPacket floating_transform_rotate_packet(const FloatingTransformPacket&,
-    std::int32_t degrees,FloatingTransformPoint pivot);
-FloatingTransformPacket floating_transform_translate_packet(const FloatingTransformPacket&,double dx,double dy);
+FloatingTransformPacket floating_transform_scale_packet(const FloatingTransformPacket&, double x_scale, double y_scale,
+                                                        FloatingTransformPoint anchor);
+FloatingTransformPacket floating_transform_rotate_packet(const FloatingTransformPacket&, std::int32_t degrees,
+                                                         FloatingTransformPoint pivot);
+FloatingTransformPacket floating_transform_translate_packet(const FloatingTransformPacket&, double dx, double dy);
 Rect floating_transform_bounds(const FloatingTransformQuad&);
 // Document-owned modal service, distinct from ordinary MoveImage floating.
 // Public access exposes values or an independent raster copy, never writable
@@ -74,16 +83,18 @@ class FloatingTransformSession {
     std::shared_ptr<const Impl> impl_;
     explicit FloatingTransformSession(std::shared_ptr<const Impl>);
     friend class Document;
-    static std::shared_ptr<FloatingTransformSession> prepare(const Document&,FloatingTransformOperation,
-        std::uint64_t origin,std::stop_token,FloatingTransformBegin&);
+    static std::shared_ptr<FloatingTransformSession> prepare(const Document&, FloatingTransformOperation,
+                                                             std::uint64_t origin, std::stop_token,
+                                                             FloatingTransformBegin&);
     bool matches(const Document&) const;
-    void bind(const Document&,const DocumentData&,const RegionSelection&,
-        std::shared_ptr<const FloatingSelection>,std::array<std::uint64_t,3> generations,std::stop_token stop={});
-    std::shared_ptr<FloatingTransformSession> preview(const FloatingTransformPacket&,std::stop_token) const;
-    std::shared_ptr<FloatingTransformSession> release(const FloatingTransformPacket&,std::uint32_t flags,
-        std::int32_t angle,std::stop_token) const;
-    std::shared_ptr<FloatingTransformSession> position(int dx,int dy,std::optional<FloatingTransformPoint> pivot) const;
-    std::shared_ptr<FloatingTransformSession> command(std::uint32_t flags,std::stop_token) const;
+    void bind(const Document&, const DocumentData&, const RegionSelection&, std::shared_ptr<const FloatingSelection>,
+              std::array<std::uint64_t, 3> generations, std::stop_token stop = {});
+    std::shared_ptr<FloatingTransformSession> preview(const FloatingTransformPacket&, std::stop_token) const;
+    std::shared_ptr<FloatingTransformSession> release(const FloatingTransformPacket&, std::uint32_t flags,
+                                                      std::int32_t angle, std::stop_token) const;
+    std::shared_ptr<FloatingTransformSession> position(int dx, int dy,
+                                                       std::optional<FloatingTransformPoint> pivot) const;
+    std::shared_ptr<FloatingTransformSession> command(std::uint32_t flags, std::stop_token) const;
     std::shared_ptr<FloatingTransformSession> switch_operation(FloatingTransformOperation) const;
     const DocumentData& before() const;
     DocumentData snapshot_before() const;
@@ -98,14 +109,15 @@ class FloatingTransformSession {
     std::shared_ptr<const FloatingSelection> prior_floating() const;
     std::shared_ptr<const FloatingSelection> live_floating() const;
     std::shared_ptr<const raster_history_detail::Edit> capture_history() const;
-    std::array<std::uint64_t,2> available_budget() const;
-    FloatingMaterialization materialize(std::stop_token,std::uint64_t* work_remaining=nullptr,
-        std::uint64_t* bytes_remaining=nullptr,
-        std::vector<std::shared_ptr<const raster_history_detail::Edit>>* paste_history=nullptr) const;
+    std::array<std::uint64_t, 2> available_budget() const;
+    FloatingMaterialization
+    materialize(std::stop_token, std::uint64_t* work_remaining = nullptr, std::uint64_t* bytes_remaining = nullptr,
+                std::vector<std::shared_ptr<const raster_history_detail::Edit>>* paste_history = nullptr) const;
+
 public:
     FloatingTransformState state() const;
-    Raster preview_raster(int target_depth=32,std::stop_token stop={}) const;
+    Raster preview_raster(int target_depth = 32, std::stop_token stop = {}) const;
     // Deep copy of the real released record raster, before target writeback.
-    Raster transformed_plane(std::size_t layer,std::size_t plane,std::stop_token stop={}) const;
+    Raster transformed_plane(std::size_t layer, std::size_t plane, std::stop_token stop = {}) const;
 };
-}
+}  // namespace retas

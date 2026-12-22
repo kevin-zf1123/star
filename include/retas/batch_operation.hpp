@@ -19,21 +19,19 @@ struct BatchOperationItem {
 bool batch_operation_kind(std::int32_t kind) noexcept;
 std::string_view batch_operation_name(std::int32_t kind);
 std::string_view batch_operation_global_key(std::int32_t kind) noexcept;
-PrefArchive load_batch_operation_global_preferences(std::int32_t kind,
-    NativePreferenceHost&,std::uint64_t& used_work);
+PrefArchive load_batch_operation_global_preferences(std::int32_t kind, NativePreferenceHost&, std::uint64_t& used_work);
 BatchOperationItem default_batch_operation(std::int32_t kind);
 // A supplied inherited snapshot replaces global settings when OwnSetting0
 // is loaded. It is resolved once at preparation, not on each file execution.
-BatchOperationItem load_batch_operation_preferences(std::int32_t kind,
-    std::span<const PrefRecord>,const std::optional<PrefArchive>& inherited={});
-BatchOperationItem load_batch_operation_preferences(std::int32_t kind,
-    NativePreferenceHost&,std::uint64_t& used_work,
-    const std::optional<PrefArchive>& inherited={});
-PrefArchive store_batch_operation_preferences(std::int32_t kind,
-    const BatchOperationItem&,std::span<const PrefRecord> old={},bool native_object=false);
+BatchOperationItem load_batch_operation_preferences(std::int32_t kind, std::span<const PrefRecord>,
+                                                    const std::optional<PrefArchive>& inherited = {});
+BatchOperationItem load_batch_operation_preferences(std::int32_t kind, NativePreferenceHost&, std::uint64_t& used_work,
+                                                    const std::optional<PrefArchive>& inherited = {});
+PrefArchive store_batch_operation_preferences(std::int32_t kind, const BatchOperationItem&,
+                                              std::span<const PrefRecord> old = {}, bool native_object = false);
 // Validate and charge the full parameter payload before copying or invoking
 // external providers. Existing tree/node/record limits apply independently.
-std::size_t batch_operation_storage(std::int32_t kind,const BatchOperationItem&);
+std::size_t batch_operation_storage(std::int32_t kind, const BatchOperationItem&);
 struct BatchOperationRuntime {
     bool use_millimeters{true};
     // Native run-current passes1; cross-file/source loops pass0. Individual
@@ -46,11 +44,11 @@ struct BatchOperationRuntime {
     std::int32_t size_unit{};
 };
 struct BatchOperationResult {
-    std::int32_t status{1}; // native skipped1, abort2, completed1219
+    std::int32_t status{1};  // native skipped1, abort2, completed1219
     std::size_t changed_pixels{};
     bool cancelled{};
     std::string error;
 };
-BatchOperationResult execute_batch_operation(Document&,std::int32_t kind,
-    const BatchOperationItem&,const BatchOperationRuntime& = {},std::stop_token stop={});
-}
+BatchOperationResult execute_batch_operation(Document&, std::int32_t kind, const BatchOperationItem&,
+                                             const BatchOperationRuntime& = {}, std::stop_token stop = {});
+}  // namespace retas

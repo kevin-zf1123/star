@@ -35,4 +35,4 @@ inline void encoded(bool ok) {
     if (!ok)
         throw std::runtime_error("movie.encode_error");
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

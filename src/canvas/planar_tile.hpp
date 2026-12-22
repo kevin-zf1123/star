@@ -25,7 +25,7 @@ public:
     Tile(int width, int height) : w_(width), h_(height) {
         if (width < 1 || height < 1 || width > Limit || height > Limit)
             throw std::invalid_argument("Canvas tile extent");
-        owner_=allocate_plane_bytes(bytes());
+        owner_ = allocate_plane_bytes(bytes());
     }
     Tile(const Tile& t) : Tile(t.w_, t.h_) { std::copy_n(t.data(), count(), data()); }
     Tile(Tile&&) noexcept = default;
@@ -38,4 +38,4 @@ public:
     T* row(unsigned c, int y) { return data() + (std::size_t(c) * h_ + y) * w_; }
     const T* row(unsigned c, int y) const { return data() + (std::size_t(c) * h_ + y) * w_; }
 };
-} // namespace retas::canvas
+}  // namespace retas::canvas

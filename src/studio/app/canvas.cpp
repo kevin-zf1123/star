@@ -1,15 +1,46 @@
 #include "app.hpp"
 #include "eraser_options.hpp"
+#include "vector_target.hpp"
 #include "retas/numeric.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
 namespace retas::studio {
-ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::optional<PreviewPixel> bg) {
+std::optional<PreviewPixel> paper_background(const Project& project, std::optional<PreviewPixel> layer) {
+    if (layer)
+        return layer;
+    const auto& paper = project.clip_paper();
+    if (!paper || (!paper->visible && !project.clip_file()))
+        return PreviewPixel{};
+    const auto& rgb = paper->color;
+    if (paper->opacity == 256 && rgb == ClipPaper{}.color)
+        return {};
+    return PreviewPixel{std::uint8_t(rgb[0] >> 24), std::uint8_t(rgb[1] >> 24), std::uint8_t(rgb[2] >> 24),
+                        std::uint8_t((paper->opacity * 255 + 128) / 256)};
+}
+ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::optional<PreviewPixel> bg, int x, int y) {
     auto result = std::make_shared<ui::Image>(w, h);
     result->color_space = 1;
-    display_rgba(pixels, result->rgba, bg);
+    if (bg && bg->a < 255) {
+        // This checkerboard belongs to the view. The cached drawing and the
+        // pixels sent to the export codecs retain their original alpha.
+        const auto shade = [&](unsigned n) {
+            return over(Pixel::rgba8(n, n, n), Pixel::rgba8(bg->r, bg->g, bg->b, bg->a));
+        };
+        const Pixel squares[]{shade(242), shade(213)};
+        auto* out = result->rgba.data();
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i) {
+                const auto p =
+                    preview_display(pixels[std::size_t(j) * w + i], squares[((x + i) / 16 + (y + j) / 16) & 1]);
+                *out++ = p.r >> 8;
+                *out++ = p.g >> 8;
+                *out++ = p.b >> 8;
+                *out++ = 255;
+            }
+    } else
+        display_rgba(pixels, result->rgba, bg);
     return result;
 }
 ui::Rect fit(ui::Rect region, float width, float height) {
@@ -17,10 +48,11 @@ ui::Rect fit(ui::Rect region, float width, float height) {
     return {region.x + (region.w - width * s) / 2, region.y + (region.h - height * s) / 2, width * s, height * s};
 }
 void App::cancel() {
-    if(inspection && inspection->drag)inspection.reset();
+    if (inspection && inspection->drag)
+        inspection.reset();
     stationary.reset();
     reporting_pen = false;
-    if (std::exchange(contact_save,ContactSave::None)!=ContactSave::None)
+    if (std::exchange(contact_save, ContactSave::None) != ContactSave::None)
         message(tr("save.cancelledStroke"));
     gesture.reset();
     cancel_helpers();
@@ -29,7 +61,8 @@ void App::cancel() {
     // A layout pass ends pointer capture, but a released region may
     // still be rendering. Its drawing, layer and colour guards decide
     // whether the completed sample can be applied.
-    if(navigation==Navigation::Pick)discard_pick();
+    if (navigation == Navigation::Pick)
+        discard_pick();
     scrub_exposures.clear();
     navigation = Navigation::None;
     stroke_tiles.clear();
@@ -72,9 +105,11 @@ std::optional<DrawingId> App::adjacent(int direction) const {
 }
 std::vector<Reference> App::reference_targets() const {
     auto id = project.active_id();
-    if (!id || project.blank() || light_hidden || motion) return {};
+    if (!id || project.blank() || light_hidden || motion)
+        return {};
     if (in_light_page())
-        return project.paging_references(paging_source.value_or(preview_source.value_or(0)),preferences_.table.initial);
+        return project.paging_references(paging_source.value_or(preview_source.value_or(0)),
+                                         preferences_.table.initial);
     auto refs = project.references();
     if (auto previous = preferences_.held.find(SettingsArea::Light);
         previous != preferences_.held.end() && preferences_.table.automatic) {
@@ -84,7 +119,8 @@ std::vector<Reference> App::reference_targets() const {
             unsigned local = next.initial, shared = next.initial;
             for (auto& ref : refs) {
                 if (ref.tracked) {
-                    if (!ref.follow_opacity_override) ref.opacity = next.initial;
+                    if (!ref.follow_opacity_override)
+                        ref.opacity = next.initial;
                 } else {
                     auto& level = ref.scope == ReferenceScope::Shared ? shared : local;
                     ref.opacity = level;
@@ -103,12 +139,46 @@ std::vector<Reference> App::reference_targets() const {
     }
     return refs;
 }
+bool App::combined_canvas() const {
+    return (both_banks || stage_filtered()) && preferences_.all_tracks && project.sheet() && !motion &&
+           (!unbound || draft_row) && !preview_source && !paging_source &&
+           !(project.blank() && closed_tabs.contains(project.active_id()));
+}
+std::vector<std::pair<DrawingId, ExposureStyle>> App::combined_exposures() const {
+    std::vector<std::pair<DrawingId, ExposureStyle>> result;
+    auto styles = combined_tracks();
+    for (auto it = styles.rbegin(); it != styles.rend(); ++it) {
+        const auto [which, row] = it->first;
+        auto style = it->second;
+        const auto id = project.displayed(which, row, frame);
+        if (!id)
+            continue;
+        // A hidden active cel still owns the live stroke buffer. Retain an
+        // empty row for it so the compositor can suppress it on every patch.
+        if (style.opacity || (!project.blank() && *id == project.active_id()))
+            result.emplace_back(*id, style);
+    }
+    return result;
+}
 std::vector<Reference> App::other_exposures() const {
     std::vector<Reference> result;
-    if (!preferences_.all_tracks || !preferences_.background_opacity || !project.sheet() ||
-        motion || (unbound && !draft_row) || preview_source || paging_source ||
+    if (!preferences_.all_tracks || !preferences_.background_opacity || !project.sheet() || motion ||
+        (unbound && !draft_row) || preview_source || paging_source ||
         (project.blank() && closed_tabs.contains(project.active_id())))
         return result;
+    if (both_banks || stage_filtered()) {
+        for (const auto& [id, style] : combined_exposures()) {
+            if (!style.opacity || (!project.blank() && id == project.active_id()) ||
+                std::ranges::find(result, id, &Reference::id) != result.end())
+                continue;
+            auto& ref = result.emplace_back();
+            ref.id = id;
+            ref.opacity = style.opacity;
+            ref.mode = style.mode;
+            ref.tint = style.tint;
+        }
+        return result;
+    }
     const auto& columns = layers(project.sheet()->data(), bank);
     const auto& mix = track_appearances();
     // The nearest visible occurrence wins when tracks share a drawing.
@@ -117,71 +187,103 @@ std::vector<Reference> App::other_exposures() const {
             continue;
         TrackAppearance style;
         if (!mix.empty()) {
-            auto it = mix.find(track_key(bank, columns, i));
-            if (it != mix.end()) style = it->second;
+            auto it = mix.find(track_key(bank, columns, i, project.current_timeline()));
+            if (it != mix.end())
+                style = it->second;
         }
-        if (!style.visible.value_or(columns[i].field!=0)) continue;
+        if (!style.visible.value_or(columns[i].field != 0))
+            continue;
         const auto opacity = *legacy_rt_mul_div(style.opacity, preferences_.background_opacity, 100);
-        if (!opacity) continue;
+        if (!opacity)
+            continue;
         auto id = project.displayed(bank, i, frame);
+        if (id && project.drawing(*id).stationary && separate_background() && !timeline_background())
+            continue;
         if (!id || (!project.blank() && *id == project.active_id()) ||
-            std::ranges::find(result,*id,&Reference::id)!=result.end())
+            std::ranges::find(result, *id, &Reference::id) != result.end())
             continue;
         auto& ref = result.emplace_back();
-        ref.id=*id;
-        ref.opacity=unsigned(opacity);
-        ref.mode=style.mode;
-        ref.tint=style.tint.value_or(0);
+        ref.id = *id;
+        ref.opacity = unsigned(opacity);
+        ref.mode = style.mode;
+        ref.tint = style.tint.value_or(0);
     }
-    for(const auto& lane:project.draft_tracks()) {
-        auto id=lane.at(frame);
-        if(!id || !lane.visible || (!project.blank() && id==project.active_id()) ||
-           std::ranges::find(result,id,&Reference::id)!=result.end())continue;
-        result.push_back({id,preferences_.background_opacity,false});
+    for (const auto& lane : project.draft_tracks()) {
+        auto id = lane.at(frame);
+        if (!id || !lane.visible || (!project.blank() && id == project.active_id()) ||
+            std::ranges::find(result, id, &Reference::id) != result.end())
+            continue;
+        result.push_back({id, preferences_.background_opacity, false});
     }
     return result;
 }
 void App::change_tracks(bool all, unsigned opacity, bool save) {
+    visible_previews_dirty = true;
+    if (free_transform && free_transform->placement)
+        free_transform->placement->invalidate_preview();
     preferences_.all_tracks = all;
-    preferences_.background_opacity = std::min(opacity,100u);
+    preferences_.background_opacity = std::min(opacity, 100u);
+    if (both_banks || stage_filtered()) {
+        clear_exposures();
+        preloaded_at.reset();
+    }
     if (save && !timing_options && !opts.settings.empty() && !settings_error)
         preferences_.save(opts.settings);
     composition.clear();
     if (scene().contains(Canvas))
         scene().invalidate(Canvas);
     redraw(TimeStart);
+    redraw(20703);
     rebuild = true;
 }
 std::vector<ReferenceView> App::references() {
     const auto id = project.active_id();
     std::vector<ReferenceView> result;
     auto refs = reference_targets();
-    for (const auto& exposure : other_exposures()) {
-        const auto source = exposure.id;
-        if (std::ranges::find(refs,source,&Reference::id)!=refs.end())
-            continue;
-        auto at = cache.find(source);
-        if (at == cache.end() || !at->second.picture || !project.current(at->second.key))
-            continue;
-        const auto& layer=at->second;
-        ReferenceView view{int(layer.picture->width),int(layer.picture->height),layer.pixels,{},layer.key};
-        view.options.effective_opacity_percent=int(exposure.opacity);
-        view.options.mode=exposure.mode;
-        view.options.monotone_color=Pixel::rgba8(exposure.tint>>16,(exposure.tint>>8)&255,exposure.tint&255);
-        view.blend=ReferenceBlend::Under;
-        result.push_back(view);
-    }
-    if(auto bg=background_plate();bg && std::ranges::find(refs,*bg,&Reference::id)==refs.end()) {
-        auto it=cache.find(*bg);
-        if(it!=cache.end() && it->second.picture && project.current(it->second.key)){
-            const auto& layer=it->second;
-            ReferenceView view{int(layer.picture->width),int(layer.picture->height),layer.pixels,{},layer.key};
-            view.options.effective_opacity_percent=100;
-            view.blend=ReferenceBlend::Multiply;
+    if (combined_canvas()) {
+        for (const auto& [source, style] : combined_exposures()) {
+            ReferenceView view;
+            if (source == id && !project.blank()) {
+                view.owner = project.key(id);
+            } else {
+                auto at = cache.find(source);
+                if (at == cache.end() || !at->second.picture || !project.current(at->second.key))
+                    continue;
+                const auto& layer = at->second;
+                view = {int(layer.picture->width), int(layer.picture->height), layer.pixels, {}, layer.key};
+            }
+            view.blend = ReferenceBlend::Under;
+            view.track = style;
+            result.push_back(view);
+        }
+    } else
+        for (const auto& exposure : other_exposures()) {
+            const auto source = exposure.id;
+            if (std::ranges::find(refs, source, &Reference::id) != refs.end())
+                continue;
+            auto at = cache.find(source);
+            if (at == cache.end() || !at->second.picture || !project.current(at->second.key))
+                continue;
+            const auto& layer = at->second;
+            ReferenceView view{int(layer.picture->width), int(layer.picture->height), layer.pixels, {}, layer.key};
+            view.options.effective_opacity_percent = int(exposure.opacity);
+            view.options.mode = exposure.mode;
+            view.options.monotone_color =
+                Pixel::rgba8(exposure.tint >> 16, (exposure.tint >> 8) & 255, exposure.tint & 255);
+            view.blend = ReferenceBlend::Under;
+            result.push_back(view);
+        }
+    if (auto bg = background_plate(); bg && std::ranges::find(refs, *bg, &Reference::id) == refs.end()) {
+        auto it = cache.find(*bg);
+        if (it != cache.end() && it->second.picture && project.current(it->second.key)) {
+            const auto& layer = it->second;
+            ReferenceView view{int(layer.picture->width), int(layer.picture->height), layer.pixels, {}, layer.key};
+            view.options.effective_opacity_percent = 100;
+            view.blend = ReferenceBlend::Multiply;
             result.push_back(view);
         }
     }
-    const auto manual = in_light_page()?refs.size():project.references().size();
+    const auto manual = in_light_page() ? refs.size() : project.references().size();
     std::set<DrawingId> earlier;
     if (!in_light_page() && color_onion)
         for (int step : onion_steps)
@@ -196,22 +298,22 @@ std::vector<ReferenceView> App::references() {
             continue;
         auto& c = entry->second;
         PreviewReferenceOptions opt;
-        opt.effective_opacity_percent=int(ref.opacity);
-        if(std::size_t(&ref-refs.data())<manual){
+        opt.effective_opacity_percent = int(ref.opacity);
+        if (std::size_t(&ref - refs.data()) < manual) {
             reference_color(ref);
-            opt.effective_opacity_percent=*legacy_rt_mul_div(ref.opacity,project.table_opacity(),100);
-            opt.see_through=preferences_.table.see_through;
-            opt.mode=ref.mode;
-            opt.monotone_color=Pixel::rgba8(ref.tint>>16,(ref.tint>>8)&255,ref.tint&255);
+            opt.effective_opacity_percent = *legacy_rt_mul_div(ref.opacity, project.table_opacity(), 100);
+            opt.see_through = preferences_.table.see_through;
+            opt.mode = ref.mode;
+            opt.monotone_color = Pixel::rgba8(ref.tint >> 16, (ref.tint >> 8) & 255, ref.tint & 255);
         }
         if (color_onion && std::size_t(&ref - refs.data()) >= manual) {
             const auto ink = earlier.contains(ref.id) ? earlier_ink : later_ink;
             opt.mode = PreviewReferenceMode::Monotone;
             opt.monotone_color = Pixel::rgba8(ink >> 16, (ink >> 8) & 255, ink & 255);
         }
-        result.push_back({int(c.picture->width),int(c.picture->height),c.pixels,opt,c.key,
-                          0,0,ref.pose,ref.flip_x,ref.flip_y,preferences_.table.quality,
-                          preferences_.table.multiply ? ReferenceBlend::Multiply : ReferenceBlend::Native,ref.warp});
+        result.push_back({int(c.picture->width), int(c.picture->height), c.pixels, opt, c.key, 0, 0, ref.pose,
+                          ref.flip_x, ref.flip_y, preferences_.table.quality,
+                          preferences_.table.multiply ? ReferenceBlend::Multiply : ReferenceBlend::Native, ref.warp});
     }
     return result;
 }
@@ -220,31 +322,46 @@ double App::owner_dpi() const {
     return d.layers.at(d.current_layer).common.resolution;
 }
 void App::position_paper(ui::Rect viewport) {
-    if (!project.active_id() || (project.blank() && other_exposures().empty() && !background_plate() && !media_underlay()) || viewport.empty()) {
+    if (!project.active_id() ||
+        (project.blank() && other_exposures().empty() && !background_plate() && !media_underlay()) ||
+        viewport.empty()) {
         paper = {};
         return;
     }
     const auto& base = project.active().document->data.base;
     const auto width = base.width(), height = base.height();
     auto stage = viewport.inset(std::min({22.f, viewport.w / 4, viewport.h / 4}));
-    canvas_view = viewport;
-    const auto fit_scale = std::min(double(stage.w) / width, double(stage.h) / height);
-    // Focus and compact view change the visible extent. Keep the scale
-    // and the document point at the centre of the ruler-free viewport.
-    const bool mode_change=last_focus!=hide_panels || last_compact!=panels.layout.liquid;
-    if (last_fit_scale>0 && mode_change && fit_scale>0)
+    const bool portrait_swap = orientation_turns % 2 != 0;
+    const auto fit_scale = std::min(double(stage.w) / (portrait_swap ? height : width),
+                                    double(stage.h) / (portrait_swap ? width : height));
+    // Tab uncovers the paper already painted behind the docks. Preserve
+    // its window coordinates even when those docks have unequal sizes.
+    // Compact mode and detached canvases keep their own centre anchor.
+    const bool mode_change = last_focus != hide_panels || last_compact != panels.layout.liquid;
+    if (last_fit_scale > 0 && mode_change && fit_scale > 0) {
         zoom *= last_fit_scale / fit_scale;
+        if (last_focus != hide_panels && !last_compact && !panels.layout.liquid && !active_view &&
+            !canvas_view.empty()) {
+            pan.x += (canvas_view.x - viewport.x) + (canvas_view.w - viewport.w) * .5f;
+            pan.y += (canvas_view.y - viewport.y) + (canvas_view.h - viewport.h) * .5f;
+        }
+    }
+    canvas_view = viewport;
     last_fit_scale = fit_scale;
     last_focus = hide_panels;
     last_compact = panels.layout.liquid;
     paper = fit(stage, width, height);
+    if (portrait_swap) {
+        paper = fit(stage, height, width);
+        paper = {stage.x + (stage.w - paper.h) * .5f, stage.y + (stage.h - paper.w) * .5f, paper.h, paper.w};
+    }
     const auto center = ui::Point{paper.x + paper.w / 2 + pan.x, paper.y + paper.h / 2 + pan.y};
     paper.w *= zoom;
     paper.h *= zoom;
     paper.x = center.x - paper.w / 2;
     paper.y = center.y - paper.h / 2;
 
-    const auto a = angle * std::numbers::pi / 180;
+    const auto a = (angle + orientation_turns * 90.) * std::numbers::pi / 180;
     float c = float(std::cos(a)), sn = float(std::sin(a)), sx = flip_x ? -1.f : 1.f, sy = flip_y ? -1.f : 1.f;
     paper_transform = {{c * sx, sn * sx}, {-sn * sy, c * sy}, {}};
     auto transformed = paper_transform.map(center);
@@ -269,8 +386,8 @@ void App::zoom_at(ui::Point p, double factor) {
     redraw(NavigatorImage);
 }
 ui::Point App::screen_center() {
-    if(active_view && !hide_panels && !panels.layout.liquid && !canvas_view.empty())
-        return {canvas_view.x+canvas_view.w*.5f,canvas_view.y+canvas_view.h*.5f};
+    if (active_view && !hide_panels && !panels.layout.liquid && !canvas_view.empty())
+        return {canvas_view.x + canvas_view.w * .5f, canvas_view.y + canvas_view.h * .5f};
     auto v = scene().viewport();
     return {v.x + v.w * .5f, v.y + v.h * .5f};
 }
@@ -291,12 +408,12 @@ void App::set_view_angle(double degrees) {
         scene().set_text(227, std::to_string(int(std::round(angle))) + "°");
 }
 void App::mirror(bool horizontal) {
-    const auto pivot=screen_center();
+    const auto pivot = screen_center();
     if (!canvas_view.empty()) {
         if (horizontal)
-            pan.x=2*(pivot.x-canvas_view.x)-canvas_view.w-pan.x;
+            pan.x = 2 * (pivot.x - canvas_view.x) - canvas_view.w - pan.x;
         else
-            pan.y=2*(pivot.y-canvas_view.y)-canvas_view.h-pan.y;
+            pan.y = 2 * (pivot.y - canvas_view.y) - canvas_view.h - pan.y;
     }
     (horizontal ? flip_x : flip_y) = !(horizontal ? flip_x : flip_y);
     set_view_angle(-angle);
@@ -307,7 +424,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     // window has its own coordinates and fills its own drawing area.
     const bool shared = wallpaper.image && !panels.layout.liquid && !panels.host.empty() && canvas_surface(0);
     auto background = painter.clipped(viewport);
-    paint_background(background,shared?panels.host:viewport);
+    paint_background(background, shared ? panels.host : viewport);
     if (motion) {
         motion_paint(painter, viewport);
         return;
@@ -315,14 +432,12 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     const auto colors = ui::palette(scene().theme());
     const bool blank = project.blank();
     if (!project.active_id() || (blank && other_exposures().empty() && !background_plate() && !media_underlay())) {
-        painter.text(viewport,
-                     project.active_id()
-                         ? tr(closed_tabs.contains(project.active_id()) ? "tabs.reopen"
-                                                                        : "canvas.blank_or_unassigned_exposure")
-                         : tr("canvas.no_drawings_are_linked_to_this_timing_sheet"),
-                     colors.secondary,
-                     15,
-                     ui::Align::Center);
+        painter.text(
+            viewport,
+            project.active_id()
+                ? tr(closed_tabs.contains(project.active_id()) ? "tabs.reopen" : "canvas.blank_or_unassigned_exposure")
+                : tr("canvas.no_drawings_are_linked_to_this_timing_sheet"),
+            colors.secondary, 15, ui::Align::Center);
         return;
     }
     auto& current = project.active();
@@ -333,10 +448,22 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     if (scene().contains(ZoomLabel))
         scene().set_text(ZoomLabel, std::to_string(int(std::round(s * 100))) + "%");
     auto it = cache.find(current.id);
-    if (!blank && (it == cache.end() || !it->second.picture)) {
-        if ((it==cache.end() || it->second.error.empty()) && !gesture) {
-            if (auto hint=preview_hint(current.id)) {
-                painter.transformed_image(paper,hint,paper_transform);
+    const bool waiting_drawing = !blank && (it == cache.end() || !it->second.picture);
+    // Present the previous complete exposure during an asynchronous jump.
+    // Showing a new cel over the old footage, or a white sheet between the
+    // two, both make flipping drawings unreliable.
+    if (!motion && !gesture && !helper_drag && assembled && assembled->width == unsigned(width) &&
+        assembled->height == unsigned(height) && media_underlay() && video_frame &&
+        matches_video(video_frame, video_frame->frame) && (waiting_drawing || !matches_video(video_frame, frame))) {
+        painter.transformed_image(paper, assembled, paper_transform, {1, 1, 1, 1},
+                                  !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest
+                                                                           : ui::Sampling::Linear);
+        return;
+    }
+    if (waiting_drawing) {
+        if ((it == cache.end() || it->second.error.empty()) && !gesture) {
+            if (auto hint = preview_hint(current.id)) {
+                painter.transformed_image(paper, hint, paper_transform);
                 return;
             }
         }
@@ -349,38 +476,39 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     if (angle == 0) {
         // display_rgba produces opaque paper. Only its lower shadow shows.
         // Leave a device pixel under the sheet for fractional edge coverage.
-        const auto h=std::min(paper.h,3.f+1.f/painter.scale());
-        painter.box({paper.x,paper.y+paper.h+3-h,paper.w,h},{0,0,0,.18f});
+        const auto h = std::min(paper.h, 3.f + 1.f / painter.scale());
+        painter.box({paper.x, paper.y + paper.h + 3 - h, paper.w, h}, {0, 0, 0, .18f});
     }
     auto refs = references();
     std::vector<CompositeSource> next{{blank ? project.key(current.id) : it->second.key, blank ? 0 : 100}};
     for (const auto& ref : refs)
-        next.push_back({ref.owner,ref.options.effective_opacity_percent,ref.blend,ref.pose,
-                        ref.flip_x,ref.flip_y,ref.high_quality,ref.options.mode,ref.options.monotone_color,ref.warp});
+        next.push_back({ref.owner, ref.options.effective_opacity_percent, ref.blend, ref.pose, ref.flip_x, ref.flip_y,
+                        ref.high_quality, ref.options.mode, ref.options.monotone_color, ref.warp, ref.track});
     if (composition != next) {
         if (!blank && refs.empty() && !media_underlay())
             assembled = it->second.picture;
         else {
-            auto output = blank ? std::vector<PreviewPixel>(std::size_t(width)*height) : it->second.pixels;
+            auto output = blank ? std::vector<PreviewPixel>(std::size_t(width) * height) : it->second.pixels;
             layer_references(output, {0, 0, width, height}, refs);
             apply_media(output, {0, 0, width, height});
-            assembled = picture(output, width, height, blank ? std::nullopt : it->second.background);
+            assembled = picture(output, width, height, blank ? paper_background(project) : it->second.background);
         }
-        if(!blank && project.current(it->second.updated_key))
-            preview_paint_history(it->second,refs);
+        if (!blank && project.current(it->second.updated_key))
+            preview_paint_history(it->second, refs);
         composition = std::move(next);
     }
     painter.transformed_image(paper, assembled, paper_transform, {1, 1, 1, 1}, sample);
-    if (blank)
+    if (blank) {
+        if (free_transform && free_transform->placement)
+            paint_transform(painter);
         return;
+    }
     draw_picker(painter);
     if (inspection && !playing && project.current(it->second.key))
         paint_inspection(painter, s);
     if (gesture && effective_tool == Tool::Width) {
-        const ui::Rect range{std::min(box_start.x, box_end.x),
-                             std::min(box_start.y, box_end.y),
-                             std::abs(box_end.x - box_start.x) + 1,
-                             std::abs(box_end.y - box_start.y) + 1};
+        const ui::Rect range{std::min(box_start.x, box_end.x), std::min(box_start.y, box_end.y),
+                             std::abs(box_end.x - box_start.x) + 1, std::abs(box_end.y - box_start.y) + 1};
         painter.box(range, ui::Color::rgb(0x6c9ae7, .12f), 0, ui::Color::rgb(0x346bd5), 1);
     }
     auto overlay = [&](Rect area, const ui::Picture& image) {
@@ -390,24 +518,39 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     if (!it->second.updates.empty() && project.current(it->second.updated_key))
         for (auto& part : it->second.updates)
             overlay(part.area, part.image);
+    if (applied_transform) {
+        if (applied_transform->after.id != current.id || !project.current(applied_transform->after))
+            applied_transform.reset();
+        else if (it->second.key == applied_transform->before)
+            paint_applied_transform(painter, sample);
+    }
     for (const auto& [coord, tile] : stroke_tiles)
         overlay(tile.view.area, tile.view.image);
     if (patch)
         overlay(patch_rect, patch);
-    if(tone_patch && helper_drag && helper_owner && project.current(*helper_owner))
-        overlay(tone_patch->area,tone_patch->image);
+    if (tone_patch && helper_drag && helper_owner && project.current(*helper_owner))
+        overlay(tone_patch->area, tone_patch->image);
+    if (canvas_size) {
+        paint_canvas_size(painter);
+        return;
+    }
     if (free_transform) {
         paint_transform(painter);
-        if (helper_drag || dragging) paint_helpers(painter);
-        if (cursor && !transform_owns_input(pointer_event)) paint_cursor(painter);
+        if (helper_drag || dragging)
+            paint_helpers(painter);
+        if (cursor && !transform_owns_input(pointer_event))
+            paint_cursor(painter);
         return;
     }
     paint_helpers(painter);
-    if(color_sweep && color_sweep->plane) {
-        auto p=color_sweep->last;
-        painter.box({p.x-16,p.y-56,32,32},ui::Color::rgb(color_sweep->tint),16,colors.ink,2);
+    if (applied_transform && it->second.key == applied_transform->after)
+        applied_transform.reset();
+    if (color_sweep && color_sweep->plane) {
+        auto p = color_sweep->last;
+        painter.box({p.x - 16, p.y - 56, 32, 32}, ui::Color::rgb(color_sweep->tint), 16, colors.ink, 2);
     }
-    if(hover_picker)paint_hover(painter);
+    if (hover_picker)
+        paint_hover(painter);
     paint_cursor(painter);
 }
 namespace {
@@ -427,7 +570,6 @@ bool editing_helper(Tool tool) {
     case Tool::Width:
     case Tool::Line:
     case Tool::Curve:
-    case Tool::Lasso:
     case Tool::Rectangle:
     case Tool::Move:
     case Tool::LightMove:
@@ -445,33 +587,41 @@ bool editing_helper(Tool tool) {
         return false;
     }
 }
-} // namespace
+}  // namespace
 void App::pointer(const ui::Event& raw_event) {
-    auto e=raw_event;
-    if(e.device==ui::Device::Pen||e.device==ui::Device::Eraser){
-        const auto model=update_tablet(e);
-        if (e.type==ui::Input::Down) contact_tablet=model;
-        const auto current=(gesture || helper_drag || dragging) ? contact_tablet : model;
-        e.pen_vendor=current.vendor;
-        e.pen_product=current.product;
-        if (e.device==ui::Device::Pen && (e.buttons & (preferences_.side_eraser(current)<<1)))
-            e.device=ui::Device::Eraser;
-        auto v=preferences_.tilt(current.vendor,e.tilt_x,e.tilt_y,current.product);
-        e.tilt_x=v.x;
-        e.tilt_y=v.y;
+    auto e = raw_event;
+    if (e.device == ui::Device::Pen || e.device == ui::Device::Eraser) {
+        const auto model = update_tablet(e);
+        if (e.type == ui::Input::Down)
+            contact_tablet = model;
+        const auto current = (gesture || helper_drag || dragging) ? contact_tablet : model;
+        e.pen_vendor = current.vendor;
+        e.pen_product = current.product;
+        if (e.device == ui::Device::Pen && (e.buttons & (preferences_.side_eraser(current) << 1)))
+            e.device = ui::Device::Eraser;
+        auto v = preferences_.tilt(current.vendor, e.tilt_x, e.tilt_y, current.product);
+        e.tilt_x = v.x;
+        e.tilt_y = v.y;
     }
     using enum ui::Input;
     if (e.device == ui::Device::Trackpad) {
         trackpad(e);
         return;
     }
-    pen_rate.sample(e);
-    if(sweep_color(e))return;
-    if(e.type==Down) {
-        liquid.pages.back.clear();
-        if(auto& hold=liquid.pages.drag;hold && hold->axis==PageDrag::Page)hold->drew=true;
+    if (canvas_size) {
+        canvas_size_pointer(e);
+        return;
     }
-    if(hover_picker && hover_input(e))return;
+    pen_rate.sample(e);
+    if (sweep_color(e))
+        return;
+    if (e.type == Down) {
+        liquid.pages.back.clear();
+        if (auto& hold = liquid.pages.drag; hold && hold->axis == PageDrag::Page)
+            hold->drew = true;
+    }
+    if (hover_picker && hover_input(e))
+        return;
     if (free_transform && free_transform->drag && e.type == Cancel) {
         transform_input(e, {});
         return;
@@ -512,28 +662,32 @@ void App::pointer(const ui::Event& raw_event) {
     }
     if (!free_transform && e.device == ui::Device::Touch && preferences_.liquid.touch != TouchPolicy::Draw)
         return;
-    if((e.type==Move || e.type==Enter || e.type==Down || e.type==Up || e.type==PenAxis) &&
-       canvas_view.contains(e.position))size_preview.last_canvas_point=e.position;
-    if(e.type==Down && size_preview.until!=Clock::time_point{}) {
-        size_preview.until={};
+    if ((e.type == Move || e.type == Enter || e.type == Down || e.type == Up || e.type == PenAxis) &&
+        canvas_view.contains(e.position))
+        size_preview.last_canvas_point = e.position;
+    if (e.type == Down && size_preview.until != Clock::time_point{}) {
+        size_preview.until = {};
         scene().invalidate(Canvas);
     }
     if (e.type == Leave || e.device == ui::Device::Touch) {
         clear_cursor();
         if (e.type == Leave)
             return;
-    } else if (e.type == Enter || e.type == Move || e.type == Down || e.type == Up || e.type == PenAxis || e.type == PenButton) {
+    } else if (e.type == Enter || e.type == Move || e.type == Down || e.type == Up || e.type == PenAxis ||
+               e.type == PenButton) {
         cursor = e.position;
         cursor_dirty = true;
         pointer_event = e;
     }
     // A scrub can cross empty exposures. Keep the captured contact alive
     // until release, even while the paper itself is absent.
-    if(dragging && navigation==Navigation::Scrub && (e.type==Move || e.type==Up)) {
-        scrub_move(e.position,e.type==Up);
+    if (dragging && navigation == Navigation::Scrub && (e.type == Move || e.type == Up)) {
+        scrub_move(e.position, e.type == Up);
         return;
     }
-    if (opening.valid() || dialog || !project.active_id() || project.blank() || paper.empty())
+    if (opening.valid() || dialog || !project.active_id() || paper.empty() ||
+        (project.blank() && !(free_transform && free_transform->placement) &&
+         keys.target(options.tool) != Tool::LightMove && !layer_move_tool()))
         return;
     if (e.type != Down && e.type != Move && e.type != Up && e.type != PenAxis && e.type != Wheel)
         return;
@@ -551,31 +705,66 @@ void App::pointer(const ui::Event& raw_event) {
     if (e.type == Down && panels.layout.rulers && !panels.layout.liquid && !hide_panels &&
         (pos.x < viewport.x + 17 || pos.y < viewport.y + 17))
         return;
-    if ((point_path || polygon_pending()) && e.type==Down && e.device==ui::Device::Mouse && e.button==3) {
-        if(point_path)back_point();else back_polygon();
+    if ((point_path || polygon_pending()) && e.type == Down && e.device == ui::Device::Mouse && e.button == 3) {
+        if (point_path)
+            back_point();
+        else
+            back_polygon();
         return;
     }
     if (e.type == Down && e.device == ui::Device::Mouse && e.button > 2)
         return;
+    if (e.type == Down && free_transform && free_transform->material_frame && !free_transform->drag &&
+        keys.target(options.tool) == Tool::Object && !transform_target(e))
+        cancel_transform();
     if (transform_owns_input(e)) {
         transform_input(e, doc);
         return;
     }
-    const auto* rule = e.type==Down ? modifier_rule(contact_modifiers(e.modifiers)) : nullptr;
-    if (correction && !dragging && !gesture && e.button!=2 &&
-        (e.type!=Down || !rule || rule->action==Native || (contact_modifiers(e.modifiers)&keys.shift_ink_mask))) {
-        correction_input(e,doc);
+    if (e.type == Down && !project.blank() && project.active_id() && keys.target(options.tool) == Tool::Clone &&
+        !space_modifier() && e.button != 2 && paper.contains(raw)) {
+        const auto key = keys.current(options.tool);
+        auto* clone = keys.slot(key);
+        const bool choose = clone && clone->options.process.use_copy_source;
+        if (choose || ((e.modifiers & (ui::Alt | ui::Control | ui::Command | ui::Shift)) == ui::Alt)) {
+            clone_origins[project.active_id()] = {doc.x, doc.y};
+            clone_anchors.erase(project.active_id());
+            if (choose) {
+                keys.edit_slot(key)->options.process.use_copy_source = false;
+                queue_input_settings();
+            }
+            message(tr("studioTools.stampReady"));
+            rebuild = true;
+            s.invalidate(Canvas);
+            return;
+        }
+    }
+    const auto* rule = e.type == Down ? modifier_rule(contact_modifiers(e.modifiers)) : nullptr;
+    if (correction && !dragging && !gesture && e.button != 2 &&
+        (e.type != Down || !rule || rule->action == Native || (contact_modifiers(e.modifiers) & keys.shift_ink_mask))) {
+        correction_input(e, doc);
         return;
     }
-    const bool temporary = (rule && rule->action != Native) || e.device==ui::Device::Eraser;
+    const bool temporary = (rule && rule->action != Native) || e.device == ui::Device::Eraser;
     if (e.type == Down && !free_transform && !temporary && keys.target(options.tool) == Tool::LightMove &&
         !space_modifier() && e.button != 2) {
         begin_transform(true);
-        if (free_transform) transform_input(e, doc);
+        if (free_transform)
+            transform_input(e, doc);
         return;
     }
-    if (e.type == Down && !free_transform && !temporary && keys.target(options.tool) == Tool::Transform && keys.transform_mode == 4 &&
-        !space_modifier() && e.button != 2) {
+    if (e.type == Down && !free_transform && !temporary && layer_move_tool() && !space_modifier() && e.button != 2) {
+        if (auto target = layer_move_target()) {
+            begin_transform(true, target);
+            if (free_transform)
+                transform_input(e, doc);
+            return;
+        }
+    }
+    if (project.blank())
+        return;
+    if (e.type == Down && !free_transform && !temporary && keys.target(options.tool) == Tool::Transform &&
+        keys.transform_mode == 4 && !space_modifier() && e.button != 2) {
         begin_transform(false);
         return;
     }
@@ -586,7 +775,9 @@ void App::pointer(const ui::Event& raw_event) {
     const auto tablet = e.device == ui::Device::Pen || e.device == ui::Device::Eraser;
     if (e.type == Down) {
         discard_pick();
-        view_config={};
+        view_config = {};
+        if (!point_path)
+            selection_contact_mask = contact_modifiers(e.modifiers);
         effective_tool = options.tool;
         auto effect = rule ? rule->action : Native;
         contact_subtool = rule ? rule->target : std::string{};
@@ -598,70 +789,76 @@ void App::pointer(const ui::Event& raw_event) {
             effective_tool = *temporary;
         if (e.device == ui::Device::Eraser)
             effective_tool = Tool::Eraser;
-        const auto marked=keys.target(effective_tool,contact_subtool);
+        const auto marked = keys.target(effective_tool, contact_subtool);
         if (transparent_ink && !rule &&
-            (marked==Tool::Pen || marked==Tool::Ink || marked==Tool::Brush || marked==Tool::Pencil)) {
+            (marked == Tool::Pen || marked == Tool::Ink || marked == Tool::Brush || marked == Tool::Pencil)) {
             effective_tool = Tool::Eraser;
             contact_subtool.clear();
         }
-        if(auto* active=keys.slot(contact_subtool.empty()?keys.current(effective_tool):contact_subtool);
-           active && active->tool==effective_tool && active->output()) {
-            if(active->target()==Tool::Inspect || active->eraser_tip() || line_correction(active->target()) || !active->route.empty() || active->options.process.input!=active->output()->input)
-                contact_subtool=active->id;
-            effective_tool=active->target();
+        if (auto* active = keys.slot(contact_subtool.empty() ? keys.current(effective_tool) : contact_subtool);
+            active && active->tool == effective_tool && active->output()) {
+            if (active->target() == Tool::Inspect || active->eraser_tip() || line_correction(active->target()) ||
+                !active->route.empty() || active->options.process.input != active->output()->input)
+                contact_subtool = active->id;
+            effective_tool = active->target();
         }
-        if(const auto* binding=keys.slot(contact_subtool.empty()?keys.current(effective_tool):contact_subtool);
-           binding && binding->target()==effective_tool && view_operation(binding->options.process.output))
-            view_config=binding->options.process;
-        else if(auto* action=native_output(effective_tool);action && view_operation(action->output))
-            view_config=ProcessSettings::from(*action);
+        if (const auto* binding = keys.slot(contact_subtool.empty() ? keys.current(effective_tool) : contact_subtool);
+            binding && binding->target() == effective_tool && view_operation(binding->options.process.output))
+            view_config = binding->options.process;
+        else if (auto* action = native_output(effective_tool); action && view_operation(action->output))
+            view_config = ProcessSettings::from(*action);
         // Explicit modifier actions remain independent of the active
         // subtool's pan limits, zoom direction and angle snapping.
-        if(e.button==2 || effect==DragZoom || effect==DragRotate)
-            view_config=ProcessSettings::from(*native_output(e.button==2?Tool::Hand:
-                                                    effect==DragZoom?Tool::Zoom:Tool::Rotate));
+        if (e.button == 2 || effect == DragZoom || effect == DragRotate)
+            view_config = ProcessSettings::from(*native_output(e.button == 2        ? Tool::Hand
+                                                               : effect == DragZoom ? Tool::Zoom
+                                                                                    : Tool::Rotate));
         drag_start = previous = pos;
         start_pan = pan;
         start_zoom = zoom;
         start_angle = angle;
-        start_paper_center={canvas_view.x+canvas_view.w*.5f+start_pan.x,
-                            canvas_view.y+canvas_view.h*.5f+start_pan.y};
+        start_paper_center = {canvas_view.x + canvas_view.w * .5f + start_pan.x,
+                              canvas_view.y + canvas_view.h * .5f + start_pan.y};
         // The chord which entered the gesture must not also quantize
         // rotation or invert zoom. A subsequently added modifier still can.
-        navigation_trigger=rule && effect!=Native ? rule->mask : 0u;
-        zoom_travelled=false;
+        navigation_trigger = rule && effect != Native ? rule->mask : 0u;
+        zoom_travelled = false;
         if (e.button == 2)
             navigation = Navigation::Pan;
-        else if (effect == BrushSize && brush_width(effective_tool,scale)>0) {
+        else if (effect == BrushSize && brush_width(effective_tool, scale) > 0) {
             navigation = Navigation::Resize;
-            start_width=preview_width=brush_width(effective_tool,scale);
+            start_width = preview_width = brush_width(effective_tool, scale);
             preview_brush_size();
         } else if (effect == DragZoom || effective_tool == Tool::Zoom)
             navigation = Navigation::Zoom;
         else if (effect == DragRotate || effective_tool == Tool::Rotate)
             navigation = Navigation::Rotate;
         else if (effective_tool == Tool::Hand) {
-            if(timeline_drag(view_config.output)) {
-                if(!project.sheet())return;
-                scrub_origin=frame;
+            if (timeline_drag(view_config.output)) {
+                if (!project.sheet())
+                    return;
+                scrub_origin = frame;
                 scrub_exposures.clear();
-                if(view_config.output==Output::CelScrub) {
-                    auto& cells=layers(project.sheet()->data(),bank).at(track).cells;
+                if (view_config.output == Output::CelScrub) {
+                    auto& cells = layers(project.sheet()->data(), bank).at(track).cells;
                     std::optional<DrawingId> previous_id;
-                    for(std::size_t f=0;f<cells.size();++f)if(cells[f].marker&1) {
-                        auto id=project.displayed(bank,track,f);
-                        if(id && id!=previous_id)scrub_exposures.push_back(f);
-                        previous_id=id;
-                    }
+                    for (std::size_t f = 0; f < cells.size(); ++f)
+                        if (cells[f].marker & 1) {
+                            auto id = project.displayed(bank, track, f);
+                            if (id && id != previous_id)
+                                scrub_exposures.push_back(f);
+                            previous_id = id;
+                        }
                 }
-                navigation=Navigation::Scrub;
-            } else navigation=Navigation::Pan;
-        }
-        else if (effective_tool == Tool::Dropper)
+                navigation = Navigation::Scrub;
+            } else
+                navigation = Navigation::Pan;
+        } else if (effective_tool == Tool::Dropper)
             navigation = Navigation::Pick;
         if (navigation != Navigation::None) {
-            if(navigation==Navigation::Rotate && e.clicks>=2 && view_config.view.reset_on_double) {
-                rotate(0);navigation=Navigation::None;
+            if (navigation == Navigation::Rotate && e.clicks >= 2 && view_config.view.reset_on_double) {
+                rotate(0);
+                navigation = Navigation::None;
                 return;
             }
             dragging = true;
@@ -675,38 +872,40 @@ void App::pointer(const ui::Event& raw_event) {
         const float dx = pos.x - drag_start.x, dy = pos.y - drag_start.y;
         switch (navigation) {
         case Navigation::Pan:
-            pan = {start_pan.x + (view_config.input==Form::Vertical?0:dx),
-                   start_pan.y + (view_config.input==Form::Horizontal?0:dy)};
+            pan = {start_pan.x + (view_config.input == Form::Vertical ? 0 : dx),
+                   start_pan.y + (view_config.input == Form::Horizontal ? 0 : dy)};
             break;
         case Navigation::Zoom: {
-            const bool out=(view_config.output==Output::ZoomOut) !=
-                           bool(contact_modifiers(e.modifiers) & ~navigation_trigger & keys.zoom_out_mask);
-            zoom_travelled|=std::hypot(dx,dy)>=2;
-            const auto input=view_config.input;
-            const auto travel=input==Form::Horizontal?dx:input==Form::Vertical?-dy:dx-dy;
-            double target=start_zoom;
-            if(e.type==Up && (input==Form::Point || !zoom_travelled))
-                target=start_zoom*(out?1./1.25:1.25);
-            else if(input==Form::Box) {
-                if(e.type==Up && std::abs(dx)>=2 && std::abs(dy)>=2) {
-                    auto ratio=std::min(double(canvas_view.w/std::abs(dx)),double(canvas_view.h/std::abs(dy)));
-                    if(out)ratio=1./ratio;
-                    target=std::clamp(start_zoom*ratio,.1,64.);
-                    auto x=drag_start.x+dx*.5f-start_paper_center.x;
-                    auto y=drag_start.y+dy*.5f-start_paper_center.y;
-                    pan={float(-x*target/start_zoom),float(-y*target/start_zoom)};
-                    zoom=target;
+            const bool out = (view_config.output == Output::ZoomOut) !=
+                             bool(contact_modifiers(e.modifiers) & ~navigation_trigger & keys.zoom_out_mask);
+            zoom_travelled |= std::hypot(dx, dy) >= 2;
+            const auto input = view_config.input;
+            const auto travel = input == Form::Horizontal ? dx : input == Form::Vertical ? -dy : dx - dy;
+            double target = start_zoom;
+            if (e.type == Up && (input == Form::Point || !zoom_travelled))
+                target = start_zoom * (out ? 1. / 1.25 : 1.25);
+            else if (input == Form::Box) {
+                if (e.type == Up && std::abs(dx) >= 2 && std::abs(dy) >= 2) {
+                    auto ratio = std::min(double(canvas_view.w / std::abs(dx)), double(canvas_view.h / std::abs(dy)));
+                    if (out)
+                        ratio = 1. / ratio;
+                    target = std::clamp(start_zoom * ratio, .1, 64.);
+                    auto x = drag_start.x + dx * .5f - start_paper_center.x;
+                    auto y = drag_start.y + dy * .5f - start_paper_center.y;
+                    pan = {float(-x * target / start_zoom), float(-y * target / start_zoom)};
+                    zoom = target;
                 }
                 break;
-            } else if(input!=Form::Point)target=start_zoom*std::exp(travel*.009);
+            } else if (input != Form::Point)
+                target = start_zoom * std::exp(travel * .009);
             target = std::clamp(target, .1, 64.);
             // Several tablet moves may arrive before the next paint.
             // Never mix the previous frame's paper with a newer pan.
-            const auto ratio=target/start_zoom;
-            pan.x=float(drag_start.x+(start_paper_center.x-drag_start.x)*ratio -
-                        (canvas_view.x+canvas_view.w*.5f));
-            pan.y=float(drag_start.y+(start_paper_center.y-drag_start.y)*ratio -
-                        (canvas_view.y+canvas_view.h*.5f));
+            const auto ratio = target / start_zoom;
+            pan.x = float(drag_start.x + (start_paper_center.x - drag_start.x) * ratio -
+                          (canvas_view.x + canvas_view.w * .5f));
+            pan.y = float(drag_start.y + (start_paper_center.y - drag_start.y) * ratio -
+                          (canvas_view.y + canvas_view.h * .5f));
             zoom = target;
             break;
         }
@@ -715,11 +914,12 @@ void App::pointer(const ui::Event& raw_event) {
             const auto a = std::atan2(pos.y - center.y, pos.x - center.x);
             const auto b = std::atan2(drag_start.y - center.y, drag_start.x - center.x);
             auto next = start_angle + (a - b) * 180 / std::numbers::pi;
-            if(view_config.input==Form::Horizontal || view_config.input==Form::Vertical)
-                next=start_angle+(view_config.input==Form::Horizontal?dx:dy)*.5;
-            auto step=view_config.view.snap?view_config.view.degrees:15u;
-            rotate(view_config.view.snap || (contact_modifiers(e.modifiers)&~navigation_trigger&keys.rotate_mask)?
-                   std::round(next/step)*step:next);
+            if (view_config.input == Form::Horizontal || view_config.input == Form::Vertical)
+                next = start_angle + (view_config.input == Form::Horizontal ? dx : dy) * .5;
+            auto step = view_config.view.snap ? view_config.view.degrees : 15u;
+            rotate(view_config.view.snap || (contact_modifiers(e.modifiers) & ~navigation_trigger & keys.rotate_mask)
+                       ? std::round(next / step) * step
+                       : next);
             break;
         }
         case Navigation::Resize: {
@@ -728,20 +928,20 @@ void App::pointer(const ui::Event& raw_event) {
             auto initial = std::hypot(from.x - at.x, from.y - at.y);
             auto current = std::hypot(pos.x - at.x, pos.y - at.y);
             if (initial > 0)
-                preview_width=std::clamp(start_width*current/initial,.001,double(INT32_MAX));
+                preview_width = std::clamp(start_width * current / initial, .001, double(INT32_MAX));
             if (e.type == Up) {
-                set_brush_width(effective_tool,preview_width,scale);
+                set_brush_width(effective_tool, preview_width, scale);
                 preview_width = 0;
                 rebuild = true;
-                if (effective_tool==Tool::Join || effective_tool==Tool::Smooth ||
-                    effective_tool==Tool::Width || effective_tool==Tool::Push)
+                if (effective_tool == Tool::Join || effective_tool == Tool::Smooth || effective_tool == Tool::Width ||
+                    effective_tool == Tool::Push)
                     save_correction_options();
             }
             break;
         }
         case Navigation::Pick:
-            if(e.type!=Down || paper.contains(raw))
-                pick_move(doc,e.type==Down,e.type==Up);
+            if (e.type != Down || paper.contains(raw))
+                pick_move(doc, e.type == Down, e.type == Up);
             break;
         default:
             break;
@@ -757,66 +957,73 @@ void App::pointer(const ui::Event& raw_event) {
         redraw(NavigatorImage);
         return;
     }
-    if (e.type==Down && !paper.contains(raw) && !point_path) {
+    if (e.type == Down && !paper.contains(raw) && !point_path) {
         // The canvas owns the surrounding pasteboard too. Path tools must
         // see the original press, including pressure and the first crossing.
         // Tools which need to read a pixel still require a real seed.
-        const auto t=effective_tool;
-        const bool shape=t==Tool::Line || t==Tool::Curve || t==Tool::Shape || t==Tool::Polyline ||
-                         t==Tool::Figure || t==Tool::Gradient || t==Tool::Comic || t==Tool::Effects ||
-                         t==Tool::Ruler || t==Tool::Rectangle || t==Tool::Lasso || t==Tool::Trace ||
-                         t==Tool::SelectLine || t==Tool::Dust;
-        const bool region=(t==Tool::FillRegion || t==Tool::SelectRegion) &&
-                          process_for(t).input!=Form::Flood;
-        if((!shape && !region && !follows_trace(t) && !line_correction(t)) ||
-           (t==Tool::Clone && !clone_origins.contains(project.active_id())))return;
+        const auto t = effective_tool;
+        const bool shape = t == Tool::Line || t == Tool::Curve || t == Tool::Shape || t == Tool::Polyline ||
+                           t == Tool::Figure || t == Tool::Gradient || t == Tool::Comic || t == Tool::Effects ||
+                           t == Tool::Ruler || t == Tool::Rectangle || t == Tool::Trace || t == Tool::SelectLine ||
+                           t == Tool::Dust;
+        const bool region = (t == Tool::FillRegion || t == Tool::SelectRegion) && process_for(t).input != Form::Flood;
+        if ((!shape && !region && !follows_trace(t) && !line_correction(t)) ||
+            (t == Tool::Clone && !clone_origins.contains(project.active_id())))
+            return;
     }
-    if(point_release && e.type!=Down) {
-        if(e.type==Move) {
-            point_release=doc;
+    if (point_release && e.type != Down) {
+        if (e.type == Move) {
+            point_release = doc;
             scene().invalidate(Canvas);
-        } else if(e.type==Up) {
+        } else if (e.type == Up) {
             point_release.reset();
-            helper_drag=false;
+            helper_drag = false;
             scene().invalidate(Canvas);
-            if(inspection_editable()) {
-                inspect_pointer(Down,{doc.x,doc.y},scale);
-                if(inspection && inspection->drag)inspect_pointer(Up,{doc.x,doc.y},scale);
+            if (inspection_editable()) {
+                inspect_pointer(Down, {doc.x, doc.y}, scale);
+                if (inspection && inspection->drag)
+                    inspect_pointer(Up, {doc.x, doc.y}, scale);
             }
         }
         return;
     }
-    if(inspection && inspection->drag && e.type!=Down) {
-        inspect_pointer(e.type,{doc.x,doc.y},scale);
+    if (inspection && inspection->drag && e.type != Down) {
+        inspect_pointer(e.type, {doc.x, doc.y}, scale);
         return;
     }
     if (!gesture && !helper_drag && e.type != Down) {
-        if(point_path && e.type==Move)hover_points(doc);
+        if (point_path && e.type == Move)
+            hover_points(doc);
         return;
     }
     if (e.type == Down) {
         if (batch.recording && record_fill(doc))
             return;
-        if (!supports_output(effective_tool,keys.slot(contact_subtool))) {
+        const auto* routed =
+            keys.slot(contact_subtool.empty() ? keys.current(effective_tool) : std::string_view(contact_subtool));
+        if (routed && routed->target() == effective_tool && multiple_vectors(effective_tool, routed->options.process) &&
+            !pick_vector_owner(effective_tool, doc, scale, *routed))
+            return;
+        if (!supports_output(effective_tool, keys.slot(contact_subtool))) {
             message(tr("canvas.this_drawing_or_plane_does_not_support") + tool_name(effective_tool));
             return;
         }
-        if(point_path && (!point_current() || (!editing_helper(effective_tool) && !shape_input(effective_tool)))) {
+        if (point_path && (!point_current() || (!editing_helper(effective_tool) && !shape_input(effective_tool)))) {
             cancel_helpers();
-            rebuild=true;
+            rebuild = true;
         }
         if (effective_tool == Tool::Inspect) {
-            auto* entry=keys.slot(contact_subtool);
-            if(entry && entry->target()==Tool::Inspect && entry->options.process.input==Form::Drag) {
+            auto* entry = keys.slot(contact_subtool);
+            if (entry && entry->target() == Tool::Inspect && entry->options.process.input == Form::Drag) {
                 sync_inspection(true);
-                if(inspection_editable()) {
-                    point_release=doc;
-                    helper_drag=true;
+                if (inspection_editable()) {
+                    point_release = doc;
+                    helper_drag = true;
                     scene().invalidate(Canvas);
                 }
                 return;
             }
-            inspect_pointer(e.type,{doc.x,doc.y},scale);
+            inspect_pointer(e.type, {doc.x, doc.y}, scale);
             return;
         }
         if (!cache.contains(project.active_id()) || !cache.at(project.active_id()).picture) {
@@ -825,16 +1032,17 @@ void App::pointer(const ui::Event& raw_event) {
             return;
         }
         if (free_transform && !free_transform->lighting()) {
-            if (free_transform->committing) return;
+            if (free_transform->committing)
+                return;
             if (free_transform->box.content != Homography{}) {
                 // Editing a transformed selection must operate where the
                 // drawing is visible, never on its pre-transform geometry.
                 accept_transform();
                 if (free_transform && free_transform->committing)
-                    free_transform->after_commit=raw_event;
+                    free_transform->after_commit = raw_event;
                 return;
             }
-            free_transform->temporary_edit=true;
+            free_transform->temporary_edit = true;
         }
     }
     if (editing_helper(effective_tool) || shape_input(effective_tool)) {
@@ -844,128 +1052,132 @@ void App::pointer(const ui::Event& raw_event) {
         return;
     }
     PenAxes axes{e.tilt_x, e.tilt_y, e.rotation, e.time_ns};
-    VectorBrushStrokeSample sample{{doc.x, doc.y},
-                                   tablet ? tablet_pressure(e) : 1.,
-                                   bool(contact_modifiers(e.modifiers) & keys.shift_ink_mask)};
-    if(e.type==Down) {
-        guide_contact=effective_tool==Tool::Pen || effective_tool==Tool::Brush ||
-            effective_tool==Tool::Pencil || effective_tool==Tool::Dot || effective_tool==Tool::Eraser;
-        if(effective_tool==Tool::Ink) {
-            const auto* slot=contact_subtool.empty()?nullptr:keys.slot(contact_subtool);
-            auto& style=slot?slot->options.ink_style:options.ink_style;
-            guide_contact=style && style->snap;
+    VectorBrushStrokeSample sample{
+        {doc.x, doc.y}, tablet ? tablet_pressure(e) : 1., bool(contact_modifiers(e.modifiers) & keys.shift_ink_mask)};
+    if (e.type == Down) {
+        guide_contact = effective_tool == Tool::Pen || effective_tool == Tool::Brush ||
+                        effective_tool == Tool::Pencil || effective_tool == Tool::Dot || effective_tool == Tool::Eraser;
+        if (effective_tool == Tool::Ink) {
+            const auto* slot = contact_subtool.empty() ? nullptr : keys.slot(contact_subtool);
+            auto& style = slot ? slot->options.ink_style : options.ink_style;
+            guide_contact = style && style->snap;
         }
     }
-    const bool guide_tool=guide_contact;
-    if(guide_tool){
-        if(e.type==Down)guide_start=ToolPoint{sample.client.x,sample.client.y,sample.pressure};
-        snap_packet(sample,e.type==Down);
+    const bool guide_tool = guide_contact;
+    if (guide_tool) {
+        if (e.type == Down)
+            guide_start = ToolPoint{sample.client.x, sample.client.y, sample.pressure};
+        snap_packet(sample, e.type == Down);
     }
     if (e.type == Down) {
         auto brush = options;
         if (guide_tool) {
-            auto guide=guides.find(project.active_id());
-            if (guide!=guides.end() && guide->second.enabled && guide->second.kind==Output::Symmetry)
-                brush.guide=std::make_shared<const SnapGuide>(guide->second);
+            auto guide = guides.find(project.active_id());
+            if (guide != guides.end() && guide->second.enabled && ruler_visible(guide->second) &&
+                guide->second.kind == Output::Symmetry)
+                brush.guide = std::make_shared<const SnapGuide>(guide->second);
         }
-        keys.contact(contact_subtool,brush);
-        if(effective_tool>=Tool::Mix || effective_tool==Tool::Eraser)
-            brush.process=process_for(effective_tool);
-        if(effective_tool==Tool::Clone) {
-            const auto id=project.active_id();
+        keys.contact(contact_subtool, brush, effective_tool);
+        if (effective_tool >= Tool::Mix || effective_tool == Tool::Eraser)
+            brush.process = process_for(effective_tool);
+        if (effective_tool == Tool::Clone) {
+            const auto id = project.active_id();
             if (!clone_origins.contains(id)) {
-                clone_origins[id]={doc.x,doc.y};
+                clone_origins[id] = {doc.x, doc.y};
                 clone_anchors.erase(id);
-                message(tr("studioTools.stampReady"));rebuild=true;
+                message(tr("studioTools.stampReady"));
+                rebuild = true;
                 return;
             }
-            const auto pos=clone_origins.at(id);
-            if(brush.process.output==Output::Clone) {
-                auto anchor=clone_anchors.try_emplace(id,ToolPoint{doc.x,doc.y}).first->second;
-                brush.process.src_x=pos.x+doc.x-anchor.x;
-                brush.process.src_y=pos.y+doc.y-anchor.y;
+            const auto pos = clone_origins.at(id);
+            if (brush.process.output == Output::Clone) {
+                auto anchor = clone_anchors.try_emplace(id, ToolPoint{doc.x, doc.y}).first->second;
+                brush.process.src_x = pos.x + doc.x - anchor.x;
+                brush.process.src_y = pos.y + doc.y - anchor.y;
             } else {
-                brush.process.src_x=pos.x;brush.process.src_y=pos.y;
+                brush.process.src_x = pos.x;
+                brush.process.src_y = pos.y;
             }
         }
-        if(effective_tool==Tool::Mix) {
-            if(auto item=keys.slot(contact_subtool.empty()?keys.current(Tool::Mix):contact_subtool))
-                brush.ink_title=item->title;
+        if (effective_tool == Tool::Mix) {
+            if (auto item = keys.slot(contact_subtool.empty() ? keys.current(Tool::Mix) : contact_subtool))
+                brush.ink_title = item->title;
         }
-        if(effective_tool==Tool::Liquify) {
-            brush.process.inverse=bool(contact_modifiers(e.modifiers)&keys.zoom_out_mask);
-            if(!checked_art().empty() && brush.process.scope!=3) {
-                auto targets=selected_art(project.active().document->data,checked_art(),ArtUse::Warp);
-                if(targets.empty()){message(tr("transform.locked"));return;}
-                brush.targets=std::make_shared<const ArtTargets>(std::move(targets));
-                brush.process.scope=2;
+        if (effective_tool == Tool::Liquify) {
+            brush.process.inverse = bool(contact_modifiers(e.modifiers) & keys.zoom_out_mask);
+            if (!checked_art().empty() && brush.process.scope != 3) {
+                auto targets = selected_art(project.active().document->data, checked_art(), ArtUse::Warp);
+                if (targets.empty()) {
+                    message(tr("transform.locked"));
+                    return;
+                }
+                brush.targets = std::make_shared<const ArtTargets>(std::move(targets));
+                brush.process.scope = 2;
             }
         }
         if (preferences_.bridge_drag_gaps && tablet &&
             (effective_tool == Tool::Pen || effective_tool == Tool::Brush || effective_tool == Tool::Ink ||
-             effective_tool == Tool::Pencil || effective_tool == Tool::Eraser))
-            brush.midpoint_interval_ns = 10'000'000; // CSP 5.0.4 default drag interval
-        brush.secondary_color = pack_ink(ink_colors[1-ink_index]);
+             effective_tool == Tool::Pencil || effective_tool == Tool::Eraser)) {
+            brush.midpoint_interval_ns = 10'000'000;  // CSP 5.0.4 default drag interval
+            brush.turn_tolerance = 2.;                // logical display pixels
+        }
+        brush.secondary_color = pack_ink(ink_colors[1 - ink_index]);
         brush.view_scale = scale;
         if (effective_tool == Tool::Bucket) {
-            brush.slide_fill=preferences_.slide_fill;
-            brush.fill_over=preferences_.fill_over;
-            auto& settings=brush.fill.active_bucket();
-            settings=preferences_.bucket;
+            brush.slide_fill = preferences_.slide_fill;
+            brush.fill_over = preferences_.fill_over;
+            auto& settings = brush.fill.active_bucket();
+            settings = preferences_.bucket;
             if (transparent_ink)
-                brush.color=0x0000ffffffffffffull;
+                brush.color = 0x0000ffffffffffffull;
             if (settings.use_light_line || settings.use_light_color) {
-                auto list=project.references();
-                auto it=std::ranges::find_if(list,[this](auto& ref){return ref.visible&&ref.id!=project.active_id();});
-                if (it!=list.end()) {
-                    auto light=std::make_shared<BucketReference>();
-                    const auto& data=project.drawing(it->id).document->data;
-                    light->ref=*it;
-                    light->data.dga=data.dga;
-                    light->data.current_layer=data.current_layer;
-                    light->data.base=data.base;
-                    light->data.encoded_reference=data.encoded_reference;
-                    light->data.layers=data.layers;
-                    brush.fill_reference=std::move(light);
+                auto list = project.references();
+                auto it = std::ranges::find_if(
+                    list, [this](auto& ref) { return ref.visible && ref.id != project.active_id(); });
+                if (it != list.end()) {
+                    auto light = std::make_shared<BucketReference>();
+                    const auto& data = project.drawing(it->id).document->data;
+                    light->ref = *it;
+                    light->data.dga = data.dga;
+                    light->data.current_layer = data.current_layer;
+                    light->data.base = data.base;
+                    light->data.encoded_reference = data.encoded_reference;
+                    light->data.layers = data.layers;
+                    brush.fill_reference = std::move(light);
                 }
             }
         }
-        if(keys.target(options.tool)==Tool::Ink)brush.erase_ink=true;
-        if(tablet && (effective_tool==Tool::Ink || effective_tool==Tool::Mix)) {
-            auto model=tablet_model(e);
-            brush.pressure_response=std::make_shared<const brush::PressureCurve>(
-                preferences_.response(model.vendor,false,model.product));
+        if (keys.target(options.tool) == Tool::Ink)
+            brush.erase_ink = true;
+        if (tablet && (effective_tool == Tool::Ink || effective_tool == Tool::Mix)) {
+            auto model = tablet_model(e);
+            brush.pressure_response =
+                std::make_shared<const brush::PressureCurve>(preferences_.response(model.vendor, false, model.product));
         }
         brush.tablet = tablet;
         brush.touch = e.device == ui::Device::Touch;
-        brush.paint_mask=painting_mask(effective_tool);
+        brush.paint_mask = painting_mask(effective_tool);
         brush.tool = effective_tool;
         if (brush.eraser.sync_view_scale && effective_tool == Tool::Eraser) {
-            brush.eraser.width_px =
-                std::max(1, int(std::min(200., std::round(brush.eraser.width_px / double(scale)))));
+            brush.eraser.width_px = std::max(1, int(std::min(200., std::round(brush.eraser.width_px / double(scale)))));
             if (brush.physical_width)
                 brush.eraser.width_mm /= scale;
             brush.eraser.sync_view_scale = false;
         }
         if (effective_tool == Tool::Brush || effective_tool == Tool::Pen || effective_tool == Tool::Ink ||
             effective_tool == Tool::Pencil) {
-            auto* binding=keys.slot(contact_subtool);
-            double opacity=binding && !binding->route.empty()?binding->options.process.opacity*.01:ink_opacity;
-            brush.color =
-                (brush.color & 0x0000ffffffffffffULL) | (std::uint64_t(std::round(opacity * 65535)) << 48);
+            auto* binding = keys.slot(contact_subtool);
+            double opacity = binding && !binding->route.empty() ? binding->options.process.opacity * .01 : ink_opacity;
+            brush.color = (brush.color & 0x0000ffffffffffffULL) | (std::uint64_t(std::round(opacity * 65535)) << 48);
         }
-        apply_eraser_tip(keys,brush);
+        apply_eraser_tip(keys, brush);
         box_start = box_end = pos;
         submitted_packets = 1;
         computed_packets = 0;
         stamp_tiles = fixed_spans = moving_spans = 0;
         stamp_ms = inbox_ms = 0;
-        gesture = strokes.begin(project,
-                                brush,
-                                sample,
-                                axes,
-                                brush.tool == Tool::Ink ? brush.ink_title : tool_name(brush.tool),
-                                window->waker());
+        gesture = strokes.begin(project, brush, sample, axes,
+                                brush.tool == Tool::Ink ? brush.ink_title : tool_name(brush.tool), window->waker());
         reporting_pen = tablet;
         if (tablet) {
             const auto surface = scene().surface_of(Canvas);
@@ -974,17 +1186,17 @@ void App::pointer(const ui::Event& raw_event) {
             pen_rate.view_height = view.h;
             pen_rate.display_scale = window->surface_scale(surface);
             pen_rate.vsync = window->vsync();
-            if (brush.tool==Tool::Pen)
-                pen_rate.stabilization=brush.pen.sampling && !brush.pen.direct_draw ? brush.pen.sampling_level : 0;
+            pen_rate.stabilization = brush.stabilization();
             pen_rate.fullscreen = window->fullscreen();
             pen_rate.compact = panels.layout.liquid;
             pen_rate.focused = hide_panels;
         }
         stationary.reset();
-        if ((brush.tool==Tool::Ink && brush.ink_style && brush.ink_style->repeats_at_rest()) ||
-            (brush.tool==Tool::Liquify && (brush.process.output==Output::Expand || brush.process.output==Output::Pinch ||
-                    brush.process.output==Output::Twirl || brush.process.output==Output::Untwirl)))
-            stationary=StationaryBrush{sample,axes,Clock::now()+StationaryBrush::interval};
+        if ((brush.tool == Tool::Ink && brush.ink_style && brush.ink_style->repeats_at_rest()) ||
+            (brush.tool == Tool::Liquify &&
+             (brush.process.output == Output::Expand || brush.process.output == Output::Pinch ||
+              brush.process.output == Output::Twirl || brush.process.output == Output::Untwirl)))
+            stationary = StationaryBrush{sample, axes, Clock::now() + StationaryBrush::interval};
         return;
     }
     if (e.type == Up) {
@@ -998,7 +1210,7 @@ void App::pointer(const ui::Event& raw_event) {
         s.invalidate(Canvas);
     }
     if (stationary)
-        stationary=StationaryBrush{sample,axes,Clock::now()+StationaryBrush::interval};
+        stationary = StationaryBrush{sample, axes, Clock::now() + StationaryBrush::interval};
     gesture->feed(sample, axes);
     ++submitted_packets;
 }
@@ -1014,16 +1226,16 @@ void App::drain_input() {
     }
 }
 void App::paint_at_rest(Clock::time_point now) {
-    if (!stationary || !gesture || releasing() || now<stationary->next)
+    if (!stationary || !gesture || releasing() || now < stationary->next)
         return;
-    auto& pen=*stationary;
-    pen.axes.stationary=true;
-    pen.axes.time_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(StationaryBrush::interval).count();
+    auto& pen = *stationary;
+    pen.axes.stationary = true;
+    pen.axes.time_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(StationaryBrush::interval).count();
     // Never inject a burst after a modal pause or an event-pump delay.
-    pen.next=now+StationaryBrush::interval;
+    pen.next = now + StationaryBrush::interval;
     if (reporting_pen)
         ++pen_rate.timers;
-    gesture->feed(pen.sample,pen.axes);
+    gesture->feed(pen.sample, pen.axes);
     ++submitted_packets;
 }
 void App::preview_gesture() {
@@ -1046,8 +1258,8 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
     stamp_ms = result.work_ms;
     inbox_ms = std::chrono::duration<double, std::milli>(Clock::now() - result.received).count();
     auto& c = cache.at(before.id);
-    if(result.complete && result.changed)
-        record_paint(before,c,result.patch?&*result.patch:nullptr);
+    if (result.complete && result.changed)
+        record_paint(before, c, result.patch ? &*result.patch : nullptr);
     auto invalidate = [&](Rect area) {
         if (paper.empty() || !scene().contains(Canvas))
             return;
@@ -1055,8 +1267,7 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
         const auto viewport = scene().bounds(Canvas);
         auto box =
             paper_transform
-                .bounds(
-                    {paper.x + area.x * scale, paper.y + area.y * scale, area.width * scale, area.height * scale})
+                .bounds({paper.x + area.x * scale, paper.y + area.y * scale, area.width * scale, area.height * scale})
                 .inset(-1);
         box.x -= viewport.x;
         box.y -= viewport.y;
@@ -1088,7 +1299,9 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
                 auto pixels = tile->pixels;
                 layer_references(pixels, tile->area, refs);
                 apply_media(pixels, tile->area);
-                slot = {tile, {tile->area, picture(pixels, tile->area.width, tile->area.height, c.background)}};
+                slot = {tile,
+                        {tile->area, picture(pixels, tile->area.width, tile->area.height, c.background, tile->area.x,
+                                             tile->area.y)}};
                 invalidate(tile->area);
                 ++stamp_tiles;
             }
@@ -1098,15 +1311,16 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
             stroke_tiles.clear();
             layer_references(update->pixels, patch_rect, refs);
             apply_media(update->pixels, patch_rect);
-            patch = picture(update->pixels, patch_rect.width, patch_rect.height, c.background);
+            patch =
+                picture(update->pixels, patch_rect.width, patch_rect.height, c.background, patch_rect.x, patch_rect.y);
             invalidate(patch_rect);
         }
     }
     if (!result.complete)
         return;
     if (result.changed && project.editable()) {
-        const auto& data=project.active().document->data;
-        if (data.current_layer>=0 && data.layers.at(data.current_layer).family==0x22100000)
+        const auto& data = project.active().document->data;
+        if (data.current_layer >= 0 && data.layers.at(data.current_layer).family == 0x22100000)
             request_shadow();
     }
     finish_pen_trace(result);
@@ -1121,15 +1335,17 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
     }
     // Commit this contact before taking a save snapshot. The deferred queue
     // can immediately switch the active cel or return from a light-table flip.
-    const auto save_request=std::exchange(contact_save,ContactSave::None);
+    const auto save_request = std::exchange(contact_save, ContactSave::None);
     cancel();
     refresh();
     message(result.changed ? tr("canvas.applied") + project.active().name : tr("canvas.no_change_to_the_drawing"),
             !result.changed);
-    if (save_request!=ContactSave::None) {
+    if (save_request != ContactSave::None) {
         try {
-            if (save_request==ContactSave::All) save_all();
-            else save();
+            if (save_request == ContactSave::All)
+                save_all();
+            else
+                save();
         } catch (const std::exception& error) {
             message(tr(error.what()));
         }
@@ -1137,4 +1353,4 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
     if (pending_return)
         return_preview();
 }
-} // namespace retas::studio
+}  // namespace retas::studio

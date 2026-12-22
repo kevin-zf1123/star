@@ -1,0 +1,574 @@
+--- a/src/timer/SDL_timer.c
++++ b/src/timer/SDL_timer.c
+@@ -637,15 +637,10 @@
+     tick_start = 0;
+ }
+
+-Uint64 SDL_GetTicksNS(void)
+-{
+-    Uint64 starting_value, value;
+-
+-    if (!tick_start) {
+-        SDL_InitTicks();
+-    }
+-
+-    starting_value = (SDL_GetPerformanceCounter() - tick_start);
++// STAR: decode a sampled pen clock in the same domain as SDL events.
++static Uint64 CounterDeltaNS(Uint64 starting_value)
++{
++    Uint64 value;
+ #ifdef USE_128BIT_MATH
+     value = (Uint64)(((Uint128)starting_value * tick_numerator_ns) >> 32);
+ #else
+@@ -653,6 +648,23 @@
+             (starting_value % tick_denominator_ns) * tick_numerator_ns / tick_denominator_ns;
+ #endif
+     return value;
++}
++
++Uint64 SDL_GetTicksNS(void)
++{
++    if (!tick_start) {
++        SDL_InitTicks();
++    }
++    return CounterDeltaNS(SDL_GetPerformanceCounter() - tick_start);
++}
++
++Uint64 SDL_PenCounterNS(Uint64 counter, Uint64 fallback)
++{
++    // QPC on Windows and CLOCK_MONOTONIC nanoseconds on Android.
++    if (!tick_start || counter <= tick_start || counter > SDL_GetPerformanceCounter()) {
++        return fallback;
++    }
++    return CounterDeltaNS(counter - tick_start);
+ }
+
+ Uint64 SDL_GetTicks(void)
+--- a/src/timer/SDL_timer_c.h
++++ b/src/timer/SDL_timer_c.h
+@@ -30,6 +30,7 @@
+     (((X + TIMER_RESOLUTION - 1) / TIMER_RESOLUTION) * TIMER_RESOLUTION)
+
+ extern void SDL_InitTicks(void);
++extern Uint64 SDL_PenCounterNS(Uint64 counter, Uint64 fallback); // STAR pen input
+ extern void SDL_QuitTicks(void);
+ extern bool SDL_InitTimers(void);
+ extern void SDL_QuitTimers(void);
+--- a/src/video/windows/SDL_windowsvideo.h
++++ b/src/video/windows/SDL_windowsvideo.h
+@@ -552,6 +552,7 @@
+     /* *INDENT-OFF* */ // clang-format off
+     BOOL (WINAPI *GetPointerType)(UINT32 pointerId, POINTER_INPUT_TYPE *pointerType);
+     BOOL (WINAPI *GetPointerPenInfo)(UINT32 pointerId, POINTER_PEN_INFO *penInfo);
++    BOOL (WINAPI *GetPointerPenInfoHistory)(UINT32, UINT32 *, POINTER_PEN_INFO *); // STAR pen input
+     BOOL (WINAPI *GetPointerDeviceRects)(HANDLE device, RECT *pointerDeviceRect, RECT *displayRect);
+     /* *INDENT-ON* */ // clang-format on
+
+--- a/src/video/windows/SDL_windowsvideo.c
++++ b/src/video/windows/SDL_windowsvideo.c
+@@ -275,6 +275,8 @@
+         data->DisplayConfigGetDeviceInfo = (LONG (WINAPI *)(DISPLAYCONFIG_DEVICE_INFO_HEADER*))SDL_LoadFunction(data->userDLL, "DisplayConfigGetDeviceInfo");
+         data->GetPointerType = (BOOL (WINAPI *)(UINT32, POINTER_INPUT_TYPE *))SDL_LoadFunction(data->userDLL, "GetPointerType");
+         data->GetPointerPenInfo = (BOOL (WINAPI *)(UINT32, POINTER_PEN_INFO *))SDL_LoadFunction(data->userDLL, "GetPointerPenInfo");
++        // STAR: keep the current-point fallback on systems without history.
++        data->GetPointerPenInfoHistory = (BOOL (WINAPI *)(UINT32, UINT32 *, POINTER_PEN_INFO *))SDL_LoadFunction(data->userDLL, "GetPointerPenInfoHistory");
+         data->GetPointerDeviceRects = (BOOL (WINAPI *)(HANDLE, RECT *, RECT *))SDL_LoadFunction(data->userDLL, "GetPointerDeviceRects");
+         /* *INDENT-ON* */ // clang-format on
+     } else {
+--- a/src/video/windows/SDL_windowsevents.c
++++ b/src/video/windows/SDL_windowsevents.c
+@@ -23,6 +23,7 @@
+ #ifdef SDL_VIDEO_DRIVER_WINDOWS
+
+ #include "SDL_windowsvideo.h"
++#include "../../timer/SDL_timer_c.h"
+ #include "../../events/SDL_events_c.h"
+ #include "../../events/SDL_touch_c.h"
+ #include "../../events/scancodes_windows.h"
+@@ -1385,65 +1386,96 @@
+             break;  // oh well.
+         }
+
+-        const Uint64 timestamp = WIN_GetEventTimestamp();
++        // STAR: process coalesced samples in acquisition order. History already
++        // contains the latest point. Keep the current message on API failure.
++        const Uint64 message_time = WIN_GetEventTimestamp();
++        const Uint64 posted = message_time ? message_time : SDL_GetTicksNS();
+         SDL_Window *window = data->window;
+-
+         const bool istouching = IS_POINTER_INCONTACT_WPARAM(wParam) && IS_POINTER_FIRSTBUTTON_WPARAM(wParam);
+-
+-        // if lifting off, do it first, so any motion changes don't cause app issues.
+-        if (!istouching) {
+-            SDL_SendPenTouch(timestamp, pen, window, (pen_info.penFlags & PEN_FLAG_INVERTED) != 0, false);
+-        }
+-
+-        const POINTER_INFO *pointer_info = &pen_info.pointerInfo;
++        const POINTER_INFO *latest = &pen_info.pointerInfo;
++        UINT32 count = 1;
++        bool on_stack = false;
++        POINTER_PEN_INFO *history = NULL;
++        if (msg == WM_POINTERUPDATE && latest->historyCount > 1 && latest->historyCount <= 4096 &&
++            data->videodata->GetPointerPenInfoHistory) {
++            UINT32 n = latest->historyCount;
++            history = SDL_small_alloc(POINTER_PEN_INFO, n, &on_stack);
++            if (history && data->videodata->GetPointerPenInfoHistory(pointerid, &n, history) &&
++                n == latest->historyCount && history[0].pointerInfo.pointerId == pointerid &&
++                history[0].pointerInfo.frameId == latest->frameId) {
++                count = n;
++            }
++        }
++
+         RECT tablet_bounds, tablet_mapping;
+-        float fx, fy;
+-
+-        // try to get a more-precise position than is stored in lParam...GetPointerDeviceRects is available starting in Windows 8.
+-        // we might need to cache this somewhere (and if we cache it, we will need to update it if the display changes)...for now we'll see if GetPointerDeviceRect is fast enough.
+-        if (!data->videodata->GetPointerDeviceRects || !data->videodata->GetPointerDeviceRects(pointer_info->sourceDevice, &tablet_bounds, &tablet_mapping)) {
+-            POINT position = { (LONG) GET_X_LPARAM(lParam), (LONG) GET_Y_LPARAM(lParam) };
+-            ScreenToClient(data->hwnd, &position);
+-            fx = (float) position.x;
+-            fy = (float) position.y;
+-        } else {
+-            int ix, iy;
++        int ix = 0, iy = 0;
++        const bool mapped = data->videodata->GetPointerDeviceRects &&
++            data->videodata->GetPointerDeviceRects(latest->sourceDevice, &tablet_bounds, &tablet_mapping) &&
++            tablet_bounds.right > tablet_bounds.left && tablet_bounds.bottom > tablet_bounds.top &&
+             SDL_GetWindowPosition(window, &ix, &iy);
+-            const SDL_FPoint window_pos = { (float) ix, (float) iy };
+-
+-            const float facX = pointer_info->ptHimetricLocationRaw.x / (float) (tablet_bounds.right );
+-            const float facY = pointer_info->ptHimetricLocationRaw.y / (float) (tablet_bounds.bottom);
+-
+-            const float w = tablet_mapping.right  - tablet_mapping.left;
+-            const float h = tablet_mapping.bottom - tablet_mapping.top;
+-
+-            fx = (tablet_mapping.left + (facX * w)) - window_pos.x;
+-            fy = (tablet_mapping.top  + (facY * h)) - window_pos.y;
+-        }
+-
+-        SDL_SendPenMotion(timestamp, pen, window, fx, fy);
+-        SDL_SendPenButton(timestamp, pen, window, 1, (pen_info.penFlags & PEN_FLAG_BARREL) != 0);
+-        SDL_SendPenButton(timestamp, pen, window, 2, (pen_info.penFlags & PEN_FLAG_ERASER) != 0);
+-
+-        if (pen_info.penMask & PEN_MASK_PRESSURE) {
+-            SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_PRESSURE, ((float) pen_info.pressure) / 1024.0f);  // pen_info.pressure is in the range 0..1024.
+-        }
+-
+-        if (pen_info.penMask & PEN_MASK_ROTATION) {
+-            SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_ROTATION, ((float) pen_info.rotation));  // it's already in the range of 0 to 359.
+-        }
+-
+-        if (pen_info.penMask & PEN_MASK_TILT_X) {
+-            SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_XTILT, ((float) pen_info.tiltX));  // it's already in the range of -90 to 90..
+-        }
+-
+-        if (pen_info.penMask & PEN_MASK_TILT_Y) {
+-            SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_YTILT, ((float) pen_info.tiltY));  // it's already in the range of -90 to 90..
+-        }
+-
+-        // if setting down, do it last, so the pen is positioned correctly from the first contact.
+-        if (istouching) {
+-            SDL_SendPenTouch(timestamp, pen, window, (pen_info.penFlags & PEN_FLAG_INVERTED) != 0, true);
++
++        Uint64 previous_sample = 0;
++        while (count) {
++            --count;
++            const POINTER_PEN_INFO *point = count ? &history[count] : &pen_info;
++            const POINTER_INFO *info = &point->pointerInfo;
++            const Uint64 age = info->dwTime ? SDL_MS_TO_NS((DWORD)(latest->dwTime - info->dwTime)) : 0;
++            // When both clocks are absent, keep the last instant in this batch.
++            // Using delivery time here could place a move after the next pen-up.
++            const Uint64 fallback = !info->dwTime && previous_sample ? previous_sample :
++                                    (age < posted ? posted - age : posted);
++            const Uint64 timestamp = SDL_PenCounterNS(info->PerformanceCount, fallback);
++            previous_sample = timestamp;
++            // if lifting off, do it first, so any motion changes don't cause app issues.
++            if (!istouching) {
++                SDL_SendPenTouch(timestamp, pen, window, (point->penFlags & PEN_FLAG_INVERTED) != 0, false);
++            }
++
++            float fx, fy;
++
++            if (!mapped) {
++                POINT position = info->ptPixelLocationRaw;
++                ScreenToClient(data->hwnd, &position);
++                fx = (float) position.x;
++                fy = (float) position.y;
++            } else {
++                const float facX = (info->ptHimetricLocationRaw.x - tablet_bounds.left) / (float)(tablet_bounds.right - tablet_bounds.left);
++                const float facY = (info->ptHimetricLocationRaw.y - tablet_bounds.top) / (float)(tablet_bounds.bottom - tablet_bounds.top);
++
++                const float w = tablet_mapping.right  - tablet_mapping.left;
++                const float h = tablet_mapping.bottom - tablet_mapping.top;
++
++                fx = (tablet_mapping.left + (facX * w)) - (float)ix;
++                fy = (tablet_mapping.top  + (facY * h)) - (float)iy;
++            }
++
++            SDL_SendPenMotion(timestamp, pen, window, fx, fy);
++            SDL_SendPenButton(timestamp, pen, window, 1, (point->penFlags & PEN_FLAG_BARREL) != 0);
++            SDL_SendPenButton(timestamp, pen, window, 2, (point->penFlags & PEN_FLAG_ERASER) != 0);
++
++            if (point->penMask & PEN_MASK_PRESSURE) {
++                SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_PRESSURE, ((float) point->pressure) / 1024.0f);  // point->pressure is in the range 0..1024.
++            }
++
++            if (point->penMask & PEN_MASK_ROTATION) {
++                SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_ROTATION, ((float) point->rotation));  // it's already in the range of 0 to 359.
++            }
++
++            if (point->penMask & PEN_MASK_TILT_X) {
++                SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_XTILT, ((float) point->tiltX));  // it's already in the range of -90 to 90..
++            }
++
++            if (point->penMask & PEN_MASK_TILT_Y) {
++                SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_YTILT, ((float) point->tiltY));  // it's already in the range of -90 to 90..
++            }
++
++            // if setting down, do it last, so the pen is positioned correctly from the first contact.
++            if (istouching) {
++                SDL_SendPenTouch(timestamp, pen, window, (point->penFlags & PEN_FLAG_INVERTED) != 0, true);
++            }
++        }
++        if (history) {
++            SDL_small_free(history, on_stack);
+         }
+
+         returnCode = 0;
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
+@@ -1074,8 +1074,9 @@
+     public static native void onNativeMouse(int button, int action, float x, float y, boolean relative);
+     public static native void onNativeTouch(int touchDevId, int pointerFingerId,
+                                             int action, float x,
+-                                            float y, float p);
+-    public static native void onNativePen(int penId, int device_type, int button, int action, float x, float y, float p);
++                                            float y, float p, long timeNs);
++    // STAR: one device timestamp for position, pressure, buttons and the edge.
++    public static native void onNativePen(int penId, int device_type, int button, int action, float x, float y, float p, long timeNs);
+     public static native void onNativeAccel(float x, float y, float z);
+     public static native void onNativeClipboardChanged();
+     public static native void onNativeSurfaceCreated();
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
+@@ -818,6 +818,8 @@
+                     case MotionEvent.ACTION_HOVER_ENTER:
+                     case MotionEvent.ACTION_HOVER_MOVE:
+                     case MotionEvent.ACTION_HOVER_EXIT:
++                    case MotionEvent.ACTION_BUTTON_PRESS:
++                    case MotionEvent.ACTION_BUTTON_RELEASE:
+                         x = event.getX(i);
+                         y = event.getY(i);
+                         float p = event.getPressure(i);
+@@ -833,7 +835,8 @@
+                             buttons |= 0x08;
+                         }
+
+-                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
++                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p,
++                                SDLSurface.sampleTimeNs(event, -1)); // STAR pen input
+                         consumed = true;
+                         break;
+                 }
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
+@@ -257,6 +257,15 @@
+         }
+     }
+
++    // STAR: sample times are Android uptime, including the batches delivered
++    // on a single display tick. Older Android versions report milliseconds.
++    static long sampleTimeNs(MotionEvent event, int h) {
++        if (Build.VERSION.SDK_INT >= 34) {
++            return h < 0 ? event.getEventTimeNanos() : event.getHistoricalEventTimeNanos(h);
++        }
++        return (h < 0 ? event.getEventTime() : event.getHistoricalEventTime(h)) * 1000000L;
++    }
++
+     // Touch events
+     @Override
+     public boolean onTouch(View v, MotionEvent event) {
+@@ -268,8 +277,35 @@
+         int i = 0;
+         float x,y,p;
+
+-        if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN)
++        final boolean edge = action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN;
++        if (edge)
+             i = event.getActionIndex();
++
++        // Keep each historical multi-finger sample together. Flush contacts
++        // that remain on the screen before changing the pointer count.
++        if (action == MotionEvent.ACTION_MOVE || edge) {
++            for (int h = 0; h < event.getHistorySize() + (edge ? 1 : 0); ++h) {
++                final boolean last = h == event.getHistorySize();
++                final long time = sampleTimeNs(event, last ? -1 : h);
++                for (int finger = 0; finger < pointerCount; ++finger) {
++                    final int tool = event.getToolType(finger);
++                    if ((edge && finger == i) ||
++                        (tool != MotionEvent.TOOL_TYPE_FINGER && tool != MotionEvent.TOOL_TYPE_UNKNOWN))
++                        continue;
++                    x = getNormalizedX(last ? event.getX(finger) : event.getHistoricalX(finger, h));
++                    y = getNormalizedY(last ? event.getY(finger) : event.getHistoricalY(finger, h));
++                    p = last ? event.getPressure(finger) : event.getHistoricalPressure(finger, h);
++                    SDLActivity.onNativeTouch(touchDevId, event.getPointerId(finger),
++                            MotionEvent.ACTION_MOVE, x, y, Math.min(1.0f, p), time);
++                }
++            }
++        }
++        // Since Android 13 a rejected palm can leave as an individual
++        // cancelled pointer-up while the pen and the other fingers remain.
++        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) &&
++                Build.VERSION.SDK_INT >= 33 && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
++            action = MotionEvent.ACTION_CANCEL;
++        }
+
+         do {
+             int toolType = event.getToolType(i);
+@@ -304,7 +340,15 @@
+                     buttonState |= 0x08;
+                 }
+
+-                SDLActivity.onNativePen(pointerId, SDLActivity.getMotionListener().getPenDeviceType(event.getDevice()), buttonState, action, x, y, p);
++                final int deviceType = SDLActivity.getMotionListener().getPenDeviceType(event.getDevice());
++                if (action == MotionEvent.ACTION_MOVE) {
++                    for (int h = 0; h < event.getHistorySize(); ++h) {
++                        SDLActivity.onNativePen(pointerId, deviceType, buttonState, MotionEvent.ACTION_MOVE,
++                                event.getHistoricalX(i, h), event.getHistoricalY(i, h),
++                                Math.min(1.0f, event.getHistoricalPressure(i, h)), sampleTimeNs(event, h));
++                    }
++                }
++                SDLActivity.onNativePen(pointerId, deviceType, buttonState, action, x, y, p, sampleTimeNs(event, -1));
+             } else { // MotionEvent.TOOL_TYPE_FINGER or MotionEvent.TOOL_TYPE_UNKNOWN
+                 pointerId = event.getPointerId(i);
+                 x = getNormalizedX(event.getX(i));
+@@ -316,11 +360,11 @@
+                     p = 1.0f;
+                 }
+
+-                SDLActivity.onNativeTouch(touchDevId, pointerId, action, x, y, p);
++                SDLActivity.onNativeTouch(touchDevId, pointerId, action, x, y, p, sampleTimeNs(event, -1));
+             }
+
+             // Non-primary up/down
+-            if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN)
++            if (edge)
+                 break;
+         } while (++i < pointerCount);
+
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -120,7 +120,7 @@
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeTouch)(
+     JNIEnv *env, jclass jcls,
+     jint touch_device_id_in, jint pointer_finger_id_in,
+-    jint action, jfloat x, jfloat y, jfloat p);
++    jint action, jfloat x, jfloat y, jfloat p, jlong time_ns);
+
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchStart)(
+     JNIEnv *env, jclass jcls);
+@@ -138,7 +138,7 @@
+
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
+     JNIEnv *env, jclass jcls,
+-    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p);
++    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns);
+
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeAccel)(
+     JNIEnv *env, jclass jcls,
+@@ -231,12 +231,12 @@
+     { "onNativeKeyUp", "(I)V", SDL_JAVA_INTERFACE(onNativeKeyUp) },
+     { "onNativeSoftReturnKey", "()Z", SDL_JAVA_INTERFACE(onNativeSoftReturnKey) },
+     { "onNativeKeyboardFocusLost", "()V", SDL_JAVA_INTERFACE(onNativeKeyboardFocusLost) },
+-    { "onNativeTouch", "(IIIFFF)V", SDL_JAVA_INTERFACE(onNativeTouch) },
++    { "onNativeTouch", "(IIIFFFJ)V", SDL_JAVA_INTERFACE(onNativeTouch) },
+     { "onNativePinchStart", "()V", SDL_JAVA_INTERFACE(onNativePinchStart) },
+     { "onNativePinchUpdate", "(F)V", SDL_JAVA_INTERFACE(onNativePinchUpdate) },
+     { "onNativePinchEnd", "()V", SDL_JAVA_INTERFACE(onNativePinchEnd) },
+     { "onNativeMouse", "(IIFFZ)V", SDL_JAVA_INTERFACE(onNativeMouse) },
+-    { "onNativePen", "(IIIIFFF)V", SDL_JAVA_INTERFACE(onNativePen) },
++    { "onNativePen", "(IIIIFFFJ)V", SDL_JAVA_INTERFACE(onNativePen) },
+     { "onNativeAccel", "(FFF)V", SDL_JAVA_INTERFACE(onNativeAccel) },
+     { "onNativeClipboardChanged", "()V", SDL_JAVA_INTERFACE(onNativeClipboardChanged) },
+     { "nativeLowMemory", "()V", SDL_JAVA_INTERFACE(nativeLowMemory) },
+@@ -1407,11 +1407,11 @@
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeTouch)(
+     JNIEnv *env, jclass jcls,
+     jint touch_device_id_in, jint pointer_finger_id_in,
+-    jint action, jfloat x, jfloat y, jfloat p)
++    jint action, jfloat x, jfloat y, jfloat p, jlong time_ns)
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+
+-    Android_OnTouch(Android_Window, touch_device_id_in, pointer_finger_id_in, action, x, y, p);
++    Android_OnTouch(Android_Window, touch_device_id_in, pointer_finger_id_in, action, x, y, p, (Uint64)time_ns);
+
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+@@ -1468,11 +1468,12 @@
+ // Pen
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
+     JNIEnv *env, jclass jcls,
+-    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p)
++    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns)
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+
+-    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p);
++    // STAR: forward the acquisition time, not the JNI dispatch time.
++    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p, (Uint64)time_ns);
+
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+--- a/src/video/android/SDL_androidtouch.h
++++ b/src/video/android/SDL_androidtouch.h
+@@ -24,5 +24,5 @@
+
+ extern void Android_InitTouch(void);
+ extern void Android_QuitTouch(void);
+-extern void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p);
++extern void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p, Uint64 time_ns);
+ extern SDL_TouchID Android_ConvertJavaTouchID(int touchID);
+--- a/src/video/android/SDL_androidtouch.c
++++ b/src/video/android/SDL_androidtouch.c
+@@ -27,6 +27,7 @@
+ #include "SDL_androidtouch.h"
+ #include "../../events/SDL_mouse_c.h"
+ #include "../../events/SDL_touch_c.h"
++#include "../../timer/SDL_timer_c.h"
+ #include "../../core/android/SDL_android.h"
+
+ #define ACTION_DOWN 0
+@@ -66,7 +67,7 @@
+     return retval;
+ }
+
+-void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p)
++void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p, Uint64 time_ns)
+ {
+     SDL_TouchID touchDeviceId = 0;
+     SDL_FingerID fingerId = 0;
+@@ -75,6 +76,7 @@
+         return;
+     }
+
++    const Uint64 timestamp = SDL_PenCounterNS(time_ns, SDL_GetTicksNS());
+     touchDeviceId = Android_ConvertJavaTouchID(touch_device_id_in);
+
+     // Finger ID should be greater than 0
+@@ -87,20 +89,20 @@
+     switch (action) {
+     case ACTION_DOWN:
+     case ACTION_POINTER_DOWN:
+-        SDL_SendTouch(0, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_DOWN, x, y, p);
++        SDL_SendTouch(timestamp, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_DOWN, x, y, p);
+         break;
+
+     case ACTION_MOVE:
+-        SDL_SendTouchMotion(0, touchDeviceId, fingerId, window, x, y, p);
++        SDL_SendTouchMotion(timestamp, touchDeviceId, fingerId, window, x, y, p);
+         break;
+
+     case ACTION_UP:
+     case ACTION_POINTER_UP:
+-        SDL_SendTouch(0, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_UP, x, y, p);
++        SDL_SendTouch(timestamp, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_UP, x, y, p);
+         break;
+
+     case ACTION_CANCEL:
+-        SDL_SendTouch(0, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_CANCELED, x, y, p);
++        SDL_SendTouch(timestamp, touchDeviceId, fingerId, window, SDL_EVENT_FINGER_CANCELED, x, y, p);
+         break;
+
+     default:
+--- a/src/video/android/SDL_androidpen.h
++++ b/src/video/android/SDL_androidpen.h
+@@ -22,4 +22,4 @@
+
+ #include "SDL_androidvideo.h"
+
+-extern void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p);
++extern void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns); // STAR pen input
+--- a/src/video/android/SDL_androidpen.c
++++ b/src/video/android/SDL_androidpen.c
+@@ -23,6 +23,7 @@
+ #ifdef SDL_VIDEO_DRIVER_ANDROID
+
+ #include "SDL_androidpen.h"
++#include "../../timer/SDL_timer_c.h"
+ #include "../../events/SDL_pen_c.h"
+ #include "../../core/android/SDL_android.h"
+
+@@ -34,11 +35,14 @@
+ #define ACTION_HOVER_ENTER  9
+ #define ACTION_HOVER_EXIT   10
+
+-void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p)
++void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns)
+ {
+     if (!window) {
+         return;
+     }
++
++    // STAR: all fields from one MotionEvent sample share one timestamp.
++    const Uint64 timestamp = SDL_PenCounterNS(time_ns, SDL_GetTicksNS());
+
+     // pointer index starts from zero.
+     pen_id_in++;
+@@ -52,15 +56,15 @@
+         peninfo.num_buttons = 2;
+         peninfo.subtype = SDL_PEN_TYPE_PEN;
+         peninfo.device_type = device_type;
+-        pen = SDL_AddPenDevice(0, NULL, window, &peninfo, (void *) (size_t) pen_id_in, true);
++        pen = SDL_AddPenDevice(timestamp, NULL, window, &peninfo, (void *) (size_t) pen_id_in, true);
+         if (!pen) {
+             SDL_Log("error: can't add a pen device %d", pen_id_in);
+             return;
+         }
+     }
+
+-    SDL_SendPenMotion(0, pen, window, x, y);
+-    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, p);
++    SDL_SendPenMotion(timestamp, pen, window, x, y);
++    SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_PRESSURE, p);
+     // TODO: add more axis
+
+     SDL_PenInputFlags current = SDL_GetPenStatus(pen, NULL, 0);
+@@ -69,7 +73,7 @@
+         for (Uint8 i = 1; i <= 5; ++i) {
+             Uint8 mask = (1 << i);
+             if (diff & mask) {
+-                SDL_SendPenButton(0, pen, window, i, (button & mask) != 0);
++                SDL_SendPenButton(timestamp, pen, window, i, (button & mask) != 0);
+             }
+         }
+     }
+@@ -78,22 +82,22 @@
+     // we don't compare tip flags above because MotionEvent.getButtonState doesn't return stylus tip/eraser state.
+     switch (action) {
+     case ACTION_HOVER_ENTER:
+-        SDL_SendPenProximity(0, pen, window, true, true);
++        SDL_SendPenProximity(timestamp, pen, window, true, true);
+         break;
+
+     case ACTION_CANCEL:
+     case ACTION_HOVER_EXIT:  // strictly speaking, this can mean both "proximity out" and "left the View" but close enough.
+-        SDL_SendPenProximity(0, pen, window, false, false);
++        SDL_SendPenProximity(timestamp, pen, window, false, false);
+         break;
+
+     case ACTION_DOWN:
+     case ACTION_POINTER_DOWN:
+-        SDL_SendPenTouch(0, pen, window, (button & SDL_PEN_INPUT_ERASER_TIP) != 0, true);
++        SDL_SendPenTouch(timestamp, pen, window, (button & SDL_PEN_INPUT_ERASER_TIP) != 0, true);
+         break;
+
+     case ACTION_UP:
+     case ACTION_POINTER_UP:
+-        SDL_SendPenTouch(0, pen, window, (button & SDL_PEN_INPUT_ERASER_TIP) != 0, false);
++        SDL_SendPenTouch(timestamp, pen, window, (button & SDL_PEN_INPUT_ERASER_TIP) != 0, false);
+         break;
+
+     default:

@@ -11,12 +11,17 @@ struct TrackKey {
     ScoreBank bank{};
     Bytes name;
     std::size_t occurrence{};
+    std::size_t timeline{};
+    // A drawing row has no media key. Zero is the background group and
+    // positive IDs identify individual video tracks on this timeline.
+    std::optional<std::uint64_t> media;
     auto operator<=>(const TrackKey&) const = default;
 };
-inline TrackKey track_key(ScoreBank bank, const std::vector<ScoreLayer>& rows, std::size_t row) {
-    TrackKey key{bank, rows.at(row).name};
-    for (std::size_t i=0; i<row; ++i)
-        if (rows[i].name == key.name) ++key.occurrence;
+inline TrackKey track_key(ScoreBank bank, const std::vector<ScoreLayer>& rows, std::size_t row, std::size_t timeline) {
+    TrackKey key{bank, rows.at(row).name, 0, timeline};
+    for (std::size_t i = 0; i < row; ++i)
+        if (rows[i].name == key.name)
+            ++key.occurrence;
     return key;
 }
 struct TrackAppearance {
@@ -28,4 +33,4 @@ struct TrackAppearance {
     bool operator==(const TrackAppearance&) const = default;
 };
 using TrackMix = std::map<TrackKey, TrackAppearance>;
-} // namespace retas::studio
+}  // namespace retas::studio

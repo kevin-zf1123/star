@@ -5,16 +5,18 @@
 
 namespace retas::studio {
 struct ThumbnailRequest {
-    int width{}, height{}; // Display-pixel bounds. Never enlarge the source.
-    bool only{};           // Release the source after reducing it directly from the mapping.
-    bool retain_sparse{};  // preserve the rendered source for later scrubbing
-    bool transparent{};    // preserve coverage for video underlays during motion checks
-    bool show_shadow{};    // use the authored shadow guide when mixing exposure tracks
+    int width{}, height{};  // Display-pixel bounds. Never enlarge the source.
+    bool only{};            // Release the source after reducing it directly from the mapping.
+    bool retain_sparse{};   // preserve the rendered source for later scrubbing
+    bool transparent{};     // preserve coverage for video underlays during motion checks
+    bool show_shadow{};     // use the authored shadow guide when mixing exposure tracks
+    bool content{};         // Also reduce the painted bounds for detail thumbnails.
     bool operator==(const ThumbnailRequest&) const = default;
 };
 struct Thumbnail {
     int width{}, height{};
     Bytes rgba;
+    std::shared_ptr<Thumbnail> detail;
 };
 // Keep only nonempty runs of the actual AA render. Dense images can decline
 // retention when the run table and samples would exceed the original.
@@ -41,7 +43,7 @@ public:
 Thumbnail film_thumbnail(const DocumentData&);
 struct RenderKey {
     DrawingKey drawing;
-    Rect region; // document pixels
+    Rect region;  // document pixels
     bool minimum_width{}, antialias{true};
     std::optional<ThumbnailRequest> thumbnail;
     bool motion_check{}, motion_show_shadow{};
@@ -49,7 +51,7 @@ struct RenderKey {
 };
 struct Result {
     RenderKey key;
-    std::vector<PreviewPixel> pixels; // native cache before background
+    std::vector<PreviewPixel> pixels;  // native cache before background
     std::optional<PreviewPixel> background;
     std::string error;
     Thumbnail thumbnail;
@@ -89,11 +91,20 @@ public:
 };
 // Similarities in a common, paper-centred physical unit. Split inverse(B)*A
 // at the specified fraction. Neither input pose is used as the output origin.
-std::array<ReferencePose,2> inbetween_poses(ReferencePose first,ReferencePose last,double fraction);
+std::array<ReferencePose, 2> inbetween_poses(ReferencePose first, ReferencePose last, double fraction);
 // Two ordered landmarks per sheet, in source drawing pixels. Both sheets
 // meet at the same interpolated position. Drawing data stays unchanged.
 std::array<ReferencePose, 2> align_references(std::array<ContinuousViewPoint, 4>, double fraction);
 enum class ReferenceBlend { Native, Multiply, Under };
+// Only the combined timeline display uses grouped compositing. Authored
+// exports and normal light-table rows do not carry this preview state.
+struct ExposureStyle {
+    ScoreBank bank{};
+    unsigned opacity{100};
+    PreviewReferenceMode mode{};
+    unsigned tint{};
+    auto operator<=>(const ExposureStyle&) const = default;
+};
 struct ReferenceView {
     int width{}, height{};
     std::span<const PreviewPixel> pixels;
@@ -101,12 +112,11 @@ struct ReferenceView {
     DrawingKey owner{};
     int offset_x{}, offset_y{};
     ReferencePose pose{};
-    bool flip_x{},flip_y{},high_quality{true};
+    bool flip_x{}, flip_y{}, high_quality{true};
     ReferenceBlend blend{ReferenceBlend::Native};
     Homography warp{};
+    std::optional<ExposureStyle> track;
 };
 void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<const ReferenceView>);
-void display_rgba(std::span<const PreviewPixel>,
-                  std::span<std::uint8_t>,
-                  std::optional<PreviewPixel> background = {});
-} // namespace retas::studio
+void display_rgba(std::span<const PreviewPixel>, std::span<std::uint8_t>, std::optional<PreviewPixel> background = {});
+}  // namespace retas::studio

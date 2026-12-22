@@ -11,7 +11,7 @@ constexpr double grid = PressureCurve::grid;
 double nearest(double n) {
     return std::trunc(n + std::copysign(.50000001, n));
 }
-} // namespace
+}  // namespace
 PressureCurve::PressureCurve() : PressureCurve(Graph{{{0, 0}, {1, 1}}}) {
 }
 PressureCurve::PressureCurve(Graph g) : response(std::move(g)) {
@@ -107,4 +107,4 @@ Graph adjust_pressure(Graph g, bool softer) {
     }
     return g;
 }
-} // namespace retas::brush
+}  // namespace retas::brush

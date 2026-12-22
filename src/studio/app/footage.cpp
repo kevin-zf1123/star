@@ -1,34 +1,38 @@
 #include "app.hpp"
+#include "../media/projected_image.hpp"
 #include <algorithm>
 #include <cmath>
 #include <ranges>
 
 namespace retas::studio {
 namespace {
-bool has_video(const MediaTimeline& timeline) {
-    return std::ranges::any_of(timeline.tracks(),
-                               [](const auto& clip) { return clip.visible && clip.info.video(); });
+bool has_video(const App& app, std::size_t at) {
+    auto& project = app.project;
+    if (!project.sheet())
+        return false;
+    const auto rate = project.frame_rate();
+    return std::ranges::any_of(project.media().tracks(), [&](const auto& clip) {
+        return (clip.view == MediaView::Subview || clip.opacity > 0) &&
+               app.video_appearance(clip).visible.value_or(clip.visible) && clip.position(at, rate).has_value();
+    });
 }
-ui::Rect placement(const MediaClip& t, int width, int height) {
-    if (!t.width)
-        return fit({0, 0, float(width), float(height)}, t.info.width, t.info.height);
-    return {float(t.x), float(t.y), float(t.width), float(t.height)};
-}
-} // namespace
+
+}  // namespace
 bool App::media_underlay() const {
-    return std::ranges::any_of(project.media().tracks(), [](auto& t) {
-        return t.info.video() && t.visible && t.view == MediaView::Underlay && t.opacity > 0;
+    return std::ranges::any_of(project.media().tracks(), [this](const auto& t) {
+        return t.info.video() && t.view == MediaView::Underlay && t.opacity > 0 &&
+               video_appearance(t).visible.value_or(t.visible);
     });
 }
 bool App::matches_video(const std::shared_ptr<const media::VideoFrames>& value, std::size_t at) const {
     return value && value->serial == project_serial && value->revision == project.media().revision() &&
-           project.sheet() && value->fps == project.sheet()->data().general.fps && value->frame == at;
+           project.sheet() && value->fps == project.frame_rate() && value->frame == at;
 }
 bool App::accept_motion_video(std::size_t at) {
     if (matches_video(video_frame, at))
         return true;
     if (!matches_video(pending_video, at)) {
-        return !has_video(project.media());
+        return !has_video(*this, at);
     }
     video_frame = std::move(pending_video);
     composition.clear();
@@ -38,48 +42,103 @@ bool App::accept_motion_video(std::size_t at) {
     return true;
 }
 bool App::media_ready() const {
-    return !has_video(project.media()) || !project.sheet() ||
+    const bool video = motion ? has_video(*this, visible_motion_frame.value_or(motion_frame))
+                              : media_underlay() || std::ranges::any_of(project.media().tracks(), [](const auto& t) {
+                                    return t.visible && t.info.video() && t.view == MediaView::Subview;
+                                });
+    return !video || !project.sheet() ||
            matches_video(video_frame, motion ? visible_motion_frame.value_or(motion_frame) : frame);
 }
-std::optional<MediaClip> App::native_audio()const{
-    auto score=project.sheet();
-    if(!score||!score->sound_binding())return {};
-    auto& source=*score->sound_binding();
-    for(auto& clip:project.media().tracks())
-        if(clip.info.audio&&(clip.replaces_sheet_audio||clip.file==source.path))return {};
+std::optional<MediaClip> App::native_audio() const {
+    auto score = project.sheet();
+    if (!score || !score->sound_binding())
+        return {};
+    auto& source = *score->sound_binding();
+    for (auto& clip : project.media().tracks())
+        if (clip.info.audio && (clip.replaces_sheet_audio || clip.file == source.path))
+            return {};
     // ID zero is reserved for a bound score sound. It is never appended
     // to the editable media list or serialized a second time.
     MediaClip audio;
-    audio.file=source.path;
-    audio.info={source.metadata.duration_seconds,0,0,true};
+    audio.file = source.path;
+    audio.info = {source.metadata.duration_seconds, 0, 0, true};
     return audio;
 }
 void App::media_tick() {
     auto& media = project.media();
-    auto audio_track=motion?native_audio():std::nullopt;
+    auto audio_track = motion ? native_audio() : std::nullopt;
     if (!player && media.tracks().empty() && !audio_track)
         return;
     if (!player)
         player = std::make_unique<media::Player>(window->waker());
     media::Transport state;
     state.serial = project_serial;
-    state.frame = motion ? motion_frame : frame;
-    if (motion && preferences_.cache_policy.lookahead && playback_store && !media.tracks().empty())
-        state.prefetch_bytes = playback_store->limits().exposures;
-    state.fps = project.sheet() ? project.sheet()->data().general.fps : 0;
+    state.frame = motion ? motion_frame : stage_editor ? stage_editor->cursor : frame;
+    auto store = motion ? playback_store : frames;
+    if (store && !media.tracks().empty()) {
+        // Decoded video is shared by timeline scrubbing and playback.
+        // Bound it separately from the currently displayed picture.
+#ifdef RETAS_MOBILE
+        constexpr std::uint64_t ceiling = 96ull << 20;
+#else
+        constexpr std::uint64_t ceiling = 256ull << 20;
+#endif
+        state.prefetch_bytes = std::min(ceiling, store->limits().exposures);
+        const auto lookahead = std::min(preferences_.cache_policy.lookahead, 12u);
+        state.prefetch_frames = motion ? lookahead : 2 * lookahead;
+    }
+    state.fps = project.sheet() ? project.frame_rate() : 0;
     state.playing = motion && playing && !clip.frames.empty() && visible_motion_frame.has_value();
-    state.loop = motion_looping();
-    state.first = playback_first();
-    state.last = playback_last();
+    state.loop = motion && motion_looping();
+    state.first = motion ? playback_first() : 0;
+    state.last = motion ? playback_last() : std::size_t(std::max(0, project.frame_count() - 1));
     state.origin = start_time;
-    player->update(state, media, audio_track);
+    // An eye in the drawing inspector can reveal authored-hidden footage.
+    // Keep this request local to the canvas. Playback uses the saved tracks.
+    std::optional<std::vector<MediaClip>> preview;
+    const auto& tracks = media.tracks();
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        const auto& t = tracks[i];
+        const bool visible = video_appearance(t).visible.value_or(t.visible);
+        const bool silent = t.muted || !stage_video(t.id);
+        if (t.visible == visible && t.muted == silent)
+            continue;
+        if (!preview)
+            preview = tracks;
+        (*preview)[i].visible = visible;
+        (*preview)[i].muted = silent;
+    }
+    // Starting a second decoder on a trimmed long-GOP movie may take
+    // several ticks. While approaching that cut, read through its first
+    // sample early, subject to the same byte budget as normal playback.
+    // Do not widen steady-state lookahead or predict during a manual seek.
+    if (state.playing && state.prefetch_frames && state.fps > 0) {
+        const auto lead = std::min<std::size_t>(12, std::size_t(std::ceil(.25 * state.fps)));
+        for (const auto& t : preview ? *preview : tracks) {
+            if (!t.info.video() || !t.visible || (t.view == MediaView::Underlay && !t.opacity))
+                continue;
+            auto first = std::size_t(std::max(0, t.start));
+            if (first > state.last)
+                continue;
+            first = std::max(first, state.first);
+            if (first <= state.frame && !state.loop)
+                continue;
+            const auto ahead =
+                first > state.frame ? first - state.frame : state.last - state.frame + 1 + first - state.first;
+            if (ahead <= lead && t.at(first, state.fps))
+                state.prefetch_frames = std::max(state.prefetch_frames, unsigned(ahead));
+        }
+    }
+    player->update(state, media, audio_track, preview ? &*preview : nullptr);
     std::string audio;
-    auto incoming = player->poll(audio);
+    auto incoming =
+        player->poll(audio, !matches_video(video_frame, state.frame) && !matches_video(pending_video, state.frame));
     bool changed = false;
     // Align the picture by the project frame, including holds of the same
     // cel. A completed decode for a superseded seek must not replace it.
-    const auto displayed = motion ? visible_motion_frame.value_or(motion_frame) : frame;
-    if (video_frame && !matches_video(video_frame, displayed)) {
+    // Retain the previous complete set until its replacement is ready.
+    // A sheet, frame-rate or media change invalidates that set immediately.
+    if (video_frame && !matches_video(video_frame, video_frame->frame)) {
         video_frame.reset();
         changed = true;
     }
@@ -96,62 +155,100 @@ void App::media_tick() {
     }
     const std::string error =
         !audio.empty() ? audio : (!media.error().empty() ? media.error() : (video_frame ? video_frame->error : ""));
+    if (!audio.empty() && opts.check_playback && state.playing)
+        throw std::runtime_error("Playback check failed to decode reference audio: " + audio);
     if (!error.empty() && media_error != error)
         message(tr(error));
     if (!error.empty() || !state.playing)
         media_error = error;
     if (changed) {
+        if (stage_editor && scene().contains(StageGate))
+            scene().invalidate(StageGate);
         composition.clear();
         if (scene().contains(Canvas))
             scene().invalidate(Canvas);
         redraw(SubviewImage);
     }
 }
-void App::apply_media(std::span<PreviewPixel> pixels, Rect region) {
+void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<const MediaClip> tracks) {
     if (!media_ready() || !video_frame || video_frame->pictures.empty() || !project.active_id())
         return;
-    auto& paper = project.active().document->data.base;
-    // The preview cache stores colour complemented against white. Deposit only
-    // into remaining coverage. This same rule applies to every live stroke patch.
-    for (const auto& t : project.media().tracks()) {
-        if (!t.visible || !t.opacity || t.view != MediaView::Underlay)
+    const auto& page = project.active().document->data.base;
+    // The preview cache stores the complement against white. Deposit into
+    // remaining coverage, from the nearest movie to the farthest.
+    for (const auto& t : tracks | std::views::reverse) {
+        if (!t.info.video() || !t.opacity || t.view != MediaView::Underlay)
+            continue;
+        const auto style = video_appearance(t);
+        if (!style.visible.value_or(t.visible))
             continue;
         auto it = video_frame->pictures.find(t.id);
         if (it == video_frame->pictures.end())
             continue;
-        const auto& img = *it->second;
-        const auto box = placement(t, paper.width(), paper.height());
-        if (box.empty())
-            continue;
-        const auto opacity = unsigned(std::lround(255 * t.opacity));
-        auto left = std::max(0., std::ceil(double(box.x) - region.x - .5));
-        auto right = std::min(double(region.width), std::ceil(double(box.x) + box.w - region.x - .5));
-        auto top = std::max(0., std::ceil(double(box.y) - region.y - .5));
-        auto bottom = std::min(double(region.height), std::ceil(double(box.y) + box.h - region.y - .5));
-        if (top >= bottom || left >= right)
-            continue;
-        std::vector<std::size_t> columns;
-        for (int x = int(left); x < int(right); ++x)
-            columns.push_back(4 * std::size_t(std::clamp(
-                                      (region.x + x + .5 - box.x) * img.width / box.w, 0., double(img.width - 1))));
-        for (int y = int(top); y < int(bottom); ++y) {
-            const auto sy = std::size_t(
-                std::clamp((region.y + y + .5 - box.y) * img.height / box.h, 0., double(img.height - 1)));
-            const auto* row = img.rgba.data() + sy * img.width * 4;
-            auto* dest = pixels.data() + std::size_t(y) * region.width + int(left);
-            for (auto x : columns) {
-                auto& d = *dest++;
+        const auto exposure = project.stage().video_sample(t, frame, page.width(), page.height(), false);
+        const auto opacity = unsigned(std::lround(255 * exposure.opacity * style.opacity / 100.));
+        PreviewReferenceOptions mapping;
+        mapping.mode = style.mode;
+        const auto tint = style.tint.value_or(0);
+        mapping.monotone_color = Pixel::rgba8(tint >> 16, (tint >> 8) & 255, tint & 255);
+        media::ProjectedImage projected(exposure.placement);
+        projected.sample(
+            *it->second, region, [](int) {},
+            [&](int x, int y, const std::uint8_t* src) {
+                auto& d = pixels[std::size_t(y - region.y) * region.width + x - region.x];
                 if (d.a == 255)
-                    continue;
-                auto src = row + x;
+                    return;
                 const auto a = ((255 - d.a) * opacity * src[3] + 32512u) / 65025u;
                 auto behind = [&](int value, int c) {
                     return std::uint8_t(std::max(0, (d.a ? value : 255) - int(((255 - c) * a + 127) / 255)));
                 };
-                d = {behind(d.r, src[0]), behind(d.g, src[1]), behind(d.b, src[2]), std::uint8_t(d.a + a)};
-            }
+                PreviewPixel color{src[0], src[1], src[2], 255};
+                if (mapping.mode != PreviewReferenceMode::Color)
+                    color = preview_reference_behind({}, color, mapping);
+                d = {behind(d.r, color.r), behind(d.g, color.g), behind(d.b, color.b), std::uint8_t(d.a + a)};
+            });
+    }
+}
+void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homography& placement, float opacity,
+                          int width, int height) {
+    if (!image || opacity <= 0 || paper.empty())
+        return;
+    auto sheet = p.clipped(paper_transform.bounds(paper));
+    const float scale = paper.w / width;
+    const auto& m = placement.m;
+    const bool rotated = std::abs(paper_transform.x.x * paper_transform.x.y) > 1e-6f;
+    if (rotated) {
+        const media::ProjectedImage projection(placement);
+        if (std::ranges::any_of(projection.corners, [&](auto point) {
+                return point.x < 0 || point.y < 0 || point.x > width || point.y > height;
+            })) {
+            // Window scissors alone cannot clip the sloped paper edges.
+            const auto r = projection.bounds({0, 0, width, height});
+            if (r.width <= 0 || r.height <= 0)
+                return;
+            auto clipped = std::make_shared<ui::Image>(r.width, r.height);
+            clipped->color_space = image->color_space;
+            projection.sample(
+                *image, r, [](int) {},
+                [&](int x, int y, const std::uint8_t* src) {
+                    auto* dst = clipped->rgba.data() + 4 * (std::size_t(y - r.y) * r.width + x - r.x);
+                    std::copy_n(src, 4, dst);
+                });
+            const ui::Rect dest{paper.x + r.x * scale, paper.y + r.y * scale, r.width * scale, r.height * scale};
+            sheet.transformed_image(dest, std::move(clipped), paper_transform, {1, 1, 1, opacity});
+            return;
         }
     }
+    if (!m[1] && !m[3] && !m[6] && !m[7] && m[8] == 1 && m[0] > 0 && m[4] > 0) {
+        const ui::Rect r{float(paper.x + scale * m[2]), float(paper.y + scale * m[5]), float(scale * m[0]),
+                         float(scale * m[4])};
+        sheet.transformed_image(r, image, paper_transform, {1, 1, 1, opacity});
+        return;
+    }
+    const auto start = paper_transform.map({paper.x, paper.y});
+    const Homography view{{paper_transform.x.x * scale, paper_transform.y.x * scale, start.x,
+                           paper_transform.x.y * scale, paper_transform.y.y * scale, start.y, 0, 0, 1}};
+    sheet.projected_image(image, (view * placement).m, opacity);
 }
 void App::paint_footage(ui::Painter& p, int width, int height) {
     static const ui::Picture white = [] {
@@ -159,19 +256,39 @@ void App::paint_footage(ui::Painter& p, int width, int height) {
         std::ranges::fill(image->rgba, 255);
         return image;
     }();
-    p.transformed_image(paper, white, paper_transform);
-    if (!media_ready() || !video_frame || video_frame->serial != project_serial)
+    auto background = white;
+    if (auto color = paper_background(project); color && color->a) {
+        auto image = std::make_shared<ui::Image>(1, 1);
+        image->color_space = 1;
+        unsigned k = 0;
+        for (unsigned value : {color->r, color->g, color->b})
+            image->rgba[k++] = std::uint8_t((value * color->a + 255 * (255 - color->a) + 127) / 255);
+        image->rgba[3] = 255;
+        background = std::move(image);
+    }
+    p.transformed_image(paper, background, paper_transform);
+    if (!media_ready() || !video_frame || video_frame->serial != project_serial ||
+        (motion && !matches_video(video_frame, visible_motion_frame.value_or(motion_frame))))
         return;
-    for (auto& t : project.media().tracks() | std::views::reverse) {
-        if (!t.visible || !t.opacity || t.view != MediaView::Underlay)
+    for (const auto& t : project.media().tracks()) {
+        auto style = video_appearance(t);
+        if (!style.visible.value_or(t.visible) || !t.opacity || t.view != MediaView::Underlay)
             continue;
         auto it = video_frame->pictures.find(t.id);
         if (it == video_frame->pictures.end())
             continue;
-        auto box = placement(t, width, height);
-        const float scale = paper.w / width;
-        ui::Rect r{paper.x + scale * box.x, paper.y + scale * box.y, scale * box.w, scale * box.h};
-        p.transformed_image(r, it->second, paper_transform, {1, 1, 1, float(t.opacity)});
+        int w = project.active_id() ? project.active().document->data.base.width() : width;
+        int h = project.active_id() ? project.active().document->data.base.height() : height;
+        auto& stage = project.stage();
+        auto pose = stage.video_sample(t, visible_motion_frame.value_or(motion_frame), w, h);
+        auto [ix, iy] = pose.inset;
+        auto area = paper;
+        area.x += ix * paper.w / width;
+        area.y += iy * paper.h / height;
+        area.w -= 2 * ix * paper.w / width;
+        area.h -= 2 * iy * paper.h / height;
+        auto clipped = p.clipped(paper_transform.bounds(area));
+        paint_placement(clipped, it->second, pose.placement, float(style.opacity * .01 * pose.opacity), width, height);
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

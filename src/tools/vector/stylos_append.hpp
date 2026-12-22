@@ -6,4 +6,4 @@ namespace retas::ink_detail {
 // independent strokes and outlines without a magnet or selection.
 std::unique_ptr<Document> isolated_owner(const DocumentData&);
 bool append_line(Layer& target, const Layer& line);
-} // namespace retas::ink_detail
+}  // namespace retas::ink_detail

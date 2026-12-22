@@ -31,6 +31,7 @@
 !cmake/StudioInput.hpp.in
 !cmake/StudioIcon.json
 !cmake/StudioWindows.rc.in
+!cmake/StarAndroid.map
 
 # Studio source resources. Personal input presets and compiled catalogs stay local.
 !resources/
@@ -96,6 +97,7 @@
 !tools/ci/*.sh
 !tools/ci/*.json
 !tools/ci/*.md
+!tools/ci/sdl-pen.patch
 !tools/android/AndroidManifest.xml
 !tools/android/*.java
 !tools/android/*.py

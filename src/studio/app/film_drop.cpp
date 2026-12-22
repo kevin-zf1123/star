@@ -4,25 +4,24 @@
 
 namespace retas::studio {
 void App::add_reference(DrawingId id, ReferenceScope scope) {
-    if (scope==ReferenceScope::Drawing && id==project.active_id()) {
+    if (scope == ReferenceScope::Drawing && id == project.active_id()) {
         message(tr("light.same"));
         return;
     }
-    const bool registered=project.reference_info(id,scope).has_value();
+    const bool registered = project.reference_info(id, scope).has_value();
     project.reference(std::array{id}, scope);
-    if(!registered && preferences_.table.automatic)
-        project.set_reference_opacity(id,preferences_.table.initial,scope);
+    if (!registered && preferences_.table.automatic)
+        project.set_reference_opacity(id, preferences_.table.initial, scope);
     request(id, true);
     composition.clear();
     light_hidden = false;
     reference_to_move = id;
-    selected_light=scope;
+    selected_light = scope;
     refresh();
 }
 void App::film_ghosts() {
-    if (panels.all(ThumbStart).empty() && liquid.pages.handles.empty() && panels.all(20604).empty())
-        return;
     auto make = [&](ui::Id surface) {
+        deck_overlay(surface);
         ui::Widget w{dynamic_id++, 0, ui::Kind::Group, {}, 500};
         w.surface = surface;
         film_hints[surface] = w.id;
@@ -60,6 +59,7 @@ void App::film_ghosts() {
         make(surface);
 }
 void App::clear_film_drop() {
+    close_deck();
     if (!film_drop)
         return;
     if (auto it = film_hints.find(film_drop->surface); it != film_hints.end() && scene().contains(it->second))
@@ -69,10 +69,10 @@ void App::clear_film_drop() {
 void App::drop_on_sheet(DrawingId id, std::size_t target_track, std::size_t target_frame) {
     if (!project.sheet() || motion)
         return;
-    if(target_track>=layers(project.sheet()->data(),bank).size()) {
-        project.set_draft(target_track,target_frame,id);
+    if (target_track >= layers(project.sheet()->data(), bank).size()) {
+        project.set_draft(target_track, target_frame, id);
         timeline_selection.clear();
-        seek_timeline(target_track,target_frame);
+        seek_timeline(target_track, target_frame);
         return;
     }
     project.place_exposure(bank, target_track, target_frame, id);
@@ -81,7 +81,7 @@ void App::drop_on_sheet(DrawingId id, std::size_t target_track, std::size_t targ
     seek(target_frame);
     rebuild = true;
 }
-std::pair<ui::Id,ui::Point> App::drop_position(const ui::Event& event) {
+std::pair<ui::Id, ui::Point> App::drop_position(const ui::Event& event) {
     // Captured mouse and pen packets can stay in the source window's space
     // after crossing another display. Resolve the frontmost real destination.
     auto at = event.position;
@@ -96,18 +96,18 @@ std::pair<ui::Id,ui::Point> App::drop_position(const ui::Event& event) {
         if (it == panels.detached.end())
             continue;
         const float factor = window->panel_scale(f->root);
-        ui::Point local{(at.x-it->second.x) / factor, (at.y-it->second.y) / factor};
+        ui::Point local{(at.x - it->second.x) / factor, (at.y - it->second.y) / factor};
         if (scene().viewport(f->root).contains(local)) {
-            return {f->root,local};
+            return {f->root, local};
         }
     }
-    return {0,at};
+    return {0, at};
 }
 void App::move_film(DrawingId id, const ui::Event& event, bool release) {
-    auto [surface,at]=drop_position(event);
+    auto [surface, at] = drop_position(event);
     FilmDrop drop;
-    drop.drawing=id;
-    drop.surface=surface;
+    drop.drawing = id;
+    drop.surface = surface;
     auto hit = scene().hit(at, drop.surface);
     if (auto it = passive_documents.find(hit); it != passive_documents.end()) {
         drop.view = it->second;
@@ -139,6 +139,18 @@ void App::move_film(DrawingId id, const ui::Event& event, bool release) {
         }
     if (drop.target == FilmDrop::None)
         drop.area = {at.x + 9, at.y + 12, 112, 28};
+    if ((drop.target == FilmDrop::CanvasView && hit == Canvas && !(event.modifiers & ui::Alt)) ||
+        drop.target == FilmDrop::LocalLight || drop.target == FilmDrop::SharedLight || drop.target == FilmDrop::None) {
+        if (drag_reference(event, release, id)) {
+            if (auto it = film_hints.find(surface); it != film_hints.end() && scene().contains(it->second))
+                scene().set_bounds(it->second, {});
+            if (release)
+                film_drop.reset();
+            else
+                film_drop = drop;
+            return;
+        }
+    }
     clear_film_drop();
     if (!release) {
         film_drop = drop;
@@ -158,14 +170,15 @@ void App::move_film(DrawingId id, const ui::Event& event, bool release) {
         activate(id);
         break;
     case FilmDrop::TimelineCell:
+        focus_bank(drop.bank, drop.track);
         drop_on_sheet(id, drop.track, drop.frame);
         break;
     case FilmDrop::LocalLight:
         add_reference(id, ReferenceScope::Drawing);
-        if(auto it=panels.layout.orbs.find(drop.view);
-           it!=panels.layout.orbs.end() && it->second.role==OrbRole::LightPager) {
+        if (auto it = panels.layout.orbs.find(drop.view);
+            it != panels.layout.orbs.end() && it->second.role == OrbRole::LightPager) {
             liquid.pages.light_pages.clear();
-            rebuild=true;
+            rebuild = true;
         }
         break;
     case FilmDrop::SharedLight:
@@ -175,4 +188,4 @@ void App::move_film(DrawingId id, const ui::Event& event, bool release) {
         break;
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

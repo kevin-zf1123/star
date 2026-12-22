@@ -50,10 +50,9 @@ ContentId content_id(std::span<const std::uint8_t> bytes) {
     android::sha256(bytes, out);
 #else
     unsigned length{};
-    if (EVP_Digest(bytes.data(), bytes.size(), out.data(), &length, EVP_sha256(), nullptr) != 1 ||
-        length != out.size())
+    if (EVP_Digest(bytes.data(), bytes.size(), out.data(), &length, EVP_sha256(), nullptr) != 1 || length != out.size())
         throw std::runtime_error("Cannot identify the cache source");
 #endif
     return out;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

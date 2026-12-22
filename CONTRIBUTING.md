@@ -31,16 +31,18 @@ We welcome code, tests, translations and documentation under the [BSD 3-Clause L
 
 ## Checks
 
-在仓库根目录把示例路径换成本次修改的文件。只保留相关的格式调整。
+在仓库根目录指定修改的文件或目录。`--format` 只调整格式，保留头文件顺序。`--check-format` 只检查格式，`--lint` 只运行 cpplint。省略这些选项时同时检查两项。用 `--all` 替代路径可以选择整仓手写源码，跳过生成的注册表和测试数据。
 
-Run these commands at the repository root with your changed files. Keep formatting edits local to the change.
+Run the helper at the repository root with the changed files or directories. Use `--format` to format in place and preserve include order, `--check-format` to check formatting alone or `--lint` for cpplint alone. The default runs both checks. Replace the paths with `--all` for all handwritten sources. The helper skips the generated registry and test fixtures.
 
-リポジトリのルートで変更したファイルを指定し、書式の変更は該当箇所に限定してください。
+リポジトリのルートで変更したファイルかディレクトリを指定します。`--format` はインクルード順を保持して整形し、`--check-format` は書式のみ、`--lint` は cpplint のみを確認します。指定がなければ両方を確認します。パスの代わりに `--all` を使うと、生成したレジストリとテストデータを除く手書きのソース全体が対象になります。
 
 ```sh
 python3 -m pip install "clang-format==21.*" cpplint
-clang-format -i src/studio/render/main.cpp
-python3 -m cpplint src/studio/render/main.cpp
+python3 tools/ci/lint.py --format src/studio/render/main.cpp
+python3 tools/ci/lint.py src/studio/render/main.cpp
+python3 tools/ci/lint.py --all --check-format
+python3 tools/ci/lint.py --all --lint --summary
 ```
 
 按改动选择测试。Choose the tests that exercise your change. 変更した機能に合わせてテストを選んでください。

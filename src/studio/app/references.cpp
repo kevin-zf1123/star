@@ -36,36 +36,35 @@ void App::check_references(fs::path add) {
     if (items.empty())
         return;
     checking_serial = project_serial;
-    checking = std::async(std::launch::async,
-                          [items = std::move(items),
-                           err1 = tr("references.filename_extension_does_not_match_the_drawing"),
-                           err0 = tr("references.choose_a_dga_or_cel_file")]() mutable {
-                              std::vector<ReferenceUpdate> changed;
-                              for (auto& item : items) {
-                                  try {
-                                      auto type = utf8(item.path.extension());
-                                      for (auto& ch : type)
-                                          if (ch >= 'A' && ch <= 'Z')
-                                              ch += 'a' - 'A';
-                                      if (type != ".dga" && type != ".cel")
-                                          throw std::invalid_argument(err0);
-                                      auto bytes = read_file(item.path);
-                                      if (item.snapshot.drawing && *item.snapshot.drawing == bytes)
-                                          continue;
-                                      auto data = decode_cel(bytes);
-                                      if ((type == ".dga") != data.dga)
-                                          throw std::invalid_argument(err1);
-                                      if (item.snapshot.revision == UINT64_MAX)
-                                          throw std::overflow_error("Reference revision overflow");
-                                      ++item.snapshot.revision;
-                                      item.snapshot.drawing = std::make_shared<const Bytes>(std::move(bytes));
-                                  } catch (const std::exception& e) {
-                                      item.error = e.what();
-                                  }
-                                  changed.push_back(std::move(item));
-                              }
-                              return changed;
-                          });
+    checking = std::async(std::launch::async, [items = std::move(items),
+                                               err1 = tr("references.filename_extension_does_not_match_the_drawing"),
+                                               err0 = tr("references.choose_a_dga_or_cel_file")]() mutable {
+        std::vector<ReferenceUpdate> changed;
+        for (auto& item : items) {
+            try {
+                auto type = utf8(item.path.extension());
+                for (auto& ch : type)
+                    if (ch >= 'A' && ch <= 'Z')
+                        ch += 'a' - 'A';
+                if (type != ".dga" && type != ".cel")
+                    throw std::invalid_argument(err0);
+                auto bytes = read_file(item.path);
+                if (item.snapshot.drawing && *item.snapshot.drawing == bytes)
+                    continue;
+                auto data = decode_cel(bytes);
+                if ((type == ".dga") != data.dga)
+                    throw std::invalid_argument(err1);
+                if (item.snapshot.revision == UINT64_MAX)
+                    throw std::overflow_error("Reference revision overflow");
+                ++item.snapshot.revision;
+                item.snapshot.drawing = std::make_shared<const Bytes>(std::move(bytes));
+            } catch (const std::exception& e) {
+                item.error = e.what();
+            }
+            changed.push_back(std::move(item));
+        }
+        return changed;
+    });
     if (modal_references)
         rebuild = true;
 }
@@ -106,7 +105,9 @@ void App::update_pin(DrawingId id) {
         subview = next;
     if (reference_to_move == id)
         reference_to_move = next;
-    for(auto& [_,position]:documents)if(position.drawing==id)position.drawing=next;
+    for (auto& [_, position] : documents)
+        if (position.drawing == id)
+            position.drawing = next;
     for (auto& marked : selection)
         if (marked == id)
             marked = next;
@@ -125,36 +126,22 @@ void App::reference_panel(ui::Rect v) {
     const auto w = std::min(570.f, v.w - 24), h = std::min(482.f, v.h - 24);
     ui::Widget modal{Dlg, 0, ui::Kind::Modal, {(v.w - w) / 2, (v.h - h) / 2, w, h}, 22};
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    settings_modal(std::move(modal), SettingsClose, close, {w-44,15,32,32});
+    settings_modal(std::move(modal), SettingsClose, close, {w - 44, 15, 32, 32});
     const auto refs = project.references();
     label(580, Dlg, {22, 14, 160, 34}, tr("key_manager.light_table"), 19);
     button(
-        581,
-        Dlg,
-        {w - 278, 15, 120, 33},
-        tr("references.pin_file"),
-        [this] { select_reference(); },
-        false,
+        581, Dlg, {w - 278, 15, 120, 33}, tr("references.pin_file"), [this] { select_reference(); }, false,
         !checking.valid());
     button(
-        582,
-        Dlg,
-        {w - 149, 15, 98, 33},
-        checking.valid() ? tr("references.checking") : tr("references.check_now"),
-        [this] { check_references(); },
-        false,
-        !checking.valid());
+        582, Dlg, {w - 149, 15, 98, 33}, checking.valid() ? tr("references.checking") : tr("references.check_now"),
+        [this] { check_references(); }, false, !checking.valid());
     label(583, Dlg, {22, 58, w - 44, 22}, tr("references.pinned_files_are_checked_on_focus_only_update"), 12);
     auto rows = std::size_t(std::max(1.f, (h - 155) / 55));
     if (reference_start >= refs.size())
         reference_start = refs.empty() ? 0 : (refs.size() - 1) / rows * rows;
     if (refs.empty())
-        label(584,
-              Dlg,
-              {20, 111, w - 40, 45},
-              keys.hint("references.select_several_drawings_or_add_an_external_dga"),
-              13,
-              ui::Align::Center);
+        label(584, Dlg, {20, 111, w - 40, 45}, keys.hint("references.select_several_drawings_or_add_an_external_dga"),
+              13, ui::Align::Center);
     for (std::size_t i = 0; i < rows && i + reference_start < refs.size(); ++i) {
         const auto ref = refs[reference_start + i];
         const auto& d = project.drawing(ref.id);
@@ -169,29 +156,20 @@ void App::reference_panel(ui::Rect v) {
             if (auto it = cache.find(ref.id); it != cache.end() && it->second.thumb) {
                 auto pic = it->second.thumb;
                 auto s = std::min(box.w / pic->width, box.h / pic->height);
-                p.image({box.x + (box.w - s * pic->width) / 2,
-                         box.y + (box.h - s * pic->height) / 2,
-                         s * pic->width,
+                p.image({box.x + (box.w - s * pic->width) / 2, box.y + (box.h - s * pic->height) / 2, s * pic->width,
                          s * pic->height},
                         pic);
             }
         };
         put(preview);
-        label(base + 1,
-              Dlg,
-              {97, y, w - 303, 24},
+        label(base + 1, Dlg, {97, y, w - 303, 24},
               d.name + (d.pinned ? " · v" + std::to_string(d.pinned->revision) : std::string{}));
         if (ref.tracked)
             label(base + 2, Dlg, {97, y + 22, w - 303, 20}, info, 12);
         else {
             auto id = dynamic_id++;
             label(base + 2, Dlg, {97, y + 22, 48, 23}, std::to_string(ref.opacity) + "%", 12);
-            slider(id,
-                   Dlg,
-                   {145, y + 22, std::max(1.f, w - 351), 23},
-                   0,
-                   100,
-                   ref.opacity,
+            slider(id, Dlg, {145, y + 22, std::max(1.f, w - 351), 23}, 0, 100, ref.opacity,
                    [this, key = ref.id, base](double n) {
                        auto percent = unsigned(std::round(n));
                        if (project.set_reference_opacity(key, percent)) {
@@ -204,64 +182,43 @@ void App::reference_panel(ui::Rect v) {
         }
         if (!d.available)
             button(
-                base + 3,
-                Dlg,
-                {w - 196, y + 5, 94, 33},
-                tr("align.move"),
+                base + 3, Dlg, {w - 196, y + 5, 94, 33}, tr("align.move"),
                 [this, ref, close] {
                     reference_to_move = ref.id;
                     close();
                     select_tool(Tool::LightMove);
                 },
-                reference_to_move == ref.id,
-                project.editable() && ref.id != project.active_id());
+                reference_to_move == ref.id, project.editable() && ref.id != project.active_id());
         if (d.available)
             button(
-                base + 3,
-                Dlg,
-                {w - 196, y + 5, 94, 33},
+                base + 3, Dlg, {w - 196, y + 5, 94, 33},
                 tr("references.update_v") + std::to_string(d.available->revision),
-                [this, id = d.id] { update_pin(id); },
-                true,
-                !checking.valid());
-        button(base + 4, Dlg, {w - 94, y + 5, 73, 33}, tr("references.remove"), [this, id = d.id, scope=ref.scope] {
-            project.unreference(id,scope);
+                [this, id = d.id] { update_pin(id); }, true, !checking.valid());
+        button(base + 4, Dlg, {w - 94, y + 5, 73, 33}, tr("references.remove"), [this, id = d.id, scope = ref.scope] {
+            project.unreference(id, scope);
             rebuild = true;
         });
     }
     if (refs.size() > rows) {
         button(
-            585,
-            Dlg,
-            {22, h - 52, 74, 32},
-            tr("dialogs.previous"),
+            585, Dlg, {22, h - 52, 74, 32}, tr("dialogs.previous"),
             [this, rows] {
                 reference_start -= std::min(rows, reference_start);
                 rebuild = true;
             },
-            false,
-            reference_start != 0);
+            false, reference_start != 0);
         button(
-            586,
-            Dlg,
-            {103, h - 52, 74, 32},
-            tr("dialogs.next"),
+            586, Dlg, {103, h - 52, 74, 32}, tr("dialogs.next"),
             [this, rows] {
                 reference_start += rows;
                 rebuild = true;
             },
-            false,
-            reference_start + rows < refs.size());
+            false, reference_start + rows < refs.size());
     }
     if (w > 426)
         button(
-            588,
-            Dlg,
-            {194, h - 52, w - 316, 32},
-            tr("align.start"),
-            [this] { start_alignment(); },
-            false,
+            588, Dlg, {194, h - 52, w - 316, 32}, tr("align.start"), [this] { start_alignment(); }, false,
             bool(alignment_pair()[1]));
     button(587, Dlg, {w - 108, h - 52, 86, 32}, tr("dialogs.done"), close, true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

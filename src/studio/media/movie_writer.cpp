@@ -1,4 +1,5 @@
 #include "movie_writer.hpp"
+#include "recording_codec.hpp"
 #ifdef STAR_MOVIE_JPEG
 #include "../../io/image/batch_image_native.h"
 #endif
@@ -162,7 +163,7 @@ class Avi final : public JpegMovie {
             b.zeros(4);
         } else
             b.text("vidsMJPG");
-        b.zeros(12); // flags, priority/language, initial frames
+        b.zeros(12);  // flags, priority/language, initial frames
         b.le(audio ? 4 : 1);
         b.le(audio ? rate * 4 : spec.fps);
         b.le(0);
@@ -380,16 +381,62 @@ public:
     }
 };
 
+Buffer video_entry(unsigned w, unsigned h, Data config, bool animation) {
+    const bool hevc = !config.empty();
+    Buffer sample;
+    sample.zeros(6);
+    sample.be(1, 2);
+    sample.zeros(16);
+    sample.be(hevc ? (w + 1) & ~1u : w, 2);
+    sample.be(hevc ? (h + 1) & ~1u : h, 2);
+    sample.be(72 << 16);
+    sample.be(72 << 16);
+    sample.zeros(4);
+    sample.be(1, 2);
+    sample.zeros(32);
+    sample.be(24, 2);
+    sample.be(65535, 2);
+    if (hevc && ((w | h) & 1)) {
+        Buffer aperture;
+        for (auto dim : {w, h}) {
+            aperture.be(dim);
+            aperture.be(1);
+        }
+        // 4:2:0 needs a whole chroma sample. Exclude only the replicated
+        // edge at the right and bottom of odd paper.
+        for (auto dim : {w, h}) {
+            aperture.be(dim & 1 ? UINT32_MAX : 0);
+            aperture.be(2);
+        }
+        sample.box("clap", aperture);
+    }
+    if (hevc) {
+        sample.box("hvcC", config);
+        Buffer color;
+        color.text("nclx");
+        color.be(1, 2);
+        color.be(13, 2);
+        color.be(1, 2);
+        color.zeros(1);
+        sample.box("colr", color);
+    }
+    if (animation)
+        sample.be(0);
+    return sample;
+}
+void movie_matrix(Buffer& b) {
+    for (auto n : {65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000})
+        b.be(n);
+}
 // A JPEG track preserves the exact aperture when a 4:2:0 encoder would
 // round down. Lossless stereo uses ALAC's direct (uncompressed) sample mode.
-class IntraMp4 final : public JpegMovie {
+class PacketMp4 final : public JpegMovie {
     std::vector<std::uint64_t> video, audio;
     std::vector<std::uint32_t> sizes, counts;
+    std::vector<Bytes> configurations;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> changes;
+    std::vector<std::uint32_t> sync;
     std::uint64_t media_start{};
-    static void matrix(Buffer& b) {
-        for (auto n : {65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000})
-            b.be(n);
-    }
     Buffer track(bool sound) const {
         Buffer tr, t, md, m, handler, info, header, dinf, ref, url, stbl, descriptions, sample, timing, chunk,
             sizes_box, offsets;
@@ -402,7 +449,7 @@ class IntraMp4 final : public JpegMovie {
         t.zeros(12);
         t.be(sound ? 256 : 0, 2);
         t.zeros(2);
-        matrix(t);
+        movie_matrix(t);
         t.be(sound ? 0 : spec.width, 2);
         t.zeros(2);
         t.be(sound ? 0 : spec.height, 2);
@@ -430,7 +477,8 @@ class IntraMp4 final : public JpegMovie {
         dinf.box("dref", ref);
         info.box("dinf", dinf);
         descriptions.zeros(4);
-        descriptions.be(1);
+        const bool hevc = !sound && !configurations.empty();
+        descriptions.be(hevc ? configurations.size() : 1);
         sample.zeros(6);
         sample.be(1, 2);
         if (sound) {
@@ -452,17 +500,11 @@ class IntraMp4 final : public JpegMovie {
             sample.box("alac", config);
             descriptions.box("alac", sample);
         } else {
-            sample.zeros(16);
-            sample.be(spec.width, 2);
-            sample.be(spec.height, 2);
-            sample.be(72 << 16);
-            sample.be(72 << 16);
-            sample.zeros(4);
-            sample.be(1, 2);
-            sample.zeros(32);
-            sample.be(24, 2);
-            sample.be(65535, 2);
-            descriptions.box("jpeg", sample);
+            if (!hevc)
+                descriptions.box("jpeg", video_entry(spec.width, spec.height, {}, false));
+            else
+                for (const auto& data : configurations)
+                    descriptions.box("hvc1", video_entry(spec.width, spec.height, data, false));
         }
         stbl.box("stsd", descriptions);
         Buffer durations;
@@ -483,9 +525,25 @@ class IntraMp4 final : public JpegMovie {
         timing.be(durations.size() / 8);
         timing.data_from(durations);
         stbl.box("stts", timing);
+        if (hevc) {
+            Buffer keys;
+            keys.zeros(4);
+            keys.be(sync.size());
+            for (auto number : sync)
+                keys.be(number);
+            stbl.box("stss", keys);
+        }
         chunk.zeros(4);
-        for (int i = 0; i < 4; i++)
-            chunk.be(1);
+        if (hevc) {
+            chunk.be(changes.size());
+            for (auto [index, config] : changes) {
+                chunk.be(index);
+                chunk.be(1);
+                chunk.be(config);
+            }
+        } else
+            for (int i = 0; i < 4; i++)
+                chunk.be(1);
         stbl.box("stsc", chunk);
         sizes_box.zeros(8);
         const auto& packet_sizes = sound ? sound_sizes : sizes;
@@ -520,13 +578,13 @@ class IntraMp4 final : public JpegMovie {
                 used = (used + take) % 8;
             }
         };
-        put(1, 3);  // channel pair
-        put(0, 16); // instance and reserved fields
-        put(9, 4);  // explicit sample count, 16-bit raw stereo
+        put(1, 3);   // channel pair
+        put(0, 16);  // instance and reserved fields
+        put(9, 4);   // explicit sample count, 16-bit raw stereo
         put(n, 32);
         for (std::size_t i = 0; i < interleaved.size(); i += 2)
             put(unsigned(interleaved[i]) | (unsigned(interleaved[i + 1]) << 8), 16);
-        put(7, 3); // end element, zero-padded to a byte
+        put(7, 3);  // end element, zero-padded to a byte
         audio.push_back(file.at());
         counts.push_back(n);
         sound_sizes.push_back(narrow(packet.size()));
@@ -552,7 +610,7 @@ class IntraMp4 final : public JpegMovie {
         h.be(65536);
         h.be(256, 2);
         h.zeros(10);
-        matrix(h);
+        movie_matrix(h);
         h.zeros(24);
         h.be(spec.audio ? 3 : 2);
         movie.box("mvhd", h);
@@ -564,7 +622,22 @@ class IntraMp4 final : public JpegMovie {
     }
 
 public:
-    IntraMp4(const Path& path, MovieSpec size, std::stop_token token) : JpegMovie(path, size, token) {
+    void hevc_sample(RecordedSample sample) {
+        encoded(sample.hevc() && !sample.data.empty() && sample.width == unsigned(spec.width) &&
+                sample.height == unsigned(spec.height) && (frame || sample.key));
+        const auto number = narrow(++frame);
+        if (sample.key)
+            sync.push_back(number);
+        if (changes.empty() || configurations[changes.back().second - 1] != sample.configuration) {
+            encoded(sample.key);
+            const auto index = std::ranges::find(configurations, sample.configuration) - configurations.begin();
+            if (std::size_t(index) == configurations.size())
+                configurations.push_back(std::move(sample.configuration));
+            changes.emplace_back(number, narrow(index + 1));
+        }
+        packet(sample.data, {});
+    }
+    PacketMp4(const Path& path, MovieSpec size, std::stop_token token) : JpegMovie(path, size, token) {
         Buffer f, h;
         f.text("isom");
         f.be(512);
@@ -577,9 +650,119 @@ public:
         file.write(h);
     }
 };
-} // namespace
-std::unique_ptr<MovieWriter>
-movie_writer(const std::filesystem::path& file, MovieFormat format, MovieSpec size, std::stop_token stop) {
+}  // namespace
+// The initial movie has no flat sample table. Each completed event appends
+// a self-contained fragment, so the last complete prefix is playable even
+// when the project is still open.
+Bytes recording_header(const RecordedSample& first) {
+    encoded(first.key && first.width && first.height && first.width <= 65535 && first.height <= 65535);
+    Buffer out, ftyp, movie, mvhd, track, tkhd, mdia, mdhd, hdlr, minf, vmhd, dinf, ref, url, stbl, stsd, empty, sizes,
+        mvex, trex;
+    ftyp.text(first.hevc() ? "iso6" : "qt  ");
+    ftyp.be(512);
+    ftyp.text(first.hevc() ? "iso6isomhvc1mp41" : "qt  ");
+    out.box("ftyp", ftyp);
+    mvhd.zeros(12);
+    mvhd.be(recording_rate);
+    mvhd.be(0);
+    mvhd.be(65536);
+    mvhd.be(256, 2);
+    mvhd.zeros(10);
+    movie_matrix(mvhd);
+    mvhd.zeros(24);
+    mvhd.be(2);
+    movie.box("mvhd", mvhd);
+    tkhd.be(7);
+    tkhd.zeros(8);
+    tkhd.be(1);
+    tkhd.zeros(24);
+    movie_matrix(tkhd);
+    tkhd.be(first.width << 16);
+    tkhd.be(first.height << 16);
+    track.box("tkhd", tkhd);
+    mdhd.zeros(12);
+    mdhd.be(recording_rate);
+    mdhd.be(0);
+    mdhd.be(0x55c4, 2);
+    mdhd.zeros(2);
+    mdia.box("mdhd", mdhd);
+    hdlr.zeros(8);
+    hdlr.text("vide");
+    hdlr.zeros(12);
+    hdlr.text("STAR");
+    hdlr.zeros(1);
+    mdia.box("hdlr", hdlr);
+    vmhd.be(1);
+    vmhd.zeros(8);
+    minf.box("vmhd", vmhd);
+    url.be(1);
+    ref.zeros(4);
+    ref.be(1);
+    ref.box("url ", url);
+    dinf.box("dref", ref);
+    minf.box("dinf", dinf);
+    stsd.zeros(4);
+    stsd.be(1);
+    stsd.box(first.hevc() ? "hvc1" : "rle ",
+             video_entry(first.width, first.height, first.configuration, !first.hevc()));
+    stbl.box("stsd", stsd);
+    empty.zeros(8);
+    sizes.zeros(12);
+    stbl.box("stts", empty);
+    stbl.box("stsc", empty);
+    stbl.box("stsz", sizes);
+    stbl.box("stco", empty);
+    minf.box("stbl", stbl);
+    mdia.box("minf", minf);
+    track.box("mdia", mdia);
+    movie.box("trak", track);
+    trex.be(0);
+    trex.be(1);
+    trex.be(1);
+    trex.be(1);
+    trex.zeros(8);
+    mvex.box("trex", trex);
+    movie.box("mvex", mvex);
+    out.box("moov", movie);
+    return out;
+}
+Bytes recording_fragment(const RecordedSample& frame, std::uint32_t index) {
+    encoded((index || frame.key) && index < UINT32_MAX && !frame.data.empty());
+    Buffer out, moof, mfhd, traf, tfhd, tfdt, trun;
+    mfhd.be(0);
+    mfhd.be(index + 1);
+    moof.box("mfhd", mfhd);
+    tfhd.be(0x020000);  // default-base-is-moof
+    tfhd.be(1);
+    traf.box("tfhd", tfhd);
+    tfdt.be(0x01000000);
+    tfdt.be(index, 8);
+    traf.box("tfdt", tfdt);
+    trun.be(0x701);  // data offset, duration, size and dependency flags
+    trun.be(1);
+    trun.be(moof.size() + traf.size() + 4 * 8 + 6 * 4);
+    trun.be(1);
+    trun.be(frame.data.size());
+    trun.be(frame.key ? 0x02000000 : 0x01010000);
+    traf.box("trun", trun);
+    moof.box("traf", traf);
+    out.box("moof", moof);
+    out.be(narrow(frame.data.size() + 8));
+    out.text("mdat");
+    return out;
+}
+void mux_hevc(const std::filesystem::path& file, MovieSpec size, const NextSample& next, std::stop_token stop) {
+    encoded(size.width > 0 && size.height > 0 && size.width <= 65534 && size.height <= 65534 &&
+            size.fps == recording_rate && size.count && size.count <= UINT32_MAX && !size.audio);
+    PacketMp4 writer(file, size, stop);
+    for (std::size_t i = 0; i < size.count; ++i) {
+        poll_export(stop);
+        writer.hevc_sample(next());
+    }
+    writer.finish();
+}
+std::unique_ptr<MovieWriter> movie_writer(const std::filesystem::path& file, MovieFormat format, MovieSpec size,
+                                          std::stop_token stop) {
     poll_export(stop);
     encoded(size.width > 0 && size.height > 0 && size.width <= 65535 && size.height <= 65535 && size.fps &&
             size.count && size.count <= UINT32_MAX);
@@ -588,10 +771,14 @@ movie_writer(const std::filesystem::path& file, MovieFormat format, MovieSpec si
 #if defined(__APPLE__) || defined(_WIN32)
         // The system 4:2:0 path needs even dimensions. Keep the film's
         // original pixel extent when either side has an odd length.
-        if (!((size.width | size.height) & 1))
-            return native_mp4(file, size, stop);
+        if (!((size.width | size.height) & 1)) {
+            if (auto writer = native_mp4(file, size, stop))
+                return writer;
+            // Stream negotiation failed before any frame or audio was consumed.
+            poll_export(stop);
+        }
 #endif
-        return std::make_unique<IntraMp4>(file, size, stop);
+        return std::make_unique<PacketMp4>(file, size, stop);
     case MovieFormat::Avi:
         return std::make_unique<Avi>(file, size, stop);
     case MovieFormat::Mkv:
@@ -599,4 +786,4 @@ movie_writer(const std::filesystem::path& file, MovieFormat format, MovieSpec si
     }
     throw std::invalid_argument("movie.format_error");
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

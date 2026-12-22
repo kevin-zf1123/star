@@ -18,7 +18,7 @@ struct Dialog {
             GlobalFree(data.hDevNames);
     }
 };
-} // namespace
+}  // namespace
 bool present(const Book& book) {
     Dialog d;
     auto& settings = d.data;
@@ -52,8 +52,7 @@ bool present(const Book& book) {
             const auto pixels = p.rgb();
             std::vector<std::uint32_t> dib(pixels.size() / 3);
             for (std::size_t i = 0; i < dib.size(); ++i)
-                dib[i] =
-                    std::uint32_t(pixels[3 * i]) << 16 | std::uint32_t(pixels[3 * i + 1]) << 8 | pixels[3 * i + 2];
+                dib[i] = std::uint32_t(pixels[3 * i]) << 16 | std::uint32_t(pixels[3 * i + 1]) << 8 | pixels[3 * i + 2];
             BITMAPINFO bitmap{};
             auto& b = bitmap.bmiHeader;
             b.biSize = sizeof(b);
@@ -69,19 +68,8 @@ bool present(const Book& book) {
             SetBrushOrgEx(device, 0, 0, nullptr);
             int x = int(std::round((pw - w) / 2)) - GetDeviceCaps(device, PHYSICALOFFSETX);
             int y = int(std::round((ph - h) / 2)) - GetDeviceCaps(device, PHYSICALOFFSETY);
-            auto result = StretchDIBits(device,
-                                        x,
-                                        y,
-                                        int(std::round(w)),
-                                        int(std::round(h)),
-                                        0,
-                                        0,
-                                        p.width,
-                                        p.height,
-                                        dib.data(),
-                                        &bitmap,
-                                        DIB_RGB_COLORS,
-                                        SRCCOPY);
+            auto result = StretchDIBits(device, x, y, int(std::round(w)), int(std::round(h)), 0, 0, p.width, p.height,
+                                        dib.data(), &bitmap, DIB_RGB_COLORS, SRCCOPY);
             if (!result || result == int(GDI_ERROR) || EndPage(device) <= 0)
                 return fail();
         }
@@ -91,4 +79,4 @@ bool present(const Book& book) {
         throw;
     }
 }
-} // namespace retas::studio::print
+}  // namespace retas::studio::print

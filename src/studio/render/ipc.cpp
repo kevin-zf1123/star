@@ -26,8 +26,8 @@ struct Mapping {
             throw std::length_error("Invalid mapping size");
 #ifdef _WIN32
         if (received == invalid) {
-            handle.reset(CreateFileMappingW(
-                INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(length >> 32), DWORD(length), nullptr));
+            handle.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(length >> 32),
+                                            DWORD(length), nullptr));
             if (!handle.get())
                 fail("Create render memory");
         }
@@ -143,7 +143,7 @@ struct Message {
     }
 };
 #endif
-} // namespace
+}  // namespace
 
 struct Child::Impl : transport::Process {
 #ifdef _WIN32
@@ -155,8 +155,8 @@ struct Child::Impl : transport::Process {
 #ifdef _WIN32
     void exchange(Mapping& block) {
         HANDLE copy{};
-        if (!DuplicateHandle(
-                GetCurrentProcess(), block.handle.get(), process.get(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        if (!DuplicateHandle(GetCurrentProcess(), block.handle.get(), process.get(), &copy, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS))
             fail("Transfer render memory");
         const Transfer t{block.memory.size(), reinterpret_cast<std::uintptr_t>(copy)};
         send_all(request.get(), &t, sizeof(t));
@@ -252,4 +252,4 @@ int serve() {
 #endif
     return 0;
 }
-} // namespace retas::studio::ipc
+}  // namespace retas::studio::ipc

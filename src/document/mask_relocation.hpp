@@ -12,17 +12,18 @@ public:
         std::string track, drawing;
         auto operator<=>(const Address&) const = default;
     };
-    std::map<Address,Address> moves;
+    std::map<Address, Address> moves;
     void prepare(Document&);
     void apply() noexcept;
+
 private:
-    using Group=std::shared_ptr<const Document::CompoundEdit>;
-    std::vector<std::pair<MaskSource*,Address>> patches_;
-    std::vector<std::pair<Group*,Group>> groups_;
+    using Group = std::shared_ptr<const Document::CompoundEdit>;
+    std::vector<std::pair<MaskSource*, Address>> patches_;
+    std::vector<std::pair<Group*, Group>> groups_;
     std::vector<Document*> dirty_;
     const Address* destination(const Layer&) const;
     bool needs_change(const std::vector<Document::Revision>&) const;
     void prepare_history(std::vector<Document::Revision>&);
     void prepare_layer(Layer&);
 };
-} // namespace retas
+}  // namespace retas

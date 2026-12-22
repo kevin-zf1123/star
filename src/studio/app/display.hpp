@@ -21,11 +21,12 @@ class DisplayColors {
 
 public:
     void reset(const ColorProfile&, std::span<const std::uint8_t> monitor = {});
-    void present(spiderui::Frame&, const std::function<DisplayColors&(std::uint64_t)>& source = {});
+    void present(spiderui::Frame&, const std::function<DisplayColors&(std::uint64_t)>& source = {},
+                 bool playback = false);
     bool profiled_cmyk() const;
     bool managed() const;
     Channels coordinates(ColorModel, unsigned, double) const;
     unsigned rgb(ColorModel, Channels, bool* clipped = nullptr) const;
     std::vector<std::uint8_t> convert(std::span<const std::uint8_t> rgba, bool interface = false) const;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

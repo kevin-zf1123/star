@@ -49,7 +49,7 @@ void validate(const ColorReplaceRules& rules) {
     if (seen.empty())
         throw std::invalid_argument("replace.no_rules");
 }
-} // namespace
+}  // namespace
 void App::open_replace() {
     if (gesture || motion || !project.active_id() || opening.valid())
         return;
@@ -122,7 +122,7 @@ void App::replace_preview() {
     try {
         sync(d);
         validate(d.rules);
-        auto ids=chosen_range(d.selected?1u:0u);
+        auto ids = chosen_range(d.selected ? 1u : 0u);
         std::vector<std::shared_ptr<Document>> targets;
         for (auto id : ids) {
             auto& drawing = project.drawing(id);
@@ -135,11 +135,10 @@ void App::replace_preview() {
             throw std::invalid_argument("replace.select");
         d.cancel = std::stop_source{};
         auto transaction = std::make_unique<ColorReplaceTransaction>(targets, d.rules, tr("reference.replace"));
-        d.job =
-            std::async(std::launch::async, [task = std::move(transaction), stop = d.cancel.get_token()]() mutable {
-                task->execute(stop);
-                return std::move(task);
-            });
+        d.job = std::async(std::launch::async, [task = std::move(transaction), stop = d.cancel.get_token()]() mutable {
+            task->execute(stop);
+            return std::move(task);
+        });
         d.notice = tr("replace.searching");
     } catch (const std::exception& e) {
         d.notice = tr(e.what());
@@ -160,9 +159,9 @@ void App::poll_replace() {
             pixels += r.changed_pixels;
             metadata += r.metadata_records_changed;
         }
-        d.notice = std::to_string(files) + " / " + std::to_string(d.drawings.size()) + " " +
-                   tr("replace.drawings") + "   ·   " + std::to_string(pixels) + " px   ·   " +
-                   std::to_string(metadata) + " " + tr("replace.records");
+        d.notice = std::to_string(files) + " / " + std::to_string(d.drawings.size()) + " " + tr("replace.drawings") +
+                   "   ·   " + std::to_string(pixels) + " px   ·   " + std::to_string(metadata) + " " +
+                   tr("replace.records");
         if (!files)
             d.preview.reset();
     } catch (const std::exception& e) {
@@ -236,20 +235,14 @@ void App::replace_dialog(Box screen) {
     body.enabled = ready;
     put(body);
     button(
-        20843,
-        20842,
-        {18, 5, half, 32},
-        tr("replace.active"),
+        20843, 20842, {18, 5, half, 32}, tr("replace.active"),
         [this, reset] {
             replacement->selected = false;
             reset();
         },
         !e.selected);
     button(
-        20844,
-        20842,
-        {w / 2 + 6, 5, half, 32},
-        tr("replace.selected"),
+        20844, 20842, {w / 2 + 6, 5, half, 32}, tr("replace.selected"),
         [this, reset] {
             replacement->selected = true;
             reset();
@@ -258,15 +251,10 @@ void App::replace_dialog(Box screen) {
     std::vector<std::string> items;
     for (auto& r : e.rules)
         items.push_back(std::string(r.done ? "✓  " : "–  ") + code(r.source) + " → " + code(r.destination));
-    dropdown(20845, 20842, {18, 49, w - 156, 30}, items, e.rule, [this, guarded](auto n) {
-        guarded([this, n] { replace_select(n); });
-    });
+    dropdown(20845, 20842, {18, 49, w - 156, 30}, items, e.rule,
+             [this, guarded](auto n) { guarded([this, n] { replace_select(n); }); });
     icon(
-        20846,
-        20842,
-        {w - 131, 49, 32, 30},
-        Glyph::Check,
-        tr("replace.enable"),
+        20846, 20842, {w - 131, 49, 32, 30}, Glyph::Check, tr("replace.enable"),
         [this, guarded] {
             guarded([this] {
                 auto& d = *replacement;
@@ -284,18 +272,13 @@ void App::replace_dialog(Box screen) {
         });
     });
     icon(
-        20848,
-        20842,
-        {w - 56, 49, 32, 30},
-        Glyph::Remove,
-        tr("replace.less"),
+        20848, 20842, {w - 56, 49, 32, 30}, Glyph::Remove, tr("replace.less"),
         [this] {
             auto& d = *replacement;
             d.rules.erase(d.rules.begin() + d.rule);
             replace_select(std::min(d.rule, d.rules.size() - 1));
         },
-        false,
-        e.rules.size() > 1);
+        false, e.rules.size() > 1);
     for (unsigned i = 0; i < 2; ++i) {
         auto id = 20850 + 5 * i;
         float x = i ? w / 2 + 6 : 18;
@@ -314,21 +297,36 @@ void App::replace_dialog(Box screen) {
             }
         };
         put(edit);
-        Widget preview{id + 2, 20842, Kind::Canvas, {x + half - 37, 116, 37, 32}};
+        Widget preview{id + 2, 20842, Kind::Button, {x + half - 37, 116, 37, 32}};
         preview.paint = [this, i](auto& p, Box r) {
             if (!replacement)
                 return;
             try {
                 auto c = parse(i ? replacement->destination : replacement->source);
-                p.box(r,
-                      ui::Color::rgb((c.r >> 8) << 16 | (c.g >> 8) << 8 | (c.b >> 8), c.a / 65535.f),
-                      6,
-                      ui::palette(scene().theme()).edge,
-                      1,
-                      1);
+                p.box(r, ui::Color::rgb((c.r >> 8) << 16 | (c.g >> 8) << 8 | (c.b >> 8), c.a / 65535.f), 6,
+                      ui::palette(scene().theme()).edge, 1, 1);
             } catch (...) {
                 p.text(r, "?", ui::palette(scene().theme()).ink, 15, Align::Center);
             }
+        };
+        preview.tip = preview.accessible_name = tr("picker.choose");
+        preview.on_event = [this, i, reset](auto&, Id, const auto& ev) {
+            if (!replacement || ev.type != ui::Input::Action)
+                return;
+            Pixel prior = ink(ink_colors[ink_index]);
+            try {
+                prior = parse(i ? replacement->destination : replacement->source);
+            } catch (const std::exception&) {
+            }
+            choose_color((prior.r >> 8) << 16 | (prior.g >> 8) << 8 | (prior.b >> 8), true,
+                         [this, i, prior, reset](unsigned color) {
+                             if (!replacement)
+                                 return;
+                             auto result = ink(color);
+                             result.a = prior.a;
+                             (i ? replacement->destination : replacement->source) = code(result);
+                             reset();
+                         });
         };
         put(preview);
         auto assign = [this, i, reset](unsigned rgb) {
@@ -336,9 +334,8 @@ void App::replace_dialog(Box screen) {
             (i ? d.destination : d.source) = code(ink(rgb));
             reset();
         };
-        button(id + 3, 20842, {x, 156, half, 28}, tr("layers.use_ink"), [this, assign] {
-            assign(ink_colors[ink_index]);
-        });
+        button(id + 3, 20842, {x, 156, half, 28}, tr("layers.use_ink"),
+               [this, assign] { assign(ink_colors[ink_index]); });
         auto colors = recent_colors;
         for (auto c : preferences_.liquid.favorites)
             if (std::ranges::find(colors, c) == colors.end())
@@ -369,12 +366,7 @@ void App::replace_dialog(Box screen) {
     button(20866, Dlg, {18, h - 52, 98, 34}, tr("dialogs.cancel"), close);
     button(20867, Dlg, {w - 256, h - 52, 106, 34}, tr("replace.find"), [this] { replace_preview(); }, false, ready);
     button(
-        20868,
-        Dlg,
-        {w - 141, h - 52, 122, 34},
-        tr("replace.apply"),
-        [this] { publish_replacement(); },
-        true,
+        20868, Dlg, {w - 141, h - 52, 122, 34}, tr("replace.apply"), [this] { publish_replacement(); }, true,
         ready && bool(e.preview));
 }
-} // namespace retas::studio
+}  // namespace retas::studio

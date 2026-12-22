@@ -9,6 +9,6 @@ struct SvdImportSettings {
 };
 
 // WCEL GetImageInfo reads only the geometry prefix of section 1.
-std::array<int, 2> svd_image_size(std::span<const std::uint8_t>, const SvdImportSettings & = {});
-Raster decode_svd(std::span<const std::uint8_t>, const SvdImportSettings & = {});
-} // namespace retas
+std::array<int, 2> svd_image_size(std::span<const std::uint8_t>, const SvdImportSettings& = {});
+Raster decode_svd(std::span<const std::uint8_t>, const SvdImportSettings& = {});
+}  // namespace retas

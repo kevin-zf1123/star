@@ -45,4 +45,4 @@ public:
     void disable(std::string_view id);
     int activate(std::string_view id, unsigned control, double value = 0);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

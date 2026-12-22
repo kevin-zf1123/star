@@ -11,22 +11,22 @@ namespace retas {
 // applies active-plane projection before settings reach a raster session.
 // Pointer/view lowering and UI gesture ownership remain external.
 struct PolylineToolSettings {
-    std::int32_t curve{},close_shape{},create_line{1};
+    std::int32_t curve{}, close_shape{}, create_line{1};
     std::uint64_t pen_color{0xffff000000000000ull};
     double pen_width_mm{.5};
-    std::int32_t pen_width_px{5},create_fill{};
+    std::int32_t pen_width_px{5}, create_fill{};
     std::uint64_t fill_color{0xffff000000000000ull};
-    std::int32_t magnet_on{},magnet_power{2},angle_lock{};
+    std::int32_t magnet_on{}, magnet_power{2}, angle_lock{};
     auto operator<=>(const PolylineToolSettings&) const = default;
 };
 struct PolylineRawPoint {
-    std::int32_t x{},y{}; // owner-local integer raw1/16 units, after view lowering
+    std::int32_t x{}, y{};  // owner-local integer raw1/16 units, after view lowering
     auto operator<=>(const PolylineRawPoint&) const = default;
 };
-//Captured runtime globalPrefInfo+98, separate from retained PLLN PFF.
-//Only55C020 Paint outlines can change: raster H<16 uses the integer path,
-//H>=16 exceeds the normal floor; fill-only and persistent LC output keep
-//their geometry and widths. The historical type name remains source-compatible.
+// Captured runtime globalPrefInfo+98, separate from retained PLLN PFF.
+// Only55C020 Paint outlines can change: raster H<16 uses the integer path,
+// H>=16 exceeds the normal floor; fill-only and persistent LC output keep
+// their geometry and widths. The historical type name remains source-compatible.
 struct PolylinePaintMaskOptions {
     bool minimum_width{};
     // Also selects native CURV-style normalization for a drawing outline.
@@ -34,15 +34,14 @@ struct PolylinePaintMaskOptions {
     auto operator<=>(const PolylinePaintMaskOptions&) const = default;
 };
 struct PolylineToolResult {
-    bool handled{},accepted{},performed{},cancelled{},stale{},storage_changed{};
+    bool handled{}, accepted{}, performed{}, cancelled{}, stale{}, storage_changed{};
     std::size_t changed_pixels{};
-    Rect dirty{},document_damage{};
+    Rect dirty{}, document_damage{};
     // Native target-converter raw1/16 damage; selected history uses this
     // positive-area gate independently of source redraw and storage changes.
     VectorBounds converter_dirty{};
     std::string error;
-    VectorBounds drawing_history{}; // Raw Vert-Line window before the binder inflates it.
-
+    VectorBounds drawing_history{};  // Raw Vert-Line window before the binder inflates it.
 };
 // Normal same-DPI 32/64 raster outline and solid-fill output. Curve preserves
 // the native ordered Model2 partitions and their transient endpoint profiles.
@@ -59,12 +58,11 @@ struct PolylineToolResult {
 // The contour builder accepts bounded fixed-width geometry. Magnet/angle-lock and
 // unsupported target families reject explicitly. Native per-edge Models and
 // endpoint profiles 0..4 stay transient, outside archive decoding.
-VectorLinearPathContour polyline_outline_contour(const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,double owner_dpi,bool use_millimeters,
-    std::stop_token stop={});
-PolylineToolResult apply_polyline_outline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const std::optional<RasterSelection>& selection={},std::stop_token stop={});
+VectorLinearPathContour polyline_outline_contour(const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                                 double owner_dpi, bool use_millimeters, std::stop_token stop = {});
+PolylineToolResult apply_polyline_outline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                          bool use_millimeters, const std::optional<RasterSelection>& selection = {},
+                                          std::stop_token stop = {});
 // Raster fill stage precedes outline in one atomic publication. Fill-only
 // forces runtime closure and does not inspect inactive pen width settings.
 // Both output flags off is a handled no-op. Outline compatibility entry above
@@ -89,31 +87,27 @@ PolylineToolResult apply_polyline_outline(DocumentData&,const PolylineToolSettin
 // point and aggregate storage/work admission. These are modern bounded output
 // limits, independent of native host tool gates; unsupported candidates leave
 // the complete document and its history unchanged.
-PolylineToolResult apply_polyline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const std::optional<RasterSelection>& selection={},std::stop_token stop={});
-PolylineToolResult apply_polyline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const std::optional<RasterSelection>&,PolylinePaintMaskOptions,
-    std::stop_token stop={});
+PolylineToolResult apply_polyline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                  bool use_millimeters, const std::optional<RasterSelection>& selection = {},
+                                  std::stop_token stop = {});
+PolylineToolResult apply_polyline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                  bool use_millimeters, const std::optional<RasterSelection>&, PolylinePaintMaskOptions,
+                                  std::stop_token stop = {});
 
 // Paint-only selection entry. Prepare1x/4x mask packets with the public
 // factory; state4 requires the immutable cached208 factory. The packet and
 // source selection are never mutated. Its preparation costs join this edit.
-PolylineToolResult apply_polyline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const FrozenVectorToolSelection&,std::stop_token stop={});
-PolylineToolResult apply_polyline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const FrozenVectorToolSelection&,PolylinePaintMaskOptions,
-    std::stop_token stop={});
+PolylineToolResult apply_polyline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                  bool use_millimeters, const FrozenVectorToolSelection&, std::stop_token stop = {});
+PolylineToolResult apply_polyline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                  bool use_millimeters, const FrozenVectorToolSelection&, PolylinePaintMaskOptions,
+                                  std::stop_token stop = {});
 
 // Line-only selection entry: Rectangle2 and actual raster Mask3/4 retain the
 // native point-split predicate and LC material. State4 is an actual immutable
 // bitmap carrier, distinct from the Paint cached208 selection packet.
-PolylineToolResult apply_polyline(DocumentData&,const PolylineToolSettings&,
-    std::span<const PolylineRawPoint>,bool use_millimeters,
-    const FrozenVectorLineSelection&,std::stop_token stop={});
+PolylineToolResult apply_polyline(DocumentData&, const PolylineToolSettings&, std::span<const PolylineRawPoint>,
+                                  bool use_millimeters, const FrozenVectorLineSelection&, std::stop_token stop = {});
 
 // Borrowed Document must outlive the session. Settings, target and selection
 // freeze at capture. append_raw_point receives already lowered materialized
@@ -134,42 +128,39 @@ class PolylineToolSession {
     DocumentData captured_;
     RegionSelection selection_;
     PolylineToolSettings settings_;
-    bool metric_{},terminal_{};
+    bool metric_{}, terminal_{};
     PolylinePaintMaskOptions mask_options_;
-    std::uint64_t generation_{},selection_generation_{};
+    std::uint64_t generation_{}, selection_generation_{};
     std::vector<PolylineRawPoint> points_;
     bool current() const noexcept;
-    PolylineToolResult reject(const char*,bool stale=false);
-    PolylineToolResult finish_with_closure(bool force_closed,std::stop_token);
-    PolylineToolSession(Document&,PolylineToolSettings,bool,
-        std::optional<FrozenVectorToolSelection>,std::optional<FrozenVectorLineSelection>,
-        PolylinePaintMaskOptions);
+    PolylineToolResult reject(const char*, bool stale = false);
+    PolylineToolResult finish_with_closure(bool force_closed, std::stop_token);
+    PolylineToolSession(Document&, PolylineToolSettings, bool, std::optional<FrozenVectorToolSelection>,
+                        std::optional<FrozenVectorLineSelection>, PolylinePaintMaskOptions);
+
 public:
     // Default vector selection prepares actual1x Rectangle/Mask. State4
     // requires the appropriate explicit Paint-cache or Line-bitmap packet.
-    PolylineToolSession(Document&,PolylineToolSettings,bool use_millimeters);
-    PolylineToolSession(Document&,PolylineToolSettings,bool use_millimeters,
-        PolylinePaintMaskOptions);
-    PolylineToolSession(Document&,PolylineToolSettings,bool use_millimeters,
-        const FrozenVectorToolSelection&);
-    PolylineToolSession(Document&,PolylineToolSettings,bool use_millimeters,
-        const FrozenVectorToolSelection&,PolylinePaintMaskOptions);
-    PolylineToolSession(Document&,PolylineToolSettings,bool use_millimeters,
-        const FrozenVectorLineSelection&);
-    PolylineToolSession(const PolylineToolSession&)=delete;
-    PolylineToolSession& operator=(const PolylineToolSession&)=delete;
+    PolylineToolSession(Document&, PolylineToolSettings, bool use_millimeters);
+    PolylineToolSession(Document&, PolylineToolSettings, bool use_millimeters, PolylinePaintMaskOptions);
+    PolylineToolSession(Document&, PolylineToolSettings, bool use_millimeters, const FrozenVectorToolSelection&);
+    PolylineToolSession(Document&, PolylineToolSettings, bool use_millimeters, const FrozenVectorToolSelection&,
+                        PolylinePaintMaskOptions);
+    PolylineToolSession(Document&, PolylineToolSettings, bool use_millimeters, const FrozenVectorLineSelection&);
+    PolylineToolSession(const PolylineToolSession&) = delete;
+    PolylineToolSession& operator=(const PolylineToolSession&) = delete;
     // Appends an already-lowered node without writing pixels or history.
-    PolylineToolResult append_raw_point(PolylineRawPoint,std::stop_token stop={});
+    PolylineToolResult append_raw_point(PolylineRawPoint, std::stop_token stop = {});
     // Terminates near the first stored node and forces runtime closure after
     // the node-count and unchanged-last-point preview gates.
-    PolylineToolResult finish_near_start(PolylineRawPoint,std::stop_token stop={});
+    PolylineToolResult finish_near_start(PolylineRawPoint, std::stop_token stop = {});
     PolylineToolResult escape();
-    PolylineToolResult finish(std::stop_token stop={}); // Enter; fewer than2 nodes is a clean no-op
+    PolylineToolResult finish(std::stop_token stop = {});  // Enter; fewer than2 nodes is a clean no-op
     void cancel() noexcept;
-    bool finished() const noexcept{return terminal_;}
-    bool active() const noexcept{return !terminal_&&!points_.empty();}
-    std::span<const PolylineRawPoint> points() const noexcept{return points_;}
-    const PolylineToolSettings& settings() const noexcept{return settings_;}
-    PolylinePaintMaskOptions mask_options() const noexcept{return mask_options_;}
+    bool finished() const noexcept { return terminal_; }
+    bool active() const noexcept { return !terminal_ && !points_.empty(); }
+    std::span<const PolylineRawPoint> points() const noexcept { return points_; }
+    const PolylineToolSettings& settings() const noexcept { return settings_; }
+    PolylinePaintMaskOptions mask_options() const noexcept { return mask_options_; }
 };
-}
+}  // namespace retas

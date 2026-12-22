@@ -36,21 +36,25 @@ void check(const auto& result) {
         throw std::runtime_error(tr("drawing_tools.operation_unavailable_on_this_plane"));
 }
 void select_if_unmarked(DocumentData& data) {
-    auto plane=data.active_plane();
-    if(!plane)return;
-    auto& owner=data.layers.at(data.current_layer);
-    if(!owner.common.flags[2]){
-        for(auto& layer:data.layers)layer.common.flags[2]=0;
-        owner.common.flags[2]=1;
+    auto plane = data.active_plane();
+    if (!plane)
+        return;
+    auto& owner = data.layers.at(data.current_layer);
+    if (!owner.common.flags[2]) {
+        for (auto& layer : data.layers)
+            layer.common.flags[2] = 0;
+        owner.common.flags[2] = 1;
     }
-    if(std::ranges::none_of(owner.planes,[](const auto& p){return p.common.flags[2]!=0;}))
-        plane->common.flags[2]=1;
+    if (std::ranges::none_of(owner.planes, [](const auto& p) { return p.common.flags[2] != 0; }))
+        plane->common.flags[2] = 1;
 }
 void select(App& app, std::span<const P> pts, Tool tool, const drawing_edit::Index* spatial) {
     auto& doc = *app.project.active().document;
     const auto width = doc.data.base.width(), height = doc.data.base.height();
     auto start = pts.front(), end = pts.back();
-    if (tool == Tool::Rectangle) {
+    const auto mode =
+        SelectionCombine(app.keys.selection_mode(tool, app.keys.wand.create_type, app.selection_contact_mask));
+    if (tool == Tool::Rectangle && mode == SelectionCombine::Replace) {
         const auto l = std::clamp(checked(std::floor(std::min(start.x, end.x))), 0, width);
         const auto t = std::clamp(checked(std::floor(std::min(start.y, end.y))), 0, height);
         auto r = std::clamp(checked(std::ceil(std::max(start.x, end.x))), 0, width);
@@ -67,10 +71,10 @@ void select(App& app, std::span<const P> pts, Tool tool, const drawing_edit::Ind
     BinaryMask mask(area[0], area[1]);
     if (tool == Tool::SelectLine) {
         const auto& layer = doc.data.layers.at(doc.data.current_layer);
-        const VectorPoint pos{16*(double(start.x)-layer.common.x),16*(double(start.y)-layer.common.y)};
-        auto strokes = spatial ? spatial->nearest(doc,pos,layer.current_plane)
-                               : brush::drawing_strokes(layer,std::size_t(layer.current_plane));
-        auto hit = brush::nearest_span(strokes,pos);
+        const VectorPoint pos{16 * (double(start.x) - layer.common.x), 16 * (double(start.y) - layer.common.y)};
+        auto strokes = spatial ? spatial->nearest(doc, pos, layer.current_plane)
+                               : brush::drawing_strokes(layer, std::size_t(layer.current_plane));
+        auto hit = brush::nearest_span(strokes, pos);
         if (!hit)
             return;
         const auto& stroke = strokes.at(hit->stroke);
@@ -84,26 +88,26 @@ void select(App& app, std::span<const P> pts, Tool tool, const drawing_edit::Ind
             const auto n =
                 seg.linear
                     ? 1
-                    : std::max(1,
-                               int(std::ceil(std::hypot(double(seg.x1) - seg.x0, double(seg.y1) - seg.y0) / 16)));
+                    : std::max(1, int(std::ceil(std::hypot(double(seg.x1) - seg.x0, double(seg.y1) - seg.y0) / 16)));
             for (int i = 1; i <= n; ++i) {
                 auto p = retas::brush::point_on_span(seg, double(i) / n);
                 brush.append(mask, owner(p.x, p.y), 1, i == n && &seg == &stroke.spans.back());
             }
         }
     } else {
-        if (pts.size() < 3)
-            return;
-        std::vector<MaskPoint> points;
-        for (auto p : pts)
-            points.push_back({checked(double(p.x) - origin[0]), checked(double(p.y) - origin[1])});
-        mask_polygon(mask, points, INT64_MAX, PolygonEdgeMode::HalfOpen);
+        auto x = [&](float v) { return std::clamp(checked(double(v) - origin[0]), 0, area[0]); };
+        auto y = [&](float v) { return std::clamp(checked(double(v) - origin[1]), 0, area[1]); };
+        const auto left = x(std::floor(std::min(start.x, end.x))), top = y(std::floor(std::min(start.y, end.y)));
+        const auto right = x(std::ceil(std::max(start.x, end.x))), bottom = y(std::ceil(std::max(start.y, end.y)));
+        for (int v = top; v < bottom; ++v)
+            for (int u = left; u < right; ++u)
+                mask.set(u, v);
     }
     auto bounds = mask.extent({0, 0, area[0], area[1]});
     if (bounds.width > 0 && bounds.height > 0)
-        app.select_region(
-            combine_selection_mask(doc.region_selection, SelectionCombine::Replace, width, height, bounds, mask),
-            tool == Tool::Lasso ? tr("drawing_tools.lasso_selection") : tr("drawing_tools.select_stroke_area"));
+        app.select_region(combine_selection_mask(doc.region_selection, mode, width, height, bounds, mask),
+                          tool == Tool::Rectangle ? tr("drawing_tools.rectangular_selection")
+                                                  : tr("drawing_tools.select_stroke_area"));
 }
 ui::Picture coverage(Rect area, const auto& active) {
     if (area.width <= 0 || area.height <= 0)
@@ -119,22 +123,7 @@ ui::Picture coverage(Rect area, const auto& active) {
     }
     return image;
 }
-void move(Document& doc, P a, P b) {
-    int dx = checked(std::round(b.x - a.x)), dy = checked(std::round(b.y - a.y));
-    if (!dx && !dy)
-        return;
-    auto staged = doc;
-    auto targets = selected_move_layers(staged.data);
-    if (targets.empty())
-        throw std::invalid_argument(tr("drawing_tools.select_a_layer_to_move"));
-    auto before = staged.data;
-    auto attached = staged.attached_temporary_layers();
-    if (move_layer_targets(staged, targets, dx, dy)) {
-        staged.commit_layer_move(std::move(before), std::move(attached), tr("drawing_tools.move_layer"));
-        std::swap(doc, staged);
-    }
-}
-} // namespace
+}  // namespace
 struct App::RangeStroke {
     StrokeOptions options;
     std::shared_ptr<BinaryMask> mask;
@@ -142,69 +131,84 @@ struct App::RangeStroke {
     std::optional<TraceStrokeSession> trace;
     P origin{};
     const BinaryMask& coverage_mask() const { return trace ? trace->mask() : *mask; }
-    struct Block {Rect area{};ui::Picture image;};
-    std::map<TileCoord,Block> blocks;
-    explicit RangeStroke(Document& doc,const StrokeOptions& settings,Tool tool,const InputProfile& keys,
-                         ContinuousViewPoint first,double pressure,float scale)
-        :options(settings){
-        const auto& layer=doc.data.layers.at(doc.data.current_layer);
-        origin={float(layer.common.x),float(layer.common.y)};
-        if(tool==Tool::Trace) {
-            const auto& carrier=doc.region_selection;
-            const auto size=selection_carrier_size(carrier,doc.data.base.width(),doc.data.base.height());
-            origin={float(carrier.origin[0]),float(carrier.origin[1])};
-            const double dpi=selection_carrier_dpi(carrier,doc.data.base.dpi);
-            trace.emplace(size[0],size[1],configure_trace_stroke(keys.trace,dpi,settings.physical_width,
-                          std::max(1,checked(std::round(4096*scale)))));
-            auto result=trace->begin({std::trunc(first.x),std::trunc(first.y)},pressure);
+    struct Block {
+        Rect area{};
+        ui::Picture image;
+    };
+    std::map<TileCoord, Block> blocks;
+    explicit RangeStroke(Document& doc, const StrokeOptions& settings, Tool tool, const InputProfile& keys,
+                         ContinuousViewPoint first, double pressure, float scale)
+        : options(settings) {
+        const auto& layer = doc.data.layers.at(doc.data.current_layer);
+        origin = {float(layer.common.x), float(layer.common.y)};
+        if (tool == Tool::Trace) {
+            const auto& carrier = doc.region_selection;
+            const auto size = selection_carrier_size(carrier, doc.data.base.width(), doc.data.base.height());
+            origin = {float(carrier.origin[0]), float(carrier.origin[1])};
+            const double dpi = selection_carrier_dpi(carrier, doc.data.base.dpi);
+            trace.emplace(size[0], size[1],
+                          configure_trace_stroke(keys.trace, dpi, settings.physical_width,
+                                                 std::max(1, checked(std::round(4096 * scale)))));
+            auto result = trace->begin({std::trunc(first.x), std::trunc(first.y)}, pressure);
             check(result);
             damage(result.dirty);
         } else {
-            if(tool==Tool::Dust)
-                mask=std::make_shared<BinaryMask>(layer.common.width,layer.common.height);
+            if (tool == Tool::Dust)
+                mask = std::make_shared<BinaryMask>(layer.common.width, layer.common.height);
             else
-                mask=make_mask(doc);
-            brush.emplace(begin(doc,settings,tool,keys,first,pressure,scale));
+                mask = make_mask(doc);
+            brush.emplace(begin(doc, settings, tool, keys, first, pressure, scale));
         }
-        options.tool=tool;
+        options.tool = tool;
     }
     static std::shared_ptr<BinaryMask> make_mask(Document& doc) {
-        auto target=vector_temporary_detail::common(doc,doc.data.layers.at(doc.data.current_layer).common);
-        return std::make_shared<BinaryMask>(target.width,target.height);
+        auto target = vector_temporary_detail::common(doc, doc.data.layers.at(doc.data.current_layer).common);
+        return std::make_shared<BinaryMask>(target.width, target.height);
     }
-    static StylosRangeBrush begin(Document& doc,const StrokeOptions& options,Tool tool,const InputProfile& keys,
-                                  ContinuousViewPoint first,double pressure,float scale) {
-        const auto& smooth=options.smooth;
-        FilterToolRangeSettings settings=tool==Tool::Dust?keys.dust.range:tool==Tool::Join?options.joint.range:tool==Tool::Width?options.width.range:
-            FilterToolRangeSettings{smooth.pen_type,smooth.pen_width_mm,smooth.pen_width_px,smooth.pressure_on,
-                                    smooth.sync_view_scale};
-        return {first,pressure,settings,options.physical_width,doc.data.layers.at(doc.data.current_layer).common.resolution,
-                settings.sync_view_scale?std::max(1,checked(std::round(4096*scale))):4096,options.pen.input_platform};
+    static StylosRangeBrush begin(Document& doc, const StrokeOptions& options, Tool tool, const InputProfile& keys,
+                                  ContinuousViewPoint first, double pressure, float scale) {
+        const auto& smooth = options.smooth;
+        FilterToolRangeSettings settings =
+            tool == Tool::Dust    ? keys.dust.range
+            : tool == Tool::Join  ? options.joint.range
+            : tool == Tool::Width ? options.width.range
+                                  : FilterToolRangeSettings{smooth.pen_type, smooth.pen_width_mm, smooth.pen_width_px,
+                                                            smooth.pressure_on, smooth.sync_view_scale};
+        return {first,
+                pressure,
+                settings,
+                options.physical_width,
+                doc.data.layers.at(doc.data.current_layer).common.resolution,
+                settings.sync_view_scale ? std::max(1, checked(std::round(4096 * scale))) : 4096,
+                options.pen.input_platform};
     }
-    void append(ContinuousViewPoint p,double force,bool end) {
-        if(trace) {
-            Point pos{std::trunc(p.x),std::trunc(p.y)};
-            auto result=end ? trace->finish(pos,force) : trace->append(pos,force);
+    void append(ContinuousViewPoint p, double force, bool end) {
+        if (trace) {
+            Point pos{std::trunc(p.x), std::trunc(p.y)};
+            auto result = end ? trace->finish(pos, force) : trace->append(pos, force);
             check(result);
             damage(result.dirty);
         } else
-            damage(brush->append(*mask,p,force,end));
+            damage(brush->append(*mask, p, force, end));
     }
     void damage(Rect r) {
-        if(r.width<=0 || r.height<=0)return;
-        const auto x1=r.x+r.width,y1=r.y+r.height;
-        for(int y=r.y/256;y<=(y1-1)/256;++y)for(int x=r.x/256;x<=(x1-1)/256;++x) {
-            auto& block=blocks[{x,y}];
-            auto left=std::max(r.x,x*256),top=std::max(r.y,y*256);
-            auto right=std::min(x1,x*256+256),bottom=std::min(y1,y*256+256);
-            if(block.area.width){
-                left=std::min(left,block.area.x);top=std::min(top,block.area.y);
-                right=std::max(right,block.area.x+block.area.width);
-                bottom=std::max(bottom,block.area.y+block.area.height);
+        if (r.width <= 0 || r.height <= 0)
+            return;
+        const auto x1 = r.x + r.width, y1 = r.y + r.height;
+        for (int y = r.y / 256; y <= (y1 - 1) / 256; ++y)
+            for (int x = r.x / 256; x <= (x1 - 1) / 256; ++x) {
+                auto& block = blocks[{x, y}];
+                auto left = std::max(r.x, x * 256), top = std::max(r.y, y * 256);
+                auto right = std::min(x1, x * 256 + 256), bottom = std::min(y1, y * 256 + 256);
+                if (block.area.width) {
+                    left = std::min(left, block.area.x);
+                    top = std::min(top, block.area.y);
+                    right = std::max(right, block.area.x + block.area.width);
+                    bottom = std::max(bottom, block.area.y + block.area.height);
+                }
+                block.area = {left, top, right - left, bottom - top};
+                block.image.reset();
             }
-            block.area={left,top,right-left,bottom-top};
-            block.image.reset();
-        }
     }
 };
 void App::select_region(RegionSelection next, const std::string& label) {
@@ -224,21 +228,26 @@ void App::select_region(RegionSelection next, const std::string& label) {
             entry.updated_key = after;
     }
 }
-void App::queue_filter(StrokeOptions edit,std::string label) {
-    const VectorBrushStrokeSample seed{{double(edit.range_bounds.x),double(edit.range_bounds.y)},1};
-    submitted_packets=2;computed_packets=0;
-    stamp_tiles=fixed_spans=moving_spans=0;
-    stamp_ms=inbox_ms=0;
-    auto job=strokes.begin(project,edit,seed,{},std::move(label),window->waker());
-    job->end(seed,{});
-    gesture=std::move(job);
+void App::queue_filter(StrokeOptions edit, std::string label) {
+    const VectorBrushStrokeSample seed{{double(edit.range_bounds.x), double(edit.range_bounds.y)}, 1};
+    submitted_packets = 2;
+    computed_packets = 0;
+    stamp_tiles = fixed_spans = moving_spans = 0;
+    stamp_ms = inbox_ms = 0;
+    auto job = strokes.begin(project, edit, seed, {}, std::move(label), window->waker());
+    job->end(seed, {});
+    gesture = std::move(job);
 }
 void App::cancel_helpers() {
-    if(!gesture && std::exchange(contact_save,ContactSave::None)!=ContactSave::None)
+    if (!gesture && std::exchange(contact_save, ContactSave::None) != ContactSave::None)
         message(tr("save.cancelledStroke"));
     point_release.reset();
+    cancel_object_edit();
+    drag_selection = false;
     point_path.reset();
     arc_edit.reset();
+    if (helper_drag)
+        lettering_edit.reset();
     discard_tone();
     correction.reset();
     mask_preview.reset();
@@ -259,41 +268,63 @@ void App::cancel_helpers() {
 }
 // Keep native outline geometry for DGA and ordinary shape targets. Imported
 // rasters and material planes use the editable brush path on the same queue.
-void App::queue_figure(Document& doc,Tool tool,std::span<const P> points) {
-    if(points.size()<2)return;
-    auto path=std::make_shared<ToolPath>();
+void App::queue_figure(Document& doc, Tool tool, std::span<const P> points) {
+    if (points.size() < 2)
+        return;
+    auto path = std::make_shared<ToolPath>();
     path->reserve(points.size());
-    for(auto p:points)path->push_back({p.x,p.y,1.});
-    if(tool==Tool::Curve && path->size()==2)tool=Tool::Line;
-    const auto* plane=doc.data.active_plane();
-    auto edit=options;
-    edit.tool=tool;
-    edit.line=keys.line;
-    if(plane && plane->raster && plane->raster->can_edit() &&
-       (plane->ink || !can_apply_shape_outline(doc.data))) {
-        edit.tool=Tool::Figure;
-        edit.process=ProcessSettings::from(*recipe("studio/figures/line"));
-        edit.process.input=tool==Tool::Curve?Form::Curve:tool==Tool::Shape?Form::Box:
-                           tool==Tool::Polyline?Form::Polyline:Form::Line;
-        edit.process.diameter=options.physical_width?
-            int(std::clamp(std::round(keys.line.pen_width_mm*owner_dpi()/25.4),1.,double(INT_MAX))):
-            std::max(1,int(keys.line.pen_width_px));
-        edit.process.millimeters=keys.line.pen_width_mm;
+    for (auto p : points)
+        path->push_back({p.x, p.y, 1.});
+    if (tool == Tool::Curve && path->size() == 2)
+        tool = Tool::Line;
+    const auto* plane = doc.data.active_plane();
+    auto edit = options;
+    edit.tool = tool;
+    edit.line = keys.line;
+    edit.physical_width = keys.size_unit(effective_tool, contact_subtool).value_or(options.physical_width);
+    if (plane && plane->raster && plane->raster->can_edit() && (plane->ink || !can_apply_shape_outline(doc.data))) {
+        edit.tool = Tool::Figure;
+        edit.process = ProcessSettings::from(*recipe("studio/figures/line"));
+        edit.process.input = tool == Tool::Curve      ? Form::Curve
+                             : tool == Tool::Shape    ? Form::Box
+                             : tool == Tool::Polyline ? Form::Polyline
+                                                      : Form::Line;
+        edit.process.diameter =
+            edit.physical_width
+                ? int(std::clamp(std::round(keys.line.pen_width_mm * owner_dpi() / 25.4), 1., double(INT_MAX)))
+                : std::max(1, int(keys.line.pen_width_px));
+        edit.process.millimeters = keys.line.pen_width_mm;
     }
-    edit.input_path=std::move(path);
-    queue_filter(std::move(edit),tool_name(effective_tool));
+    edit.input_path = std::move(path);
+    queue_filter(std::move(edit), tool_name(effective_tool));
 }
 void App::local_pointer(const ui::Event& e, P p, bool tablet) {
-    if(point_input(e,p,tablet))return;
-    if(effective_tool==Tool::Text && edit_arc(e,p))return;
-    if (correction_input(e,p)) return;
-    if(effective_tool==Tool::Move && view_config.output==Output::LayerMove &&
-       e.type==ui::Input::Down && view_config.view.pick_under_pointer)
-        move_under_pointer(p);
-    if((effective_tool==Tool::Move || effective_tool==Tool::Object || effective_tool==Tool::LightMove ||
-        effective_tool==Tool::Transform) && e.type!=ui::Input::Down && !helper.empty()) {
-        if(view_config.input==Form::Horizontal)p.y=helper.front().y;
-        if(view_config.input==Form::Vertical)p.x=helper.front().x;
+    if (e.type == ui::Input::Down) {
+        drag_selection = false;
+        if (effective_tool == Tool::SelectRegion && !point_path) {
+            auto cfg = process_for(effective_tool);
+            const auto& area = project.active().document->region_selection;
+            drag_selection = cfg.select_move && area.active() && cfg.combine == 0 && cfg.input != Form::Brush &&
+                             area.contains_document(int(std::floor(p.x)), int(std::floor(p.y)));
+        }
+    }
+    if (!drag_selection && point_input(e, p, tablet))
+        return;
+    if (effective_tool == Tool::Text && edit_arc(e, p))
+        return;
+    if ((effective_tool == Tool::Object || effective_tool == Tool::Text) && edit_lettering(e, p))
+        return;
+    if (effective_tool == Tool::Object && object_input(e, p))
+        return;
+    if (correction_input(e, p))
+        return;
+    if ((effective_tool == Tool::Move || effective_tool == Tool::Object || effective_tool == Tool::LightMove ||
+         effective_tool == Tool::Transform) &&
+        e.type != ui::Input::Down && !helper.empty()) {
+        if (view_config.input == Form::Horizontal)
+            p.y = helper.front().y;
+        if (view_config.input == Form::Vertical)
+            p.x = helper.front().x;
     }
     auto& doc = *project.active().document;
     const auto& layer = doc.data.layers.at(doc.data.current_layer);
@@ -301,20 +332,21 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
         helper.clear();
         helper_pressure.clear();
         helper_axes.clear();
-        helper_device=e.device;
+        helper_device = e.device;
         helper_owner = project.key(project.active_id());
         helper_drag = true;
-        if(effective_tool==Tool::Move && view_config.output==Output::GridMove)
-            doc.grid.enabled=true;
+        if (effective_tool == Tool::Move && view_config.output == Output::GridMove)
+            doc.grid.enabled = true;
         if (effective_tool == Tool::Object)
-            guide_hit = hit_guide(doc.guide, {checked(p.x),checked(p.y)},doc.data.base.dpi,paper.w/doc.data.base.width());
+            guide_hit =
+                hit_guide(doc.guide, {checked(p.x), checked(p.y)}, doc.data.base.dpi, paper.w / doc.data.base.width());
         if (effective_tool == Tool::LightMove) {
-            drag_references=reference_group();
+            drag_references = reference_group();
             if (drag_references.empty()) {
                 cancel();
                 return;
             }
-            moving_reference=drag_references.front().id;
+            moving_reference = drag_references.front().id;
         }
     }
     if (!helper_drag)
@@ -325,28 +357,31 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
         return;
     }
     auto pressure_value = tablet ? tablet_pressure(e) : 1.;
-    if(effective_tool==Tool::Join || effective_tool==Tool::Smooth || effective_tool==Tool::Width ||
-       effective_tool==Tool::Trace || effective_tool==Tool::Dust) {
-        ContinuousViewPoint at{double(p.x)-layer.common.x,double(p.y)-layer.common.y};
-        if (effective_tool==Tool::Trace) at={double(p.x)-doc.region_selection.origin[0],double(p.y)-doc.region_selection.origin[1]};
-        if(e.type==ui::Input::Down) {
-            auto edit=options;
-            edit.joint=keys.joint;
-            edit.smooth=keys.smooth;
-            keys.contact(contact_subtool,edit);
-            range_stroke=std::make_shared<RangeStroke>(doc,edit,effective_tool,keys,at,pressure_value,paper.w/doc.data.base.width());
-        } else if(range_stroke)
-            range_stroke->append(at,pressure_value,e.type==ui::Input::Up);
+    if (effective_tool == Tool::Join || effective_tool == Tool::Smooth || effective_tool == Tool::Width ||
+        effective_tool == Tool::Trace || effective_tool == Tool::Dust) {
+        ContinuousViewPoint at{double(p.x) - layer.common.x, double(p.y) - layer.common.y};
+        if (effective_tool == Tool::Trace)
+            at = {double(p.x) - doc.region_selection.origin[0], double(p.y) - doc.region_selection.origin[1]};
+        if (e.type == ui::Input::Down) {
+            auto edit = options;
+            edit.joint = keys.joint;
+            edit.smooth = keys.smooth;
+            keys.contact(contact_subtool, edit, effective_tool);
+            range_stroke = std::make_shared<RangeStroke>(doc, edit, effective_tool, keys, at, pressure_value,
+                                                         paper.w / doc.data.base.width());
+        } else if (range_stroke)
+            range_stroke->append(at, pressure_value, e.type == ui::Input::Up);
     }
-    if(follows_trace(effective_tool)) {
-        PenAxes axes{e.tilt_x,e.tilt_y,e.rotation,e.time_ns};
-        if(!helper_axes.empty() && helper.back().x==p.x && helper.back().y==p.y) {
-            if(pressure_value>helper_pressure.back())helper_axes.back()=axes;
+    if (follows_trace(effective_tool)) {
+        PenAxes axes{e.tilt_x, e.tilt_y, e.rotation, e.time_ns};
+        if (!helper_axes.empty() && helper.back().x == p.x && helper.back().y == p.y) {
+            if (pressure_value > helper_pressure.back())
+                helper_axes.back() = axes;
         } else {
-            if(e.type==ui::Input::Up && tablet && !pressure_value && !helper_axes.empty()) {
-                auto last=helper_axes.back();
-                last.time_ns=axes.time_ns;
-                axes=last;
+            if (e.type == ui::Input::Up && tablet && !pressure_value && !helper_axes.empty()) {
+                auto last = helper_axes.back();
+                last.time_ns = axes.time_ns;
+                axes = last;
             }
             helper_axes.push_back(axes);
         }
@@ -356,68 +391,84 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
     auto a = helper.front();
     if (moving_reference) {
         for (auto updated : drag_references) {
-            updated.pose.x+=p.x-a.x;
-            updated.pose.y+=p.y-a.y;
+            updated.pose.x += p.x - a.x;
+            updated.pose.y += p.y - a.y;
             project.configure_reference(updated);
         }
         composition.clear();
     }
-    if(effective_tool==Tool::Move && view_config.output==Output::ToneMove && e.type==ui::Input::Move)
-        preview_tone(a,p);
+    if (effective_tool == Tool::Move && view_config.output == Output::ToneMove && e.type == ui::Input::Move)
+        preview_tone(a, p);
     scene().invalidate(Canvas);
     if (e.type != ui::Input::Up)
         return;
     helper_drag = false;
-    if (effective_tool>=Tool::Mix || shape_input(effective_tool)) {
-        auto queued=process_helper(doc,effective_tool);
+    if (drag_selection) {
+        const auto start = a;
         cancel_helpers();
-        if(!queued)refresh();
+        move_art(start, p, true);
+        refresh();
+        return;
+    }
+    if (effective_tool >= Tool::Mix || shape_input(effective_tool)) {
+        auto queued = process_helper(doc, effective_tool);
+        cancel_helpers();
+        if (!queued)
+            refresh();
         return;
     }
     switch (effective_tool) {
     case Tool::Text:
         cancel_helpers();
-        if(view_config.output==Output::CircularText)place_arc(a,p);
-        else if(view_config.input==Form::Box && std::abs(p.y-a.y)>=1) {
-            const auto points=std::abs(p.y-a.y)*72./doc.data.base.dpi;
-            view_config.view.text_size=unsigned(std::clamp(std::round(points),1.,2048.));
-            type_at({std::min(a.x,p.x),std::min(a.y,p.y)});
-        } else type_at(a);
+        if (view_config.output == Output::CircularText)
+            place_arc(a, p);
+        else if (view_config.parameters.text_drag == 0 && std::abs(p.x - a.x) >= 2 && std::abs(p.y - a.y) >= 2) {
+            type_at({std::min(a.x, p.x), std::min(a.y, p.y)});
+            if (cut.page == CutPage::Type) {
+                cut.fields[9] = std::to_string(int(std::lround(std::abs(p.x - a.x))));
+                cut.fields[10] = std::to_string(int(std::lround(std::abs(p.y - a.y))));
+                cut.text_layout.options.wrap = true;
+            }
+        } else if (view_config.input == Form::Box && std::abs(p.y - a.y) >= 1) {
+            const auto points = std::abs(p.y - a.y) * 72. / doc.data.base.dpi;
+            view_config.view.text_size = unsigned(std::clamp(std::round(points), 1., 2048.));
+            type_at({std::min(a.x, p.x), std::min(a.y, p.y)});
+        } else
+            type_at(a);
         return;
     case Tool::Wand: {
-        const auto result=solve_selection_wand(doc.data,doc.region_selection,
-            {std::floor(a.x),std::floor(a.y)},keys.wand,options.physical_width);
+        const auto result = solve_selection_wand(doc.data, doc.region_selection, {std::floor(a.x), std::floor(a.y)},
+                                                 keys.wand, options.physical_width);
         check(result);
-        if(result.solved && result.mask)
-            select_region(combine_selection_mask(doc.region_selection,
-                                                 SelectionCombine(keys.wand.create_type),
-                                                 doc.data.base.width(),
-                                                 doc.data.base.height(),
-                                                 result.bounds,
-                                                 *result.mask),
-                          tool_name(Tool::Wand));
+        if (result.solved && result.mask)
+            select_region(
+                combine_selection_mask(doc.region_selection,
+                                       SelectionCombine(keys.selection_mode(effective_tool, keys.wand.create_type,
+                                                                            selection_contact_mask)),
+                                       doc.data.base.width(), doc.data.base.height(), result.bounds, *result.mask),
+                tool_name(Tool::Wand));
         break;
     }
     case Tool::Trace:
-        if(range_stroke && range_stroke->trace && range_stroke->trace->finished()) {
-            auto& trace=*range_stroke->trace;
+        if (range_stroke && range_stroke->trace && range_stroke->trace->finished()) {
+            auto& trace = *range_stroke->trace;
             select_region(combine_selection_mask(doc.region_selection,
-                                                 SelectionCombine(keys.wand.create_type),
-                                                 doc.data.base.width(),
-                                                 doc.data.base.height(),
-                                                 trace.commit_bounds(),
+                                                 SelectionCombine(keys.selection_mode(
+                                                     effective_tool, keys.wand.create_type, selection_contact_mask)),
+                                                 doc.data.base.width(), doc.data.base.height(), trace.commit_bounds(),
                                                  trace.mask()),
                           tool_name(Tool::Trace));
         }
         break;
     case Tool::Dust:
-        if(range_stroke) {
-            const auto& mask=range_stroke->coverage_mask();
-            const auto bounds=mask.extent({0,0,mask.width(),mask.height()});
-            auto plane=doc.data.active_plane();
+        if (range_stroke) {
+            const auto& mask = range_stroke->coverage_mask();
+            const auto bounds = mask.extent({0, 0, mask.width(), mask.height()});
+            auto plane = doc.data.active_plane();
             if (bounds.width && bounds.height && plane && plane->raster) {
-                auto selection=raster_selection(doc,layer,*plane->raster);
-                check(doc.apply_dust_tool(keys.dust,options.physical_width,bounds,&mask,{},selection,tool_name(Tool::Dust)));
+                auto selection = raster_selection(doc, layer, *plane->raster);
+                check(doc.apply_dust_tool(keys.dust, range_stroke->options.physical_width, bounds, &mask, {}, selection,
+                                          tool_name(Tool::Dust)));
             }
         }
         break;
@@ -425,59 +476,67 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
         edit_guide(p);
         break;
     case Tool::Transform:
-        transform_selection(a,p);
+        transform_selection(a, p);
         break;
     case Tool::Curve:
     case Tool::Polyline:
-        queue_figure(doc,effective_tool,helper);
+        queue_figure(doc, effective_tool, helper);
         break;
     case Tool::Shape:
     case Tool::Line:
-        queue_figure(doc,effective_tool,std::array{a,p});
+        queue_figure(doc, effective_tool, std::array{a, p});
         break;
     case Tool::Smooth:
     case Tool::Join:
     case Tool::Width:
-        if(range_stroke) {
-            auto mask=range_stroke->mask;
-            auto edit=range_stroke->options;
-            edit.range=mask;
-            edit.range_bounds=mask->extent({0,0,mask->width(),mask->height()});
+        if (range_stroke) {
+            auto mask = range_stroke->mask;
+            auto edit = range_stroke->options;
+            edit.range = mask;
+            edit.range_bounds = mask->extent({0, 0, mask->width(), mask->height()});
             cancel_helpers();
-            if(edit.range_bounds.width&&edit.range_bounds.height)
-                queue_filter(std::move(edit),tool_name(effective_tool));
+            if (edit.range_bounds.width && edit.range_bounds.height)
+                queue_filter(std::move(edit), tool_name(effective_tool));
             return;
         }
         break;
     case Tool::Move:
-        if(view_config.output==Output::GridMove || view_config.output==Output::ToneMove) {
-            try { move_pattern(doc,a,p); }
-            catch(...) {cancel_helpers();throw;}
+        if (view_config.output == Output::GridMove || view_config.output == Output::ToneMove) {
+            try {
+                move_pattern(doc, a, p);
+            } catch (...) {
+                cancel_helpers();
+                throw;
+            }
             cancel_helpers();
-            if(view_config.output==Output::GridMove) {
+            if (view_config.output == Output::GridMove) {
                 scene().invalidate(Canvas);
-                rebuild=true;
-            } else refresh();
+                rebuild = true;
+            } else
+                refresh();
             return;
-        }
-        else move(doc, a, p);
+        } else
+            move_art(a, p, false);
         break;
     case Tool::LightMove:
         drag_references.clear();
         moving_reference.reset();
         break;
     case Tool::SelectLine:
-    case Tool::Lasso:
     case Tool::Rectangle:
-        if(effective_tool==Tool::SelectLine && view_config.input==Form::Drag)helper.front()=p;
+        if (effective_tool == Tool::SelectLine && view_config.input == Form::Drag)
+            helper.front() = p;
         select(*this, helper, effective_tool, strokes.spatial(project).get());
         break;
     default:
         break;
     }
-    if(gesture){cancel_helpers();return;}
-    if (doc.data.current_layer>=0 && doc.data.layers.at(doc.data.current_layer).family==0x22100000 &&
-        effective_tool==Tool::Move)
+    if (gesture) {
+        cancel_helpers();
+        return;
+    }
+    if (doc.data.current_layer >= 0 && doc.data.layers.at(doc.data.current_layer).family == 0x22100000 &&
+        effective_tool == Tool::Move)
         request_shadow();
     cancel_helpers();
     refresh();
@@ -511,12 +570,18 @@ void App::paint_helpers(ui::Painter& p) {
         p.line(z, w, color);
         p.line(w, x, color);
     };
-    if(!playing && doc.grid.enabled)draw_grid(p,doc,scale);
-    if((helper_drag && effective_tool==Tool::Text) || (!playing && keys.target(options.tool)==Tool::Text))
-        draw_text_circle(p,scale);
-    paint_guide(p);
-    if(point_path)paint_points(p);
+    if (!playing && doc.grid.enabled)
+        draw_grid(p, doc, scale);
+    if ((helper_drag && effective_tool == Tool::Text) || (!playing && keys.target(options.tool) == Tool::Text))
+        draw_text_circle(p, scale);
+    if (!drag_selection)
+        paint_guide(p);
+    if (point_path)
+        paint_points(p);
     paint_selection_tools(p);
+    paint_objects(p);
+    if (!playing && !motion && !free_transform)
+        paint_lettering_controls(p);
     selection_damage = {};
     if (show_selection && doc.region_selection.active()) {
         const auto& selected = doc.region_selection;
@@ -525,11 +590,14 @@ void App::paint_helpers(ui::Painter& p) {
         if (!selection_mask || selection_owner != project.active_id() || selection_generation != gen) {
             selection_owner = project.active_id();
             selection_generation = gen;
-            if (selected.state == SelectionLayerState::Mask ||
-                selected.state == SelectionLayerState::VectorIndicated) {
+            if (selected.state == SelectionLayerState::Mask || selected.state == SelectionLayerState::VectorIndicated) {
                 selection_mask = coverage(b, [&](int x, int y) { return selected.contains_document(x, y); });
             } else
                 selection_mask = coverage({0, 0, 1, 1}, [](int, int) { return true; });
+        }
+        if (drag_selection && helper.size() > 1) {
+            b.x += checked(std::round(helper.back().x - helper.front().x));
+            b.y += checked(std::round(helper.back().y - helper.front().y));
         }
         ui::Rect r{paper.x + b.x * scale, paper.y + b.y * scale, b.width * scale, b.height * scale};
         if (!r.empty() && selection_mask) {
@@ -544,40 +612,43 @@ void App::paint_helpers(ui::Painter& p) {
     }
     if (helper.empty())
         return;
-    if(effective_tool>=Tool::Mix || shape_input(effective_tool))return;
+    if (effective_tool >= Tool::Mix || shape_input(effective_tool))
+        return;
     auto a = helper.front(), b = helper.back();
-    if (effective_tool==Tool::Transform || effective_tool==Tool::Object || effective_tool==Tool::Wand)
+    if (effective_tool == Tool::Transform || effective_tool == Tool::Object || effective_tool == Tool::Wand)
         return;
     if (effective_tool == Tool::Rectangle || effective_tool == Tool::Shape ||
-        (effective_tool==Tool::Text && view_config.output==Output::PlaceText && view_config.input==Form::Box))
+        (effective_tool == Tool::Text && view_config.output == Output::PlaceText &&
+         (view_config.input == Form::Box || view_config.parameters.text_drag != 2)))
         rectangle(a, b, blue);
     else if (effective_tool == Tool::Line || effective_tool == Tool::Move || effective_tool == Tool::LightMove)
         p.line(to_screen(a), to_screen(b), blue, 1.6f);
     else if (effective_tool == Tool::Curve) {
-        auto c=helper[helper.size()/2];
-        auto cfg=ProcessSettings::from(*native_output(Tool::Curve));
-        auto curves=construct_paths(std::array{ToolPoint{a.x,a.y},ToolPoint{c.x,c.y},ToolPoint{b.x,b.y}},cfg);
-        const auto& path=curves.front();
-        for(std::size_t i=1;i<path.size();++i)
-            p.line(to_screen({float(path[i-1].x),float(path[i-1].y)}),
-                   to_screen({float(path[i].x),float(path[i].y)}),blue,1.6f);
+        auto c = helper[helper.size() / 2];
+        auto cfg = ProcessSettings::from(*native_output(Tool::Curve));
+        auto curves = construct_paths(std::array{ToolPoint{a.x, a.y}, ToolPoint{c.x, c.y}, ToolPoint{b.x, b.y}}, cfg);
+        const auto& path = curves.front();
+        for (std::size_t i = 1; i < path.size(); ++i)
+            p.line(to_screen({float(path[i - 1].x), float(path[i - 1].y)}),
+                   to_screen({float(path[i].x), float(path[i].y)}), blue, 1.6f);
     } else if (effective_tool != Tool::SelectLine) {
-        bool range =
-            effective_tool == Tool::Smooth || effective_tool == Tool::Join || effective_tool == Tool::Width ||
-            effective_tool == Tool::Trace || effective_tool == Tool::Dust;
+        bool range = effective_tool == Tool::Smooth || effective_tool == Tool::Join || effective_tool == Tool::Width ||
+                     effective_tool == Tool::Trace || effective_tool == Tool::Dust;
         if (range) {
             // Every stamp contributes to a single coverage mask. Retracing a
             // region never increases the opacity or hides the drawing below.
-            if(!range_stroke)return;
-            const auto origin=range_stroke->origin;
-            for(auto& [coord,block]:range_stroke->blocks) {
-                const auto b=block.area;
-                if(!block.image)
-                    block.image=coverage(b,[&](int x,int y){return range_stroke->coverage_mask().test(x,y);});
-                mask_preview=block.image;
-                ui::Rect r{paper.x+(b.x+origin.x)*scale,paper.y+(b.y+origin.y)*scale,
-                           b.width*scale,b.height*scale};
-                p.transformed_image(r,block.image,paper_transform,ui::Color::rgb(0x3978e8,.3f),ui::Sampling::Nearest);
+            if (!range_stroke)
+                return;
+            const auto origin = range_stroke->origin;
+            for (auto& [coord, block] : range_stroke->blocks) {
+                const auto b = block.area;
+                if (!block.image)
+                    block.image = coverage(b, [&](int x, int y) { return range_stroke->coverage_mask().test(x, y); });
+                mask_preview = block.image;
+                ui::Rect r{paper.x + (b.x + origin.x) * scale, paper.y + (b.y + origin.y) * scale, b.width * scale,
+                           b.height * scale};
+                p.transformed_image(r, block.image, paper_transform, ui::Color::rgb(0x3978e8, .3f),
+                                    ui::Sampling::Nearest);
             }
         } else
             for (std::size_t i = 1; i < helper.size(); ++i)
@@ -589,77 +660,88 @@ bool App::edit_command(std::string_view command) {
         return false;
     auto& doc = *project.active().document;
     auto& data = doc.data;
-    const bool implicit=!doc.region_selection.active() && preferences_.implicit_canvas;
-    const bool mixed=!checked_art().empty();
+    const bool implicit = !doc.region_selection.active() && preferences_.implicit_canvas;
+    const bool mixed = !checked_art().empty();
     // Do not publish a synthetic selection or make Select All a separate
     // history item. Only commit the changed artwork from the private copy.
-    const bool drawing_plane=data.dga &&
-        data.active_plane() && !data.active_plane()->raster &&
-        (data.active_plane()->family==0x21210001u || data.active_plane()->family==0x21220001u);
-    const bool line_clipboard=drawing_plane && (command=="EDIT_COPY" || command=="EDIT_CUT");
-    const bool whole_lines=drawing_plane && !(preferences_.line_selection&1u);
-    if((implicit || mixed || line_clipboard || whole_lines) && (command=="EDIT_CLEAR" || command=="EDIT_COPY" || command=="EDIT_CUT") &&
-       (implicit || doc.region_selection.active()) && !doc.has_floating_selection()) {
-        const bool copying=command!="EDIT_CLEAR",remove=command!="EDIT_COPY";
-        auto targets=selected_art(data,checked_art(),remove?ArtUse::Clear:ArtUse::Clipboard);
-        if(targets.empty()){message(tr("transform.locked"));return true;}
-        auto area=implicit?full_selection(data.base.width(),data.base.height()):doc.region_selection;
-        const auto flags=data.dga && !implicit && area.state!=SelectionLayerState::FullPlane
-                         ? preferences_.line_selection : 0x321u;
-        area.vector_flags=flags;
-        if(implicit && !mixed && !copying && data.dga && data.active_plane() && !data.active_plane()->raster &&
-           (data.active_plane()->family==0x21210001 || data.active_plane()->family==0x21220001)) {
-            auto edit=options;
-            edit.tool=Tool::Rectangle;
-            edit.clear_selection=edit.implicit_full=true;
-            edit.clear_flags=flags;
-            const auto& owner=data.layers.at(data.current_layer);
-            edit.range_bounds={0,0,owner.common.width,owner.common.height};
-            queue_filter(std::move(edit),tr("key_manager.clear_selected_area"));
+    const bool drawing_plane =
+        data.dga && data.active_plane() && !data.active_plane()->raster &&
+        (data.active_plane()->family == 0x21210001u || data.active_plane()->family == 0x21220001u);
+    const bool line_clipboard = drawing_plane && (command == "EDIT_COPY" || command == "EDIT_CUT");
+    const bool whole_lines = drawing_plane && !(preferences_.line_selection & 1u);
+    if ((implicit || mixed || line_clipboard || whole_lines) &&
+        (command == "EDIT_CLEAR" || command == "EDIT_COPY" || command == "EDIT_CUT") &&
+        (implicit || doc.region_selection.active()) && !doc.has_floating_selection()) {
+        const bool copying = command != "EDIT_CLEAR", remove = command != "EDIT_COPY";
+        auto targets = selected_art(data, checked_art(), remove ? ArtUse::Clear : ArtUse::Clipboard);
+        if (targets.empty()) {
+            message(tr("transform.locked"));
             return true;
         }
-        auto prepare=[&](Document& temp) {
-            temp.region_selection=area;
-            temp.application_vector_selection_flags=flags;
-            mark_art(temp.data,targets);
-            if (!(flags&1u)) {
-                for (const auto& [i,planes] : targets) {
-                    auto& layer=temp.data.layers.at(i);
-                    if (layer.family!=0x22100000 && layer.family!=0x24400000) continue;
-                    layer=marked_drawing(data.base,std::move(layer),planes,area);
-                    temp.vector_indication_active |= layer.common.flags[3]!=0;
+        auto area = implicit ? full_selection(data.base.width(), data.base.height()) : doc.region_selection;
+        const auto flags = data.dga && !implicit && area.state != SelectionLayerState::FullPlane
+                               ? preferences_.line_selection
+                               : 0x321u;
+        area.vector_flags = flags;
+        if (implicit && !mixed && !copying && data.dga && data.active_plane() && !data.active_plane()->raster &&
+            (data.active_plane()->family == 0x21210001 || data.active_plane()->family == 0x21220001)) {
+            auto edit = options;
+            edit.tool = Tool::Rectangle;
+            edit.clear_selection = edit.implicit_full = true;
+            edit.clear_flags = flags;
+            const auto& owner = data.layers.at(data.current_layer);
+            edit.range_bounds = {0, 0, owner.common.width, owner.common.height};
+            queue_filter(std::move(edit), tr("key_manager.clear_selected_area"));
+            return true;
+        }
+        auto prepare = [&](Document& temp) {
+            temp.region_selection = area;
+            temp.application_vector_selection_flags = flags;
+            mark_art(temp.data, targets);
+            if (!(flags & 1u)) {
+                for (const auto& [i, planes] : targets) {
+                    auto& layer = temp.data.layers.at(i);
+                    if (layer.family != 0x22100000 && layer.family != 0x24400000)
+                        continue;
+                    layer = marked_drawing(data.base, std::move(layer), planes, area);
+                    temp.vector_indication_active |= layer.common.flags[3] != 0;
                 }
             }
         };
         std::shared_ptr<const SelectionCopyPacket> packet;
-        if(copying) {
+        if (copying) {
             Document target(data);
             prepare(target);
             SelectionCopyOptions how;
-            how.explicit_planes=true;
-            if(mixed)how.copy_paint_and_line=0;
-            packet=target.copy_selection(how,{});
-            if(!packet || !packet->layers || packet->layers->empty()) {
-                message(tr("drawing_tools.this_area_cannot_be_copied"));return true;
+            how.explicit_planes = true;
+            if (mixed)
+                how.copy_paint_and_line = 0;
+            packet = target.copy_selection(how, {});
+            if (!packet || !packet->layers || packet->layers->empty()) {
+                message(tr("drawing_tools.this_area_cannot_be_copied"));
+                return true;
             }
         }
-        if(remove) {
+        if (remove) {
             Document temp(data);
             prepare(temp);
-            auto cleared=execute_clear_menu(temp,ClearMenuOptions{flags});
+            auto cleared = execute_clear_menu(temp, ClearMenuOptions{flags});
             check(cleared);
-            if(cleared.storage_changed) {
-                if (temp.vector_indication_active) temp.clear_vector_indications();
-                restore_art_marks(temp.data,data);
-                doc.transact(tr(copying?"drawing_tools.cut":"key_manager.clear_selected_area"),
-                    [&](auto& next){next=std::move(temp.data);},HistorySelection::PreserveCurrent);
+            if (cleared.storage_changed) {
+                if (temp.vector_indication_active)
+                    temp.clear_vector_indications();
+                restore_art_marks(temp.data, data);
+                doc.transact(
+                    tr(copying ? "drawing_tools.cut" : "key_manager.clear_selected_area"),
+                    [&](auto& next) { next = std::move(temp.data); }, HistorySelection::PreserveCurrent);
             }
         }
-        if(copying) {
-            clipboard=std::move(packet);
+        if (copying) {
+            clipboard = std::move(packet);
             message(tr("drawing_tools.selection_copied_paste_into_another_drawing_to_transfer"));
         }
-        refresh();return true;
+        refresh();
+        return true;
     }
     if (command == "EDIT_SELECTALL")
         select_region(full_selection(data.base.width(), data.base.height()), tr("drawing_tools.select_all"));
@@ -701,16 +783,16 @@ bool App::edit_command(std::string_view command) {
         auto target = std::to_string(data.current_layer + 1) + "." + std::to_string(layer.current_plane + 1);
         bool changed = false;
         if (data.dga && (layer.family == 0x22100000u || layer.family == 0x24400000u) && !plane->raster) {
-            auto edit=options;
-            edit.tool=Tool::Rectangle;
-            edit.clear_selection=true;
-            edit.clear_flags=flags;
-            edit.range_bounds=doc.region_selection.document_bounds();
-            edit.range_bounds.x-=layer.common.x;
-            edit.range_bounds.y-=layer.common.y;
-            if(doc.region_selection.state==SelectionLayerState::FullPlane)
-                edit.range_bounds={0,0,layer.common.width,layer.common.height};
-            queue_filter(std::move(edit),tr("key_manager.clear_selected_area"));
+            auto edit = options;
+            edit.tool = Tool::Rectangle;
+            edit.clear_selection = true;
+            edit.clear_flags = flags;
+            edit.range_bounds = doc.region_selection.document_bounds();
+            edit.range_bounds.x -= layer.common.x;
+            edit.range_bounds.y -= layer.common.y;
+            if (doc.region_selection.state == SelectionLayerState::FullPlane)
+                edit.range_bounds = {0, 0, layer.common.width, layer.common.height};
+            queue_filter(std::move(edit), tr("key_manager.clear_selected_area"));
             return true;
         } else {
             auto removed = execute_clear_menu(doc, ClearMenuOptions{flags});
@@ -719,20 +801,22 @@ bool App::edit_command(std::string_view command) {
         }
         message(tr(changed ? "drawing_tools.cleared_layer" : "drawing_tools.clear_empty") + target);
     } else if (command == "FILTER_DUST") {
-        DustSettings setting{DustMode(keys.dust.dust_type),keys.dust.size_mm,keys.dust.size_px,options.physical_width};
-        auto applied=doc.apply_dust_filter(setting,{},tr("key_manager.remove_dust"));
-        if (!applied.error.empty())throw std::runtime_error(applied.error);
-        if (!applied.applied()) message(tr("drawing_tools.operation_unavailable_on_this_plane"));
+        DustSettings setting{DustMode(keys.dust.dust_type), keys.dust.size_mm, keys.dust.size_px,
+                             keys.size_unit(Tool::Dust).value_or(options.physical_width)};
+        auto applied = doc.apply_dust_filter(setting, {}, tr("key_manager.remove_dust"));
+        if (!applied.error.empty())
+            throw std::runtime_error(applied.error);
+        if (!applied.applied())
+            message(tr("drawing_tools.operation_unavailable_on_this_plane"));
     } else if (command == "EDIT_JOINTLINE") {
-        const auto* slot=keys.slot(keys.current(Tool::Join));
-        check(execute_joint_line_menu(doc,slot && slot->target()==Tool::Join ? slot->options.joint:keys.joint,
-                                      options.physical_width));
+        const auto* slot = keys.slot(keys.current(Tool::Join));
+        check(execute_joint_line_menu(doc, slot && slot->target() == Tool::Join ? slot->options.joint : keys.joint,
+                                      keys.size_unit(Tool::Join).value_or(options.physical_width)));
     } else if (command == "EDIT_COPY" || command == "EDIT_CUT") {
         if (!doc.region_selection.active())
             return false;
         select_if_unmarked(data);
-        auto packet =
-            command == "EDIT_COPY" ? doc.copy_selection() : doc.cut_clipboard({}, tr("drawing_tools.cut"));
+        auto packet = command == "EDIT_COPY" ? doc.copy_selection() : doc.cut_clipboard({}, tr("drawing_tools.cut"));
         if (!packet) {
             message(tr("drawing_tools.this_area_cannot_be_copied"));
             return true;
@@ -745,12 +829,14 @@ bool App::edit_command(std::string_view command) {
             return true;
         }
         if (command == "EDIT_PASTE") {
-            doc.paste_settled(*clipboard,tr("drawing_tools.paste_new"));
+            doc.paste_settled(*clipboard, tr("drawing_tools.paste_new"));
             art_checks.erase(project.active_id());
         } else {
-            if (!data.active_plane()) return false;
-            FloatingTarget target{std::size_t(data.current_layer),std::size_t(data.layers[data.current_layer].current_plane)};
-            doc.paste_settled(*clipboard,tr("drawing_tools.paste_to_current_plane"),&target);
+            if (!data.active_plane())
+                return false;
+            FloatingTarget target{std::size_t(data.current_layer),
+                                  std::size_t(data.layers[data.current_layer].current_plane)};
+            doc.paste_settled(*clipboard, tr("drawing_tools.paste_to_current_plane"), &target);
         }
         resolve_tool();
     } else
@@ -758,4 +844,4 @@ bool App::edit_command(std::string_view command) {
     refresh();
     return true;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

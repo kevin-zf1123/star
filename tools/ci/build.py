@@ -12,6 +12,7 @@ from dependencies import ROOT, SDK, run
 TESTS = (
     "paintman_document_history_contracts", "paintman_native_storage_contracts", "paintman_layer_plane_contracts",
     "retas_studio_appearance", "retas_studio_window", "retas_studio_package", "retas_studio_session",
+    "retas_studio_clip", "retas_studio_decoder",
     "retas_studio_processing", "retas_studio_timeline_move", "retas_studio_versions", "retas_studio_ink",
     "retas_studio_workbench", "retas_studio_configuration", "retas_studio_score_audio",
 )
@@ -81,7 +82,7 @@ def build(options):
         mobile_app = assemble(sdk, marketing)
     if options.package:
         from package import package
-        package(sdk, release, mobile_app)
+        package(sdk, release, mobile_app, with_sources=options.with_sources)
 
 
 def main():
@@ -91,7 +92,8 @@ def main():
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 3) if hosted else 3)
     parser.add_argument("--test", action="store_true", help="Run the desktop behavior tests")
-    parser.add_argument("--package", action="store_true", help="Check and create a distribution ZIP with sources")
+    parser.add_argument("--package", action="store_true", help="Check and create a runtime ZIP with component notices")
+    parser.add_argument("--with-sources", action="store_true", help="Also include the indexed source and pinned submodules")
     parser.add_argument("--shaders", type=Path, help="Directory of precompiled SPIR-V files")
     parser.add_argument("--team", help="Sign an iOS or iPadOS device build with an installed Xcode development team")
     options = parser.parse_args()
@@ -99,6 +101,8 @@ def main():
         parser.error("Use positive parallelism. --test applies to desktop builds only.")
     if options.team and options.target not in ("ios", "ipados"):
         parser.error("--team requires an iOS or iPadOS device build")
+    if options.with_sources and not options.package:
+        parser.error("--with-sources requires --package")
     if options.package and options.target == "desktop":
         options.test = True
     if options.directory is None:

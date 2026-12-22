@@ -23,19 +23,12 @@ struct DrawingCoverage {
     unsigned oversample{2};
     bool detail{};
 };
-Raster capture_cache(std::span<const StoredLinePlane>,
-                     const VectorRenderContext&,
-                     std::span<const std::uint8_t>,
-                     StoredLineCacheCosts&,
-                     std::stop_token,
-                     DrawingCoverage*,
-                     std::span<const std::shared_ptr<const Raster>> materials={});
-void composite_material(Raster& destination,const Raster& material,std::uint64_t color,
-                        Rect local,std::stop_token,std::uint64_t& work);
-Raster capture_mask(
-    const StoredLinePlane&, const VectorRenderContext&, std::stop_token, StoredLineCacheCosts&, PlaneCoverage&);
-void append_mask(PlaneCoverage&,
-                 const StoredLinePlane&,
-                 const VectorRenderContext&,
-                 std::vector<TileCoord>& changed);
-} // namespace retas::vector_render_detail
+Raster capture_cache(std::span<const StoredLinePlane>, const VectorRenderContext&, std::span<const std::uint8_t>,
+                     StoredLineCacheCosts&, std::stop_token, DrawingCoverage*,
+                     std::span<const std::shared_ptr<const Raster>> materials = {});
+void composite_material(Raster& destination, const Raster& material, std::uint64_t color, Rect local, std::stop_token,
+                        std::uint64_t& work);
+Raster capture_mask(const StoredLinePlane&, const VectorRenderContext&, std::stop_token, StoredLineCacheCosts&,
+                    PlaneCoverage&);
+void append_mask(PlaneCoverage&, const StoredLinePlane&, const VectorRenderContext&, std::vector<TileCoord>& changed);
+}  // namespace retas::vector_render_detail

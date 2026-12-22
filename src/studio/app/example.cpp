@@ -33,9 +33,9 @@ Project example_cut() {
                 const auto c = *it++, z = *it++;
                 for (int n = 1; n <= 12; ++n) {
                     const double t = n / 12., u = 1 - t;
-                    samples.push_back({pt(u * u * a.x + 2 * u * t * c.x + t * t * z.x,
-                                          u * u * a.y + 2 * u * t * c.y + t * t * z.y),
-                                       pen.pressure ? .45 + .55 * std::sin(t * std::numbers::pi) : 1.});
+                    samples.push_back(
+                        {pt(u * u * a.x + 2 * u * t * c.x + t * t * z.x, u * u * a.y + 2 * u * t * c.y + t * t * z.y),
+                         pen.pressure ? .45 + .55 * std::sin(t * std::numbers::pi) : 1.});
                 }
                 a = z;
             }
@@ -91,4 +91,4 @@ Project example_cut() {
     p.seek(ScoreBank::Derived, 0, 3);
     return p;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

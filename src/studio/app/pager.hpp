@@ -5,7 +5,7 @@
 #include <optional>
 
 namespace retas::studio {
-FilmStage film_stage(const Drawing&,const LiquidSettings&);
+FilmStage film_stage(const Drawing&, const LiquidSettings&);
 std::string stage_title(FilmStage);
 unsigned stage_color(FilmStage);
 struct FilmOption {
@@ -32,34 +32,38 @@ struct PageDrag {
     std::uint64_t serial{};
     std::shared_ptr<const std::vector<PagerLane>> lanes;
     // One destination for every stage at the frame where the swipe began.
-    struct Target {std::size_t index{};PagerPage page;};
+    struct Target {
+        std::size_t index{};
+        PagerPage page;
+    };
     std::vector<std::optional<Target>> targets;
     PagerPage origin;
     std::vector<FilmOption> levels;
     std::size_t level{}, first_level{};
     bool single{};
-    float offset{},across{};
-    std::size_t row{},index{},start_row{},start_index{};
+    float offset{}, across{};
+    std::size_t row{}, index{}, start_row{}, start_index{};
     ui::Point press{};
     std::chrono::steady_clock::time_point began;
-    enum Axis { Pending, Page, Lane, Move, Control } axis{};
+    enum Axis { Pending, Page, Lane, Move, Resize, Control } axis{};
     enum Button { None, Rotate, Close, Previous, Next, Through, Single, Extra } button{};
-    bool drew{},finish{};
+    bool drew{}, finish{};
     bool return_on_release{};
     ui::Rect initial_box, moving_box;
     DrawingId dragged{};
     bool vertical{};
 };
 struct PagerKey {
-    std::uint64_t serial{},sheet{},registrations{},versions{},display{};
+    std::uint64_t serial{}, sheet{}, registrations{}, versions{}, display{};
     std::size_t count{};
     std::string track;
-    std::array<std::string,3> suffixes;
+    std::array<std::string, 3> suffixes;
     std::optional<std::size_t> column;
-    bool operator==(const PagerKey&)const=default;
+    std::optional<ScoreBank> source_bank;
+    bool operator==(const PagerKey&) const = default;
 };
 struct PagerMotion {
-    float along{},across{};
+    float along{}, across{};
     std::chrono::steady_clock::time_point start{};
     std::chrono::microseconds duration{};
     std::vector<std::optional<PageDrag::Target>> targets;
@@ -68,16 +72,16 @@ struct PagerMotion {
 struct PagerState {
     std::optional<PageDrag> drag;
     std::vector<PagerPage> back;
-    std::map<ui::Id,PagerMotion> slides;
+    std::map<ui::Id, PagerMotion> slides;
     ui::Id returning{};
     float return_step{};
     std::optional<Placement> sheet_anchor;
     std::chrono::steady_clock::time_point next;
     std::uint64_t serial{};
     DrawingId owner{};
-    std::map<ui::Id,ui::Id> handles;
+    std::map<ui::Id, ui::Id> handles;
     std::vector<PagerPage> light_pages;
-    std::array<std::string,3> suffix_fields;
+    std::array<std::string, 3> suffix_fields;
     std::shared_ptr<const std::vector<PagerLane>> tracks;
     PagerKey tracks_key;
     DrawingId background_draft{};
@@ -91,4 +95,4 @@ struct PagerState {
     std::optional<PagerPage> pending;
     ui::Id snap_target{};
 };
-} // namespace retas::studio
+}  // namespace retas::studio

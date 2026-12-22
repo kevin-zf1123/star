@@ -44,7 +44,7 @@ void inspect_dga() {
     refused([&] { nearest_span(strokes, {0, NAN}); }, "nonfinite pointer");
     refused([&] { point_on_span(straight, 2); }, "invalid width parameter");
 }
-} // namespace
+}  // namespace
 int main() {
     try {
         inspect_dga();
@@ -82,8 +82,7 @@ int main() {
         Spline s;
         for (int i = 0; i < 6; ++i)
             s.neighbors[i] = {double((i - 2) * 99), 0};
-        require(evaluate(s, 0) == Point{0, 0} && evaluate(s, 1) == Point{99, 0} &&
-                    evaluate(s, .25) == Point{24.625, 0},
+        require(evaluate(s, 0) == Point{0, 0} && evaluate(s, 1) == Point{99, 0} && evaluate(s, .25) == Point{24.625, 0},
                 "spline polynomial");
         auto halves = exact_centerline(s);
         require(halves && halves->size() == 2 && halves->front() == GridCurve{{0, 0}, {392, 0}, {792, 0}, false} &&
@@ -99,8 +98,8 @@ int main() {
         require(stylos_eraser_type(EraseMode::ToIntersection) == 2 && stylos_eraser_type(EraseMode::Whole) == 1,
                 "map erasure by semantics");
         std::uint32_t seed = 0;
-        require(random_fraction(seed) == 18. / 32768 && seed == 1234567u &&
-                    random_fraction(seed) == 30943. / 32768 && seed == 4175384578u,
+        require(random_fraction(seed) == 18. / 32768 && seed == 1234567u && random_fraction(seed) == 30943. / 32768 &&
+                    seed == 4175384578u,
                 "dab stream advances before sampling");
         std::stop_source stop;
         stop.request_stop();

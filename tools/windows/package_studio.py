@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 import zipfile
 
 
@@ -14,6 +16,25 @@ def x64(file):
     if data[pe:pe+6] != b"PE\0\0\x64\x86":
         raise ValueError(f"{file.name} is not an x64 image")
     return data
+
+
+def bundled_runtime(file, strip):
+    """Strip the unsigned SDL build in a temporary file, keeping the SDK intact."""
+    data = x64(file)
+    pe = struct.unpack_from("<I", data, 60)[0]
+    # COFF NumberOfSymbols and the PE32+ certificate data directory.
+    symbols = struct.unpack_from("<I", data, pe + 16)[0]
+    cert = struct.unpack_from("<II", data, pe + 24 + 112 + 4 * 8)
+    if not symbols or any(cert) or not strip:
+        return data
+    with tempfile.TemporaryDirectory() as folder:
+        staged = Path(folder) / "SDL3.dll"
+        subprocess.run([strip, "--strip-all", "-o", staged, file], check=True)
+        result = x64(staged)
+        start = struct.unpack_from("<I", result, 60)[0]
+        if struct.unpack_from("<I", result, start + 16)[0]:
+            raise ValueError("Unexpected SDL symbols after stripping")
+        return result
 
 
 def main():
@@ -31,7 +52,10 @@ def main():
         return next(line.split("=", 1)[1] for line in settings if line.startswith(name + ":"))
 
     files = {exe: x64(root / exe) for exe in ("STAR.exe", "retas_render_worker.exe", "retas_extension_host.exe")}
-    files["SDL3.dll"] = x64(opts.portable_sdl or root / "SDL3.dll")
+    strip = next((line.split("=", 1)[1] for line in settings if line.startswith("CMAKE_STRIP:")), "")
+    if not strip or not Path(strip).is_file():
+        strip = None
+    files["SDL3.dll"] = bundled_runtime(opts.portable_sdl or root / "SDL3.dll", strip)
     for lang in ("zh-Hans", "en", "ja"):
         entry = "locales/" + lang + ".msgpack"
         files[entry] = (root / entry).read_bytes()
@@ -49,6 +73,7 @@ def main():
         cli.error("Missing required third-party notices")
     for name in ("STAR-CPU.cmd", "STAR-Compatible.cmd", "STAR-Check.cmd"):
         files[name] = Path(__file__).with_name(name).read_text(encoding="ascii").replace("\n", "\r\n").encode("ascii")
+    files["CHANGELOG"] = (source / "CHANGELOG").read_bytes()
     version = setting("RETAS_STUDIO_MARKETING_VERSION")
     build = setting("RETAS_STUDIO_BUILD_NUMBER")
     guide = [
@@ -73,7 +98,7 @@ def main():
     files["Credits.txt"] = ("\r\n".join(guide) + "\r\n").encode("utf-8-sig")
     if opts.destination.suffix.lower() != ".zip":
         cli.error("Choose a new ZIP destination")
-    with zipfile.ZipFile(opts.destination, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+    with zipfile.ZipFile(opts.destination, "x", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
         for n, data in files.items():
             out.writestr("STAR/" + n, data)
     with zipfile.ZipFile(opts.destination) as out:

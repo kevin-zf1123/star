@@ -3,8 +3,8 @@
 #include "retas/studio/render.hpp"
 #include <algorithm>
 namespace retas::studio::test {
-inline void check_thumbnail(
-    RenderService& renderer, const Drawing& item, Rect r, int bound_w, int bound_h, std::size_t w, std::size_t h) {
+inline void check_thumbnail(RenderService& renderer, const Drawing& item, Rect r, int bound_w, int bound_h,
+                            std::size_t w, std::size_t h) {
     auto& doc = *item.document;
     const PreviewScene scene(doc.data);
     const auto source = scene.render_layers(r);
@@ -33,8 +33,8 @@ inline void check_thumbnail(
             expected.push_back(255);
         }
     }
-    if (auto sparse = SparsePreview::pack({reinterpret_cast<const std::uint8_t*>(pixels.data()),
-                                           pixels.size()*sizeof(PreviewPixel)}))
+    if (auto sparse = SparsePreview::pack(
+            {reinterpret_cast<const std::uint8_t*>(pixels.data()), pixels.size() * sizeof(PreviewPixel)}))
         require(sparse->expand() == pixels, "sparse render altered alpha or RGB");
     for (bool only : {true, false}) {
         RenderKey key{{item.id, doc.state_generation()}, r, false, true, ThumbnailRequest{bound_w, bound_h, only}};
@@ -46,4 +46,4 @@ inline void check_thumbnail(
         require(only ? out.pixels.empty() : out.pixels == pixels, "full-size output intent");
     }
 }
-} // namespace retas::studio::test
+}  // namespace retas::studio::test

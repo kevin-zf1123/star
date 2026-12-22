@@ -11,4 +11,4 @@ inline bool image_extension(const fs::path& file) {
                                           ".webp", ".avif", ".gif", ".jp2", ".jxl", ".sgi", ".pic",  ".rla"};
     return std::ranges::find(types, ext) != std::end(types);
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

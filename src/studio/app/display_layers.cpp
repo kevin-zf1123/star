@@ -106,15 +106,14 @@ template <class Visit> void each_layer(const DocumentData& data, std::string_vie
             visit(i);
     }
 }
-} // namespace
+}  // namespace
 std::optional<bool> App::group_visible(std::string_view command) const {
     if (!project.active_id() || project.blank())
         return {};
     const auto& data = project.active().document->data;
     std::optional<bool> result;
-    each_layer(data, command, [&](std::size_t i) {
-        result = result.value_or(true) && data.layers[i].common.flags[1] != 0;
-    });
+    each_layer(data, command,
+               [&](std::size_t i) { result = result.value_or(true) && data.layers[i].common.flags[1] != 0; });
     return result;
 }
 bool App::toggle_layer_group(std::string_view command) {
@@ -181,7 +180,29 @@ void App::paint_guides(ui::Painter& paint) {
             }
         }
     }
-    if (preferences_.paper_guides && !has_frame && (data.dga || data.base.frame_mode)) {
+    if (const auto& paper = project.animation_paper(); preferences_.paper_guides && paper) {
+        auto outline = [&](AnimationPaper::Box box, unsigned rgb, bool cross) {
+            std::array corners = {project_point(box.x, box.y), project_point(box.x + box.width, box.y),
+                                  project_point(box.x + box.width, box.y + box.height),
+                                  project_point(box.x, box.y + box.height)};
+            auto color = ui::Color::rgb(rgb, .85f);
+            for (std::size_t i = 0; i < 4; ++i)
+                paint.line(corners[i], corners[(i + 1) % 4], color, 1.f);
+            if (cross) {
+                auto x = box.x + box.width / 2, y = box.y + box.height / 2;
+                auto r = 8. / std::max(.001, scale);
+                paint.line(project_point(x - r, y), project_point(x + r, y), color, 1);
+                paint.line(project_point(x, y - r), project_point(x, y + r), color, 1);
+            }
+        };
+        if (paper->show) {
+            if (paper->drawing)
+                outline(paper->drawing_box(), 0xa046ab, false);
+            outline(paper->base_box(), 0x1765db, false);
+        }
+        if (paper->action && paper->show_action)
+            outline(paper->action_box(), 0x088866, true);
+    } else if (preferences_.paper_guides && !has_frame && (data.dga || data.base.frame_mode)) {
         // Newly created drawings can carry just BaseInfo. Keep the implicit
         // origin out of the document, undo stack and saved layer list.
         try {

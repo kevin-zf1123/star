@@ -16,32 +16,34 @@ using namespace std::chrono_literals;
 // This developer command runs on devices that cannot execute CTest binaries.
 void exercise_compositor(const fs::path& file) {
     std::ofstream report(file);
-    if(!report)throw std::runtime_error("Cannot write device compositor timing");
-    report<<"transparent,trial,cpu_ms,gpu_ms,accelerated,different_bytes,error\n";
-    constexpr int w=2520,h=1680;
-    std::vector<PreviewPixel> source(std::size_t(w)*h);
-    for(std::size_t i=0;i<source.size();++i) {
-        const auto p=unsigned(i*2654435761u);
-        source[i]={std::uint8_t(p),std::uint8_t(p>>8),std::uint8_t(p>>16),std::uint8_t(p>>24)};
+    if (!report)
+        throw std::runtime_error("Cannot write device compositor timing");
+    report << "transparent,trial,cpu_ms,gpu_ms,accelerated,different_bytes,error\n";
+    constexpr int w = 2520, h = 1680;
+    std::vector<PreviewPixel> source(std::size_t(w) * h);
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        const auto p = unsigned(i * 2654435761u);
+        source[i] = {std::uint8_t(p), std::uint8_t(p >> 8), std::uint8_t(p >> 16), std::uint8_t(p >> 24)};
     }
-    const ExposureLayer inputs[]={{w,h,source},{w,h,source},{w,h,source}};
-    ExposureMixer gpu(true),cpu(false);
-    for(bool transparent:{false,true}){
-        ThumbnailRequest req{1260,840};
-        req.transparent=transparent;
-        for(int i=0;i<3;++i){
-            const auto start=Clock::now();
-            auto baseline=cpu.mix(inputs,w,h,req,{});
-            const auto mid=Clock::now();
-            auto accelerated=gpu.mix(inputs,w,h,req,{});
-            const auto end=Clock::now();
-            std::size_t different=0;
-            if(baseline.rgba.size()!=accelerated.rgba.size())
+    const ExposureLayer inputs[] = {{w, h, source}, {w, h, source}, {w, h, source}};
+    ExposureMixer gpu(true), cpu(false);
+    for (bool transparent : {false, true}) {
+        ThumbnailRequest req{1260, 840};
+        req.transparent = transparent;
+        for (int i = 0; i < 3; ++i) {
+            const auto start = Clock::now();
+            auto baseline = cpu.mix(inputs, w, h, req, {});
+            const auto mid = Clock::now();
+            auto accelerated = gpu.mix(inputs, w, h, req, {});
+            const auto end = Clock::now();
+            std::size_t different = 0;
+            if (baseline.rgba.size() != accelerated.rgba.size())
                 throw std::runtime_error("Different device composite size");
-            for(std::size_t j=0;j<baseline.rgba.size();++j)different+=baseline.rgba[j]!=accelerated.rgba[j];
-            report<<transparent<<','<<i<<','<<duration<double,std::milli>(mid-start).count()<<','
-                <<duration<double,std::milli>(end-mid).count()<<','<<gpu.accelerated()<<','<<different<<','
-                <<gpu.fallback()<<'\n';
+            for (std::size_t j = 0; j < baseline.rgba.size(); ++j)
+                different += baseline.rgba[j] != accelerated.rgba[j];
+            report << transparent << ',' << i << ',' << duration<double, std::milli>(mid - start).count() << ','
+                   << duration<double, std::milli>(end - mid).count() << ',' << gpu.accelerated() << ',' << different
+                   << ',' << gpu.fallback() << '\n';
             report.flush();
         }
     }
@@ -101,7 +103,7 @@ struct Runner {
             send(ui::Input::Up, now);
     }
     void presented(ui::Window& window, const ui::Frame& f) {
-        if (!measuring || before_gpu<start)
+        if (!measuring || before_gpu < start)
             return;
         auto end = Clock::now();
         measuring = false;
@@ -121,8 +123,8 @@ struct Runner {
             return;
         for (std::size_t i = 0; i < data.size(); ++i) {
             auto& s = data[i];
-            log << mode << ',' << i << ',' << s.interval << ',' << s.scene << ',' << s.submit << ',' << s.damage
-                << ',' << s.draws << ',' << s.optical << '\n';
+            log << mode << ',' << i << ',' << s.interval << ',' << s.scene << ',' << s.submit << ',' << s.damage << ','
+                << s.draws << ',' << s.optical << '\n';
         }
         log.flush();
         data.clear();
@@ -131,7 +133,7 @@ struct Runner {
             window.close();
     }
 };
-} // namespace
+}  // namespace
 int benchmark_navigation(const Options& original) {
     Options opt;
     opt.worker = original.worker;
@@ -141,7 +143,7 @@ int benchmark_navigation(const Options& original) {
     ui::WindowOptions options;
     options.low_latency = true;
 #ifdef RETAS_IPAD
-    options.suppress_metal_hud=true;
+    options.suppress_metal_hud = true;
 #endif
     options.width = opt.width;
     options.height = opt.height;
@@ -171,11 +173,11 @@ int benchmark_navigation(const Options& original) {
     };
     cb.presented = [&](auto& w, const auto& f) {
         runner.presented(w, f);
-        if(runner.mode==3)
-            exercise_compositor(output.parent_path()/"star-exposure.csv");
+        if (runner.mode == 3)
+            exercise_compositor(output.parent_path() / "star-exposure.csv");
     };
     auto rc = ui::run(options, std::move(cb));
     std::cout << output << std::endl;
     return rc;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -16,10 +16,11 @@ print::Settings page_settings(const auto& editor) {
     page.margin_mm = number(editor.margin, true);
     page.rows = number(editor.rows);
     page.tracks = number(editor.columns);
-    if (page.margin_mm >= 105) throw std::invalid_argument("print.margin_error");
+    if (page.margin_mm >= 105)
+        throw std::invalid_argument("print.margin_error");
     return page;
 }
-} // namespace
+}  // namespace
 void App::open_print(bool manual) {
     if (gesture || dialog || opening.valid() || printer.prepare.valid())
         return;
@@ -45,9 +46,11 @@ void App::print_start(bool pdf) {
         prefs.page = draft;
         if (!printer.preview && !pdf)
             apply_preferences(SettingsArea::Print, std::move(prefs),
-                              !settings_error && !opts.settings.empty() ? SettingsChoice::Save : SettingsChoice::Session);
+                              !settings_error && !opts.settings.empty() ? SettingsChoice::Save
+                                                                        : SettingsChoice::Session);
         else {
-            if (!settings_error && !opts.settings.empty()) prefs.save(opts.settings);
+            if (!settings_error && !opts.settings.empty())
+                prefs.save(opts.settings);
             preferences_.page = draft;
         }
         if (!printer.preview && !pdf) {
@@ -94,33 +97,25 @@ void App::print_start(bool pdf) {
             doc = project.active().document->data;
         auto file = pdf ? printer.file : fs::path{};
         printer.file = file;
-        printer.prepare = std::async(std::launch::async,
-                                     [file,
-                                      draft,
-                                      doc = std::move(doc),
-                                      sheet = std::move(sheet),
-                                      legend = std::move(legend),
-                                      name = std::move(name),
-                                      bank = bank,
-                                      encoding = project.encoding(),
-                                      wake = window->waker()] {
-                                         struct Done {
-                                             std::function<void()> notify;
-                                             ~Done() {
-                                                 if (notify)
-                                                     notify();
-                                             }
-                                         } done{wake};
-                                         auto book = sheet
-                                                         ? print::sheet(*sheet, bank, encoding, draft, name, legend)
-                                                         : print::drawing(*doc, draft);
-                                         if (!file.empty()) {
-                                             auto bytes = book.pdf();
-                                             storage_detail::write_new_checked(file, bytes, {});
-                                             return print::Book{};
-                                         }
-                                         return book;
-                                     });
+        printer.prepare = std::async(std::launch::async, [file, draft, doc = std::move(doc), sheet = std::move(sheet),
+                                                          legend = std::move(legend), name = std::move(name),
+                                                          bank = bank, encoding = project.encoding(),
+                                                          wake = window->waker()] {
+            struct Done {
+                std::function<void()> notify;
+                ~Done() {
+                    if (notify)
+                        notify();
+                }
+            } done{wake};
+            auto book = sheet ? print::sheet(*sheet, bank, encoding, draft, name, legend) : print::drawing(*doc, draft);
+            if (!file.empty()) {
+                auto bytes = book.pdf();
+                storage_detail::write_new_checked(file, bytes, {});
+                return print::Book{};
+            }
+            return book;
+        });
         printer.visible = false;
         message(tr("print.preparing"));
     } catch (const std::exception& ex) {
@@ -161,13 +156,16 @@ void App::print_dialog(ui::Rect canvas) {
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     settings_modal(std::move(modal), SettingsClose, [this, close] {
         bool dirty = true;
-        try { dirty = page_settings(printer) != preferences_.page; }
-        catch (const std::invalid_argument&) { /* Keep invalid fields editable or discardable. */ }
+        try {
+            dirty = page_settings(printer) != preferences_.page;
+        } catch (const std::invalid_argument&) { /* Keep invalid fields editable or discardable. */
+        }
         request_settings_exit(SettingsArea::Print, dirty, [this, close](SettingsChoice choice) {
             if (choice != SettingsChoice::Discard) {
                 auto prefs = preferences_;
-                try { prefs.page = page_settings(printer); }
-                catch (const std::invalid_argument& e) {
+                try {
+                    prefs.page = page_settings(printer);
+                } catch (const std::invalid_argument& e) {
                     printer.error = tr(e.what());
                     rebuild = true;
                     return;
@@ -177,42 +175,25 @@ void App::print_dialog(ui::Rect canvas) {
             close();
         });
     });
-    label(
-        21800, Dlg, {18, 10, w - 36, 32}, tr(editor.preview ? "key_manager.print" : "key_manager.page_setup"), 18);
+    label(21800, Dlg, {18, 10, w - 36, 32}, tr(editor.preview ? "key_manager.print" : "key_manager.page_setup"), 18);
     auto col = (w - 44) / 2;
     button(
-        21801,
-        Dlg,
-        {18, 52, col, 32},
-        tr("print.artwork"),
+        21801, Dlg, {18, 52, col, 32}, tr("print.artwork"),
         [this] {
             printer.sheet = false;
             rebuild = true;
         },
-        !editor.sheet,
-        project.active_id() && !project.blank());
+        !editor.sheet, project.active_id() && !project.blank());
     button(
-        21802,
-        Dlg,
-        {w / 2 + 4, 52, col, 32},
-        tr("xsheet.on_canvas"),
+        21802, Dlg, {w / 2 + 4, 52, col, 32}, tr("xsheet.on_canvas"),
         [this] {
             printer.sheet = true;
             rebuild = true;
         },
-        editor.sheet,
-        bool(project.sheet()));
-    dropdown(21803,
-             Dlg,
-             {18, 96, col, 32},
-             {"A4", "A3", "B4 (JIS)", tr("print.letter")},
-             std::size_t(d.paper),
+        editor.sheet, bool(project.sheet()));
+    dropdown(21803, Dlg, {18, 96, col, 32}, {"A4", "A3", "B4 (JIS)", tr("print.letter")}, std::size_t(d.paper),
              [this](auto n) { printer.draft.paper = print::Paper(n); });
-    dropdown(21804,
-             Dlg,
-             {w / 2 + 4, 96, col, 32},
-             {tr("print.portrait"), tr("print.landscape")},
-             d.landscape,
+    dropdown(21804, Dlg, {w / 2 + 4, 96, col, 32}, {tr("print.portrait"), tr("print.landscape")}, d.landscape,
              [this](auto n) { printer.draft.landscape = n != 0; });
     auto field = [&](Id id, float x, float w, std::string& value, const char* key) {
         label(id, Dlg, {x, 140, w, 24}, tr(key), 12);
@@ -230,34 +211,22 @@ void App::print_dialog(ui::Rect canvas) {
         field(21807, 26 + unit, unit, editor.rows, "print.rows");
         field(21809, 34 + 2 * unit, unit, editor.columns, "print.columns");
     } else {
-        dropdown(
-            21807, Dlg, {26 + unit, 166, unit, 33}, {tr("print.physical"), tr("print.fit")}, d.fit, [this](auto n) {
-                printer.draft.fit = n != 0;
-            });
+        dropdown(21807, Dlg, {26 + unit, 166, unit, 33}, {tr("print.physical"), tr("print.fit")}, d.fit,
+                 [this](auto n) { printer.draft.fit = n != 0; });
         button(
-            21809,
-            Dlg,
-            {34 + unit * 2, 166, unit, 33},
-            tr("print.frames"),
+            21809, Dlg, {34 + unit * 2, 166, unit, 33}, tr("print.frames"),
             [this] {
                 printer.draft.frames = !printer.draft.frames;
                 rebuild = true;
             },
             d.frames);
     }
-    label(21811,
-          Dlg,
-          {18, 211, w - 36, 38},
-          editor.error.empty() ? tr(editor.sheet ? "print.split" : "print.clean") : editor.error,
-          12);
+    label(21811, Dlg, {18, 211, w - 36, 38},
+          editor.error.empty() ? tr(editor.sheet ? "print.split" : "print.clean") : editor.error, 12);
     button(21812, Dlg, {18, h - 54, 123, 34}, tr("print.export"), [this] { print_start(true); });
-    button(21813, Dlg, {w - 234, h - 54, 92, 34}, tr("settings.close"), [this]{dismiss_settings();});
+    button(21813, Dlg, {w - 234, h - 54, 92, 34}, tr("settings.close"), [this] { dismiss_settings(); });
     button(
-        21814,
-        Dlg,
-        {w - 132, h - 54, 114, 34},
-        tr(editor.preview ? "print.present" : "key_manager.ok"),
-        [this] { print_start(false); },
-        true);
+        21814, Dlg, {w - 132, h - 54, 114, 34}, tr(editor.preview ? "print.present" : "key_manager.ok"),
+        [this] { print_start(false); }, true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

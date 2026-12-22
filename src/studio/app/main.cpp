@@ -60,11 +60,11 @@ fs::path executable() {
 #elif defined(__FreeBSD__)
     // procfs is optional on FreeBSD. Resolve the actual launch image even
     // when STAR was started via a desktop entry or a symlink on PATH.
-    int mib[]{CTL_KERN,KERN_PROC,KERN_PROC_PATHNAME,-1};
+    int mib[]{CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
     char filename[PATH_MAX]{};
-    std::size_t length=sizeof(filename);
-    if(sysctl(mib,4,filename,&length,nullptr,0) || !length || length>sizeof(filename) ||
-       filename[length-1]!='\0' || !filename[0])
+    std::size_t length = sizeof(filename);
+    if (sysctl(mib, 4, filename, &length, nullptr, 0) || !length || length > sizeof(filename) ||
+        filename[length - 1] != '\0' || !filename[0])
         throw std::runtime_error("Cannot resolve program path");
     return fs::canonical(filename);
 #else
@@ -78,7 +78,7 @@ template <class T> T parse(std::string_view s) {
         throw std::invalid_argument("Invalid numeric option");
     return n;
 }
-} // namespace
+}  // namespace
 int App::run() {
     diagnostics::note("graphics.start");
     ui::WindowOptions w;
@@ -110,6 +110,11 @@ int App::run() {
     };
     cb.layout = [this](auto&) { rebuild = true; };
     cb.idle = [this](auto&) { idle(); };
+    cb.next_tick = [this] {
+        return motion && playing && visible_motion_frame && *visible_motion_frame == motion_frame
+                   ? playback_due
+                   : Clock::time_point::max();
+    };
     cb.key = [this](auto&, const auto& e) {
         try {
             return keyboard(e);
@@ -154,6 +159,7 @@ int App::run() {
             show_panel(Panel::Tools);
     };
     cb.background = [this](auto&) {
+        work_clock = {};
         refresh_modifier_pad(true);
         poll_input_settings(true);
         remember_layout();
@@ -162,26 +168,26 @@ int App::run() {
         if (preferences_.auto_enabled() || preferences_.reopen)
             checkpoint(true);
     };
-    cb.panel_closed = [this](auto&,ui::Id id){close_float(id);};
+    cb.panel_closed = [this](auto&, ui::Id id) { close_float(id); };
     cb.display_changed = [this](auto&) { display_changed(); };
     cb.prepare_frame = [this](auto&, auto& frame) {
         if (diagnostics::enabled() && diagnostic_frames < 3) {
             char entry[180];
-            std::size_t width=0, height=0, images=0, glass=0;
-            for (const auto& row:frame.draws) {
-                glass+=row.kind==ui::Primitive::Glass;
+            std::size_t width = 0, height = 0, images = 0, glass = 0;
+            for (const auto& row : frame.draws) {
+                glass += row.kind == ui::Primitive::Glass;
                 if (row.image) {
                     ++images;
-                    if (std::size_t(row.image->width)*row.image->height>width*height) {
-                        width=row.image->width;
-                        height=row.image->height;
+                    if (std::size_t(row.image->width) * row.image->height > width * height) {
+                        width = row.image->width;
+                        height = row.image->height;
                     }
                 }
             }
-            std::snprintf(entry,sizeof(entry),
-                "paint %.0fx%.0f scale %.4g damage %zu draws %zu glass %zu images %zu largest %zux%zu",
-                frame.viewport.w*frame.scale,frame.viewport.h*frame.scale,double(frame.scale),
-                frame.damage.size(),frame.draws.size(),glass,images,width,height);
+            std::snprintf(entry, sizeof(entry),
+                          "paint %.0fx%.0f scale %.4g damage %zu draws %zu glass %zu images %zu largest %zux%zu",
+                          frame.viewport.w * frame.scale, frame.viewport.h * frame.scale, double(frame.scale),
+                          frame.damage.size(), frame.draws.size(), glass, images, width, height);
             diagnostics::note(entry);
         }
         prepare_frame(frame);
@@ -190,38 +196,43 @@ int App::run() {
         if (diagnostics::enabled() && diagnostic_frames < 3) {
             char info[144];
             const bool complete = frame.damage.size() == 1 && frame.damage.front() == frame.viewport;
-            std::snprintf(info, sizeof(info), "panel %llu %.0fx%.0f scale %.4g %s",
-                          static_cast<unsigned long long>(id), frame.viewport.w * frame.scale,
-                          frame.viewport.h * frame.scale, double(frame.scale), complete ? "full" : "partial");
+            std::snprintf(info, sizeof(info), "panel %llu %.0fx%.0f scale %.4g %s", static_cast<unsigned long long>(id),
+                          frame.viewport.w * frame.scale, frame.viewport.h * frame.scale, double(frame.scale),
+                          complete ? "full" : "partial");
             diagnostics::note(info);
         }
         prepare_frame(frame, id, changed);
     };
     cb.presented = [this](auto&, const auto&) {
-        if (canvas_surface(0)) frame_presented();
+        if (canvas_surface(0))
+            frame_presented();
         if (diagnostics::enabled() || opts.startup_check) {
-            if (project_serial && diagnostic_frames<3) {
+            if (project_serial && diagnostic_frames < 3) {
                 ++diagnostic_frames;
-                diagnostics::note(diagnostic_frames==1 ? "workspace.first.presented" :
-                                  diagnostic_frames==2 ? "workspace.second.presented" : "workspace.third.presented");
+                diagnostics::note(diagnostic_frames == 1   ? "workspace.first.presented"
+                                  : diagnostic_frames == 2 ? "workspace.second.presented"
+                                                           : "workspace.third.presented");
             }
         }
     };
     cb.panel_presented = [this](auto&, ui::Id id) {
-        if (canvas_surface(id)) frame_presented();
+        if (canvas_surface(id))
+            frame_presented();
     };
     cb.close_requested = [this](auto&) { return close_requested(); };
 #ifdef RETAS_MOBILE
-    auto result=ui::run(w,std::move(cb));
+    auto result = ui::run(w, std::move(cb));
 #else
     // Diagnostic and explicitly sized windows must leave the desktop
     // session alone, even if a daily profile was supplied on the CLI.
-    const bool remember=!opts.startup_check && !opts.explicit_window_size && !settings_error;
-    auto result=run_desktop(w,std::move(cb),remember?opts.settings:fs::path{});
+    const bool remember = !opts.startup_check && !opts.explicit_window_size && !settings_error;
+    auto result = run_desktop(w, std::move(cb), remember ? opts.settings : fs::path{});
 #endif
-    if(result==0)home.remember_drawing(*this);
+    if (result == 0)
+        home.remember_drawing(*this);
     home.flush();
-    if (opts.startup_check && !diagnostic_complete && result==0) return 2;
+    if ((opts.startup_check || opts.check_playback) && !diagnostic_complete && result == 0)
+        return 2;
     return result;
 }
 #if defined(RETAS_STUDIO_NAVIGATION_BENCH)
@@ -229,10 +240,10 @@ int benchmark_navigation(const Options&);
 int benchmark_ink(Options, bool stream);
 #endif
 int start(std::span<const std::string> args) {
-    bool flat_panels=false,foreground=false,isolated=false;
+    bool flat_panels = false, foreground = false, isolated = false;
     Options o;
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
-    o.recycle=trash_file;
+    o.recycle = trash_file;
 #endif
 #ifdef __ANDROID__
     const auto files = executable().parent_path();
@@ -257,22 +268,23 @@ int start(std::span<const std::string> args) {
         };
 #if defined(RETAS_STUDIO_NAVIGATION_BENCH)
         if (arg == "--trace-input") {
-            o.trace_input=true;
+            o.trace_input = true;
             continue;
         }
-        if (arg == "--benchmark-ink" || arg=="--benchmark-stream")
-            return benchmark_ink(std::move(o),arg=="--benchmark-stream");
+        if (arg == "--benchmark-ink" || arg == "--benchmark-stream")
+            return benchmark_ink(std::move(o), arg == "--benchmark-stream");
         if (arg == "--benchmark-navigation")
             return benchmark_navigation(o);
 #endif
         if (arg == "--help") {
-            std::cout << "STAR [file.star|file.zip|cut-directory|file.dga|file.cel|file.sxf|file.xdts|file.ats.json] [--demo] "
-                         "[--compact] [--language zh-Hans|ja|en] [--input file] [--brushes library.msgpack] "
-                         "[--diagnostics file] [--check-startup] [--compatibility] [--cpu-exposures] [--window-size WxH] [--inspect] "
-                         "[--vertical] [--light] [--combined] [--vulkan] [--no-vsync] [--threads N] "
-                         "[--stylos-platform win32|mac-i386] [--settings file] [--code-page N] [--history N] "
-                         "[--preview-bytes N] [--table N] [--plugins "
-                         "directory] [--enable-plugin id | --trusted-plugin id] [--capture file.ppm]\n";
+            std::cout
+                << "STAR [file.star|file.zip|file.clip|cut-directory|file.dga|file.cel|file.sxf|file.xdts|file.ats.json] [--demo] "
+                   "[--compact] [--language zh-Hans|ja|en] [--input file] [--brushes library.msgpack] "
+                   "[--diagnostics file] [--check-startup] [--check-playback frames] [--compatibility] [--cpu-exposures] [--window-size WxH] [--inspect] "
+                   "[--vertical] [--light] [--combined] [--vulkan] [--no-vsync] [--threads N] "
+                   "[--stylos-platform win32|mac-i386] [--settings file] [--code-page N] [--history N] "
+                   "[--preview-bytes N] [--table N] [--plugins "
+                   "directory] [--enable-plugin id | --trusted-plugin id] [--capture file.ppm]\n";
             return 0;
         }
         if (arg == "--diagnostics") {
@@ -280,13 +292,29 @@ int start(std::span<const std::string> args) {
             diagnostics::note("STAR " RETAS_STUDIO_VERSION);
             continue;
         }
+        if (arg == "--check-playback") {
+            o.check_playback = parse<unsigned>(value());
+            if (o.check_playback < 2 || o.check_playback > 100000)
+                throw std::invalid_argument("Use 2 to 100000 playback frames");
+            isolated = true;
+            continue;
+        }
         if (arg == "--check-startup") {
             o.startup_check = o.demo = true;
             continue;
         }
-        if (arg == "--no-glass") {flat_panels=true;continue;}
-        if (arg == "--no-prefetch") {foreground=true;continue;}
-        if (arg == "--fresh-profile") {isolated=true;continue;}
+        if (arg == "--no-glass") {
+            flat_panels = true;
+            continue;
+        }
+        if (arg == "--no-prefetch") {
+            foreground = true;
+            continue;
+        }
+        if (arg == "--fresh-profile") {
+            isolated = true;
+            continue;
+        }
         if (arg == "--compatibility") {
             o.compatibility = true;
             continue;
@@ -333,7 +361,7 @@ int start(std::span<const std::string> args) {
             auto x = size.find('x');
             if (x == size.npos)
                 throw std::invalid_argument("Use --window-size WIDTHxHEIGHT");
-            o.explicit_window_size=true;
+            o.explicit_window_size = true;
             o.width = parse<int>(size.substr(0, x));
             o.height = parse<int>(size.substr(x + 1));
             if (o.width < 480 || o.height < 360)
@@ -357,6 +385,12 @@ int start(std::span<const std::string> args) {
         else
             o.project = path_of(arg);
     }
+    if (o.check_playback && o.project.empty())
+        o.demo = true;
+#ifdef RETAS_IPAD
+    if (o.check_playback && !o.project.empty() && !o.project.has_parent_path())
+        o.project = fs::path(std::getenv("HOME")) / "tmp" / o.project;
+#endif
     if (!o.activate.empty() && o.plugins.empty())
         throw std::invalid_argument("Specify --plugins for extension activation");
     if (o.demo && !o.project.empty())
@@ -375,8 +409,8 @@ int start(std::span<const std::string> args) {
     }
     if (!o.settings.empty()) {
         std::error_code ec;
-        (void)fs::symlink_status(o.settings,ec);
-        if (ec && ec!=std::errc::no_such_file_or_directory) {
+        (void)fs::symlink_status(o.settings, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
             // A managed or disconnected profile must not prevent startup.
             // Never migrate over an inaccessible copy or create a sibling.
             diagnostics::note("profile.inaccessible");
@@ -384,17 +418,21 @@ int start(std::span<const std::string> args) {
             o.settings_unavailable = true;
         }
     }
-    const auto regular=[](const fs::path& path) {
+    const auto regular = [](const fs::path& path) {
         std::error_code ec;
-        return !path.empty() && fs::is_regular_file(fs::symlink_status(path,ec)) && !ec;
+        return !path.empty() && fs::is_regular_file(fs::symlink_status(path, ec)) && !ec;
     };
-    if(!o.settings.empty() && o.settings==Preferences::default_path()){
-        try { Preferences::adopt_previous(o.settings); }
-        catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+    if (!o.settings.empty() && o.settings == Preferences::default_path()) {
+        try {
+            Preferences::adopt_previous(o.settings);
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+        }
     }
-    if(o.brushes.empty()&&!o.settings.empty()){
-        auto personal=o.settings.parent_path()/"brushes.msgpack";
-        if(regular(personal))o.brushes=personal;
+    if (o.brushes.empty() && !o.settings.empty()) {
+        auto personal = o.settings.parent_path() / "brushes.msgpack";
+        if (regular(personal))
+            o.brushes = personal;
     }
     if (o.input.empty()) {
         auto personal = o.settings.parent_path() / "stylos-input.json";
@@ -422,17 +460,17 @@ int start(std::span<const std::string> args) {
     App app(std::move(o));
     if (flat_panels) {
         diagnostics::note("glass.disabled");
-        app.preferences_.placement=GlassPlacement::Off;
+        app.preferences_.placement = GlassPlacement::Off;
     }
     if (foreground) {
         diagnostics::note("prefetch.disabled");
-        app.preferences_.exposure_cache=0;
-        app.preferences_.film_cache=false;
-        app.preferences_.cache_policy.lookahead=0;
+        app.preferences_.exposure_cache = 0;
+        app.preferences_.film_cache = false;
+        app.preferences_.cache_policy.lookahead = 0;
     }
     return app.run();
 }
-} // namespace retas::studio
+}  // namespace retas::studio
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     try {

@@ -123,18 +123,12 @@ void compatible_image(Project& p, DrawingId id, const fs::path& destination, con
     require(image && image->raster && image->raster->same_pixels(render_retas_image_base(expected, 32)),
             "decoded PNG differs from the reopened drawing's plane inks");
 }
-std::size_t editable(RenderService& renderer,
-                     Project& p,
-                     const Drawing& drawing,
-                     const fs::path& destination,
-                     const std::vector<PreviewPixel>& base,
-                     bool delivery,
-                     const StrokeOptions& options) {
+std::size_t editable(RenderService& renderer, Project& p, const Drawing& drawing, const fs::path& destination,
+                     const std::vector<PreviewPixel>& base, bool delivery, const StrokeOptions& options) {
     auto& d = *drawing.document;
     const auto& layer = d.data.layers.at(d.data.current_layer);
     const auto& plane = layer.planes.at(layer.current_plane);
-    require(!layer.opaque && !plane.opaque && layer.common.flags[1] && plane.common.flags[1],
-            "inactive line target");
+    require(!layer.opaque && !plane.opaque && layer.common.flags[1] && plane.common.flags[1], "inactive line target");
     const auto ids = [&] { return vector_line_plane_references(*d.data.active_plane()); };
     const auto n = ids().size();
     stroke(p, 18, options);
@@ -181,8 +175,7 @@ bool select_layer(Project& project) {
     auto& d = project.active().document->data;
     for (std::size_t i = 0; i < d.layers.size(); ++i) {
         auto& l = d.layers[i];
-        if (l.opaque || !l.common.flags[1] || l.common.flags[0] ||
-            (l.family != 0x22100000 && l.family != 0x24400000))
+        if (l.opaque || !l.common.flags[1] || l.common.flags[0] || (l.family != 0x22100000 && l.family != 0x24400000))
             continue;
         for (int k = int(l.planes.size()) - 1; k >= 0; --k) {
             const auto& p = l.planes[k];
@@ -198,8 +191,8 @@ bool select_layer(Project& project) {
 // Use one new pressure stroke on the actual drawing plane. Only this
 // controlled stroke has known coordinates and width. Existing lines remain
 // in the graph, so replay and save still exercise the production drawing.
-void exercise_brush(
-    RenderService& worker, Project& p, const Drawing& item, const fs::path& destination, StrokeOptions options) {
+void exercise_brush(RenderService& worker, Project& p, const Drawing& item, const fs::path& destination,
+                    StrokeOptions options) {
     auto& doc = *item.document;
     const auto existing = vector_line_plane_references(*doc.data.active_plane());
     stroke(p, 18, options);
@@ -236,8 +229,7 @@ void exercise_brush(
     Gesture width(p, options, {{17, 22}, 1});
     require(width.finish({{23, 28}, 1}), "width edit missed calibration stroke");
     auto wide = geometry(doc.data);
-    require(find_stroke(wide).half_width_bits == std::bit_cast<std::uint32_t>(56.f),
-            "base width is not seven pixels");
+    require(find_stroke(wide).half_width_bits == std::bit_cast<std::uint32_t>(56.f), "base width is not seven pixels");
     options.tool = Tool::Eraser;
     options.eraser.width_px = 5;
     options.eraser.vector_eraser_type = 1;
@@ -245,8 +237,7 @@ void exercise_brush(
     erase.append({{20, 25}, 1});
     require(erase.finish({{20, 36}, 1}), "whole stroke eraser missed");
     const auto erased = geometry(doc.data);
-    require(std::ranges::find(erased, id, &brush::NativeStroke::line) == erased.end(),
-            "whole stroke survived erasure");
+    require(std::ranges::find(erased, id, &brush::NativeStroke::line) == erased.end(), "whole stroke survived erasure");
     if (p.drawings().size() > 1) {
         p.step(1);
         require(p.active_id() != item.id, "failed to switch drawings after erasing");
@@ -271,10 +262,7 @@ void exercise_brush(
     require(render(worker, copy.active()) == prior, "brush pixels changed on reopen");
     require(doc.can_redo(), "save discarded eraser redo");
 }
-int cut(RenderService& worker,
-        const fs::path& input,
-        unsigned cp,
-        std::string_view mode,
+int cut(RenderService& worker, const fs::path& input, unsigned cp, std::string_view mode,
         const StrokeOptions& options) {
     Temporary temporary;
     auto p = Project::open(input, {{cp}});
@@ -287,9 +275,8 @@ int cut(RenderService& worker,
               << " unmatched_labels=" << report.missing.size() << std::endl;
     if (mode == "registrations") {
         for (const auto& m : report.missing)
-            std::cout << (m.first.bank == ScoreBank::Primary ? "Key " : "Inbetween ") << m.track_name << " ["
-                      << m.label << "] first_frame=" << m.first.frame + 1 << " occurrences=" << m.occurrences
-                      << '\n';
+            std::cout << (m.first.bank == ScoreBank::Primary ? "Key " : "Inbetween ") << m.track_name << " [" << m.label
+                      << "] first_frame=" << m.first.frame + 1 << " occurrences=" << m.occurrences << '\n';
         return 0;
     }
     for (const auto& item : p.drawings()) {
@@ -332,8 +319,7 @@ int cut(RenderService& worker,
     std::cout << "RESULT total=" << total << " preview=" << previews << " refs=" << refs
               << " labels=" << report.resolved << "/" << report.numbered << " edited=" << edited
               << " png=" << (mode == "delivery" ? edited : 0) << " replay_color_drawings=" << affected
-              << " recolored_lines=" << recolored << " no_vector=" << unavailable << " failed=" << failed
-              << std::endl;
+              << " recolored_lines=" << recolored << " no_vector=" << unavailable << " failed=" << failed << std::endl;
     return failed || unavailable || !edited ? 1 : 0;
 }
 int exchange(const fs::path& input, unsigned cp) {
@@ -412,7 +398,7 @@ int raster(RenderService& worker, const fs::path& root) {
     std::cout << "IMAGES " << root.filename().string() << " total=" << total << " failed=" << failed << std::endl;
     return failed ? 1 : 0;
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     if (argc < 4)
         return 2;
@@ -433,9 +419,8 @@ int main(int argc, char** argv) {
                 tracks.emplace_back(ScoreBank::Derived, row);
             auto plan = MotionPlan::capture(project, tracks, first - 1, last - 1);
             const auto& frames = plan.result;
-            std::cout << "MOTION " << frames.width << "x" << frames.height
-                      << " drawings=" << project.drawings().size() << " distinct=" << frames.unique.size()
-                      << std::endl;
+            std::cout << "MOTION " << frames.width << "x" << frames.height << " drawings=" << project.drawings().size()
+                      << " distinct=" << frames.unique.size() << std::endl;
             for (std::size_t n = 0; n < frames.frames.size(); ++n) {
                 auto& group = frames.unique.at(frames.frames[n]);
                 std::cout << "FRAME " << n + first << " " << frames.frames[n] << (group.missing ? " MISSING" : "");
@@ -447,19 +432,20 @@ int main(int argc, char** argv) {
             for (auto k : frames.sources) {
                 auto& d = project.drawing(k.id);
                 auto& src = d.document->data;
-                for (std::size_t i=0; i<src.layers.size(); ++i) {
+                for (std::size_t i = 0; i < src.layers.size(); ++i) {
                     const auto& layer = src.layers[i];
-                    if (layer.opaque || (layer.family != 0x22100000 && layer.family != 0x24400000 && layer.family != 0x20000200))
+                    if (layer.opaque ||
+                        (layer.family != 0x22100000 && layer.family != 0x24400000 && layer.family != 0x20000200))
                         continue;
                     const auto archive = decode_vector_line_archive(layer);
                     for (const auto& sc : archive.subcurves) {
                         const auto& v = sc.value;
                         if (v.vertex_a < 0 || v.vertex_a != v.vertex_b)
                             continue;
-                        auto model=std::ranges::find(archive.models, v.model, &VectorPoolRecord<VectorModelCurve>::index);
-                        std::cout << "COLLAPSED " << d.name << " layer=" << i+1 << " model=" << v.model
-                                  << " curve=" << sc.index << " vertex=" << v.vertex_a
-                                  << " widths=" << v.scales.size();
+                        auto model =
+                            std::ranges::find(archive.models, v.model, &VectorPoolRecord<VectorModelCurve>::index);
+                        std::cout << "COLLAPSED " << d.name << " layer=" << i + 1 << " model=" << v.model
+                                  << " curve=" << sc.index << " vertex=" << v.vertex_a << " widths=" << v.scales.size();
                         if (model != archive.models.end())
                             std::cout << " line=" << model->value.line << " segments=" << model->value.subcurves.size();
                         std::cout << std::endl;
@@ -500,8 +486,7 @@ int main(int argc, char** argv) {
             auto clip = std::move(plan).render(argv[1], 2, {960, 540, true}, {}, ready);
             require(ready == clip.unique.size() && clip.images.size() == clip.unique.size(),
                     "Incomplete playback frames");
-            std::cout << "PLAYBACK " << clip.frames.size() << " frames, " << ready.load() << " exposures"
-                      << std::endl;
+            std::cout << "PLAYBACK " << clip.frames.size() << " frames, " << ready.load() << " exposures" << std::endl;
             return failed ? 1 : 0;
         }
         if (std::string_view(argv[2]) == "images")
@@ -521,13 +506,11 @@ int main(int argc, char** argv) {
                 const auto end = token.data() + token.size();
                 const auto parsed = std::from_chars(token.data(), end, cp);
                 if (i != 4 || parsed.ec != std::errc{} || parsed.ptr != end)
-                    throw std::invalid_argument(
-                        "Expected [code page] [--tablet] [--stylos-platform win32|mac-i386]");
+                    throw std::invalid_argument("Expected [code page] [--tablet] [--stylos-platform win32|mac-i386]");
             }
         }
         if (editing)
-            std::cout << "INPUT "
-                      << (options.pen.input_platform == StylosInputPlatform::MacI386 ? "mac-i386" : "win32")
+            std::cout << "INPUT " << (options.pen.input_platform == StylosInputPlatform::MacI386 ? "mac-i386" : "win32")
                       << " tablet=" << options.tablet << std::endl;
         if (mode == "exchange")
             return exchange(argv[3], cp);

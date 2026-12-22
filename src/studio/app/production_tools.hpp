@@ -34,11 +34,13 @@ struct LineBatch {
     Target target{Target::Main};
     Thickness type{Thickness::Scale};
     std::string value{"120"}, source{"#FF0000"}, destination{"#000000"};
-    bool width{true}, metric{}, color{}, smooth{}, corners{}, corrections{};
+    bool visibility{}, show{true}, except{};
+    bool width{}, metric{}, color{}, smooth{}, corners{}, corrections{};
+    bool edits_ink() const { return width || color || smooth; }
     unsigned smoothing{5};
     std::size_t layer{}, plane{};
 };
-std::size_t prepare_lines(Document&,const LineBatch&,const std::string& label,std::stop_token);
+std::size_t prepare_lines(Document&, const LineBatch&, const std::string& label, std::stop_token);
 struct BatchPanel {
     BatchSetArchive archive;
     std::size_t list{}, add{}, selected{}, scope{};
@@ -56,4 +58,4 @@ struct BatchPanel {
     void reset();
     void change();
 };
-} // namespace retas::studio
+}  // namespace retas::studio

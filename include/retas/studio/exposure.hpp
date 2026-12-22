@@ -14,24 +14,15 @@ struct Exposure {
 };
 const std::vector<ScoreLayer>& layers(const ScoreData&, ScoreBank);
 Exposure exposure(const ScoreCell&, NativePreferenceEncoding);
-std::optional<std::string>
-held_label(const ScoreData&, ScoreBank, std::size_t track, std::size_t frame, NativePreferenceEncoding);
-bool set_exposure(
-    ScoreDocument&, ScoreBank, std::size_t track, std::size_t frame, const Exposure&, NativePreferenceEncoding);
+std::optional<std::string> held_label(const ScoreData&, ScoreBank, std::size_t track, std::size_t frame,
+                                      NativePreferenceEncoding);
+bool set_exposure(ScoreDocument&, ScoreBank, std::size_t track, std::size_t frame, const Exposure&,
+                  NativePreferenceEncoding);
 
 using ExposureBlock = std::vector<std::vector<Exposure>>;
-ExposureBlock read_exposures(const ScoreData&,
-                             ScoreBank,
-                             std::size_t track,
-                             std::size_t frame,
-                             std::size_t tracks,
-                             std::size_t frames,
-                             NativePreferenceEncoding);
-bool write_exposures(ScoreDocument&,
-                     ScoreBank,
-                     std::size_t track,
-                     std::size_t frame,
-                     const ExposureBlock&,
+ExposureBlock read_exposures(const ScoreData&, ScoreBank, std::size_t track, std::size_t frame, std::size_t tracks,
+                             std::size_t frames, NativePreferenceEncoding);
+bool write_exposures(ScoreDocument&, ScoreBank, std::size_t track, std::size_t frame, const ExposureBlock&,
                      NativePreferenceEncoding);
 enum class NumberingOrder { Appearance, KeyNumber };
 class Production;
@@ -46,19 +37,10 @@ struct TransferPreview {
     std::vector<std::vector<std::string>> origins;
 };
 // Build from each full key column. The caller publishes only the selected range.
-TransferPreview preview_transcription(const ScoreData&,
-                                      std::size_t track,
-                                      std::size_t tracks,
-                                      NativePreferenceEncoding,
-                                      NumberingOrder,
-                                      const Production* production = nullptr);
-bool transcribe_exposures(ScoreDocument&,
-                          std::size_t track,
-                          std::size_t frame,
-                          std::size_t tracks,
-                          std::size_t frames,
-                          NativePreferenceEncoding,
-                          NumberingOrder = NumberingOrder::Appearance,
+TransferPreview preview_transcription(const ScoreData&, std::size_t track, std::size_t tracks, NativePreferenceEncoding,
+                                      NumberingOrder, const Production* production = nullptr);
+bool transcribe_exposures(ScoreDocument&, std::size_t track, std::size_t frame, std::size_t tracks, std::size_t frames,
+                          NativePreferenceEncoding, NumberingOrder = NumberingOrder::Appearance,
                           const Production* production = nullptr);
 
 using XdtsSource = ScoreExchangeSource;
@@ -67,9 +49,6 @@ bool move_exposure(ScoreDocument&, ScoreBank, std::size_t track, std::size_t sou
 bool insert_exposure(ScoreDocument&, ScoreBank, std::size_t track, std::size_t frame, NativePreferenceEncoding);
 ScoreDocument import_xdts(const XdtsSource&, NativePreferenceEncoding, std::uint16_t fps = 24);
 bool apply_xdts(ScoreDocument&, ScoreBank, const XdtsSource&, NativePreferenceEncoding);
-Bytes export_xdts(const ScoreDocument&,
-                  ScoreBank,
-                  NativePreferenceEncoding,
-                  const XdtsSource* source = nullptr,
+Bytes export_xdts(const ScoreDocument&, ScoreBank, NativePreferenceEncoding, const XdtsSource* source = nullptr,
                   std::string_view name = "Sheet");
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -43,7 +43,7 @@ Sample lerp(Sample a, Sample b, double t) {
             std::lerp(a.width, b.width, t),
             0,
             a.velocity < 0 || b.velocity < 0 ? -1. : std::lerp(a.velocity, b.velocity, t),
-            std::lerp(a.opacity,b.opacity,t)};
+            std::lerp(a.opacity, b.opacity, t)};
 }
 Pixel tint(Pixel a, Pixel b, double t) {
     auto one = [&](double x, double y) { return std::uint16_t(std::round(std::lerp(x, y, unit(t)))); };
@@ -60,7 +60,7 @@ void extend(Rect& box, int x, int y, int end_x, int end_y) {
     }
     box = {x, y, end_x - x, end_y - y};
 }
-} // namespace
+}  // namespace
 double Graph::value(double x) const {
     if (points.size() < 2)
         return 0;
@@ -74,12 +74,12 @@ double Graph::value(double x) const {
             a = b;
             continue;
         }
-        return curve_detail::Section(a,c,b).value(x);
+        return curve_detail::Section(a, c, b).value(x);
     }
     return a.y;
 }
-double
-Dynamics::apply(double v, double p, double altitude, double velocity, std::uint32_t& seed, bool draw_random) const {
+double Dynamics::apply(double v, double p, double altitude, double velocity, std::uint32_t& seed,
+                       bool draw_random) const {
     if ((flags & 16) && !pressure.points.empty())
         v *= minimum + (1 - minimum) * pressure.value(p);
     if ((flags & 32) && !tilt.points.empty())
@@ -113,8 +113,7 @@ double Mask::sample(double x, double y, bool tile) const {
         return pixels[std::size_t(v) * width + u] / 255.;
     };
     return std::lerp(std::lerp(tap(ix, iy), tap(ix + 1, iy), x - ix),
-                     std::lerp(tap(ix, iy + 1), tap(ix + 1, iy + 1), x - ix),
-                     y - iy);
+                     std::lerp(tap(ix, iy + 1), tap(ix + 1, iy + 1), x - ix), y - iy);
 }
 double Style::pixels(double dpi, double zoom) const {
     check(zoom > 0 && std::isfinite(zoom));
@@ -148,8 +147,7 @@ bool Stroke::tracks_input() const {
         return false;
     const auto& s = *style;
     const auto uses_velocity = [](const Style& brush) {
-        return std::ranges::any_of(brush.dynamics,
-                                   [](auto& d) { return (d.flags & 64) && !d.speed.points.empty(); });
+        return std::ranges::any_of(brush.dynamics, [](auto& d) { return (d.flags & 64) && !d.speed.points.empty(); });
     };
     return s.flick > 0 || (s.adaptive_window && s.stabilize_by_speed) ||
            (device == ContactSource::Tablet && s.stabilization > 1) || (s.correct && s.correct_speed) ||
@@ -157,44 +155,25 @@ bool Stroke::tracks_input() const {
 }
 void Style::validate() const {
     check(std::isfinite(size) && size > 0 && unit >= 0 && unit <= 8 && supported_composite(unsigned(blend)));
-    check(erase_scope<=studio::EraseScope::All);
-    check(erase_mode>=0 && erase_mode<=2 && magnet_power>=0 && magnet_power<=1);
-    check(reference_tolerance>=0 && reference_tolerance<=1 && std::isfinite(reference_growth));
-    check(reference_unit>=0 && reference_unit<=8 && reference_method>=0 && reference_method<=2);
+    check(erase_scope <= studio::EraseScope::All);
+    check(erase_mode >= 0 && erase_mode <= 2 && magnet_power >= 0 && magnet_power <= 1);
+    check(reference_tolerance >= 0 && reference_tolerance <= 1 && std::isfinite(reference_growth));
+    check(reference_unit >= 0 && reference_unit <= 8 && reference_method >= 0 && reference_method <= 2);
     check(spacing >= 0 && spacing <= 3 && aa >= 0 && aa <= 3 && stabilization >= 0 && stabilization <= 1000);
-    check(correction >= 0 && flick >= 0);
+    check(correction >= 0 && flick >= 0 && quality >= 0 && quality <= 3);
     check(std::isfinite(interval) && interval > 0 && thickness > 0 && std::isfinite(thickness));
     check(std::isfinite(angle) && std::isfinite(rotation_random));
     for (double v : {opacity, flow, hardness, ink, ink_density, extension})
         check(v >= 0 && v <= 1);
-    for (double v : {texture_scale,
-                     texture_angle,
-                     texture_strength,
-                     texture_brightness,
-                     texture_contrast,
-                     blur,
-                     start_length,
-                     end_length,
-                     start_ratio,
-                     end_ratio})
+    for (double v : {texture_scale, texture_angle, texture_strength, texture_brightness, texture_contrast, blur,
+                     start_length, end_length, start_ratio, end_ratio})
         check(std::isfinite(v));
     for (auto [key, value] : taper)
         check(std::isfinite(value));
     for (int u : {start_unit, end_unit, blur_unit, particle_unit, link_unit, edge_unit, edge_blur_unit})
         check(u >= 0 && u <= 8);
-    for (auto v : {hue,
-                   saturation,
-                   value,
-                   secondary,
-                   stroke_hue,
-                   stroke_saturation,
-                   stroke_value,
-                   stroke_secondary,
-                   particle_rotation,
-                   particle_random,
-                   particles,
-                   bias,
-                   particle_size})
+    for (auto v : {hue, saturation, value, secondary, stroke_hue, stroke_saturation, stroke_value, stroke_secondary,
+                   particle_rotation, particle_random, particles, bias, particle_size})
         check(std::isfinite(v));
     if (spray)
         check(particle_size > 0 && particles >= 0 && particles <= INT_MAX && bias >= -1 && bias <= 1);
@@ -224,10 +203,10 @@ void Style::validate() const {
                 check(std::isfinite(pt.x) && std::isfinite(pt.y));
     }
     auto valid = [](const Image& img) {
-        check(img && img->width > 0 && img->height > 0 &&
-              img->pixels.size() == std::size_t(img->width) * img->height);
+        check(img && img->width > 0 && img->height > 0 && img->pixels.size() == std::size_t(img->width) * img->height);
     };
-    for (auto& item : tips) {
+    check(tips.empty() || parked_tips.empty());
+    for (auto& item : tip_list()) {
         valid(item);
         (void)item->color_channels();
     }
@@ -271,7 +250,7 @@ struct Cursor {
     Rect area{};
     double until{}, speed{}, travelled{};
 };
-} // namespace
+}  // namespace
 // A contact owns these checkpoints. Their masks are immutable until the
 // next deposit detaches a tile. The current brush state, spacing remainder,
 // and RNG resume at an unchanged native span in the same original stroke.
@@ -340,8 +319,7 @@ struct Engine::State : Cursor {
         output = from;
         check(source.input_zoom >= 0 && std::isfinite(source.input_zoom));
         if (source.revises())
-            check(std::isfinite(1. / source.input_zoom) &&
-                  std::isfinite(revision::strength(style, source.input_zoom)));
+            check(std::isfinite(1. / source.input_zoom) && std::isfinite(revision::strength(style, source.input_zoom)));
         accent = source.secondary;
         rng = source.seed;
         if (vector) {
@@ -349,7 +327,7 @@ struct Engine::State : Cursor {
             check(std::bit_cast<float>(path_width) > 0);
         }
         style.validate();
-        response.prepare(style,source.pressure_response.get());
+        response.prepare(style, source.pressure_response.get());
         check(from.can_edit() && source.diameter > 0 && std::isfinite(source.diameter));
         if (source.stencil)
             check(source.stencil->width == source.clip.width && source.stencil->height == source.clip.height &&
@@ -386,11 +364,17 @@ struct Engine::State : Cursor {
         if (source.sampler == Sampler::Material && style.dual_enabled) {
             Stroke other;
             other.style = style.dual;
+            other.input_zoom = source.input_zoom;
+            if (style.quality && !other.style->quality) {
+                auto secondary = std::make_shared<Style>(*other.style);
+                secondary->quality = style.quality;
+                other.style = std::move(secondary);
+            }
             other.color = source.color;
             other.fixed_ink = source.fixed_ink;
             other.secondary = source.secondary;
             other.seed = source.seed;
-            other.references=source.references;
+            other.references = source.references;
             other.stencil = source.stencil;
             other.clip = source.clip;
             other.diameter = other.style->pixels(base.resolution);
@@ -487,7 +471,7 @@ struct Engine::State : Cursor {
         return q;
     }
     double evaluate(Channel c, double v, const Sample& q) {
-        const auto result=response.apply(c,v,q,speed,rng);
+        const auto result = response.apply(c, v, q, speed, rng);
         return taper ? result * taper->effect(c, envelope) : result;
     }
     double direction_angle(const Sample& q, double direction) {
@@ -502,19 +486,18 @@ struct Engine::State : Cursor {
             angle += 360 * style.rotation_random * (csp504::random_fraction(rng) - .5);
         return angle;
     }
-    bool strip() const {
-        return style.ribbon && !style.tips.empty() && source.sampler == Sampler::Material;
-    }
-    bool any_strip() const { return strip() || (second&&second->strip()); }
-    plot::WetStamp wet_stamp(const Sample& q,double radius) {
+    bool strip() const { return style.ribbon && !style.tips.empty() && source.sampler == Sampler::Material; }
+    bool any_strip() const { return strip() || (second && second->strip()); }
+    plot::WetStamp wet_stamp(const Sample& q, double radius) {
         plot::WetStamp deposit{};
-        if (!style.mix) return deposit;
+        if (!style.mix)
+            return deposit;
         deposit.paint = unit(evaluate(Channel::Ink, style.ink, q));
         deposit.density = unit(evaluate(Channel::InkDensity, style.ink_density, q));
         if (style.water_mode == 1) {
             deposit.radius = style.blur_fixed
-                ? evaluate(Channel::Blur, pixels_in(style.blur, style.blur_unit, base.resolution), q)
-                : radius * .3;
+                                 ? evaluate(Channel::Blur, pixels_in(style.blur, style.blur_unit, base.resolution), q)
+                                 : radius * .3;
             check(std::isfinite(deposit.radius));
         }
         return deposit;
@@ -522,86 +505,87 @@ struct Engine::State : Cursor {
     // A strip consumes one texture over an interval of the path. Publish
     // the previous interval before changing the material, so a seam never
     // uses the next mask to finish the trailing fragment of the old mask.
-    double advance_strip(const Sample& q,double radius,double angle,Pixel color,bool final) {
-        constexpr double exhausted=std::numeric_limits<double>::max();
-        if(strip_state.started&&!strip_state.tip)return exhausted;
-        auto& state=strip_state;
-        radius=std::max(.1,radius);
-        double thickness=evaluate(Channel::Thickness,style.thickness,q);
-        if(radius*thickness<1.)thickness=radius>=1?1/radius:std::max(thickness,1.);
-        auto opacity=unit(evaluate(Channel::Opacity,1.,q))*q.opacity;
-        auto flow=unit(evaluate(Channel::Flow,style.flow,q));
-        if(radius<1){
-            if(style.minimum_pixel)radius=std::max(.51,radius);
-            if(style.aa){flow*=radius;radius=1;}
-        }
-        const double across=radius*(style.vertical?1.:thickness);
-        const double along=radius*(style.vertical?thickness:1.);
-        check(std::isfinite(across)&&std::isfinite(along)&&std::isfinite(angle)&&along>0&&across>0);
-        auto density=style.paper?unit(evaluate(Channel::Texture,style.texture_strength,q)):0.;
-        const plot::RibbonNode node{{q.x,q.y},across,angle};
-        if(state.started) {
-            if(!state.has_tangent)state.head.direction=angle;
-            state.has_tangent=true;
-            const double part=final?unit(1-until/state.step):1;
-            const auto end=std::lerp(state.start,state.finish,part);
-            if(end>state.start){
-                plot::RibbonSpan span{state.head,node,state.start,end,state.turn};
-                auto box = rasterizer->paint({q.x,
-                                              q.y,
-                                              radius,
-                                              thickness,
-                                              angle,
-                                              style.aa,
-                                              flow,
-                                              opacity,
-                                              density,
-                                              color,
-                                              *state.tip,
-                                              wet_stamp(q, radius),
-                                              &span,
-                                              accent},
-                                             base,
-                                             output,
-                                             masks,
-                                             wet);
-                if(changes)changes->mark(box);
-                mark(box.x,box.y,box.x+box.width,box.y+box.height);
+    double advance_strip(const Sample& q, double radius, double angle, Pixel color, bool final) {
+        constexpr double exhausted = std::numeric_limits<double>::max();
+        if (strip_state.started && !strip_state.tip)
+            return exhausted;
+        auto& state = strip_state;
+        radius = std::max(.1, radius);
+        double thickness = evaluate(Channel::Thickness, style.thickness, q);
+        if (radius * thickness < 1.)
+            thickness = radius >= 1 ? 1 / radius : std::max(thickness, 1.);
+        auto opacity = unit(evaluate(Channel::Opacity, 1., q)) * q.opacity;
+        auto flow = unit(evaluate(Channel::Flow, style.flow, q));
+        if (radius < 1) {
+            if (style.minimum_pixel)
+                radius = std::max(.51, radius);
+            if (style.aa) {
+                flow *= radius;
+                radius = 1;
             }
         }
-        if(final)return exhausted;
-        state.head=node;
-        if(!state.started||state.finish>=1.) {
-            state.started=true;
-            state.tip=sequence.next(style,tip_index,rng);
-            if(!state.tip)return exhausted;
-            const auto degrees=std::fmod(style.angle+(state.tip->vertical?180.:0.),360.);
-            state.turn=unsigned(std::floor((degrees+405.)/90.))%4;
-            state.start=0;
-        }else state.start=state.finish;
-        const auto& pattern=*style.tips.at(state.tip->index);
-        const auto w=state.turn%2?pattern.height:pattern.width;
-        const auto h=state.turn%2?pattern.width:pattern.height;
-        const auto full=2*along*h/w;
-        check(std::isfinite(full)&&full>0);
+        const double across = radius * (style.vertical ? 1. : thickness);
+        const double along = radius * (style.vertical ? thickness : 1.);
+        check(std::isfinite(across) && std::isfinite(along) && std::isfinite(angle) && along > 0 && across > 0);
+        auto density = style.paper ? unit(evaluate(Channel::Texture, style.texture_strength, q)) : 0.;
+        const plot::RibbonNode node{{q.x, q.y}, across, angle};
+        if (state.started) {
+            if (!state.has_tangent)
+                state.head.direction = angle;
+            state.has_tangent = true;
+            const double part = final ? unit(1 - until / state.step) : 1;
+            const auto end = std::lerp(state.start, state.finish, part);
+            if (end > state.start) {
+                plot::RibbonSpan span{state.head, node, state.start, end, state.turn};
+                auto box = rasterizer->paint({q.x, q.y, radius, thickness, angle, style.aa, flow, opacity, density,
+                                              color, *state.tip, wet_stamp(q, radius), &span, accent},
+                                             base, output, masks, wet);
+                if (changes)
+                    changes->mark(box);
+                mark(box.x, box.y, box.x + box.width, box.y + box.height);
+            }
+        }
+        if (final)
+            return exhausted;
+        state.head = node;
+        if (!state.started || state.finish >= 1.) {
+            state.started = true;
+            state.tip = sequence.next(style, tip_index, rng);
+            if (!state.tip)
+                return exhausted;
+            const auto degrees = std::fmod(style.angle + (state.tip->vertical ? 180. : 0.), 360.);
+            state.turn = unsigned(std::floor((degrees + 405.) / 90.)) % 4;
+            state.start = 0;
+        } else
+            state.start = state.finish;
+        const auto& pattern = *style.tips.at(state.tip->index);
+        const auto w = state.turn % 2 ? pattern.height : pattern.width;
+        const auto h = state.turn % 2 ? pattern.width : pattern.height;
+        const auto full = 2 * along * h / w;
+        check(std::isfinite(full) && full > 0);
         // The source advances by at most four drawing pixels. Stop early
         // at material boundaries instead of stretching the last row.
-        const auto remaining=full*(1-state.start);
-        state.step=std::min(4.,remaining);
-        state.finish=remaining<=4.?1.:std::min(1.,state.start+4./full);
+        const auto remaining = full * (1 - state.start);
+        state.step = std::min(4., remaining);
+        state.finish = remaining <= 4. ? 1. : std::min(1., state.start + 4. / full);
         return state.step;
     }
     void close_strip() {
-        if(second)second->close_strip();
-        if(!strip()||!strip_state.tip||!last)return;
-        const auto& a=strip_state.head.position;
-        auto q=*last;
-        if(a.x==q.x&&a.y==q.y)return;
-        if(taper)envelope=taper->value(travelled);
+        if (second)
+            second->close_strip();
+        if (!strip() || !strip_state.tip || !last)
+            return;
+        const auto& a = strip_state.head.position;
+        auto q = *last;
+        if (a.x == q.x && a.y == q.y)
+            return;
+        if (taper)
+            envelope = taper->value(travelled);
         const auto color =
             colors ? colors->dab(q, speed, taper ? &*taper : nullptr, envelope, rng, &accent) : source.color;
-        const auto radius=(vector?source.diameter*.5:evaluate(Channel::Size,source.diameter*.5,q))*q.width;
-        advance_strip(q,radius,std::atan2(q.y-a.y,q.x-a.x),color,true);
+        const auto radius =
+            (vector ? source.diameter * .5 : evaluate(Channel::Size, source.diameter * .5, q)) * q.width;
+        advance_strip(q, radius, std::atan2(q.y - a.y, q.x - a.x), color, true);
     }
     double stamp(const Sample& q, double direction, double position = 0) {
         if (q.velocity >= 0)
@@ -613,11 +597,11 @@ struct Engine::State : Cursor {
         };
         const bool spray = source.sampler == Sampler::Material && style.spray && !strip();
         auto main = spray ? source.color : pigment();
-        double radius =
-            (vector ? source.diameter * .5 : evaluate(Channel::Size, source.diameter * .5, q)) * q.width;
+        double radius = (vector ? source.diameter * .5 : evaluate(Channel::Size, source.diameter * .5, q)) * q.width;
         check(std::isfinite(radius));
         radius = std::max(0., radius);
-        if (strip())return advance_strip(q,radius,direction,main,false);
+        if (strip())
+            return advance_strip(q, radius, direction, main, false);
         if (!spray)
             return deposit(q, radius, direction, main, false);
         auto scale = style.particle_sync ? linked_scale() : 1.;
@@ -689,7 +673,8 @@ struct Engine::State : Cursor {
         auto spacing = std::max(2 * std::max(radius, .1) * ratio, aa && thick < 1 ? std::max(thick, .5) : 1.);
         check(std::isfinite(thick) && std::isfinite(spacing) && std::isfinite(angle));
         ratio = spacing * .5 / std::max(radius, .1);
-        double opacity = unit(evaluate(Channel::Opacity, 1., q))*q.opacity, flow = evaluate(Channel::Flow, style.flow, q);
+        double opacity = unit(evaluate(Channel::Opacity, 1., q)) * q.opacity,
+               flow = evaluate(Channel::Flow, style.flow, q);
         if (radius < 1) {
             if (style.minimum_pixel)
                 radius = std::max(.51, radius);
@@ -726,13 +711,12 @@ struct Engine::State : Cursor {
         check(std::isfinite(dx) && std::isfinite(dy));
         auto bounds = [](double value, int limit) { return int(std::clamp(value, 0., double(limit))); };
         int x0 = bounds(std::floor(q.x - dx - 1), output.width), x1 = bounds(std::ceil(q.x + dx + 1), output.width);
-        int y0 = bounds(std::floor(q.y - dy - 1), output.height),
-            y1 = bounds(std::ceil(q.y + dy + 1), output.height);
+        int y0 = bounds(std::floor(q.y - dy - 1), output.height), y1 = bounds(std::ceil(q.y + dy + 1), output.height);
         if (x0 >= x1 || y0 >= y1)
             return spacing;
         plot::WetStamp deposit{};
         if (style.mix && source.sampler == Sampler::Material) {
-            deposit=wet_stamp(q,radius);
+            deposit = wet_stamp(q, radius);
         } else if (style.mix) {
             // Carry pigment between dabs on this stroke only. Sample before
             // writing any part of a dab so its orientation cannot bias mixing.
@@ -747,24 +731,9 @@ struct Engine::State : Cursor {
             reservoir = ink;
         }
         if (rasterizer) {
-            const auto box = rasterizer->paint({q.x,
-                                                q.y,
-                                                radius,
-                                                thick,
-                                                angle,
-                                                aa,
-                                                flow,
-                                                opacity,
-                                                density,
-                                                ink,
-                                                material,
-                                                deposit,
-                                                nullptr,
-                                                accent},
-                                               base,
-                                               output,
-                                               masks,
-                                               wet);
+            const auto box = rasterizer->paint(
+                {q.x, q.y, radius, thick, angle, aa, flow, opacity, density, ink, material, deposit, nullptr, accent},
+                base, output, masks, wet);
             if (changes)
                 changes->mark(box);
             mark(box.x, box.y, box.x + box.width, box.y + box.height);
@@ -822,10 +791,9 @@ struct Engine::State : Cursor {
                             strength = paper(strength, density, x, y);
                         auto& old = row[x % 256];
                         int amount = int(std::clamp(flow * strength * Q, 0., double(Q)));
-                        int cover =
-                            style.darken_overlap
-                                ? std::max(int(old), amount * highest / Q)
-                                : std::max(int(old), int(old) + ((highest - int(old)) * amount + Q / 2) / Q);
+                        int cover = style.darken_overlap
+                                        ? std::max(int(old), amount * highest / Q)
+                                        : std::max(int(old), int(old) + ((highest - int(old)) * amount + Q / 2) / Q);
                         if (cover == old && !style.mix)
                             continue;
                         old = std::uint16_t(cover);
@@ -892,7 +860,7 @@ struct Engine::State : Cursor {
     }
     // A moving stamp and a reloaded path walk the same quadratic in arc
     // length order. Spacing, pickup and random state continue across joins.
-    void paint_span(const NativeSpan& span, Sample a, Sample b,bool backward=false) {
+    void paint_span(const NativeSpan& span, Sample a, Sample b, bool backward = false) {
         if (second) {
             // Walk the same stored curve with independent spacing, width
             // controls, texture and sequence state for the secondary tip.
@@ -905,15 +873,16 @@ struct Engine::State : Cursor {
             other.control_y = span.control_y;
             other.linear = span.linear;
             other.fixed_width = true;
-            second->paint_span(other,a,b,backward);
+            second->paint_span(other, a, b, backward);
         }
         check(span.fixed_width || !span.width.empty());
-        a.x = (backward?span.x1:span.x0) / 16.;
-        a.y = (backward?span.y1:span.y0) / 16.;
-        b.x = (backward?span.x0:span.x1) / 16.;
-        b.y = (backward?span.y0:span.y1) / 16.;
+        a.x = (backward ? span.x1 : span.x0) / 16.;
+        a.y = (backward ? span.y1 : span.y0) / 16.;
+        b.x = (backward ? span.x0 : span.x1) / 16.;
+        b.y = (backward ? span.y0 : span.y1) / 16.;
         auto width = [&](double t) {
-            if(backward)t=1.-t;
+            if (backward)
+                t = 1. - t;
             const double base = std::bit_cast<float>(path_width) / (source.diameter * 8);
             if (span.fixed_width)
                 return base;
@@ -924,8 +893,7 @@ struct Engine::State : Cursor {
                 const auto t1 = std::bit_cast<float>(next.parameter_bits);
                 if (t <= t1 && t1 > t0)
                     return base * std::lerp(double(std::bit_cast<float>(prior.scale_bits)),
-                                            double(std::bit_cast<float>(next.scale_bits)),
-                                            unit((t - t0) / (t1 - t0)));
+                                            double(std::bit_cast<float>(next.scale_bits)), unit((t - t0) / (t1 - t0)));
                 prior = next;
             }
             return base * std::bit_cast<float>(prior.scale_bits);
@@ -936,10 +904,9 @@ struct Engine::State : Cursor {
             last.reset();
             segment(a);
         }
-        csp504::Curve curve = span.linear
-                                  ? csp504::Curve(csp504::Line{{a.x, a.y}, {b.x, b.y}})
-                                  : csp504::Curve(csp504::Quadratic{
-                                        {a.x, a.y}, {span.control_x / 16., span.control_y / 16.}, {b.x, b.y}});
+        csp504::Curve curve = span.linear ? csp504::Curve(csp504::Line{{a.x, a.y}, {b.x, b.y}})
+                                          : csp504::Curve(csp504::Quadratic{
+                                                {a.x, a.y}, {span.control_x / 16., span.control_y / 16.}, {b.x, b.y}});
         const auto arc = csp504::length(curve);
         if (arc > 0) {
             speed = b.time_ns > a.time_ns ? unit(arc * 1e6 / (8 * double(b.time_ns - a.time_ns))) : unit(arc / 20);
@@ -996,7 +963,7 @@ struct Engine::State : Cursor {
         NativeSpan span{};
         // The live path is replayable before the DGA allocator assigns IDs.
         // Input samples always arrive in the forward direction.
-        span.selector=1;
+        span.selector = 1;
         span.x0 = grid(a.x);
         span.y0 = grid(a.y);
         span.control_x = grid(c.x);
@@ -1048,12 +1015,10 @@ struct Engine::State : Cursor {
         emit(m, control(.75, m, b), b, store);
     }
     void assign_width(Sample& q, std::uint32_t& seed, double fallback) const {
-        const auto velocity=q.velocity>=0?q.velocity:fallback;
-        q.width=scale(q.width*response.apply(Channel::Size,1.,q,velocity,seed));
+        const auto velocity = q.velocity >= 0 ? q.velocity : fallback;
+        q.width = scale(q.width * response.apply(Channel::Size, 1., q, velocity, seed));
     }
-    bool short_flick() const {
-        return controls.size() < flick + 2 || trailing_length <= std::max(source.diameter, 2.);
-    }
+    bool short_flick() const { return controls.size() < flick + 2 || trailing_length <= std::max(source.diameter, 2.); }
     void accept(Sample q) {
         if (flick)
             peak = std::max(peak, q.pressure);
@@ -1065,8 +1030,8 @@ struct Engine::State : Cursor {
             const double len = distance(q, prev);
             if (flick && controls.size() > 1)
                 trailing_length += len;
-            velocity = q.time_ns > prev.time_ns ? unit(len * 1e6 / (8 * double(q.time_ns - prev.time_ns)))
-                                                : unit(len / 20);
+            velocity =
+                q.time_ns > prev.time_ns ? unit(len * 1e6 / (8 * double(q.time_ns - prev.time_ns))) : unit(len / 20);
         }
         if (flick) {
             original_width.push_back({q.width, width_rng});
@@ -1191,7 +1156,7 @@ struct Engine::State : Cursor {
                     path.keys.back().pulses = pulses;
                 cumulative.resize(spans + 1);
             }
-        } else if(vector)
+        } else if (vector)
             tail(false);
         close_strip();
         if (second) {
@@ -1206,26 +1171,28 @@ struct Engine::State : Cursor {
         tip.emplace(std::move(static_cast<Cursor&>(*this)));
         static_cast<Cursor&>(*this) = std::move(frozen);
     }
-    void render_saved(const VectorStroke& saved,std::size_t start=0,DryPrefix* cache=nullptr) {
+    void render_saved(const VectorStroke& saved, std::size_t start = 0, DryPrefix* cache = nullptr) {
         check(vector && !saved.geometry.spans.empty() && saved.keys.size() == saved.geometry.spans.size() + 1);
         path_width = saved.geometry.half_width_bits;
         check(std::isfinite(std::bit_cast<float>(path_width)) && std::bit_cast<float>(path_width) > 0);
         if (taper) {
-            walk_path(saved,[&](std::size_t,std::size_t raw,bool) {
-                cumulative.push_back(cumulative.back()+span_length(saved.geometry.spans[raw]));
+            walk_path(saved, [&](std::size_t, std::size_t raw, bool) {
+                cumulative.push_back(cumulative.back() + span_length(saved.geometry.spans[raw]));
             });
             taper->measure(cumulative);
             if (second && second->taper)
                 second->taper->measure(cumulative);
         }
-        walk_path(saved,[&](std::size_t i,std::size_t raw,bool backward) {
-            if(i<start)return;
-            if(cache && cache->count==i)cache->state=static_cast<const Cursor&>(*this);
+        walk_path(saved, [&](std::size_t i, std::size_t raw, bool backward) {
+            if (i < start)
+                return;
+            if (cache && cache->count == i)
+                cache->state = static_cast<const Cursor&>(*this);
             const auto& span = saved.geometry.spans[raw];
             auto a = saved.keys.at(i), b = saved.keys.at(i + 1);
             validate(a);
             validate(b);
-            paint_span(span,a,b,backward);
+            paint_span(span, a, b, backward);
         });
         close_strip();
         ended = true;
@@ -1234,7 +1201,7 @@ struct Engine::State : Cursor {
         check(std::isfinite(sample.x) && std::isfinite(sample.y) && std::isfinite(sample.pressure) &&
               std::isfinite(sample.rotation) && std::isfinite(sample.tilt_x) && std::isfinite(sample.tilt_y) &&
               std::isfinite(sample.width) && sample.width >= 0 && sample.pressure >= 0 && sample.pressure <= 1 &&
-              sample.opacity>=0 && sample.opacity<=1 &&
+              sample.opacity >= 0 && sample.opacity <= 1 &&
               (sample.velocity == -1. || (sample.velocity >= 0 && sample.velocity <= 1)) && sample.x >= INT32_MIN &&
               sample.x <= INT32_MAX && sample.y >= INT32_MIN && sample.y <= INT32_MAX);
     }
@@ -1291,46 +1258,56 @@ struct Engine::State : Cursor {
     }
 };
 bool DryCoverage::accepts(const Stroke& s) {
-    if(!s.path || !s.style || !s.fixed_ink || s.keep_alpha || effective_sampler(s)==Sampler::Legacy)return false;
-    const auto& style=*s.style;
-    return style.blend==Composite::Normal && !style.dual_enabled && !style.mix &&
-           !style.edge && !style.vary_color && !style.vary_stroke && (!style.paper || style.texture_each);
+    if (!s.path || !s.style || !s.fixed_ink || s.keep_alpha || effective_sampler(s) == Sampler::Legacy)
+        return false;
+    const auto& style = *s.style;
+    return style.blend == Composite::Normal && !style.dual_enabled && !style.mix && !style.edge && !style.vary_color &&
+           !style.vary_stroke && (!style.paper || style.texture_each);
 }
-std::optional<DryCoverage> DryCoverage::prepare(const Raster& canvas,const Stroke& s,std::size_t limit,
-                                                const Stroke* original,std::shared_ptr<DryPrefix>* cursor) {
-    if(!limit || !accepts(s))return {};
-    Engine::State state(canvas,s,true);
-    if(!state.rasterizer)return {};
-    state.rasterizer->coverage_limit=limit;
-    std::size_t begin=0;
+std::optional<DryCoverage> DryCoverage::prepare(const Raster& canvas, const Stroke& s, std::size_t limit,
+                                                const Stroke* original, std::shared_ptr<DryPrefix>* cursor) {
+    if (!limit || !accepts(s))
+        return {};
+    Engine::State state(canvas, s, true);
+    if (!state.rasterizer)
+        return {};
+    state.rasterizer->coverage_limit = limit;
+    std::size_t begin = 0;
     std::shared_ptr<DryPrefix> fresh;
-    if(cursor && original && original->path && !state.taper && !s.style->ribbon &&
-       !has_reversed_model(s.path->geometry) && !has_reversed_model(original->path->geometry) &&
-       original->path->geometry.half_width_bits==s.path->geometry.half_width_bits) {
+    if (cursor && original && original->path && !state.taper && !s.style->ribbon &&
+        !has_reversed_model(s.path->geometry) && !has_reversed_model(original->path->geometry) &&
+        original->path->geometry.half_width_bits == s.path->geometry.half_width_bits) {
         // The edit preserves brush, clipping, initial color, seed and every
         // input axis of surviving vertices. Detect a control or width change
         // before trusting the prefix. Contraction invalidates old checkpoints.
-        auto& first=original->path->geometry.spans;
-        auto& revised=s.path->geometry.spans;
-        auto limit=std::size_t(std::ranges::mismatch(first,revised).in1-first.begin());
-        auto& old=*cursor;
-        if(old && old->original==original && old->count<=limit) {
-            begin=old->count;
-            static_cast<Cursor&>(state)=old->state;
+        auto& first = original->path->geometry.spans;
+        auto& revised = s.path->geometry.spans;
+        auto limit = std::size_t(std::ranges::mismatch(first, revised).in1 - first.begin());
+        auto& old = *cursor;
+        if (old && old->original == original && old->count <= limit) {
+            begin = old->count;
+            static_cast<Cursor&>(state) = old->state;
         }
-        if(limit && limit<revised.size() && limit>begin) {
-            fresh=std::make_shared<DryPrefix>();
-            fresh->original=original;fresh->count=limit;
-        } else if(!begin)old.reset();
+        if (limit && limit < revised.size() && limit > begin) {
+            fresh = std::make_shared<DryPrefix>();
+            fresh->original = original;
+            fresh->count = limit;
+        } else if (!begin)
+            old.reset();
     }
-    try {state.render_saved(*s.path,begin,fresh.get());}catch(const CoverageFull&){return {};}
-    if(fresh && fresh->state.masks.size()<=16)*cursor=std::move(fresh);
-    return DryCoverage{state.area,std::move(state.masks)};
+    try {
+        state.render_saved(*s.path, begin, fresh.get());
+    } catch (const CoverageFull&) {
+        return {};
+    }
+    if (fresh && fresh->state.masks.size() <= 16)
+        *cursor = std::move(fresh);
+    return DryCoverage{state.area, std::move(state.masks)};
 }
 Engine::Engine(const Raster& from, const Stroke& stroke, bool vector) {
     check(bool(stroke.style));
-    state_ = std::make_unique<State>(
-        from, stroke, vector || bool(stroke.path) || stroke.revises() || input::flick_points(stroke));
+    state_ = std::make_unique<State>(from, stroke,
+                                     vector || bool(stroke.path) || stroke.revises() || input::flick_points(stroke));
     if (stroke.path)
         state_->render_saved(*stroke.path);
 }
@@ -1390,10 +1367,11 @@ Rect Engine::take_damage() {
     return r;
 }
 const Raster& Engine::result() const {
-    auto& visible=state_->result();
-    if(!state_->source.keep_alpha)return visible;
-    state_->protected_ink=visible;
-    canvas::keep_alpha(*state_->protected_ink,state_->base);
+    auto& visible = state_->result();
+    if (!state_->source.keep_alpha)
+        return visible;
+    state_->protected_ink = visible;
+    canvas::keep_alpha(*state_->protected_ink, state_->base);
     return *state_->protected_ink;
 }
 Raster replay(const Raster& base, std::span<const std::shared_ptr<const Stroke>> strokes) {
@@ -1409,4 +1387,4 @@ Raster replay(const Raster& base, std::span<const std::shared_ptr<const Stroke>>
     }
     return output;
 }
-} // namespace retas::brush
+}  // namespace retas::brush

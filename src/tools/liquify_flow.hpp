@@ -13,14 +13,13 @@ struct Deformation {
     enum Kind { Translation, Radial, Rotation };
     Kind kind{};
     VectorPoint center{}, shift{};
-    double radius{},feather{},power{};
-    double weight(double distance) const {return std::clamp((radius-distance)/feather,0.,1.);}
+    double radius{}, feather{}, power{};
+    double weight(double distance) const { return std::clamp((radius - distance) / feather, 0., 1.); }
     VectorPoint push(VectorPoint) const;
     VectorPoint pull(VectorPoint) const;
-    Deformation local(double x,double y,double scale) const;
+    Deformation local(double x, double y, double scale) const;
     double travel() const;
 };
-std::vector<Deformation> deformation_steps(const ProcessSettings&,ToolPoint,ToolPoint,
-                                            bool pulse,Rect viewport);
+std::vector<Deformation> deformation_steps(const ProcessSettings&, ToolPoint, ToolPoint, bool pulse, Rect viewport);
 bool radial_tool(Output);
-} // namespace retas::studio
+}  // namespace retas::studio

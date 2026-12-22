@@ -12,23 +12,32 @@ using ui::Widget;
 using Box = ui::Rect;
 constexpr Id body = 901, findKey = 905, recorder = 909, keyList = 910, feedback = 908, nextMatch = 958;
 std::string title(const InputProfile& keys, const Binding& b) {
-    if (b.name=="WINDOW_BATCH")return tr("key_manager.batch");
-    if (b.name=="STUDIO_BATCH_LINES")return tr("batch.lines");
-    if (b.name=="STUDIO_CHART")return tr("chart.title");
-    if (b.name=="STUDIO_CONFIG_BACKUPS")return tr("backup.title");
+    if (b.name == "WINDOW_BATCH")
+        return tr("key_manager.batch");
+    if (b.name == "STUDIO_BATCH_LINES")
+        return tr("batch.lines");
+    if (b.name == "STUDIO_CHART")
+        return tr("chart.title");
+    if (b.name == "STUDIO_CONFIG_BACKUPS")
+        return tr("backup.title");
     if (b.name.starts_with("XS_"))
         return tr("xsheet.bind." + b.name.substr(3));
-    if (b.name=="POPUP/HOVER_PICKER")return tr("hover.title");
-    if (b.name=="FILTER_DUST")return tr("key_manager.remove_dust");
+    if (b.name == "POPUP/HOVER_PICKER")
+        return tr("hover.title");
+    if (b.name == "FILTER_DUST")
+        return tr("key_manager.remove_dust");
     if (b.name == "STUDIO_RESET_ALIGNMENT")
         return tr("align.reset");
     if (b.name == "STUDIO_EXAMPLE")
         return tr("cut.example");
-    if(b.name=="CEL_LAYER_DELETE")return tr("layers.delete");
-    if(b.name=="CEL_PLANE_DELETE")return tr("layers.delete_plane");
+    if (b.name == "CEL_LAYER_DELETE")
+        return tr("layers.delete");
+    if (b.name == "CEL_PLANE_DELETE")
+        return tr("layers.delete_plane");
     if (b.name == "CEL_PLANE_NEW")
         return tr("layers.new_plane");
-    if(b.name=="STUDIO_NEW_RASTER")return tr("layers.new_raster");
+    if (b.name == "STUDIO_NEW_RASTER")
+        return tr("layers.new_raster");
     if (b.name == "CEL_LAYER_NEW")
         return tr("layers.new");
     if (b.name == "STUDIO_LAYER")
@@ -47,7 +56,8 @@ std::string title(const InputProfile& keys, const Binding& b) {
         return tr("cut.project");
     if (b.name == "STUDIO_EXPORT_CUT")
         return tr("cut.export");
-    if (b.name == "STUDIO_QUICK_DRAFT")return tr("draft.quick");
+    if (b.name == "STUDIO_QUICK_DRAFT")
+        return tr("draft.quick");
     if (b.name == "STUDIO_ADD_DRAWING")
         return tr("cut.add");
     if (b.name == "STUDIO_XSHEET")
@@ -102,9 +112,9 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"OPTION_ERASER_CIRCLE", "key_manager.switch_round_and_square_erasers"},
         {"OPTION_COLOR_PREVIOUS", "key_manager.previous_drawing_color"},
         {"STUDIO_REPLACE", "reference.replace"},
-        {"STUDIO_FILES","files.title"},
-        {"STUDIO_FILM_NUMBER","files.edit_number"},
-        {"STUDIO_HOME","home.title"},
+        {"STUDIO_FILES", "files.browser"},
+        {"STUDIO_FILM_NUMBER", "files.edit_number"},
+        {"STUDIO_HOME", "home.title"},
         {"STUDIO_EXPORT_MOVIE", "movie.title"},
         {"STUDIO_MEDIA", "media.title"},
         {"STUDIO_SELECTION_IN", "timeline.in"},
@@ -117,7 +127,10 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"STUDIO_TIMELINE", "key_manager.main_timeline"},
         {"STUDIO_SUBVIEW", "key_manager.sub_view"},
         {"STUDIO_ONION", "key_manager.adjacent_exposures"},
-        {"STUDIO_SAVE_PACKAGE","star.save_as"},
+        {"STUDIO_SAVE_PACKAGE", "star.save_as"},
+        {"STUDIO_NEW_TIMELINE", "timing.newPage"},
+        {"STUDIO_SAVE_CLIP", "clip.saveAs"},
+        {"STUDIO_EXPORT_CLIP", "clip.export"},
         {"STUDIO_LIGHT_TABLE", "key_manager.light_table_panel"},
         {"STUDIO_NEXT_FRAME", "key_manager.next_frame"},
         {"STUDIO_PREVIOUS_FRAME", "key_manager.previous_frame"},
@@ -146,7 +159,7 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"STUDIO_LIGHT_EXIT", "key_manager.light_table_exit"},
         {"STUDIO_NEW_VIEW", "views.new"},
         {"STUDIO_FLOAT_VIEW", "views.float"},
-        {"STUDIO_CUES","cue.title"},
+        {"STUDIO_CUES", "cue.title"},
         {"STUDIO_COMPLETE", "work.toggle"},
         {"STUDIO_ASSIGNMENTS", "work.title"},
         {"STUDIO_TASKS", "tasks.title"},
@@ -159,7 +172,7 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"STUDIO_TILT", "tilt.title"},
         {"STUDIO_PRESSURE", "pressure.title"},
         {"STUDIO_SHORTCUTS", "key_manager.keyboard_shortcuts"},
-        {"FILE_NEW_CEL", "key_manager.new_drawing"},
+        {"FILE_NEW_CEL", "cut.single"},
         {"FILE_NEW_CUTFOLDER", "cut.new"},
         {"FILE_OPEN_CEL", "key_manager.open_file"},
         {"FILE_OPEN_CUTFOLDER", "key_manager.open_project"},
@@ -187,6 +200,9 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"EDIT_CLEAR", "key_manager.clear_selected_area"},
         {"EDIT_SELECTINVERT", "drawing_tools.invert_selection"},
         {"STUDIO_FREE_TRANSFORM", "transform.free"},
+        {"STUDIO_CANVAS_SIZE", "canvasSize.one"},
+        {"STUDIO_ALL_CANVAS_SIZES", "canvasSize.all"},
+        {"STUDIO_ANIMATION_PAPER", "animationPaper.title"},
         {"EDIT_DESELECT", "drawing_tools.deselect"},
         {"EDIT_PREFERENCE", "key_manager.settings"},
         {"EDIT_SHORTCUT", "key_manager.keyboard_shortcuts"},
@@ -203,18 +219,19 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"SCORE_SET_DIRECTION", "key_manager.switch_timeline_orientation"},
         {"LIGHTTABLEPALETTE_NEXT", "key_manager.next_drawing"},
         {"LIGHTTABLEPALETTE_PREV", "key_manager.previous_drawing"},
-        {"LIGHTTABLEPALETTE_SHOWALL", "key_manager.show_light_table"},
-        {"LIGHTTABLEPALETTE_HIDEALL", "key_manager.hide_light_table"},
-        {"LIGHTTABLEPALETTE_SETTING","light.settings"},
-        {"LIGHTTABLEPALETTE_DELETE","light.release"},
-        {"LIGHTTABLEPALETTE_DELETEALL","light.remove_all"},
-        {"STUDIO_LIGHT_ORIGINAL","light.show_original"},
+        {"STUDIO_LIGHT_TOGGLE", "light.toggle"},
+        {"LIGHTTABLEPALETTE_SETTING", "light.settings"},
+        {"LIGHTTABLEPALETTE_DELETE", "light.release"},
+        {"LIGHTTABLEPALETTE_DELETEALL", "light.remove_all"},
+        {"STUDIO_LIGHT_CLEAR_ALL", "light.clear_all"},
+        {"STUDIO_LIGHT_RESTORE_ALL", "light.restore_all"},
+        {"STUDIO_LIGHT_ORIGINAL", "light.show_original"},
         {"SHADOW_CREATE", "shadow.apply"},
         {"STUDIO_AUTO_SHADOW", "shadow.auto"},
         {"STUDIO_LIGHT_TRANSFORM", "transform.lights"},
-        {"STUDIO_TRACK_ORIGINAL","light.original"},
-        {"STUDIO_REF_PREV","light.prev"},
-        {"STUDIO_REF_NEXT","light.next"},
+        {"STUDIO_TRACK_ORIGINAL", "light.original"},
+        {"STUDIO_REF_PREV", "light.prev"},
+        {"STUDIO_REF_NEXT", "light.next"},
         {"LIGHTTABLEPALETTE_REGIST_SEQUENCEIMAGE", "light.neighbors"},
         {"LIGHTTABLEPALETTE_ALIGNMENT_MOVECENTER", "key_manager.align_inbetween_references"},
         {"CEL_PREVIEW", "key_manager.cel_preview"},
@@ -275,13 +292,15 @@ std::string section(const Binding& b) {
         return tr("key_manager.edit");
     if (s.starts_with("CEL_"))
         return tr("key_manager.drawing");
-    if (b.scope=="path")return tr("pointEntry.scope");
+    if (b.scope == "path")
+        return tr("pointEntry.scope");
     if (b.scope == "timeline" || s.starts_with("SCORE_") || s.starts_with("STUDIO_RANGE_") || s == "STUDIO_TIMELINE" ||
-        s.starts_with("STUDIO_SHEET") || s=="STUDIO_QUICK_DRAFT")
+        s.starts_with("STUDIO_SHEET") || s == "STUDIO_QUICK_DRAFT")
         return tr("key_manager.timing_sheet_timeline");
-    if (s.starts_with("LIGHTTABLE") || s == "STUDIO_TOGGLE_PAGING" || s == "STUDIO_REGISTER_LIGHT")
+    if (s.starts_with("LIGHTTABLE") || s.starts_with("STUDIO_LIGHT_") || s == "STUDIO_TOGGLE_PAGING" ||
+        s == "STUDIO_REGISTER_LIGHT")
         return tr("key_manager.light_table");
-    if (s.starts_with("VIEW_") || s=="STUDIO_FOCUS" || s=="STUDIO_COMPACT" || s=="STUDIO_TOP_MENU")
+    if (s.starts_with("VIEW_") || s == "STUDIO_FOCUS" || s == "STUDIO_COMPACT" || s == "STUDIO_TOP_MENU")
         return tr("key_manager.view");
     if (s.starts_with("FILTER_"))
         return tr("key_manager.filter_group");
@@ -299,14 +318,17 @@ bool tool_category(std::size_t category) {
     return category == 3;
 }
 std::size_t menu_category(const Binding& b) {
-    if (b.name.starts_with("AUTO_")) return 4;
-    if (b.name.starts_with("OPTION_")) return 2;
-    if (b.name.starts_with("POPUP/")) return 1;
+    if (b.name.starts_with("AUTO_"))
+        return 4;
+    if (b.name.starts_with("OPTION_"))
+        return 2;
+    if (b.name.starts_with("POPUP/"))
+        return 1;
     return 0;
 }
 bool has_pen_group(const InputProfile& profile) {
-    return std::ranges::any_of(
-        profile.tools, [](const Binding& b) { return b.subtool.empty() && native_tool(b.name) == Tool::Pen; });
+    return std::ranges::any_of(profile.tools,
+                               [](const Binding& b) { return b.subtool.empty() && native_tool(b.name) == Tool::Pen; });
 }
 std::vector<std::size_t> visible(const InputEditor& e) {
     const auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
@@ -361,7 +383,9 @@ void find_shortcut(InputEditor& e, unsigned key, unsigned mods, std::size_t next
     auto& profile = e.profile;
     // Indices refer to the draft, including uncommitted additions. Resolve
     // the displayed row only after revealing its category and parent.
-    struct Match { std::size_t category, index; };
+    struct Match {
+        std::size_t category, index;
+    };
     std::vector<Match> matches;
     auto collect = [&](const auto& bindings, bool tools) {
         for (std::size_t i = 0; i < bindings.size(); ++i) {
@@ -406,8 +430,8 @@ std::vector<Binding*> conflicts(InputEditor& editor) {
     if (!candidate.key)
         return result;
     auto check = [&](Binding& b) {
-        if ((&dest != &b || editor.capture == ShortcutCapture::Add) && b.scope == dest.scope && b.key == candidate.key &&
-            b.modifiers == candidate.modifiers)
+        if ((&dest != &b || editor.capture == ShortcutCapture::Add) && b.scope == dest.scope &&
+            b.key == candidate.key && b.modifiers == candidate.modifiers)
             result.push_back(&b);
     };
     for (auto& b : editor.profile.menu)
@@ -434,7 +458,7 @@ bool store_action(InputEditor& edit) {
     auto& action = *edit.editing_action;
     if (action.title.find_first_not_of(" ") == std::string::npos || action.steps.empty()) {
         edit.hint = tr(action.steps.empty() ? "key_manager.choose_a_step_and_append_it_to_the"
-                                           : "key_manager.enter_an_action_name");
+                                            : "key_manager.enter_an_action_name");
         return false;
     }
     auto it = std::ranges::find(p.actions, action.id, &AutoAction::id);
@@ -494,9 +518,8 @@ std::vector<Action> actions(const InputProfile& p) {
         result.push_back({tool_tag(t), tr("key_manager.temporary") + tool_name(t)});
         for (auto& s : p.subtools)
             if (s.tool == t)
-                result.push_back({tool_tag(t),
-                                  tr("key_manager.temporary") + tool_name(t) + " / " + display_title(s.title),
-                                  s.id});
+                result.push_back(
+                    {tool_tag(t), tr("key_manager.temporary") + tool_name(t) + " / " + display_title(s.title), s.id});
     }
     return result;
 }
@@ -523,7 +546,7 @@ std::string effect_label(const InputProfile& p, const ModifierRule* r) {
             return a.title;
     return tr("key_manager.imported_action") + std::to_string(r->action);
 }
-} // namespace
+}  // namespace
 std::string config::command_title(const InputProfile& p, const Binding& b) {
     return title(p, b);
 }
@@ -533,7 +556,8 @@ std::string config::command_section(const Binding& b) {
 std::string config::rule_title(const InputProfile& p, const ModifierRule& r) {
     std::string name = source(p, &r);
     for (auto flag : {1u, 2u, 4u, 8u, 32u, 16u})
-        if (r.mask & flag) name += "  " + p.modifier_name(flag);
+        if (r.mask & flag)
+            name += "  " + p.modifier_name(flag);
     return name;
 }
 std::string config::rule_effect(const InputProfile& p, const ModifierRule& r) {
@@ -547,8 +571,11 @@ fs::path App::binding_path() const {
     return result;
 }
 void App::queue_input_settings() {
-    if(opts.startup_check || input_error || settings_error || opts.settings.empty() || !opts.capture.empty())return;
-    input_save_due=Clock::now()+std::chrono::milliseconds(350);
+    if (edits.accepts(EditKind::Tools))
+        tool_history_dirty = true;
+    if (opts.startup_check || input_error || settings_error || opts.settings.empty() || !opts.capture.empty())
+        return;
+    input_save_due = Clock::now() + std::chrono::milliseconds(350);
 }
 InputProfile App::persistent_input(const InputProfile& live) const {
     // Background tool saves share the input file with the shortcut editor.
@@ -560,14 +587,14 @@ InputProfile App::persistent_input(const InputProfile& live) const {
             slot->title = previous.title;
             slot->options.ink_style = previous.style;
         }
-    if (!temporary_input) return result;
+    if (!temporary_input)
+        return result;
     const auto& before = temporary_input->before;
     auto bindings = [](auto& p) {
         return std::tie(p.original, p.imported, p.command_alt, p.command_control, p.flags, p.paging_enabled,
-                        p.ordinary_digits, p.clone_mask, p.float_mask, p.select_mask, p.rotate_mask,
-                        p.zoom_out_mask, p.shift_ink_mask, p.track_scroll_mask, p.range_mask,
-                        p.transform_frame_mask, p.transform_points_mask, p.transform_ring_mask,
-                        p.menu, p.tools, p.rules, p.actions);
+                        p.ordinary_digits, p.clone_mask, p.float_mask, p.select_mask, p.rotate_mask, p.zoom_out_mask,
+                        p.shift_ink_mask, p.track_scroll_mask, p.range_mask, p.transform_frame_mask,
+                        p.transform_points_mask, p.transform_ring_mask, p.menu, p.tools, p.rules, p.actions);
     };
     bindings(result) = bindings(before);
     for (const auto& id : temporary_input->slots) {
@@ -583,8 +610,10 @@ InputProfile App::persistent_input(const InputProfile& live) const {
             continue;
         }
         if (auto* previous = before.slot(id)) {
-            if (auto* current = result.edit_slot(id)) *current = *previous;
-            else result.subtools.push_back(*previous);
+            if (auto* current = result.edit_slot(id))
+                *current = *previous;
+            else
+                result.subtools.push_back(*previous);
         } else {
             std::erase_if(result.subtools, [&](const auto& slot) { return slot.id == id; });
         }
@@ -595,7 +624,8 @@ InputProfile App::persistent_input(const InputProfile& live) const {
         config::order_slots(result, before);
     }
     for (auto& [tool, id] : result.selected)
-        if (!result.slot(id)) id = before.current(tool);
+        if (!result.slot(id))
+            id = before.current(tool);
     std::erase_if(result.selected, [&](const auto& item) { return !result.slot(item.second); });
     for (const auto& b : live.tools)
         if (!b.subtool.empty() && !before.slot(b.subtool) && result.slot(b.subtool))
@@ -637,28 +667,36 @@ void App::write_input_settings(const InputProfile& profile, const StrokeOptions&
 void App::poll_input_settings(bool flush) {
     using namespace std::chrono_literals;
     try {
-        if(input_save.valid()) {
-            if(!flush && input_save.wait_for(0ms)!=std::future_status::ready)return;
-            try {input_save.get();}
-            catch(const std::exception&) {
-                if(!input_save_due)message(tr("toolIO.failed"));
+        if (input_save.valid()) {
+            if (!flush && input_save.wait_for(0ms) != std::future_status::ready)
+                return;
+            try {
+                input_save.get();
+            } catch (const std::exception&) {
+                if (!input_save_due)
+                    message(tr("toolIO.failed"));
             }
         }
-        if(!input_save_due)return;
-        if(!flush && (Clock::now()<*input_save_due || gesture || dragging || helper_drag ||
-                      scene().captured() || shortcuts_open))return;
+        if (!input_save_due)
+            return;
+        if (!flush && (Clock::now() < *input_save_due || gesture || dragging || helper_drag || scene().captured() ||
+                       shortcuts_open))
+            return;
         input_save_due.reset();
-        if(input_error || settings_error || opts.settings.empty())return;
-        if(flush)write_input_settings(keys, options);
+        if (input_error || settings_error || opts.settings.empty())
+            return;
+        if (flush)
+            write_input_settings(keys, options);
         else {
             keys.store_tools(options);
-            input_save=std::async(std::launch::async,[file=binding_path(),profile=persistent_input(keys),state=options]() mutable {
+            input_save = std::async(std::launch::async, [file = binding_path(), profile = persistent_input(keys),
+                                                         state = options]() mutable {
                 for (const auto& [_, id] : profile.selected)
                     profile.project(id, state);
-                profile.save(file,state);
+                profile.save(file, state);
             });
         }
-    } catch(const std::exception&) {
+    } catch (const std::exception&) {
         message(tr("toolIO.failed"));
     }
 }
@@ -667,9 +705,9 @@ void App::open_shortcuts(bool modifiers) {
         return;
     keys.store_tools(options);
     auto& e = key_editor.emplace();
-    e.editing_group=options.tool;
-    e.editing_subtool=keys.current(options.tool);
-    e.tool_options=options;
+    e.editing_group = options.tool;
+    e.editing_subtool = keys.current(options.tool);
+    e.tool_options = options;
     e.profile = keys;
     e.expanded.insert(tool_code(options.tool));
     e.expanded.insert(tool_code(Tool::Pen));
@@ -689,38 +727,38 @@ void App::open_shortcuts(bool modifiers) {
     e.source_tool = std::size_t(options.tool);
     e.target = modifiers ? 1 : 0;
     if (project.active_id() && project.active().document->data.active_plane())
-        e.layer_code =
-            project.active().document->data.layers.at(project.active().document->data.current_layer).family;
+        e.layer_code = project.active().document->data.layers.at(project.active().document->data.current_layer).family;
     if (!e.layer_code)
         e.layer_code = 0x22100000;
     shortcuts_open = rebuild = true;
     show_modifiers = modifiers;
 }
 void App::commit_bindings(bool persist) {
+    auto remember = input_checkpoint(EditKind::Bindings, persist);
     auto& edit = *key_editor;
     auto next = edit.profile;
     auto updated = edit.tool_options;
     // Presets can finish loading while this dialog is open. Preserve the
     // new material without overwriting the draft routing or shortcuts.
-    for(const auto& item:keys.subtools)
-        if(item.owns_tip() && item.options.ink_style) {
+    for (const auto& item : keys.subtools)
+        if (item.owns_tip() && item.options.ink_style) {
             if (edit.restored_groups && edit.edited_slots.contains(item.id))
                 continue;
-            const auto* previous=next.slot(item.id);
-            if(!previous || previous->options.ink_style!=item.options.ink_style)
-                next.add_brush(item.as_preset(),updated);
+            const auto* previous = next.slot(item.id);
+            if (!previous || previous->options.ink_style != item.options.ink_style)
+                next.add_brush(item.as_preset(), updated);
         }
     const bool restored = edit.restored_groups || (temporary_input && temporary_input->groups);
     brush::Library additions;
     auto pending = edit.new_brushes;
     if (temporary_input)
         pending.insert(temporary_input->brushes.begin(), temporary_input->brushes.end());
-    for(auto& id:pending) {
+    for (auto& id : pending) {
         if (restored && !next.slot(id))
             continue;
-        auto* item=next.slot(id);
-        if(!brush_book.ready || brush_book.protected_file || !item || !item->options.ink_style ||
-           (edit.new_brushes.contains(id) && keys.slot(id)))
+        auto* item = next.slot(id);
+        if (!brush_book.ready || brush_book.protected_file || !item || !item->options.ink_style ||
+            (edit.new_brushes.contains(id) && keys.slot(id)))
             throw std::invalid_argument("brush.invalid");
         item->options.ink_style->validate();
         additions.push_back(item->as_preset());
@@ -730,9 +768,10 @@ void App::commit_bindings(bool persist) {
     if (restored)
         config::commit_tool_draft(*this, next, updated, persist);
     else if (persist && !opts.settings.empty())
-        write_input_settings(next,updated,true);
+        write_input_settings(next, updated, true);
     if (!persist && !restored) {
-        if (!temporary_input) temporary_input.emplace(TemporaryInput{keys});
+        if (!temporary_input)
+            temporary_input.emplace(TemporaryInput{keys});
         temporary_input->slots.insert(edit.edited_slots.begin(), edit.edited_slots.end());
         temporary_input->brushes = std::move(pending);
         temporary_settings.insert(SettingsArea::Input);
@@ -743,8 +782,10 @@ void App::commit_bindings(bool persist) {
         resolve_tool();
     if (persist && !restored) {
         temporary_input.reset();
-        for(auto& item:additions)write_brush_override(std::move(item));
-        if(!additions.empty())brush_book.save();
+        for (auto& item : additions)
+            write_brush_override(std::move(item));
+        if (!additions.empty())
+            brush_book.save();
         temporary_settings.erase(SettingsArea::Input);
         input_error = false;
     }
@@ -753,9 +794,12 @@ void App::commit_bindings(bool persist) {
     key_editor.reset();
     rebuild = true;
     message(tr(persist ? "key_manager.shortcuts_and_modifiers_applied" : "settings.session_hint"));
+    if (remember)
+        remember();
 }
 void App::exit_bindings(std::function<void()> after) {
-    if (!key_editor) return;
+    if (!key_editor)
+        return;
     auto& e = *key_editor;
     bool action_changed = false;
     if (e.editing_action) {
@@ -782,10 +826,12 @@ void App::exit_bindings(std::function<void()> after) {
                 key_editor->hint = tr("settings.resolve_key");
                 return;
             }
-            if (action_changed && !store_action(*key_editor)) return;
+            if (action_changed && !store_action(*key_editor))
+                return;
             commit_bindings(choice == SettingsChoice::Save);
         }
-        if (after) after();
+        if (after)
+            after();
     });
 }
 bool App::key_capture(const ui::Event& e) {
@@ -796,26 +842,32 @@ bool App::key_capture(const ui::Event& e) {
     auto& edit = *key_editor;
     if (e.type == Input::WindowBlur || (e.type == Input::KeyUp && e.key == Key::Space))
         edit.space_down = false;
-    if (e.type != Input::KeyDown || dialog || scene().modal() != Dlg || scene().popup() ||
-        !scene().contains(body))
+    if (e.type != Input::KeyDown || dialog || scene().modal() != Dlg || scene().popup() || !scene().contains(body))
         return false;
     auto& p = edit.profile;
     unsigned pressed = 0;
-    if (e.key == Key::Shift) pressed = ui::Shift;
-    if (e.key == Key::Alt) pressed = ui::Alt;
-    if (e.key == Key::Control) pressed = ui::Control;
-    if (e.key == Key::Command) pressed = ui::Command;
+    if (e.key == Key::Shift)
+        pressed = ui::Shift;
+    if (e.key == Key::Alt)
+        pressed = ui::Alt;
+    if (e.key == Key::Control)
+        pressed = ui::Control;
+    if (e.key == Key::Command)
+        pressed = ui::Command;
     if (show_modifiers) {
         const bool space = e.key == Key::Space && (p.flags & 16);
         const bool digit = p.command(e.key, 0).starts_with("STUDIO_DIGIT_");
         if (!pressed && !space && !digit)
             return false;
-        if (e.repeat) return true;
-        if (space) edit.space_down = true;
+        if (e.repeat)
+            return true;
+        if (space)
+            edit.space_down = true;
         // Release leaves the last combination selected so it can be edited
         // after the user lifts both hands from the keyboard.
         auto mask = p.modifiers(e.modifiers | pressed) | (edit.space_down ? 8u : 0u);
-        if (mask && digit) mask |= 16;
+        if (mask && digit)
+            mask |= 16;
         if (mask && mask != edit.mask) {
             edit.mask = mask;
             edit.hint.clear();
@@ -836,8 +888,8 @@ bool App::key_capture(const ui::Event& e) {
     edit.chord.key = native_key(e.key);
     edit.chord.modifiers = p.modifiers(e.modifiers);
     auto conflict = conflicts(edit);
-    if (std::ranges::any_of(
-            conflict, [&](auto* b) { return b->name == edit.chord.name && b->subtool == edit.chord.subtool; })) {
+    if (std::ranges::any_of(conflict,
+                            [&](auto* b) { return b->name == edit.chord.name && b->subtool == edit.chord.subtool; })) {
         edit.hint = tr("key_manager.this_shortcut_is_already_assigned_to_the_command");
         edit.capture = ShortcutCapture::None;
     } else if (conflict.empty()) {
@@ -956,10 +1008,11 @@ void App::key_manager(Id parent, Box b) {
                 auto& e = *key_editor;
                 const auto now = Clock::now();
                 const auto tap = ui::TapOptions{};
-                const bool twice = ev.device != ui::Device::Keyboard && ev.button <= 1 &&
-                    (ev.clicks == 2 || (!ev.clicks && e.chosen == i && e.tap_device == ev.device &&
-                     now - e.last_tap <= tap.duration &&
-                     std::hypot(ev.position.x - e.tap_position.x, ev.position.y - e.tap_position.y) <= tap.travel));
+                const bool twice =
+                    ev.device != ui::Device::Keyboard && ev.button <= 1 &&
+                    (ev.clicks == 2 ||
+                     (!ev.clicks && e.chosen == i && e.tap_device == ev.device && now - e.last_tap <= tap.duration &&
+                      std::hypot(ev.position.x - e.tap_position.x, ev.position.y - e.tap_position.y) <= tap.travel));
                 e.chosen = i;
                 e.scroll = s.scroll_y(keyList);
                 reset();
@@ -1012,20 +1065,19 @@ void App::key_manager(Id parent, Box b) {
         edit.scroll = scene().scroll_y(keyList);
         auto cancel = edit.listening() && edit.capture == mode;
         reset();
-        if (!cancel) edit.capture = mode;
+        if (!cancel)
+            edit.capture = mode;
     };
     auto capture_button = [&](Id id, float y, ShortcutCapture mode, const char* caption) {
         const bool active = e.listening() && e.capture == mode;
-        button(id, parent, {x, y, actions - 3, 31}, tr(active ? "key_manager.press_keys" : caption),
-               [start, mode] { start(mode); }, active);
+        button(
+            id, parent, {x, y, actions - 3, 31}, tr(active ? "key_manager.press_keys" : caption),
+            [start, mode] { start(mode); }, active);
     };
     capture_button(recorder, 4, ShortcutCapture::Edit, "key_manager.edit_shortcut");
     capture_button(914, 42, ShortcutCapture::Add, "key_manager.add_shortcut");
     button(
-        915,
-        parent,
-        {x, 80, actions - 3, 31},
-        tr("key_manager.remove_shortcut"),
+        915, parent, {x, 80, actions - 3, 31}, tr("key_manager.remove_shortcut"),
         [this, reset] {
             auto& e = *key_editor;
             auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
@@ -1041,14 +1093,10 @@ void App::key_manager(Id parent, Box b) {
             e.dirty = true;
             reset();
         },
-        false,
-        current.key != 0);
+        false, current.key != 0);
     if (e.replace) {
         button(
-            916,
-            parent,
-            {x, 129, actions - 3, 30},
-            tr("key_manager.reassign"),
+            916, parent, {x, 129, actions - 3, 30}, tr("key_manager.reassign"),
             [this] {
                 auto& edit = *key_editor;
                 for (auto* item : conflicts(edit))
@@ -1069,19 +1117,23 @@ void App::key_manager(Id parent, Box b) {
             });
         button(918, parent, {x, 203, actions - 3, 30}, tr("key_manager.stop_recording"), reset);
     }
-    if(tool_category(e.category) && !e.replace && !e.listening()) {
-        auto group=native_tool(current.name);
-        auto* slot=p.slot(current.subtool);
-        if(group && (slot?slot->original():native_output(*group)))
-            button(25800,parent,{x,130,actions-3,33},tr("toolIO.short"),[this,tool=*group,key=current.subtool]{
-                auto& edit=*key_editor;
-                edit.scroll=scene().scroll_y(keyList);
-                edit.editing_group=tool;
-                edit.editing_subtool=key.empty()?std::string(edit.profile.current(tool)):key;
-                edit.search_text.clear();edit.applied_search.clear();edit.tool_name.clear();
-                edit.target=3;edit.hint.clear();
-                rebuild=true;
-            });
+    if (tool_category(e.category) && !e.replace && !e.listening()) {
+        auto group = native_tool(current.name);
+        auto* slot = p.slot(current.subtool);
+        if (group && (slot ? slot->original() : native_output(*group)))
+            button(25800, parent, {x, 130, actions - 3, 33}, tr("toolIO.short"),
+                   [this, tool = *group, key = current.subtool] {
+                       auto& edit = *key_editor;
+                       edit.scroll = scene().scroll_y(keyList);
+                       edit.editing_group = tool;
+                       edit.editing_subtool = key.empty() ? std::string(edit.profile.current(tool)) : key;
+                       edit.search_text.clear();
+                       edit.applied_search.clear();
+                       edit.tool_name.clear();
+                       edit.target = 3;
+                       edit.hint.clear();
+                       rebuild = true;
+                   });
     }
     if (e.category == 4 && !e.replace && !e.listening()) {
         button(959, parent, {x, 130, actions - 3, 30}, tr("key_manager.edit_action"), [this] {
@@ -1108,26 +1160,17 @@ void App::key_manager(Id parent, Box b) {
             rebuild = true;
         });
         button(
-            961,
-            parent,
-            {x, 202, actions - 3, 30},
-            tr("key_manager.run_action"),
-            [this, id = current.name] { execute_action(id); },
-            false,
+            961, parent, {x, 202, actions - 3, 30}, tr("key_manager.run_action"),
+            [this, id = current.name] { execute_action(id); }, false,
             std::ranges::find(keys.actions, current.name, &AutoAction::id) != keys.actions.end());
     }
-    label(912,
-          parent,
-          {9, b.h - 72, b.w - 16, 22},
-          title(p, current) + "    " + p.describe(current.key, current.modifiers),
-          13);
-    label(913,
-          parent,
-          {9, b.h - 48, b.w - 16, 23},
+    label(912, parent, {9, b.h - 72, b.w - 16, 22},
+          title(p, current) + "    " + p.describe(current.key, current.modifiers), 13);
+    label(913, parent, {9, b.h - 48, b.w - 16, 23},
           e.capture == ShortcutCapture::Find ? tr("key_manager.find_hint")
-          : e.listening()    ? tr("key_manager.press_a_key_or_chord_click_the_same")
-          : e.category == 3 ? tr("key_manager.expand_a_tool_to_bind_each_preset_or")
-                            : tr("key_manager.choose_a_command_click_edit_then_press_a"),
+          : e.listening()                    ? tr("key_manager.press_a_key_or_chord_click_the_same")
+          : e.category == 3                  ? tr("key_manager.expand_a_tool_to_bind_each_preset_or")
+                                             : tr("key_manager.choose_a_command_click_edit_then_press_a"),
           12);
 }
 void App::edit_action(Id parent, Box b) {
@@ -1163,8 +1206,7 @@ void App::edit_action(Id parent, Box b) {
         rebuild = true;
     };
     editor.add_step = std::min(editor.add_step, steps.size() - 1);
-    dropdown(
-        964, parent, {14, 43, w - 106, 31}, names, editor.add_step, [this](auto i) { key_editor->add_step = i; });
+    dropdown(964, parent, {14, 43, w - 106, 31}, names, editor.add_step, [this](auto i) { key_editor->add_step = i; });
     button(965, parent, {w - 85, 43, 98, 31}, tr("key_manager.add_step"), [this, steps, changed] {
         auto& e = *key_editor;
         e.editing_action->steps.push_back(steps.at(e.add_step));
@@ -1180,10 +1222,7 @@ void App::edit_action(Id parent, Box b) {
         auto it = std::ranges::find(steps, action.steps[i]);
         auto caption = it == steps.end() ? action.steps[i] : names.at(it - steps.begin());
         button(
-            dynamic_id++,
-            966,
-            {5, y, w - 20, 29},
-            std::to_string(i + 1) + "     " + caption,
+            dynamic_id++, 966, {5, y, w - 20, 29}, std::to_string(i + 1) + "     " + caption,
             [this, i] {
                 key_editor->step_index = i;
                 rebuild = true;
@@ -1208,44 +1247,27 @@ void App::edit_action(Id parent, Box b) {
     };
     auto step = (w + 6) / 3;
     button(
-        968,
-        parent,
-        {14, y, step - 6, 28},
-        tr("key_manager.move_up"),
-        [move] { move(-1); },
-        false,
+        968, parent, {14, y, step - 6, 28}, tr("key_manager.move_up"), [move] { move(-1); }, false,
         editor.step_index > 0);
     button(
-        969,
-        parent,
-        {14 + step, y, step - 6, 28},
-        tr("key_manager.move_down"),
-        [move] { move(1); },
-        false,
+        969, parent, {14 + step, y, step - 6, 28}, tr("key_manager.move_down"), [move] { move(1); }, false,
         editor.step_index + 1 < action.steps.size());
     button(
-        970,
-        parent,
-        {14 + step * 2, y, step - 6, 28},
-        tr("key_manager.remove_step"),
-        [move] { move(0); },
-        false,
+        970, parent, {14 + step * 2, y, step - 6, 28}, tr("key_manager.remove_step"), [move] { move(0); }, false,
         !action.steps.empty());
     button(971, parent, {14, y + 39, w / 2 - 4, 30}, tr("dialogs.back"), [this] {
         key_editor->editing_action.reset();
         rebuild = true;
     });
     button(
-        972,
-        parent,
-        {18 + w / 2, y + 39, w / 2 - 4, 30},
-        tr("key_manager.done_editing"),
+        972, parent, {18 + w / 2, y + 39, w / 2 - 4, 30}, tr("key_manager.done_editing"),
         [this, changed] {
-            if (store_action(*key_editor)) changed();
-            else scene().set_text(feedback, key_editor->hint);
+            if (store_action(*key_editor))
+                changed();
+            else
+                scene().set_text(feedback, key_editor->hint);
         },
-        true,
-        !action.steps.empty());
+        true, !action.steps.empty());
 }
 void App::modifier_manager(Id parent, Box b) {
     auto& e = *key_editor;
@@ -1256,20 +1278,14 @@ void App::modifier_manager(Id parent, Box b) {
         key_editor->hint.clear();
         rebuild = true;
     };
-    dropdown(920,
-             parent,
-             {14, 5, w, 31},
-             {tr("key_manager.common"),
-              tr("key_manager.tools"),
-              tr("key_manager.sub_tool"),
-              tr("key_manager.layers"),
-              tr("key_manager.tool_layer"),
-              tr("key_manager.sub_tool_layer")},
-             scope,
-             [this, changed](auto i) {
+    dropdown(920, parent, {14, 5, w, 31},
+             {tr("key_manager.common"), tr("key_manager.tools"), tr("key_manager.sub_tool"), tr("key_manager.layers"),
+              tr("key_manager.tool_layer"), tr("key_manager.sub_tool_layer")},
+             scope, [this, changed](auto i) {
                  preferences_.modifier_scope = i;
                  changed();
-                 if (!opts.settings.empty() && !settings_error) preferences_.save(opts.settings);
+                 if (!opts.settings.empty() && !settings_error)
+                     preferences_.save(opts.settings);
              });
     const bool slot = scope == 2 || scope == 5;
     unsigned tool = 0, layer = 0;
@@ -1335,16 +1351,12 @@ void App::modifier_manager(Id parent, Box b) {
         auto name = p.modifier_name(flag);
         bool allowed = !(flag == 8 && !(p.flags & 16)) && !(flag == 32 && p.command_control);
         button(
-            925 + n,
-            parent,
-            {14 + step * n, y, step - 5, 30},
-            name,
+            925 + n, parent, {14 + step * n, y, step - 5, 30}, name,
             [this, changed, flag] {
                 key_editor->mask ^= flag;
                 changed();
             },
-            e.mask & flag,
-            allowed);
+            e.mask & flag, allowed);
         ++n;
     }
     y += 41;
@@ -1376,11 +1388,7 @@ void App::modifier_manager(Id parent, Box b) {
         labels.push_back(a.title);
     }
     labels.insert(labels.begin(), tr("key_manager.inherit"));
-    dropdown(933,
-             parent,
-             {14, y, w, 33},
-             std::move(labels),
-             local ? which + 1 : 0,
+    dropdown(933, parent, {14, y, w, 33}, std::move(labels), local ? which + 1 : 0,
              [this, mask, tool, layer, sub, list, changed](auto i) {
                  auto& edit = *key_editor;
                  if (!i)
@@ -1395,81 +1403,66 @@ void App::modifier_manager(Id parent, Box b) {
     y += 40;
     label(934, parent, {14, y, w, 26}, tr("key_manager.effective_action") + effect_label(p, rule), 13);
     y += 26;
-    label(935,
-          parent,
-          {14, y, w, 26},
+    label(935, parent, {14, y, w, 26},
           tr("key_manager.rule_from") + source(p, rule) +
               (local ? tr("key_manager.override") : tr("key_manager.inherited")),
           13);
     y += 34;
     button(
-        936,
-        parent,
-        {14, y, 139, 30},
-        tr("key_manager.inherit_again"),
+        936, parent, {14, y, 139, 30}, tr("key_manager.inherit_again"),
         [this, tool, layer, mask, sub, changed] {
             key_editor->profile.inherit(tool, layer, mask, sub);
             key_editor->dirty = true;
             changed();
         },
-        false,
-        local);
+        false, local);
     label(937, parent, {165, y, w - 150, 30}, tr("key_manager.removes_only_this_override"), 12);
 }
 void App::binding_options(Id parent, Box b) {
     auto& p = key_editor->profile;
     const auto w = b.w - 28;
     auto dirty = [this] {
-        if (scene().contains(body)) key_editor->mapping_scroll = scene().scroll_y(body);
+        if (scene().contains(body))
+            key_editor->mapping_scroll = scene().scroll_y(body);
         key_editor->dirty = true;
         rebuild = true;
     };
     label(940, parent, {14, 4, w, 25}, tr("key_manager.mac_modifier_mapping"), 14);
-    dropdown(
-        941,
-        parent,
-        {14, 33, w, 32},
-        {tr("key_manager.as_alt_separate"), tr("key_manager.as_alt_as_ctrl"), tr("key_manager.as_alt_separate_2")},
-        p.command_alt       ? 0
-        : p.command_control ? 1
-                            : 2,
-        [&p, dirty](auto n) {
-            const auto old_alt = p.modifiers(ui::Alt), old_command = p.modifiers(ui::Command);
-            p.command_alt = n == 0;
-            p.command_control = n == 1;
-            // Preserve a physical Option or Command assignment across a
-            // switch to/from the legacy Command-as-Alt profile.
-            for (auto* mask : {&p.transform_frame_mask, &p.transform_points_mask, &p.transform_ring_mask}) {
-                if (*mask == old_alt) *mask = p.modifiers(ui::Alt);
-                else if (*mask == old_command && old_command != 1) *mask = p.modifiers(ui::Command);
-            }
-            dirty();
-        });
+    dropdown(941, parent, {14, 33, w, 32},
+             {tr("key_manager.as_alt_separate"), tr("key_manager.as_alt_as_ctrl"), tr("key_manager.as_alt_separate_2")},
+             p.command_alt       ? 0
+             : p.command_control ? 1
+                                 : 2,
+             [&p, dirty](auto n) {
+                 const auto old_alt = p.modifiers(ui::Alt), old_command = p.modifiers(ui::Command);
+                 p.command_alt = n == 0;
+                 p.command_control = n == 1;
+                 // Preserve a physical Option or Command assignment across a
+                 // switch to/from the legacy Command-as-Alt profile.
+                 for (auto* mask : {&p.transform_frame_mask, &p.transform_points_mask, &p.transform_ring_mask}) {
+                     if (*mask == old_alt)
+                         *mask = p.modifiers(ui::Alt);
+                     else if (*mask == old_command && old_command != 1)
+                         *mask = p.modifiers(ui::Command);
+                 }
+                 dirty();
+             });
     button(
-        942,
-        parent,
-        {14, 78, w, 32},
-        tr("key_manager.use_space_as_a_modifier"),
+        942, parent, {14, 78, w, 32}, tr("key_manager.use_space_as_a_modifier"),
         [&p, dirty] {
             p.flags ^= 16;
             dirty();
         },
         p.flags & 16);
     button(
-        943,
-        parent,
-        {14, 118, w, 32},
-        tr("key_manager.number_keys_page_through_light_table"),
+        943, parent, {14, 118, w, 32}, tr("key_manager.number_keys_page_through_light_table"),
         [&p, dirty] {
             p.paging_enabled = !p.paging_enabled;
             dirty();
         },
         p.paging_enabled);
     button(
-        944,
-        parent,
-        {14, 158, w, 32},
-        tr("key_manager.number_keys_switch_drawings"),
+        944, parent, {14, 158, w, 32}, tr("key_manager.number_keys_switch_drawings"),
         [&p, dirty] {
             p.ordinary_digits = !p.ordinary_digits;
             dirty();
@@ -1484,11 +1477,7 @@ void App::binding_options(Id parent, Box b) {
             names.push_back(p.modifier_name(flag));
         auto at = std::ranges::find(masks, mask);
         label(id, parent, {15, y, 150, 30}, std::move(title));
-        dropdown(id + 1,
-                 parent,
-                 {165, y, w - 150, 30},
-                 std::move(names),
-                 std::size_t(at - masks.begin()),
+        dropdown(id + 1, parent, {165, y, w - 150, 30}, std::move(names), std::size_t(at - masks.begin()),
                  [&mask, masks, dirty](auto n) {
                      mask = masks.at(n);
                      dirty();
@@ -1505,11 +1494,7 @@ void App::binding_options(Id parent, Box b) {
     choice(14730, 516, tr("key_manager.transform_frame"), p.transform_frame_mask);
     choice(14732, 555, tr("key_manager.transform_points"), p.transform_points_mask);
     choice(14734, 594, tr("key_manager.transform_ring"), p.transform_ring_mask);
-    label(952,
-          parent,
-          {14, 633, w, 24},
-          tr("key_manager.edit_playback_modifier_and_paging_commands_in_shortcuts"),
-          12);
+    label(952, parent, {14, 633, w, 24}, tr("key_manager.edit_playback_modifier_and_paging_commands_in_shortcuts"), 12);
 }
 void App::shortcut_panel(Box screen) {
     if (!key_editor)
@@ -1519,16 +1504,16 @@ void App::shortcut_panel(Box screen) {
     Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 30};
     modal.radius = 16;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    settings_modal(std::move(modal), SettingsClose, [this] { exit_bindings(); }, {w-45, 5, 32, 32});
+    settings_modal(std::move(modal), SettingsClose, [this] { exit_bindings(); }, {w - 45, 5, 32, 32});
     const float rail = w < 570 ? 84 : 103;
     const float left = w - rail - 38;
-    label(902,
-          Dlg,
-          {14, 5, w - 28, 34},
-          e.target==3 ? tr("toolIO.title") : show_modifiers ? tr("key_manager.modifier_keys") : tr("key_manager.keyboard_shortcuts"),
-          16,
-          ui::Align::Center);
-    if(e.target!=3)label(903, Dlg, {18, 48, 74, 30}, tr("key_manager.category"), 13);
+    label(902, Dlg, {14, 5, w - 28, 34},
+          e.target == 3    ? tr("toolIO.title")
+          : show_modifiers ? tr("key_manager.modifier_keys")
+                           : tr("key_manager.keyboard_shortcuts"),
+          16, ui::Align::Center);
+    if (e.target != 3)
+        label(903, Dlg, {18, 48, 74, 30}, tr("key_manager.category"), 13);
     if (!show_modifiers && e.target == 0) {
         const bool searching = e.capture == ShortcutCapture::Find;
         const bool more = e.match_count > 1 && !e.editing_action;
@@ -1536,16 +1521,10 @@ void App::shortcut_panel(Box screen) {
         const float findX = left - 2 - findWidth;
         const float nextWidth = more ? (left < 330 ? 38 : 72) : 0;
         const float end = e.editing_action ? left + 12 : findX - 8 - (more ? nextWidth + 8 : 0);
-        dropdown(911,
-                 Dlg,
-                 {92, 47, std::clamp(end - 92, 24.f, 290.f), 31},
-                 {tr("key_manager.main_menu"),
-                  tr("key_manager.pop_up_panels"),
-                  tr("key_manager.tool_options"),
-                  tr("key_manager.tools_2"),
-                  tr("key_manager.auto_actions")},
-                 e.category,
-                 [this](auto n) {
+        dropdown(911, Dlg, {92, 47, std::clamp(end - 92, 24.f, 290.f), 31},
+                 {tr("key_manager.main_menu"), tr("key_manager.pop_up_panels"), tr("key_manager.tool_options"),
+                  tr("key_manager.tools_2"), tr("key_manager.auto_actions")},
+                 e.category, [this](auto n) {
                      auto& edit = *key_editor;
                      edit.reset_capture();
                      edit.target = 0;
@@ -1559,27 +1538,31 @@ void App::shortcut_panel(Box screen) {
         if (!e.editing_action) {
             auto find = [this] {
                 auto& edit = *key_editor;
-                if (scene().contains(keyList)) edit.scroll = scene().scroll_y(keyList);
+                if (scene().contains(keyList))
+                    edit.scroll = scene().scroll_y(keyList);
                 const bool cancel = edit.capture == ShortcutCapture::Find;
                 edit.reset_capture();
-                if (!cancel) edit.capture = ShortcutCapture::Find;
+                if (!cancel)
+                    edit.capture = ShortcutCapture::Find;
                 rebuild = true;
             };
             if (findWidth == 32)
                 icon(findKey, Dlg, {findX, 47, 32, 31}, Glyph::Zoom, tr("key_manager.find"), find, searching);
             else
                 button(findKey, Dlg, {findX, 47, findWidth, 31},
-                       tr(searching ? "key_manager.press_keys" : "key_manager.find"),
-                       find, searching, true, tr("key_manager.find_hint"));
+                       tr(searching ? "key_manager.press_keys" : "key_manager.find"), find, searching, true,
+                       tr("key_manager.find_hint"));
             if (more) {
                 auto label = std::to_string(e.match_number) + "/" + std::to_string(e.match_count);
-                button(nextMatch, Dlg, {end + 8, 47, nextWidth, 31}, label + (nextWidth > 40 ? "  ›" : ""),
-                       [this] {
-                           auto& edit = *key_editor;
-                           const auto& b = chosen(edit);
-                           find_shortcut(edit, b.key, b.modifiers, edit.match_number);
-                           rebuild = true;
-                       }, false, true, tr("key_manager.next_match"));
+                button(
+                    nextMatch, Dlg, {end + 8, 47, nextWidth, 31}, label + (nextWidth > 40 ? "  ›" : ""),
+                    [this] {
+                        auto& edit = *key_editor;
+                        const auto& b = chosen(edit);
+                        find_shortcut(edit, b.key, b.modifiers, edit.match_number);
+                        rebuild = true;
+                    },
+                    false, true, tr("key_manager.next_match"));
             }
         }
     }
@@ -1592,9 +1575,7 @@ void App::shortcut_panel(Box screen) {
         rebuild = true;
     };
     if (show_modifiers || e.target == 2)
-        label(904,
-              Dlg,
-              {92, 48, left - 80, 31},
+        label(904, Dlg, {92, 48, left - 80, 31},
               show_modifiers ? tr("key_manager.modifiers") : tr("key_manager.keys_gestures"));
     Box inner{0, 0, left - 8, std::max(h - 136, 366.f)};
     put({body, Dlg, Kind::Group, {12, 88, left, h - 128}});
@@ -1603,32 +1584,28 @@ void App::shortcut_panel(Box screen) {
         modifier_manager(body, inner);
     else if (e.target == 2)
         binding_options(body, inner);
-    else if(e.target==3)
-        tool_manager(body,inner);
+    else if (e.target == 3)
+        tool_manager(body, inner);
     else if (e.editing_action)
         edit_action(body, inner);
     else
         key_manager(body, inner);
-    label(feedback,
-          Dlg,
-          {20, h - 42, w - 42, 31},
-          e.hint.empty() ? (e.target==3?tr("toolIO.apply"):e.profile.imported ? tr("key_manager.personal_preset_changes_are_saved_to_rebuild_only")
-                                               : tr("key_manager.local_settings_saved_choices_apply_at_the_next"))
+    label(feedback, Dlg, {20, h - 42, w - 42, 31},
+          e.hint.empty() ? (e.target == 3        ? tr("toolIO.apply")
+                            : e.profile.imported ? tr("key_manager.personal_preset_changes_are_saved_to_rebuild_only")
+                                                 : tr("key_manager.local_settings_saved_choices_apply_at_the_next"))
                          : e.hint,
           12);
     const float x = w - rail - 15;
-    button(config::Open, Dlg, {x, 163, rail, 31}, tr("backup.short"),
-           [this] { open_configuration(config::Origin::Input); },
-           false, !e.listening() && !e.replace && !e.editing_action, tr("backup.title"));
-    if (!temporary_settings.empty())
-        button(config::Manage, Dlg, {15, 6, std::min(131.f, w * .3f), 30}, tr("settings.session"), [this] {
-            exit_bindings([this] { open_configuration(config::Origin::Session); });
-        });
     button(
-        919,
-        Dlg,
-        {x, 47, rail, 32},
-        tr("key_manager.ok"),
+        config::Open, Dlg, {x, 163, rail, 31}, tr("backup.short"),
+        [this] { open_configuration(config::Origin::Input); }, false, !e.listening() && !e.replace && !e.editing_action,
+        tr("backup.title"));
+    if (!temporary_settings.empty())
+        button(config::Manage, Dlg, {15, 6, std::min(131.f, w * .3f), 30}, tr("settings.session"),
+               [this] { exit_bindings([this] { open_configuration(config::Origin::Session); }); });
+    button(
+        919, Dlg, {x, 47, rail, 32}, tr("key_manager.ok"),
         [this] {
             try {
                 commit_bindings();
@@ -1636,65 +1613,73 @@ void App::shortcut_panel(Box screen) {
                 scene().set_text(feedback, tr(ex.what()));
             }
         },
-        true,
-        !e.listening() && !e.replace && !e.editing_action);
+        true, !e.listening() && !e.replace && !e.editing_action);
     button(907, Dlg, {x, 86, rail, 32}, tr("settings.close"), [this] { exit_bindings(); });
-    button(956,
-           Dlg,
-           {x, 202, rail, 31},
-           e.target ? tr("key_manager.shortcuts") : tr("key_manager.modifiers"),
-           [switch_page, mode = e.target!=0] { switch_page(mode ? 0 : 1); });
-    button(957,
-           Dlg,
-           {x, 240, rail, 31},
-           e.target == 2 ? tr("key_manager.modifiers") : tr("key_manager.key_mapping"),
+    button(956, Dlg, {x, 202, rail, 31}, e.target ? tr("key_manager.shortcuts") : tr("key_manager.modifiers"),
+           [switch_page, mode = e.target != 0] { switch_page(mode ? 0 : 1); });
+    button(957, Dlg, {x, 240, rail, 31}, e.target == 2 ? tr("key_manager.modifiers") : tr("key_manager.key_mapping"),
            [switch_page, mode = e.target == 2] { switch_page(mode ? 1 : 2); });
-    button(25806,Dlg,{x,316,rail,32},tr("toolIO.short"),
-           [switch_page]{switch_page(3);},e.target==3,!e.listening() && !e.replace && !e.editing_action);
-    if(e.target!=3)button(20916,Dlg,{x,278,rail,32},tr("keys.import"),[this]{
-        if(dialog||!key_editor)return;
-        dialog=true;
-        window->open_file([this](std::string file){
-            dialog=false;
-            if(file.empty()||!key_editor)return;
-            auto& e=*key_editor;
-            try{
+    button(
+        25806, Dlg, {x, 316, rail, 32}, tr("toolIO.short"), [switch_page] { switch_page(3); }, e.target == 3,
+        !e.listening() && !e.replace && !e.editing_action);
+    if (e.target != 3)
+        button(
+            20916, Dlg, {x, 278, rail, 32}, tr("keys.import"),
+            [this] {
+                if (dialog || !key_editor)
+                    return;
+                dialog = true;
+                window->open_file([this](std::string file) {
+                    dialog = false;
+                    if (file.empty() || !key_editor)
+                        return;
+                    auto& e = *key_editor;
+                    try {
 #ifdef __APPLE__
-                constexpr bool apple=true;
+                        constexpr bool apple = true;
 #else
-                constexpr bool apple=false;
+                        constexpr bool apple = false;
 #endif
-                auto result=e.profile.import_stylos(read_file(path_of(file)),apple);
-                e.dirty=true;
-                e.chosen=0;e.scroll=0;e.target=0;
-                e.reset_capture();
-                e.editing_action.reset();
-                show_modifiers=false;
-                e.hint=tr("keys.imported")+std::to_string(result.commands)+" / "+std::to_string(result.tools)+
-                    tr("keys.skipped")+std::to_string(result.unavailable+result.conflicts)+tr("keys.confirm");
-            }catch(const std::exception&){e.hint=tr("keys.bad_rac");}
-            rebuild=true;
+                        auto result = e.profile.import_stylos(read_file(path_of(file)), apple);
+                        e.dirty = true;
+                        e.chosen = 0;
+                        e.scroll = 0;
+                        e.target = 0;
+                        e.reset_capture();
+                        e.editing_action.reset();
+                        show_modifiers = false;
+                        e.hint = tr("keys.imported") + std::to_string(result.commands) + " / " +
+                                 std::to_string(result.tools) + tr("keys.skipped") +
+                                 std::to_string(result.unavailable + result.conflicts) + tr("keys.confirm");
+                    } catch (const std::exception&) {
+                        e.hint = tr("keys.bad_rac");
+                    }
+                    rebuild = true;
+                });
+            },
+            false, !e.listening() && !e.replace, tr("keys.import_tip"));
+    if (e.target != 3)
+        button(906, Dlg, {x, 125, rail, 32}, tr("key_manager.reset"), [this] {
+            auto sample = options;
+            auto original = InputProfile::read(opts.input, sample);
+            for (auto& slot : keys.subtools)
+                if (slot.owns_tip() && slot.options.ink_style)
+                    original.add_brush(slot.as_preset(), sample);
+            auto& edit = *key_editor;
+            const auto page = edit.target;
+            edit = InputEditor{};
+            edit.target = page;
+            edit.tool_options = options;
+            edit.profile = std::move(original);
+            edit.edited_slots.insert("");
+            for (const auto& slot : keys.subtools)
+                edit.edited_slots.insert(slot.id);
+            for (const auto& slot : edit.profile.subtools)
+                edit.edited_slots.insert(slot.id);
+            edit.expanded.insert(tool_code(Tool::Pen));
+            edit.dirty = true;
+            edit.hint = tr("key_manager.restored_in_the_editor_click_ok_to_apply");
+            rebuild = true;
         });
-    },false,!e.listening()&&!e.replace,tr("keys.import_tip"));
-    if(e.target!=3)button(906, Dlg, {x, 125, rail, 32}, tr("key_manager.reset"), [this] {
-        auto sample = options;
-        auto original = InputProfile::read(opts.input, sample);
-        for (auto& slot : keys.subtools)
-            if (slot.owns_tip() && slot.options.ink_style)
-                original.add_brush(slot.as_preset(), sample);
-        auto& edit = *key_editor;
-        const auto page = edit.target;
-        edit = InputEditor{};
-        edit.target = page;
-        edit.tool_options=options;
-        edit.profile = std::move(original);
-        edit.edited_slots.insert("");
-        for (const auto& slot : keys.subtools) edit.edited_slots.insert(slot.id);
-        for (const auto& slot : edit.profile.subtools) edit.edited_slots.insert(slot.id);
-        edit.expanded.insert(tool_code(Tool::Pen));
-        edit.dirty = true;
-        edit.hint = tr("key_manager.restored_in_the_editor_click_ok_to_apply");
-        rebuild = true;
-    });
 }
-} // namespace retas::studio
+}  // namespace retas::studio

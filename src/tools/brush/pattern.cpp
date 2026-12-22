@@ -74,7 +74,7 @@ int periodic(std::uint64_t position, int size) {
     const auto index = std::bit_cast<std::int32_t>(std::uint32_t(position >> 32)) % size;
     return index < 0 ? index + size : index;
 }
-} // namespace
+}  // namespace
 void Sequence::start(const Style& style, std::uint32_t& seed) {
     order_.clear();
     const auto n = style.tips.size();
@@ -165,8 +165,7 @@ Paper::Paper(const Style& style)
     s_ = coefficient(std::sin(angle) * factor);
     const auto tone = [&](int sample) { return q15(style.texture_reverse ? sample : 255 - sample); };
     mean_ = tone(pattern_.mean());
-    const double b =
-        std::clamp(style.texture_reverse ? style.texture_brightness : -style.texture_brightness, -1., 1.);
+    const double b = std::clamp(style.texture_reverse ? style.texture_brightness : -style.texture_brightness, -1., 1.);
     const double c = std::clamp(style.texture_contrast, -1., 1.);
     double x0 = 0, x1 = 1, y0 = 0, y1 = 1;
     if (c >= 0) {
@@ -242,8 +241,7 @@ int texture_mode(int mode, int a, int t, int d, int limit, bool stress, int mean
         result = stress ? Q / 2 + (((a - Q / 2) * d) >> 10) - ((limit * v) >> 15) : (((d + 1024) * a) >> 10) - v;
         break;
     case 5:
-        result =
-            a < Q / 2 ? (2 * (Q - v) * a + Q / 2) >> 15 : 2 * ((Q - v) + a - (((Q - v) * a + Q / 2) >> 15)) - Q;
+        result = a < Q / 2 ? (2 * (Q - v) * a + Q / 2) >> 15 : 2 * ((Q - v) + a - (((Q - v) * a + Q / 2) >> 15)) - Q;
         break;
     case 6:
         result = v < a ? Q : v < 1 ? 0 : (a << 15) / v;
@@ -277,16 +275,19 @@ void TipSample::add(const Bitmap& image, std::size_t index) {
         blue += image.tones[index * 3 + 2];
     }
 }
-std::uint16_t TipSample::resolve(
-    const TipColors& destination, unsigned channels, unsigned samples, int flow, std::size_t at) const {
+std::uint16_t TipSample::resolve(const TipColors& destination, unsigned channels, unsigned samples, int flow,
+                                 std::size_t at) const {
     if (!count)
         return 0;
     const auto amount = unsigned(flow) * alpha / (255 * samples);
     const auto r = red / count, g = green / count, b = blue / count;
-    if(!destination.record.empty()) {
-        auto* tone=destination.record.data()+at*channels;
-        tone[0]=std::uint8_t(r);
-        if(channels==3){tone[1]=std::uint8_t(g);tone[2]=std::uint8_t(b);}
+    if (!destination.record.empty()) {
+        auto* tone = destination.record.data() + at * channels;
+        tone[0] = std::uint8_t(r);
+        if (channels == 3) {
+            tone[1] = std::uint8_t(g);
+            tone[2] = std::uint8_t(b);
+        }
         return std::uint16_t(amount);
     }
     if (destination.output.empty()) {
@@ -301,10 +302,10 @@ std::uint16_t TipSample::resolve(
         const auto dark = white - 4936 * r - 9687 * g - 1891 * b;
         return std::uint16_t(amount * dark / white);
     }
-    destination.shade(at,channels,r,g,b);
+    destination.shade(at, channels, r, g, b);
     return std::uint16_t(amount);
 }
-void TipColors::shade(std::size_t at,unsigned channels,unsigned r,unsigned g,unsigned b)const {
+void TipColors::shade(std::size_t at, unsigned channels, unsigned r, unsigned g, unsigned b) const {
     Pixel color;
     if (channels == 3)
         color = Pixel::rgba8(r, g, b);
@@ -318,8 +319,8 @@ void TipColors::shade(std::size_t at,unsigned channels,unsigned r,unsigned g,uns
             auto part = [&](std::uint16_t a, std::uint16_t b) {
                 return ((a >> 8) * left + (b >> 8) * weight + one / 2) >> 15;
             };
-            color = Pixel::rgba8(
-                part(primary.r, secondary.r), part(primary.g, secondary.g), part(primary.b, secondary.b));
+            color =
+                Pixel::rgba8(part(primary.r, secondary.r), part(primary.g, secondary.g), part(primary.b, secondary.b));
         }
     }
     color.a = primary.a;
@@ -335,9 +336,8 @@ void BitmapDab::row(int x, int y, std::span<std::uint16_t> weights, int flow, Ti
     const auto du = coefficient(half * c * u_step);
     const auto dv = coefficient(-half * s * v_step);
     const auto row_offset = y + phase - cy;
-    const auto anchor = std::max(0.,
-                                 std::floor(cx - std::abs(c) * image.width / (2 * std::abs(u_step)) -
-                                            std::abs(s) * image.height / (2 * std::abs(v_step))));
+    const auto anchor = std::max(0., std::floor(cx - std::abs(c) * image.width / (2 * std::abs(u_step)) -
+                                                std::abs(s) * image.height / (2 * std::abs(v_step))));
     const auto dx = anchor + phase - cx;
     const auto advance = std::uint64_t(x - int(anchor)) * (aa ? 2 : 1);
     auto u = coefficient(Q * (image.width * .5 + (dx * c + row_offset * s) * u_step)) + du * advance;
@@ -348,7 +348,7 @@ void BitmapDab::row(int x, int y, std::span<std::uint16_t> weights, int flow, Ti
         if (!colors.output.empty() && colors.output.size() != weights.size())
             throw std::invalid_argument("Mismatched tip row");
         const auto channels = image.channels();
-        if(!colors.record.empty() && colors.record.size()!=weights.size()*channels)
+        if (!colors.record.empty() && colors.record.size() != weights.size() * channels)
             throw std::invalid_argument("Mismatched recorded tip row");
         for (std::size_t k = 0; k < weights.size(); ++k) {
             TipSample sample;
@@ -392,5 +392,5 @@ void BitmapDab::row(int x, int y, std::span<std::uint16_t> weights, int flow, Ti
         v1 += 2 * dv;
     }
 }
-} // namespace plot
-} // namespace retas::brush
+}  // namespace plot
+}  // namespace retas::brush

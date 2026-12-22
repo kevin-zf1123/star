@@ -3,30 +3,30 @@
 #include <map>
 namespace retas {
 struct VectorShapeCommand {
-    std::int32_t stroke{-1},face{-1}; // Local projected indices; negative is NULL.
-    VectorBounds gate; // Line bounds if present, otherwise Region bounds.
+    std::int32_t stroke{-1}, face{-1};  // Local projected indices; negative is NULL.
+    VectorBounds gate;                  // Line bounds if present, otherwise Region bounds.
 };
 // Deferred source: owns the complete raw Texture leaf, without decoded tiles.
 // The framed image prefix and scalar metadata are admitted in the actual
 // rendering context before decompression and immutable sampler construction.
 struct VectorShapeTextureRecipe {
     std::uint32_t flags{};
-    std::int32_t origin_x{},origin_y{};
-    std::uint32_t scale_x_bits{},scale_y_bits{},rotation_bits{},shear_x_bits{};
+    std::int32_t origin_x{}, origin_y{};
+    std::uint32_t scale_x_bits{}, scale_y_bits{}, rotation_bits{}, shear_x_bits{};
     std::shared_ptr<const Bytes> leaf;
     std::size_t image_prefix_size{};
 };
 struct VectorShapeFaceGeometry {
     VectorFaceGeometry geometry;
-    VectorBounds region_bounds; // Must equal loop_bounds[geometry.outer_loop].
-    std::vector<VectorBounds> model_bounds,loop_bounds; // Native inner four-comparison gates.
-    std::shared_ptr<const VectorShapeTextureRecipe> texture_recipe; // Alternative to geometry.texture.
+    VectorBounds region_bounds;                                      // Must equal loop_bounds[geometry.outer_loop].
+    std::vector<VectorBounds> model_bounds, loop_bounds;             // Native inner four-comparison gates.
+    std::shared_ptr<const VectorShapeTextureRecipe> texture_recipe;  // Alternative to geometry.texture.
 };
 struct VectorShapePlaneGeometry {
     VectorLineGeometry lines;
-    std::map<std::int32_t,VectorBounds> model_bounds;
+    std::map<std::int32_t, VectorBounds> model_bounds;
     std::vector<std::shared_ptr<const VectorShapeFaceGeometry>> faces;
-    std::vector<VectorShapeCommand> commands; // Saved forward member order.
+    std::vector<VectorShapeCommand> commands;  // Saved forward member order.
     std::uint64_t reserved_storage{};
     // Saved forward strokes/spans order; empty means all NULL. Nonempty has
     // one entry per span and preserves non-NULL kind0..4 cap overrides. Kind1
@@ -52,7 +52,9 @@ std::vector<VectorShapePlaneGeometry> decode_vector_shape_geometries(const Layer
 // both compose under prior alpha; at2x each Line/Face flushes into companion,
 // followed by one owner resolve. Line and Face fractional writers differ.
 // All graph/numeric/storage/work admission precedes output allocation.
-bool can_render_vector_shape_geometries(std::span<const VectorShapePlaneGeometry>,const VectorRenderContext&);
-Raster render_vector_shape_geometries(std::span<const VectorShapePlaneGeometry>,const VectorRenderContext&,std::stop_token={});
-Pixel vector_shape_geometries_pixel(std::span<const VectorShapePlaneGeometry>,const VectorRenderContext&,int x,int y,std::stop_token={});
-}
+bool can_render_vector_shape_geometries(std::span<const VectorShapePlaneGeometry>, const VectorRenderContext&);
+Raster render_vector_shape_geometries(std::span<const VectorShapePlaneGeometry>, const VectorRenderContext&,
+                                      std::stop_token = {});
+Pixel vector_shape_geometries_pixel(std::span<const VectorShapePlaneGeometry>, const VectorRenderContext&, int x, int y,
+                                    std::stop_token = {});
+}  // namespace retas

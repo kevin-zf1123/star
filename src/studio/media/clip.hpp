@@ -1,15 +1,37 @@
 #pragma once
 #include "image.hpp"
+#include <set>
+#include <functional>
 #include "retas/studio/project.hpp"
 namespace retas::studio::media {
 struct ClipImage {
     spiderui::Picture native;
     Bytes preview;
 };
-// Read only embedded resources. A link inside a CLIP is never permission
-// to read a movie, other clip, or external document on this machine.
-ClipImage read_clip_image(const fs::path&);
-LayerCatalog clip_catalog(const fs::path&);
-spiderui::Picture clip_layer(const fs::path&,std::int64_t id);
-std::optional<ImportedAnimation> read_clip_animation(const fs::path&,NativePreferenceEncoding);
-} // namespace retas::studio::media
+// Passive previews, catalogs and drawing imports read only embedded artwork.
+enum class ClipView { Stored, Thumbnail, Subview };
+ClipImage read_clip_image(const fs::path&, ClipView = ClipView::Stored);
+// Only an explicitly opened preview retains a document reader. Indexing many
+// files in a reference folder must not hold every SQLite database or file open.
+struct ClipPlayback {
+    struct Page {
+        std::string title;
+        double fps{};
+        int first{};
+        unsigned frames{}, current{};
+        TimelineStage tree;
+        std::set<StageId> visible;
+        std::vector<ImageTrack> lanes;
+        unsigned exposure(unsigned frame, const std::set<StageId>& included) const;
+    };
+    std::size_t active{};
+    std::vector<Page> pages;
+    std::function<spiderui::Picture(const Page&, unsigned, const std::set<StageId>&)> render;
+};
+LayerCatalog clip_catalog(const fs::path&, bool playback = false, std::shared_ptr<void> lease = {});
+spiderui::Picture clip_layer(const fs::path&, std::int64_t id);
+std::optional<ImportedAnimation> read_clip_animation(const fs::path&, NativePreferenceEncoding);
+// Explicit document open can also bind local audio and movie tracks.
+std::optional<ImportedAnimation> read_clip_document(const fs::path&, NativePreferenceEncoding);
+Bytes encode_clip(const ImportedAnimation&, NativePreferenceEncoding, ClipLayout* written = nullptr);
+}  // namespace retas::studio::media

@@ -22,8 +22,27 @@ target_compile_definitions(star_minizip PRIVATE NOCRYPT NOUNCRYPT)
 target_include_directories(star_minizip SYSTEM PUBLIC "${star_minizip_root}")
 target_link_libraries(star_minizip PUBLIC ZLIB::ZLIB)
 add_library(retas_studio STATIC
+  src/studio/media/clip_book.cpp
+  src/studio/media/clip_frames.cpp
+  src/studio/media/clip_preview.cpp
+  src/studio/media/clip_media.cpp
+  src/studio/media/clip_media_write.cpp
+  src/studio/media/projected_image.cpp
+  src/studio/media/clip_vectors.cpp
+  src/studio/media/clip_vector_write.cpp
+  src/studio/media/clip_timing.cpp
+  src/studio/media/clip_mixer.cpp
+  src/studio/media/clip_store.cpp
+  src/studio/media/clip_update.cpp
+  src/studio/media/clip_tiles.cpp
+  src/studio/media/clip_write.cpp
+  src/studio/media/clip.cpp
+  src/io/brush/sut_material.cpp
+  src/io/brush/sut_write.cpp
+  src/io/brush/sut_operations.cpp
   src/tools/vector/vector_sweep.cpp
   src/tools/vector/drawing_eraser.cpp
+  src/tools/vector/drawing_correction.cpp
   src/tools/vector/drawing_index.cpp
   src/tools/vector/ink_stream.cpp
   src/tools/vector/stylos_append.cpp
@@ -39,10 +58,15 @@ add_library(retas_studio STATIC
   src/tools/warp_stroke.cpp
   src/studio/render/warp_gpu.cpp
   src/tools/process_geometry.cpp
+  src/tools/figure_path.cpp
+  src/tools/ruler.cpp
+  src/tools/effect_lines.cpp
+  src/tools/comic_layers.cpp
   src/tools/closed_fill.cpp
   src/tools/gradient.cpp
   src/tools/process_area.cpp
   src/tools/process.cpp
+  src/tools/tool_parameters.cpp
   src/tools/slide_fill.cpp
   src/tools/brush/response.cpp
   src/tools/brush/pressure.cpp
@@ -73,6 +97,8 @@ add_library(retas_studio STATIC
   src/studio/project/originals.cpp
   src/studio/project/project.cpp
   src/studio/project/files.cpp
+  src/studio/project/file_rename.cpp
+  src/studio/project/local_files.cpp
   src/studio/project/cut.cpp
   src/studio/project/catalog_text.cpp
   src/studio/project/delivery.cpp
@@ -81,6 +107,10 @@ add_library(retas_studio STATIC
   src/studio/project/mask_links.cpp
   src/studio/project/timeline_save.cpp
   src/studio/project/timeline_edit.cpp
+  src/studio/project/timelines.cpp
+  src/studio/project/stage.cpp
+  src/studio/project/clip_project.cpp
+  src/studio/project/clip_transfer.cpp
   src/studio/project/film_versions.cpp
   src/studio/project/light_archive.cpp
   src/studio/project/profile.cpp
@@ -89,11 +119,16 @@ add_library(retas_studio STATIC
   src/studio/project/stroke_queue.cpp
   src/studio/project/gesture.cpp
   src/studio/render/lettering.cpp
+  src/studio/render/text_layout.cpp
+  src/studio/render/text_shape.cpp
+  src/io/brush/tool_values.cpp
   src/studio/render/content_id.cpp
   src/studio/render/exposure_gpu.cpp
   src/studio/render/motion.cpp
+  src/studio/render/stage_render.cpp
   src/studio/process/memory.cpp
   src/studio/project/artwork.cpp
+  src/studio/project/canvas_size.cpp
   src/studio/project/transform_art.cpp
   src/studio/project/transform_lines.cpp
   src/studio/project/transform_box.cpp
@@ -104,6 +139,8 @@ add_library(retas_studio STATIC
   src/studio/render/thumbnail.cpp
 )
 include(cmake/ExposureCompute.cmake)
+target_include_directories(retas_studio PRIVATE src/studio)
+set_property(SOURCE src/io/brush/sut_write.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(retas_studio PUBLIC retas_core PRIVATE spiderUI::spiderUI star_minizip ZLIB::ZLIB nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
 if(TARGET Iconv::Iconv)
   target_link_libraries(retas_studio PRIVATE Iconv::Iconv)
@@ -165,6 +202,7 @@ if(APPLE)
 endif()
 add_library(retas_studio_frontend STATIC
   src/studio/app/file_view.cpp
+  src/studio/app/file_rename.cpp
   src/studio/app/finish_export.cpp
   src/studio/app/finish_artwork.cpp
   src/studio/app/finish_preview.cpp
@@ -172,21 +210,32 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/batch_lines.cpp
   src/studio/app/movie_panel.cpp
   src/studio/app/movie_export.cpp
+  src/studio/app/recording_store.cpp
+  src/studio/app/recording.cpp
+  src/studio/app/recording_panel.cpp
+  src/studio/app/edit_history.cpp
+  src/studio/app/edit_observers.cpp
+  src/studio/app/canvas_size.cpp
+  src/studio/app/animation_paper.cpp
   src/studio/media/movie_writer.cpp
+  src/studio/media/recording_codec.cpp
   src/studio/media/player.cpp
   src/studio/media/stage_catalog.cpp
   src/studio/app/versions.cpp
   src/studio/app/stage_sources.cpp
+  src/studio/app/stage_selector.cpp
+  src/studio/app/stage_editor.cpp
+  src/studio/app/stage_tracks.cpp
   src/studio/media/gallery.cpp
   src/studio/app/picture_browser.cpp
+  src/studio/app/browser_rules.cpp
   src/studio/app/gallery_view.cpp
+  src/studio/app/gallery_organizer.cpp
   src/studio/app/subview.cpp
   src/studio/app/replace.cpp
-  src/studio/media/clip_book.cpp
-  src/studio/media/clip_vectors.cpp
-  src/studio/media/clip_timing.cpp
-  src/studio/media/clip.cpp
   src/studio/media/image.cpp
+  src/studio/media/preview_image.cpp
+  src/studio/media/psd_preview.cpp
   src/studio/media/decoder.cpp
   src/studio/app/home.cpp
   src/studio/app/session.cpp
@@ -198,6 +247,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/tool_orbs.cpp
   src/studio/app/gradient_options.cpp
   src/studio/app/arc_tool.cpp
+  src/studio/app/lettering_tool.cpp
   src/studio/app/point_input.cpp
   src/studio/app/pattern_tools.cpp
   src/studio/app/view_tools.cpp
@@ -221,6 +271,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/actions.cpp
   src/studio/app/shortcuts.cpp
   src/studio/app/media_panel.cpp
+  src/studio/app/media_links.cpp
   src/studio/app/footage.cpp
   src/studio/app/motion.cpp
   src/studio/app/window_profile.cpp
@@ -233,14 +284,17 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/mask_picker.cpp
   src/studio/app/layer_controls.cpp
   src/studio/app/layers.cpp
+  src/studio/app/plane_tools.cpp
   src/studio/app/display.cpp
   src/studio/app/workspace_appearance.cpp
+  src/studio/app/backdrop.cpp
   src/studio/app/color_panel.cpp
   src/studio/app/icons.cpp
   src/io/brush/sut.cpp
-  src/io/brush/sut_material.cpp
+  src/io/brush/sut_catalog.cpp
   src/studio/app/brush_book.cpp
   src/studio/app/brush_editor.cpp
+  src/studio/app/brush_fields.cpp
   src/studio/app/pressure.cpp
   src/studio/app/tablets.cpp
   src/studio/app/cursor.cpp
@@ -253,12 +307,20 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/print_panel.cpp
   src/studio/app/paper_actions.cpp
   src/studio/app/selection_ui.cpp
+  src/studio/app/object_tools.cpp
   src/studio/app/free_transform.cpp
+  src/studio/app/reference_placement.cpp
+  src/studio/app/reference_controls.cpp
+  src/studio/app/reference_properties.cpp
   src/studio/app/drawing_tools.cpp
   src/studio/app/correction_options.cpp
   src/studio/app/correction_range.cpp
   src/studio/app/commands.cpp
   src/studio/app/inspector.cpp
+  src/studio/app/tool_properties.cpp
+  src/studio/app/parameter_controls.cpp
+  src/studio/app/subtool_exchange.cpp
+  src/studio/app/local_tools.cpp
   src/studio/app/inspection.cpp
   src/studio/app/performance.cpp
   src/studio/app/frame_store.cpp
@@ -267,15 +329,19 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/background.cpp
   src/studio/app/work_panel.cpp
   src/studio/app/tasks.cpp
+  src/studio/app/save_problem.cpp
   src/studio/app/previews.cpp
   src/studio/app/light_table.cpp
   src/studio/app/film_drop.cpp
+  src/studio/app/paper_deck.cpp
   src/studio/app/film.cpp
   src/studio/app/timing_edit.cpp
   src/studio/app/timeline.cpp
   src/studio/app/track_appearance.cpp
   src/studio/app/dialogs.cpp
   src/studio/app/cut_panel.cpp
+  src/studio/app/paper_form.cpp
+  src/studio/app/single_paper.cpp
   src/studio/app/film_picker.cpp
   src/studio/app/sheet_images.cpp
   src/studio/app/xsheet.cpp
@@ -296,8 +362,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.51" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "47" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.54" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "54" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -334,12 +400,15 @@ if(WIN32)
   target_link_libraries(retas_studio_frontend PRIVATE ole32 mfplat mfreadwrite mfuuid windowscodecs)
   if(MSVC)
     target_link_libraries(retas_studio_frontend PRIVATE winsqlite3)
+    target_link_libraries(retas_studio PRIVATE winsqlite3)
   else()
     find_package(SQLite3 REQUIRED)
     target_link_libraries(retas_studio_frontend PRIVATE SQLite::SQLite3)
+    target_link_libraries(retas_studio PRIVATE SQLite::SQLite3)
   endif()
 elseif(APPLE)
   target_link_libraries(retas_studio_frontend PRIVATE sqlite3)
+  target_link_libraries(retas_studio PRIVATE sqlite3)
 elseif(ANDROID)
   target_sources(retas_studio_frontend PRIVATE
     src/studio/media/portable.cpp src/studio/media/isom.cpp src/studio/media/image_unix.cpp)
@@ -348,13 +417,14 @@ else()
   include("${CMAKE_CURRENT_LIST_DIR}/PortableMedia.cmake")
   find_package(SQLite3 REQUIRED)
   target_link_libraries(retas_studio_frontend PRIVATE SQLite::SQLite3)
+  target_link_libraries(retas_studio PRIVATE SQLite::SQLite3)
 endif()
 if(APPLE)
-  target_sources(retas_studio_frontend PRIVATE src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm)
-  set_source_files_properties(src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_sources(retas_studio_frontend PRIVATE src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm src/studio/media/recording_apple.mm)
+  set_source_files_properties(src/studio/media/apple.mm src/studio/media/image_apple.mm src/studio/media/movie_apple.mm src/studio/media/recording_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   set_target_properties(retas_studio_frontend PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON)
   target_link_libraries(retas_studio_frontend PRIVATE "-framework AVFoundation" "-framework ImageIO" "-framework CoreMedia"
-    "-framework CoreVideo" "-framework Foundation" "-framework Accelerate")
+    "-framework CoreVideo" "-framework Foundation" "-framework Accelerate" "-framework VideoToolbox")
   target_link_libraries(retas_studio_frontend PRIVATE "-framework ColorSync" "-framework CoreFoundation")
 elseif(NOT APPLE)
   find_path(STUDIO_LCMS_INCLUDE lcms2.h)
@@ -384,7 +454,36 @@ if(RETAS_STUDIO_NAVIGATION_BENCH)
   target_compile_definitions(RetasStudio PRIVATE RETAS_STUDIO_NAVIGATION_BENCH=1)
 endif()
 target_link_libraries(RetasStudio PRIVATE retas_studio_frontend)
+
+# Each delivered program has a different entry point. Let the linker keep
+# only the code reachable from it, even within a shared PhotoSpider object.
+foreach(binary IN ITEMS RetasStudio retas_render_worker retas_extension_host)
+  if(NOT TARGET ${binary})
+    continue()
+  endif()
+  if(APPLE)
+    target_link_options(${binary} PRIVATE "$<$<CONFIG:Release>:LINKER:-dead_strip>")
+  elseif(MSVC)
+    target_link_options(${binary} PRIVATE "$<$<CONFIG:Release>:/OPT:REF;/OPT:ICF>")
+  elseif(MINGW OR ANDROID OR CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
+    target_link_options(${binary} PRIVATE "$<$<CONFIG:Release>:LINKER:--gc-sections>")
+  endif()
+endforeach()
+if(MSVC OR MINGW OR ANDROID OR CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
+  foreach(archive IN ITEMS retas_core retas_studio retas_studio_frontend star_photospider)
+    if(MSVC)
+      target_compile_options(${archive} PRIVATE "$<$<CONFIG:Release>:/Gy;/Gw>")
+    else()
+      target_compile_options(${archive} PRIVATE "$<$<CONFIG:Release>:-ffunction-sections;-fdata-sections>")
+    endif()
+  endforeach()
+endif()
 if(ANDROID)
+  # libmain.so is loaded by SDLActivity. Do not export the entire drawing
+  # engine, codecs and C++ runtime as an app-level dynamic interface.
+  set(android_exports "${CMAKE_CURRENT_LIST_DIR}/StarAndroid.map")
+  target_link_options(RetasStudio PRIVATE "$<$<CONFIG:Release>:LINKER:--version-script=${android_exports},--icf=safe>")
+  set_property(TARGET RetasStudio APPEND PROPERTY LINK_DEPENDS "${android_exports}")
   target_link_libraries(RetasStudio PRIVATE SDL3::SDL3 android log)
   add_custom_target(retas_studio_app DEPENDS RetasStudio studio_catalogs)
   return()
@@ -406,6 +505,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StudioPad.plist.in"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "${STAR_APPLE_FAMILY}"
     XCODE_ATTRIBUTE_SKIP_INSTALL "NO"
+    XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING "$<IF:$<CONFIG:Release>,YES,NO>"
+    XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT "$<IF:$<CONFIG:Release>,YES,NO>"
+    XCODE_ATTRIBUTE_STRIP_STYLE "all"
+    XCODE_ATTRIBUTE_COPY_PHASE_STRIP "YES"
     XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS "YES"
     XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym"
     XCODE_ATTRIBUTE_DWARF_DSYM_FOLDER_PATH "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)"
@@ -527,6 +630,7 @@ if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
   get_target_property(star_frontend_files retas_studio_frontend SOURCES)
   list(FILTER star_frontend_files INCLUDE REGEX "[.]cpp$")
   list(FILTER star_frontend_files EXCLUDE REGEX "^src/studio/app/")
-  list(APPEND star_frontend_files src/studio/app/movie_export.cpp src/studio/app/print_windows.cpp)
+  list(APPEND star_frontend_files src/studio/app/movie_export.cpp src/studio/app/recording_store.cpp
+    src/studio/app/recording.cpp src/studio/app/print_windows.cpp)
   set_source_files_properties(${star_frontend_files} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 endif()

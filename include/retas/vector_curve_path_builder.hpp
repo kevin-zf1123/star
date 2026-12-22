@@ -21,12 +21,12 @@ struct VectorCurvePathContour {
 // limits length_error, and cancellation runtime_error before publication.
 // Arithmetic follows default PC53/binary64 with F32 stores; rendering-time
 // native FPU state and original runtime pixels remain unverified.
-VectorCurvePathContour build_vector_curve_path_contour(
-    std::span<const VectorPoint>,float raw_half_width,std::uint64_t runtime_color,
-    bool close_shape,std::stop_token stop={});
+VectorCurvePathContour build_vector_curve_path_contour(std::span<const VectorPoint>, float raw_half_width,
+                                                       std::uint64_t runtime_color, bool close_shape,
+                                                       std::stop_token stop = {});
 // Fresh fill-only centerline metadata uses native width0/color0 and the same
 // ordered normalization/partition. It has no endpoint profiles and is not a
 // zero-width outline drawing API. The outline entry still requires H>0.
-VectorLineGeometry build_vector_curve_path_centerline(
-    std::span<const VectorPoint>,bool close_shape,std::stop_token stop={});
-}
+VectorLineGeometry build_vector_curve_path_centerline(std::span<const VectorPoint>, bool close_shape,
+                                                      std::stop_token stop = {});
+}  // namespace retas

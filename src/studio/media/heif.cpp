@@ -49,7 +49,7 @@ struct Container {
             r.take(3);
             auto code = v == 2 ? std::uint32_t(r.u16()) : r.u32();
             if (r.u16())
-                continue; // protected content is unavailable
+                continue;  // protected content is unavailable
             auto type = r.take(4);
             items[code].type = std::string(type.begin(), type.end());
         }
@@ -236,12 +236,10 @@ public:
         supported(frame.u4_y_wd && frame.u4_y_ht && frame.u4_y_strd >= frame.u4_y_wd &&
                   frame.u4_u_strd >= (frame.u4_y_wd + 1) / 2 && frame.u4_u_strd == frame.u4_v_strd &&
                   frame.u4_bit_depth <= 8);
-        const UWORD8* plane[] = {static_cast<UWORD8*>(frame.pv_y_buf),
-                                 static_cast<UWORD8*>(frame.pv_u_buf),
+        const UWORD8* plane[] = {static_cast<UWORD8*>(frame.pv_y_buf), static_cast<UWORD8*>(frame.pv_u_buf),
                                  static_cast<UWORD8*>(frame.pv_v_buf)};
         for (int i = 0; i < 3; ++i) {
-            const auto w = i ? (frame.u4_y_wd + 1) / 2 : frame.u4_y_wd,
-                       h = i ? (frame.u4_y_ht + 1) / 2 : frame.u4_y_ht;
+            const auto w = i ? (frame.u4_y_wd + 1) / 2 : frame.u4_y_wd, h = i ? (frame.u4_y_ht + 1) / 2 : frame.u4_y_ht;
             auto stride = i ? frame.u4_u_strd : frame.u4_y_strd;
             auto delta = std::uintptr_t(plane[i]) - std::uintptr_t(buffers[i].data());
             require(delta < buffers[i].size() && std::uint64_t(h - 1) * stride + w <= buffers[i].size() - delta);
@@ -310,8 +308,7 @@ spiderui::Picture mosaic(Container& file, const Location& item) {
         if (!out) {
             tile_width = tile->width;
             tile_height = tile->height;
-            require(tile_width && tile_height && cols == 1 + (w - 1) / tile_width &&
-                    rows == 1 + (h - 1) / tile_height);
+            require(tile_width && tile_height && cols == 1 + (w - 1) / tile_width && rows == 1 + (h - 1) / tile_height);
             out = std::make_shared<spiderui::Image>(w, h);
             out->color_space = 1;
         }
@@ -320,8 +317,7 @@ spiderui::Picture mosaic(Container& file, const Location& item) {
         for (unsigned j = 0; j < std::min(tile_height, h - y); ++j) {
             auto* dst = out->rgba.data() + (std::size_t(y + j) * w + x) * 4;
             std::copy_n(tile->rgba.data() + std::size_t(j) * tile_width * 4,
-                        std::size_t(std::min(tile_width, w - x)) * 4,
-                        dst);
+                        std::size_t(std::min(tile_width, w - x)) * 4, dst);
         }
     }
     return out;
@@ -336,7 +332,7 @@ spiderui::Picture orient(Container& c, const Location& record, spiderui::Picture
         unsigned degrees = 0;
         bool mx = false, my = false;
         if (prop.type == "irot")
-            degrees = (r.u8() & 3) * 90; // counterclockwise
+            degrees = (r.u8() & 3) * 90;  // counterclockwise
         else if (prop.type == "imir") {
             my = (r.u8() & 1) != 0;
             mx = !my;
@@ -378,7 +374,7 @@ spiderui::Picture orient(Container& c, const Location& record, spiderui::Picture
     }
     return frame;
 }
-} // namespace
+}  // namespace
 spiderui::Picture read_heif(const fs::path& path) {
     try {
         Container container(path);
@@ -389,4 +385,4 @@ spiderui::Picture read_heif(const fs::path& path) {
         throw std::runtime_error("reference.invalid");
     }
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

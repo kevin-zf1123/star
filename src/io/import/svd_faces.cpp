@@ -6,10 +6,9 @@
 namespace retas::svd_detail {
 // Enumerate directed sides in angular order at each node. The unbounded
 // face winds in the opposite direction from the bounded cells.
-std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p, int samples,
-                               std::uint64_t &budget) {
-    const auto &edges = drawing.edges;
-    if (std::ranges::none_of(edges, [](const Edge &e) { return e.face.a != 0; }))
+std::vector<Shape> face_shapes(const VectorDrawing& drawing, const Projection& p, int samples, std::uint64_t& budget) {
+    const auto& edges = drawing.edges;
+    if (std::ranges::none_of(edges, [](const Edge& e) { return e.face.a != 0; }))
         return {};
     using Key = std::pair<double, double>;
     std::map<Key, std::vector<std::size_t>> outgoing;
@@ -19,7 +18,7 @@ std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p
         return std::atan2(edges[i].end.y - edges[i].start.y, edges[i].end.x - edges[i].start.x);
     };
     std::vector<std::size_t> next(edges.size());
-    for (auto &[key, list] : outgoing) {
+    for (auto& [key, list] : outgoing) {
         std::stable_sort(list.begin(), list.end(), [&](auto a, auto b) { return angle(a) < angle(b); });
         for (std::size_t i = 0; i < list.size(); ++i)
             next[list[i] ^ 1] = list[(i + 1) % list.size()];
@@ -40,14 +39,14 @@ std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p
         for (auto i = first; !seen[i]; i = next[i]) {
             seen[i] = true;
             cycle.push_back(i);
-            const auto &e = edges[i];
+            const auto& e = edges[i];
             area += e.start.x * e.end.y - e.start.y * e.end.x;
         }
         if (area >= 0 || cycle.size() < 3)
             continue;
         Ring ring{{}, {}, -area, {}};
         Polygon controls;
-        const Edge *owner = &edges[cycle.front()];
+        const Edge* owner = &edges[cycle.front()];
         for (std::size_t k = 0; k < cycle.size(); ++k) {
             const auto &e = edges[cycle[k]], &before = edges[cycle[(k + cycle.size() - 1) % cycle.size()]];
             if (e.face_order > owner->face_order)
@@ -66,7 +65,7 @@ std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p
         rings.push_back(std::move(ring));
     }
     std::vector<Shape> shapes;
-    for (auto &ring : rings)
+    for (auto& ring : rings)
         shapes.push_back({ring.color, {std::move(ring.contour)}});
     // Determine the nearest enclosing boundary independently of draw order.
     for (std::size_t i = 0; i < rings.size(); ++i) {
@@ -74,10 +73,9 @@ std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p
         auto parent = rings.size();
         spend(budget, rings.size());
         for (std::size_t j = 0; j < rings.size(); ++j) {
-            if (rings[j].area <= rings[i].area ||
-                (parent != rings.size() && rings[j].area >= rings[parent].area))
+            if (rings[j].area <= rings[i].area || (parent != rings.size() && rings[j].area >= rings[parent].area))
                 continue;
-            const auto &border = rings[j].raw;
+            const auto& border = rings[j].raw;
             spend(budget, border.size());
             bool inside = false, on_edge = false;
             for (std::size_t k = 0; k < border.size(); ++k) {
@@ -96,7 +94,7 @@ std::vector<Shape> face_shapes(const VectorDrawing &drawing, const Projection &p
         if (parent != rings.size())
             shapes[parent].contours.push_back(shapes[i].contours.front());
     }
-    std::erase_if(shapes, [](const Shape &s) { return !s.color.a; });
+    std::erase_if(shapes, [](const Shape& s) { return !s.color.a; });
     return shapes;
 }
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

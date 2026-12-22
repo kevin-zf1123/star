@@ -41,4 +41,4 @@ public:
     }
     const Raster& resolve(const Raster&, const MaterialSurface&, const MaterialSurface* second, bool finished);
 };
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

@@ -20,8 +20,8 @@ constexpr Matrix forward_matrix{{10287, 20957, 1525}, {5089, 24837, 2842}, {581,
 constexpr Matrix inverse_matrix{{179316, -152104, 5555}, {-36854, 75122, -5499}, {981, -6332, 38114}};
 // For a weighted OKLab interpolation the final linear Lab basis and
 // its inverse cancel. Mix the cube roots of LMS directly.
-constexpr Matrix lab_forward{{13508,17575,1686},{6944,22305,3519},{2893,9231,20643}};
-constexpr Matrix lab_inverse{{133587,-108387,7568},{-41564,85517,-11184},{-137,-23050,55955}};
+constexpr Matrix lab_forward{{13508, 17575, 1686}, {6944, 22305, 3519}, {2893, 9231, 20643}};
+constexpr Matrix lab_inverse{{133587, -108387, 7568}, {-41564, 85517, -11184}, {-137, -23050, 55955}};
 constexpr Quad expand(Word v) {
     return Quad(v) * 65537u;
 }
@@ -29,11 +29,11 @@ Word q15(double v) {
     return Word(std::clamp(v * one + .5, 0., double(one)));
 }
 struct Cube {
-    Table roots{},cubes{};
+    Table roots{}, cubes{};
     Cube() {
-        for(unsigned i=0;i<=one;++i) {
-            roots[i]=Word(std::cbrt(double(i))*1024.);
-            cubes[i]=Word((std::uint64_t(i)*i*i)>>30);
+        for (unsigned i = 0; i <= one; ++i) {
+            roots[i] = Word(std::cbrt(double(i)) * 1024.);
+            cubes[i] = Word((std::uint64_t(i) * i * i) >> 30);
         }
     }
 };
@@ -42,15 +42,15 @@ const Cube& lab_tables() {
     return table;
 }
 struct RGBTransfer {
-    Table expand{},compress{};
+    Table expand{}, compress{};
     RGBTransfer() {
-        constexpr double knot=.03928;
-        const auto y=std::pow((knot+.055)/1.055,2.4);
-        auto store=[](double value){return Word(std::clamp(value*65535.+.5,0.,65535.));};
-        for(unsigned i=0;i<=one;++i) {
-            const double x=double(i)/one;
-            expand[i]=store(x<=knot?x*y/knot:std::pow((x+.055)/1.055,2.4));
-            compress[i]=store(x<=y?x*knot/y:std::pow(x,1./2.4)*1.055-.055);
+        constexpr double knot = .03928;
+        const auto y = std::pow((knot + .055) / 1.055, 2.4);
+        auto store = [](double value) { return Word(std::clamp(value * 65535. + .5, 0., 65535.)); };
+        for (unsigned i = 0; i <= one; ++i) {
+            const double x = double(i) / one;
+            expand[i] = store(x <= knot ? x * y / knot : std::pow((x + .055) / 1.055, 2.4));
+            compress[i] = store(x <= y ? x * knot / y : std::pow(x, 1. / 2.4) * 1.055 - .055);
         }
     }
 };
@@ -58,8 +58,8 @@ const RGBTransfer& rgb_transfer() {
     static const RGBTransfer table;
     return table;
 }
-Pixel transfer(Pixel p,const Table& curve) {
-    return {curve[(p.r+1)>>1],curve[(p.g+1)>>1],curve[(p.b+1)>>1],p.a};
+Pixel transfer(Pixel p, const Table& curve) {
+    return {curve[(p.r + 1) >> 1], curve[(p.g + 1) >> 1], curve[(p.b + 1) >> 1], p.a};
 }
 struct Perceptual {
     Table encode{}, decode{};
@@ -91,7 +91,7 @@ Pixel narrow(const std::array<Quad, 3>& color, Quad a) {
 std::array<Quad, 3> wide(Pixel p) {
     return {expand(p.r), expand(p.g), expand(p.b)};
 }
-} // namespace
+}  // namespace
 struct MixSpace::Tables {
     Table linear{}, gamma{};
     const Perceptual& curve = perceptual_tables();
@@ -108,24 +108,30 @@ struct MixSpace::Tables {
     }
 };
 MixSpace::MixSpace(const Style& style)
-    :MixSpace(style.color_mix==1?Method::Perceptual:Method::Standard,
-              unsigned(std::clamp(style.luminance,0,4))) {}
-MixSpace::MixSpace(Method method,unsigned luminance):method_(method) {
-    if(method==Method::Standard || method==Method::Linear)return;
+    : MixSpace(style.color_mix == 1 ? Method::Perceptual : Method::Standard,
+               unsigned(std::clamp(style.luminance, 0, 4))) {
+}
+MixSpace::MixSpace(Method method, unsigned luminance) : method_(method) {
+    if (method == Method::Standard || method == Method::Linear)
+        return;
     static std::array<std::once_flag, 5> once;
     static std::array<std::unique_ptr<const Tables>, 5> tables;
-    const auto index=method==Method::OKLab?4u:std::min(luminance,4u);
+    const auto index = method == Method::OKLab ? 4u : std::min(luminance, 4u);
     std::call_once(once[index], [index] { tables[index] = std::make_unique<const Tables>(index); });
     table_ = tables[index].get();
 }
 Pixel MixSpace::forward(Pixel p) const {
-    if(method_==Method::Linear)return transfer(p,rgb_transfer().expand);
-    if(method_==Method::OKLab)return transform(p,table_->linear,lab_forward,lab_tables().roots);
+    if (method_ == Method::Linear)
+        return transfer(p, rgb_transfer().expand);
+    if (method_ == Method::OKLab)
+        return transform(p, table_->linear, lab_forward, lab_tables().roots);
     return table_ ? transform(p, table_->linear, forward_matrix, table_->curve.encode) : p;
 }
 Pixel MixSpace::inverse(Pixel p) const {
-    if(method_==Method::Linear)return transfer(p,rgb_transfer().compress);
-    if(method_==Method::OKLab)return transform(p,lab_tables().cubes,lab_inverse,table_->gamma);
+    if (method_ == Method::Linear)
+        return transfer(p, rgb_transfer().compress);
+    if (method_ == Method::OKLab)
+        return transform(p, lab_tables().cubes, lab_inverse, table_->gamma);
     return table_ ? transform(p, table_->curve.decode, inverse_matrix, table_->gamma) : p;
 }
 Pixel MixSpace::blend(Pixel a, Pixel b, unsigned wa, unsigned wb) const {
@@ -171,8 +177,8 @@ bool Feedback::update(const Average& received, double extension, const MixSpace&
         if (!alpha)
             rgb = next;
         else if (space.perceptual())
-            rgb = wide(space.blend(
-                color, narrow(rgb, alpha), unsigned(fraction * 65535), unsigned((1 - fraction) * 65535)));
+            rgb = wide(
+                space.blend(color, narrow(rgb, alpha), unsigned(fraction * 65535), unsigned((1 - fraction) * 65535)));
         else
             for (unsigned i = 0; i < 3; ++i)
                 rgb[i] = carry(rgb[i], next[i]);
@@ -251,10 +257,10 @@ bool Mixing::sample(const Raster& image, WetState& state, WetStamp wet, Pixel in
     for (int y = 0; y < r.height; ++y) {
         int py = r.y + y;
         for (int x = 0; x < r.width;) {
-            const int px=r.x+x;
-            const auto row=image.depth==32 ? image.read_row8(px,py) : ColorRead8{};
-            const int n=image.depth==32?std::min(r.width-x,row.count):r.width-x;
-            const auto current=std::size_t(y)*r.width+x;
+            const int px = r.x + x;
+            const auto row = image.depth == 32 ? image.read_row8(px, py) : ColorRead8{};
+            const int n = image.depth == 32 ? std::min(r.width - x, row.count) : r.width - x;
+            const auto current = std::size_t(y) * r.width + x;
             for (int j = 0; j < n; ++j) {
                 const auto k = current + j;
                 const auto active = coverage_[k] != 0;
@@ -262,7 +268,7 @@ bool Mixing::sample(const Raster& image, WetState& state, WetStamp wet, Pixel in
                     local_->mask[k] = active ? 255 : 0;
                 if (!active)
                     continue;
-                auto p=image.depth==32?row.at(j):image.pixel(px+j,py);
+                auto p = image.depth == 32 ? row.at(j) : image.pixel(px + j, py);
                 if (p.a && space_.perceptual())
                     p = space_.forward(p);
                 if (bleed)
@@ -311,18 +317,9 @@ bool Mixing::sample(const Raster& image, WetState& state, WetStamp wet, Pixel in
     uniform_ = ink;
     return true;
 }
-void Mixing::paint_row(const Raster& base,
-                       Raster& output,
-                       int x,
-                       int y,
-                       std::span<Word> covered,
-                       std::span<const Word> shape,
-                       std::shared_ptr<std::vector<Pixel>>& colors,
-                       int ceiling,
-                       int opacity,
-                       const Paper* paper,
-                       int intensity,
-                       std::uint16_t* final_coverage) const {
+void Mixing::paint_row(const Raster& base, Raster& output, int x, int y, std::span<Word> covered,
+                       std::span<const Word> shape, std::shared_ptr<std::vector<Pixel>>& colors, int ceiling,
+                       int opacity, const Paper* paper, int intensity, std::uint16_t* final_coverage) const {
     constexpr int side = Raster::tile_side;
     if (!colors)
         colors = std::make_shared<std::vector<Pixel>>(side * side);
@@ -330,7 +327,7 @@ void Mixing::paint_row(const Raster& base,
         colors = std::make_shared<std::vector<Pixel>>(*colors);
     auto* deposits = colors->data() + (y % side) * side + x % side;
     const auto offset = std::size_t(y - bounds_.y) * bounds_.width + (x - bounds_.x);
-    ColorWriter writer(base,output,y);
+    ColorWriter writer(base, output, y);
     for (int i = 0; i < int(shape.size()); ++i) {
         const auto product = ceiling * shape[i];
         if (product < one)
@@ -353,9 +350,7 @@ void Mixing::paint_row(const Raster& base,
                     return Word((unsigned(one - w) * a + unsigned(w) * b + one / 2) >> 15);
                 };
                 auto prev = deposits[i];
-                pigment = {part(prev.r, pigment.r),
-                           part(prev.g, pigment.g),
-                           part(prev.b, pigment.b),
+                pigment = {part(prev.r, pigment.r), part(prev.g, pigment.g), part(prev.b, pigment.b),
                            part(prev.a, pigment.a)};
             }
             amount = next;
@@ -366,7 +361,8 @@ void Mixing::paint_row(const Raster& base,
             amount = paper->apply(amount, intensity, opacity, x + i, y);
         if (final_coverage)
             final_coverage[i] = Word(amount);
-        if(amount)writer.store(x+i,pigment,style_.blend,amount,opacity,old!=0);
+        if (amount)
+            writer.store(x + i, pigment, style_.blend, amount, opacity, old != 0);
     }
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

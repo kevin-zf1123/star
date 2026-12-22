@@ -24,18 +24,18 @@ bool can_change_line_color(const DocumentData& document);
 // original asymmetry. Input alpha is ignored; original target alpha survives.
 // Cancellation/failure never publishes partially modified pixels.
 FillResult change_line_color_raster(Raster& target, Pixel color, int target_mode = 1,
-    const std::optional<Rect>& bounds = {}, const BinaryMask* mask = nullptr,
-    std::stop_token stop = {},const std::optional<RasterSelection>& selection = {});
+                                    const std::optional<Rect>& bounds = {}, const BinaryMask* mask = nullptr,
+                                    std::stop_token stop = {}, const std::optional<RasterSelection>& selection = {});
 // Document worker maps owner bounds by target DPI and probes the physical mask
 // at target coordinates. Existing backing owns performed history, including
 // transparent or same-color results; depths below32 retain native no-op output.
-FillResult change_line_color_document(DocumentData& document, Pixel color,
-    const std::optional<Rect>& bounds = {}, const BinaryMask* mask = nullptr,
-    std::stop_token stop = {},const std::optional<RasterSelection>& selection = {});
+FillResult change_line_color_document(DocumentData& document, Pixel color, const std::optional<Rect>& bounds = {},
+                                      const BinaryMask* mask = nullptr, std::stop_token stop = {},
+                                      const std::optional<RasterSelection>& selection = {});
 
 struct LineColorToolResult {
-    bool handled{true},performed{},storage_changed{},cancelled{},history_recorded{};
-    std::uint64_t changed_pixels{},changed_records{};
+    bool handled{true}, performed{}, storage_changed{}, cancelled{}, history_recorded{};
+    std::uint64_t changed_pixels{}, changed_records{};
     Rect dirty{};
     std::string error;
 };
@@ -55,8 +55,8 @@ struct LineColorToolResult {
 // Native history depends on nonempty saved damage independently of color
 // acceptance; equal-color and no-selected hits can still record history.
 // The supported same-DPI16x Line tags are21110001/21120001/21210001;
-//21220001 has no compatible native LCOL dynamic-cast route. Face tags are
-//22100001/22100002 within ordinary Paint/Select owners. Opaque inactive
+// 21220001 has no compatible native LCOL dynamic-cast route. Face tags are
+// 22100001/22100002 within ordinary Paint/Select owners. Opaque inactive
 // material bytes remain untouched by Line edits; WholeVector1 retains all
 // original topology/cache words. Before publication, every successful packet
 // (including scope misses and equal-color/dirty-only/storage-only results)
@@ -70,15 +70,17 @@ struct LineColorToolResult {
 // state. Another thread may request stop only. The Document entry's witnesses
 // are limited stale checks, not synchronization or general structural/raw-byte
 // ABA protection; direct apply has no complete artwork-currency witness.
-LineColorToolResult apply_line_color_tool(DocumentData&,Pixel,const LineColorSettings&,
-    const std::optional<Rect>& bounds={},const BinaryMask* mask=nullptr,std::stop_token={});
+LineColorToolResult apply_line_color_tool(DocumentData&, Pixel, const LineColorSettings&,
+                                          const std::optional<Rect>& bounds = {}, const BinaryMask* mask = nullptr,
+                                          std::stop_token = {});
 // One private artwork candidate; nonempty saved damage records an Undo/Redo
 // item, while storage-only updates retain both history directions. Selection
 // and unrelated runtime state are preserved. Captured artwork, current target,
 // selection and explicit mask changes reject before publication with handled
 // false and an error; a requested stop reports cancellation. Interactive
 // floating/transform/frame/vanishing-point sessions must be settled first.
-LineColorToolResult execute_line_color_tool(Document&,Pixel,const LineColorSettings&,
-    const std::optional<Rect>& bounds={},const BinaryMask* mask=nullptr,std::stop_token={});
+LineColorToolResult execute_line_color_tool(Document&, Pixel, const LineColorSettings&,
+                                            const std::optional<Rect>& bounds = {}, const BinaryMask* mask = nullptr,
+                                            std::stop_token = {});
 
-} // namespace retas
+}  // namespace retas

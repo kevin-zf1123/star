@@ -7,6 +7,7 @@ final class RSUITests: XCTestCase {
 
     private enum Control: Int {
         case paper = 2
+        case compactExit = 28948, lockCanvasOrientation = 28925, discardSettings = 29005
         case save = 104, undo = 105, redo = 106, settings = 109, export = 192
         case openColor = 3550, cancelColor = 13028, proof = 13011, preview = 13018
         case workspace = 14503, subview = 21, subDrawings = 20800, subPictures = 20802
@@ -87,6 +88,28 @@ final class RSUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         if demo { menu() } else { ready(.newCut) }
+    }
+
+    func testReturnOrbAndCanvasOrientation() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        let orb = ready(.compactExit)
+        XCTAssertTrue(orb.isHittable)
+        orb.tap()
+        XCTAssertTrue(orb.waitForNonExistence(timeout: 5))
+        ready(.paper)
+        ready(.settings).tap()
+        ready(.display).tap()
+        let lock = ready(.lockCanvasOrientation)
+        XCTAssertFalse(lock.isSelected)
+        lock.tap()
+        XCTAssertTrue(lock.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(ready(.lockCanvasOrientation).isSelected)
+        ready(.lockCanvasOrientation).tap()
+        XCTAssertTrue(item(.lockCanvasOrientation).wait(for: \.isSelected, toEqual: false, timeout: 5))
     }
 
     func testCompactModifierOrb() {
@@ -285,6 +308,7 @@ final class RSUITests: XCTestCase {
         ready(.registerTool).tap()
         ready(.resetRoute, enabled: false)
         ready(.cancelSetup).tap()
+        ready(.discardSettings).tap()
         XCTAssertTrue(item(.routeInput).waitForNonExistence(timeout: 4))
         ready(.workspace).tap()
         XCTAssertFalse(item(.restoreTool).exists)
@@ -467,6 +491,7 @@ final class RSUITests: XCTestCase {
         let cancel = app.buttons.matching(NSPredicate(format:
             "label IN %@", ["Cancel","Close","取消","关闭","キャンセル","閉じる"])).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 5))
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertTrue(ready(.photos).wait(for: \.isHittable,toEqual:true,timeout:5))

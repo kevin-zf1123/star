@@ -1,7 +1,10 @@
 #pragma once
 #include "retas/document.hpp"
 
-namespace retas {struct VectorPaintArchive;struct VectorLineArchive;}
+namespace retas {
+struct VectorPaintArchive;
+struct VectorLineArchive;
+}  // namespace retas
 namespace retas::vector_tool_output_detail {
 // LineSelection accepts the same owner opacity as a Stylos pen while
 // retaining the sparse selection admission plan for both input and output.
@@ -13,11 +16,11 @@ enum class PaintProfile { Normal, Fill, Brush, StylosDrawing, LineSelection };
 // positions and zero child x/y, and owner/child opacity100/mode1.
 void admit_metadata(const Layer&);
 // Explicit Fill-only extension: opacity100 Paint/Select owner mode1/4,
-//with exact22100001 child mode4. Other callers use the false wrapper.
-void admit_metadata(const Layer&,bool allow_paint_mode4);
-//Brush alone admits owner/child density0..100 and modes1..5. Its caller
-//also certifies the whole native image when the owner requires that terminal.
-void admit_metadata(const Layer&,PaintProfile);
+// with exact22100001 child mode4. Other callers use the false wrapper.
+void admit_metadata(const Layer&, bool allow_paint_mode4);
+// Brush alone admits owner/child density0..100 and modes1..5. Its caller
+// also certifies the whole native image when the owner requires that terminal.
+void admit_metadata(const Layer&, PaintProfile);
 // Admission for the persistent normal RGBA consumer. Ordinary 221/244
 // owners pass nullptr and charge the actual sparse AA2 render.
 // Paint212/208 owners use actual mixed sparse Line/Face costs when native LC
@@ -30,10 +33,11 @@ void admit_metadata(const Layer&,PaintProfile);
 // operation costs, including previous staging and projection reservations.
 // The caller retains and publishes its candidate only after success. Failure
 // throws before publication; native host gates remain the caller's concern.
-void admit_output(const Layer&,VectorPaintArchive* private_encoded_candidate,
-    std::uint64_t& storage,std::uint64_t& work,std::stop_token stop={});
-void admit_output(const Layer&,VectorPaintArchive* private_encoded_candidate,
-    std::uint64_t& storage,std::uint64_t& work,std::stop_token stop,bool allow_paint_mode4);
-void admit_output(const Layer&,VectorPaintArchive* private_encoded_candidate,
-    std::uint64_t& storage,std::uint64_t& work,std::stop_token stop,PaintProfile,const VectorLineArchive* encoded_drawing=nullptr,bool ownership_checked=false);
-}
+void admit_output(const Layer&, VectorPaintArchive* private_encoded_candidate, std::uint64_t& storage,
+                  std::uint64_t& work, std::stop_token stop = {});
+void admit_output(const Layer&, VectorPaintArchive* private_encoded_candidate, std::uint64_t& storage,
+                  std::uint64_t& work, std::stop_token stop, bool allow_paint_mode4);
+void admit_output(const Layer&, VectorPaintArchive* private_encoded_candidate, std::uint64_t& storage,
+                  std::uint64_t& work, std::stop_token stop, PaintProfile,
+                  const VectorLineArchive* encoded_drawing = nullptr, bool ownership_checked = false);
+}  // namespace retas::vector_tool_output_detail

@@ -10,4 +10,4 @@ bool enabled() noexcept;
 void note(std::string_view stage) noexcept;
 void failure(const std::exception&) noexcept;
 void finish() noexcept;
-} // namespace retas::studio::diagnostics
+}  // namespace retas::studio::diagnostics

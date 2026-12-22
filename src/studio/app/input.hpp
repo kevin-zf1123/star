@@ -42,9 +42,10 @@ enum NativeEffect : unsigned {
     DragZoom = 12
 };
 constexpr bool line_correction(Tool t) {
-    return t==Tool::Width || t==Tool::Join || t==Tool::Smooth || t==Tool::Push;
+    return t == Tool::Width || t == Tool::Join || t == Tool::Smooth || t == Tool::Push;
 }
-inline constexpr std::array correction_forms{Form::Brush,Form::Box,Form::Polyline,Form::Lasso};
+inline constexpr std::array correction_forms{Form::Brush, Form::Box, Form::Polyline, Form::Lasso};
+std::optional<unsigned> property_parameter(std::string_view);
 struct Subtool {
     std::string id, title;
     Tool tool;
@@ -54,29 +55,41 @@ struct Subtool {
     // is independent and remembers the options of every output previously used.
     std::string material;
     std::string route;
-    std::map<std::string,ProcessSettings,std::less<>> stored;
+    std::map<std::string, ProcessSettings, std::less<>> stored;
     // Copies can be registered with a different input and output from
     // the underlying tool. Restore the registered pair together.
     std::string registered_output;
     const ToolRecipe* registered() const;
     std::optional<Form> registered_input;
     bool registered_points{true};
-    Form initial_form()const;
+    Form initial_form() const;
     // A size override belongs to the slot and leaves the material intact.
     double material_size{};
     // Organizing the palette never changes gesture dispatch or references
     // from keyboard shortcuts. A copy owns an independent visibility map.
     std::optional<Tool> toolbox;
-    std::map<std::string,bool,std::less<>> quick;
+    std::string shelf_group;
+    std::map<std::string, bool, std::less<>> quick;
+    std::shared_ptr<const brush::ToolSource> source;
+    std::shared_ptr<const brush::Style> initial_style;
+    // Frozen registration, independent of the displayed name and shelf.
+    std::shared_ptr<const Subtool> defaults;
+    std::optional<bool> size_metric;
+    void register_defaults();
+    void restore_defaults(const Subtool&);
     Tool shelf() const { return toolbox.value_or(tool); }
     bool uses_material(std::string_view id) const {
-        if(id.empty())return false;
-        if(material==id || options.process.eraser_surface.references(id))return true;
-        for(auto& item:stored)if(item.second.eraser_surface.references(id))return true;
+        if (id.empty())
+            return false;
+        if (material == id || options.process.eraser_surface.references(id))
+            return true;
+        for (auto& item : stored)
+            if (item.second.eraser_surface.references(id))
+                return true;
         return false;
     }
-    bool eraser_tip() const {return tool==Tool::Eraser && recipe_id=="direct/ink";}
-    bool owns_tip() const {return tool==Tool::Ink || eraser_tip();}
+    bool eraser_tip() const { return tool == Tool::Eraser && recipe_id == "direct/ink"; }
+    bool owns_tip() const { return tool == Tool::Ink || eraser_tip(); }
     brush::Preset as_preset() const;
     void bind_material(const Subtool&);
     void scale_material(double);
@@ -92,7 +105,7 @@ struct AutoAction {
     bool operator==(const AutoAction&) const = default;
 };
 struct ShortcutImport {
-    std::size_t commands{},tools{},conflicts{},unavailable{};
+    std::size_t commands{}, tools{}, conflicts{}, unavailable{};
 };
 struct InputProfile {
     bool imported{}, command_alt{}, command_control{};
@@ -106,11 +119,14 @@ struct InputProfile {
     // A background brush import may append while a property control
     // is holding a reference to a parameter of the current tool.
     std::deque<Subtool> subtools;
-    std::set<std::string,std::less<>> removed_defaults;
+    std::set<std::string, std::less<>> removed_defaults;
     bool remove_subtool(std::string_view);
     std::vector<AutoAction> actions;
     std::map<Tool, std::string> selected;
     std::string original;
+    unsigned selection_mask{}, selection_action{4};
+    bool selection_chord(Tool output, unsigned mask) const;
+    unsigned selection_mode(Tool output, unsigned base, unsigned mask) const;
     SelectWandSettings wand;
     SelectTraceSettings trace;
     FilterToolSettings dust;
@@ -121,8 +137,8 @@ struct InputProfile {
     LineSmoothToolSettings smooth;
     static InputProfile read(const std::filesystem::path&, StrokeOptions&);
     static InputProfile decode(std::string, StrokeOptions&, bool personal = true);
-    ShortcutImport import_stylos(std::span<const std::uint8_t> data,bool command_for_control,
-                                 bool preview_conflicts=false);
+    ShortcutImport import_stylos(std::span<const std::uint8_t> data, bool command_for_control,
+                                 bool preview_conflicts = false);
     void save(const std::filesystem::path&, const StrokeOptions&) const;
     std::string encoded(const StrokeOptions&) const;
     unsigned modifiers(unsigned ui_flags) const;
@@ -132,17 +148,20 @@ struct InputProfile {
     std::string_view current(Tool) const;
     const Subtool* slot(std::string_view) const;
     Subtool* edit_slot(std::string_view);
-    Tool target(Tool group,std::string_view override_id={}) const;
-    std::string duplicate_tool(std::string_view source,std::string name);
+    Tool target(Tool group, std::string_view override_id = {}) const;
+    std::string duplicate_tool(std::string_view source, std::string name);
     void add_brush(const brush::Preset&, StrokeOptions&);
     void store_tools(const StrokeOptions&);
     void select(std::string_view, StrokeOptions&);
-    void contact(std::string_view,StrokeOptions&) const;
+    // Native tools without a registered slot keep their own override.
+    std::map<Tool, bool> native_units;
+    std::optional<bool> size_unit(Tool, std::string_view id = {}) const;
+    void contact(std::string_view, StrokeOptions&, std::optional<Tool> fallback = {}) const;
     void project(std::string_view, StrokeOptions&) const;
-    Subtool* ensure_slot(Tool,const StrokeOptions&);
-    Form native_input(Tool,Form,const StrokeOptions&) const;
-    void init_correction(Subtool&,Tool,const StrokeOptions&) const;
-    Subtool* routed(Tool active,Tool query);
+    Subtool* ensure_slot(Tool, const StrokeOptions&);
+    Form native_input(Tool, Form, const StrokeOptions&) const;
+    void init_correction(Subtool&, Tool, const StrokeOptions&) const;
+    Subtool* routed(Tool active, Tool query);
     std::string shortcut(Tool) const;
     std::string key_for(std::string_view name) const;
     std::string modifier_name(unsigned mask) const;
@@ -173,7 +192,7 @@ struct InputEditor {
     InputProfile profile;
     std::size_t category{3}, chosen{}, target{}, source_tool{}, source_slot{};
     Tool editing_group{Tool::Pen};
-    std::string editing_subtool,tool_name,search_text,applied_search;
+    std::string editing_subtool, tool_name, search_text, applied_search;
     StrokeOptions tool_options;
     std::set<std::string> new_brushes, edited_slots;
     // A backup opened from this editor remains a draft until the user exits.
@@ -208,4 +227,4 @@ unsigned tool_tag(Tool);
 std::string tool_code(Tool);
 std::optional<Tool> native_tool(unsigned tag);
 std::optional<Tool> native_tool(std::string_view code);
-} // namespace retas::studio
+}  // namespace retas::studio

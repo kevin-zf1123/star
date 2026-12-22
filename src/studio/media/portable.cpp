@@ -265,8 +265,7 @@ public:
         while (base + std::int64_t(pcm.size()) < required && append(file, t)) {
         }
         const auto get = [&](std::int64_t index, int c) {
-            return index < base || std::uint64_t(index - base) >= pcm.size() ? 0.f
-                                                                             : pcm[std::size_t(index - base)][c];
+            return index < base || std::uint64_t(index - base) >= pcm.size() ? 0.f : pcm[std::size_t(index - base)][c];
         };
         for (std::size_t i = 0; i < out.size() / 2; ++i) {
             const auto time = (double(first) + i) / rate;
@@ -330,7 +329,7 @@ public:
 #endif
     }
 };
-} // namespace
+}  // namespace
 std::unique_ptr<Decoder> open(const fs::path& path) {
     if (!fs::is_regular_file(path))
         throw std::runtime_error("media.missing");
@@ -356,4 +355,4 @@ std::unique_ptr<Decoder> open(const fs::path& path) {
         throw std::runtime_error("media.invalid");
     }
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

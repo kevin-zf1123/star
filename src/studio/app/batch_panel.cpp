@@ -29,7 +29,7 @@ BatchItemSlot make_step(int code) {
     auto task = default_batch_operation(code);
     return {code, true, 1, 0, std::move(task)};
 }
-} // namespace
+}  // namespace
 BatchList* BatchPanel::recipe() {
     if (list >= archive.set.lists.size() || !archive.set.lists[list].list)
         return nullptr;
@@ -50,14 +50,15 @@ void BatchPanel::reset() {
     archive.set.lists.push_back({0, std::move(result)});
     change();
 }
-std::vector<DrawingId> App::chosen_range(unsigned scope) const {
+std::vector<DrawingId> App::chosen_range(std::size_t scope) const {
     std::set<DrawingId> found;
     if (scope == 0) {
         if (project.editable())
             found.insert(project.active_id());
     } else if (scope == 1 && project.sheet()) {
         auto resolve = [&](auto b, auto t, auto f) {
-            if (auto id = t>=layers(project.sheet()->data(),b).size()?project.displayed(b,t,f):project.resolve(b, t, f))
+            if (auto id = t >= layers(project.sheet()->data(), b).size() ? project.displayed(b, t, f)
+                                                                         : project.resolve(b, t, f))
                 found.insert(*id);
         };
         if (!timeline_selection.empty())
@@ -182,9 +183,9 @@ void App::batch_start() {
         work.push_back({project.key(id), drawing.document, doc.data.original, doc.path, doc});
     }
     if (work.empty()) {
-        batch.notice=tr("batch.no_editable");
+        batch.notice = tr("batch.no_editable");
         message(batch.notice);
-        rebuild=true;
+        rebuild = true;
         return;
     }
     BatchSetRuntime runtime;
@@ -197,47 +198,42 @@ void App::batch_start() {
     batch.cancel = std::stop_source{};
     batch.progress = std::make_shared<std::atomic_size_t>(0);
     batch.total = work.size();
-    batch.job = std::async(std::launch::async,
-                           [work = std::move(work),
-                            runtime = std::move(runtime),
-                            index = batch.list,
-                            lines = batch.line_mode ? std::optional{batch.lines} : std::nullopt,
-                            protected_drawings,
-                            history = tr("batch.lines"),
-                            recipe = batch.archive.set,
-                            stop = batch.cancel.get_token(),
-                            progress = batch.progress]() mutable {
-                               BatchPreview result;
-                               result.protected_drawings=protected_drawings;
-                               for (auto& copy : work) {
-                                   if (stop.stop_requested())
-                                       throw std::runtime_error("batch.cancelled");
-                                   auto generation = copy.prepared.state_generation();
-                                   if (lines) {
-                                       auto count=prepare_lines(copy.prepared,*lines,history,stop);
-                                       if (count) {
-                                           result.planes+=count;
-                                           result.edits.push_back(std::move(copy));
-                                       } else ++result.skipped;
-                                       ++*progress;
-                                       continue;
-                                   }
-                                   // Ignore all saved input/output paths. Only the explicit open
-                                   // drawing selection is available to this in-memory recipe.
-                                   auto done =
-                                       execute_batch_set_current(copy.prepared, recipe, index, runtime, stop);
-                                   if (done.cancelled)
-                                       throw std::runtime_error("batch.cancelled");
-                                   if (!done.completed || !done.error.empty())
-                                       throw std::runtime_error(done.error.empty() ? "batch.failed" : done.error);
-                                   if (copy.prepared.state_generation() != generation)
-                                       result.edits.push_back(std::move(copy));
-                                   else
-                                       ++result.skipped;
-                                   ++*progress;
-                               }
-                               return result;
-                           });
+    batch.job =
+        std::async(std::launch::async, [work = std::move(work), runtime = std::move(runtime), index = batch.list,
+                                        lines = batch.line_mode ? std::optional{batch.lines} : std::nullopt,
+                                        protected_drawings, history = tr("batch.lines"), recipe = batch.archive.set,
+                                        stop = batch.cancel.get_token(), progress = batch.progress]() mutable {
+            BatchPreview result;
+            result.protected_drawings = protected_drawings;
+            for (auto& copy : work) {
+                if (stop.stop_requested())
+                    throw std::runtime_error("batch.cancelled");
+                auto generation = copy.prepared.state_generation();
+                if (lines) {
+                    auto count = prepare_lines(copy.prepared, *lines, history, stop);
+                    if (count) {
+                        result.planes += count;
+                        result.edits.push_back(std::move(copy));
+                    } else
+                        ++result.skipped;
+                    ++*progress;
+                    continue;
+                }
+                // Ignore all saved input/output paths. Only the explicit open
+                // drawing selection is available to this in-memory recipe.
+                auto done = execute_batch_set_current(copy.prepared, recipe, index, runtime, stop);
+                if (done.cancelled)
+                    throw std::runtime_error("batch.cancelled");
+                if (!done.completed || !done.error.empty())
+                    throw std::runtime_error(done.error.empty() ? "batch.failed" : done.error);
+                if (copy.prepared.state_generation() != generation)
+                    result.edits.push_back(std::move(copy));
+                else
+                    ++result.skipped;
+                ++*progress;
+            }
+            return result;
+        });
     batch.notice = tr("batch.running");
     rebuild = true;
 }
@@ -252,10 +248,9 @@ void App::poll_batch() {
         auto result = batch.job.get();
         if (batch.project != project_serial || batch.cancel.stop_requested())
             throw std::runtime_error("batch.cancelled");
-        batch.notice =
-            tr("batch.modified") + std::to_string(result.edits.size()) + " / " + std::to_string(batch.total);
+        batch.notice = tr("batch.modified") + std::to_string(result.edits.size()) + " / " + std::to_string(batch.total);
         if (result.protected_drawings)
-            batch.notice+=" · "+tr("batch.protected")+std::to_string(result.protected_drawings);
+            batch.notice += " · " + tr("batch.protected") + std::to_string(result.protected_drawings);
         if (!result.edits.empty())
             batch.ready = std::move(result);
     } catch (const std::exception& e) {
@@ -280,8 +275,14 @@ void App::batch_apply() {
         }
     }
     static_assert(std::is_nothrow_swappable_v<Document>);
-    for (auto& edit : edits)
+    for (auto& edit : edits) {
         std::swap(*edit.target, edit.prepared);
+        if (recording && recording->enabled()) {
+            recording->observe(project.drawing(edit.key.id), edit.key.id == project.active_id());
+            if (edit.key.id != project.active_id())
+                recording->complete(project.key(edit.key.id), {});
+        }
+    }
     auto n = edits.size();
     batch.change();
     batch.notice = tr("batch.applied") + std::to_string(n);
@@ -298,67 +299,50 @@ void App::batch_panel(ui::Rect area) {
     float y = 4, w = std::max(200.f, area.w - 17), half = (w - 5) * .5f;
     const bool busy = batch.job.valid();
     auto mode = [this](bool lines) {
-        if(batch.job.valid()||batch.ready)return;
-        batch.line_mode=lines;
+        if (batch.job.valid() || batch.ready)
+            return;
+        batch.line_mode = lines;
         batch.change();
-        rebuild=true;
-    };
-    button(23900,PanelScroll,{8,y,half,30},tr("batch.lines_tab"),[mode]{mode(true);},
-           batch.line_mode,!busy&&!batch.ready);
-    button(23901,PanelScroll,{14+half,y,half,30},tr("batch.recipe"),[mode]{mode(false);},
-           !batch.line_mode,!busy&&!batch.ready);
-    y+=36;
-    if (!batch.line_mode) {
-    icon(
-        21930,
-        PanelScroll,
-        {8, y, 31, 30},
-        Glyph::New,
-        tr("batch.new"),
-        [this] {
-            batch.reset();
-            rebuild = true;
-        },
-        false,
-        !busy);
-    icon(
-        21931,
-        PanelScroll,
-        {41, y, 31, 30},
-        Glyph::Folder,
-        tr("batch.load"),
-        [this] { batch_file(false); },
-        false,
-        !busy);
-    icon(
-        21932,
-        PanelScroll,
-        {74, y, 31, 30},
-        Glyph::SaveAs,
-        tr("batch.save"),
-        [this] { batch_file(true); },
-        false,
-        !busy && list);
-    std::vector<std::string> names;
-    for (auto& item : batch.archive.set.lists)
-        names.push_back(item.list && !item.list->name.empty() ? item.list->name : std::to_string(names.size() + 1));
-    dropdown(21933, PanelScroll, {108, y, w - 100, 30}, names, batch.list, [this](auto n) {
-        if (!batch.job.valid()) {
-            batch.list = n;
-            batch.selected = 1;
-            batch.change();
-        }
         rebuild = true;
-    });
-    y += 37;
+    };
+    button(
+        23900, PanelScroll, {8, y, half, 30}, tr("batch.lines_tab"), [mode] { mode(true); }, batch.line_mode,
+        !busy && !batch.ready);
+    button(
+        23901, PanelScroll, {14 + half, y, half, 30}, tr("batch.recipe"), [mode] { mode(false); }, !batch.line_mode,
+        !busy && !batch.ready);
+    y += 36;
+    if (!batch.line_mode) {
+        icon(
+            21930, PanelScroll, {8, y, 31, 30}, Glyph::New, tr("batch.new"),
+            [this] {
+                batch.reset();
+                rebuild = true;
+            },
+            false, !busy);
+        icon(
+            21931, PanelScroll, {41, y, 31, 30}, Glyph::Folder, tr("batch.load"), [this] { batch_file(false); }, false,
+            !busy);
+        icon(
+            21932, PanelScroll, {74, y, 31, 30}, Glyph::SaveAs, tr("batch.save"), [this] { batch_file(true); }, false,
+            !busy && list);
+        std::vector<std::string> names;
+        for (auto& item : batch.archive.set.lists)
+            names.push_back(item.list && !item.list->name.empty() ? item.list->name : std::to_string(names.size() + 1));
+        dropdown(21933, PanelScroll, {108, y, w - 100, 30}, names, batch.list, [this](auto n) {
+            if (!batch.job.valid()) {
+                batch.list = n;
+                batch.selected = 1;
+                batch.change();
+            }
+            rebuild = true;
+        });
+        y += 37;
     }
-    dropdown(21934,
-             PanelScroll,
-             {8, y, w, 30},
+    dropdown(21934, PanelScroll, {8, y, w, 30},
              {tr("batch.current"), tr("batch.selected"), tr("batch.track"), tr("batch.project"),
-              tr("batch.film_selection"),tr("batch.full_track")},
-             batch.scope,
-             [this](auto n) {
+              tr("batch.film_selection"), tr("batch.full_track")},
+             batch.scope, [this](auto n) {
                  if (!batch.job.valid() && !batch.ready) {
                      batch.scope = unsigned(n);
                      batch.change();
@@ -375,12 +359,7 @@ void App::batch_panel(ui::Rect area) {
     if (busy || batch.ready) {
         if (batch.ready)
             button(
-                21936,
-                PanelScroll,
-                {8, y, half, 31},
-                tr("batch.apply"),
-                [this] { batch_apply(); },
-                true,
+                21936, PanelScroll, {8, y, half, 31}, tr("batch.apply"), [this] { batch_apply(); }, true,
                 !this->busy());
         button(21937, PanelScroll, {13 + half, y, half, 31}, tr("dialogs.cancel"), [this] {
             if (batch.job.valid())
@@ -392,8 +371,8 @@ void App::batch_panel(ui::Rect area) {
         });
         y += 40;
         if (batch.ready && batch.line_mode) {
-            label(23915,PanelScroll,{8,y,w,25},tr("batch.plane_count")+std::to_string(batch.ready->planes),12);
-            y+=29;
+            label(23915, PanelScroll, {8, y, w, 25}, tr("batch.plane_count") + std::to_string(batch.ready->planes), 12);
+            y += 29;
         }
         if (batch.ready)
             for (auto& rev : batch.ready->edits) {
@@ -406,7 +385,7 @@ void App::batch_panel(ui::Rect area) {
         return;
     }
     if (batch.line_mode) {
-        batch_lines_panel(w,y);
+        batch_lines_panel(w, y);
         return;
     }
     std::vector<std::string> ops;
@@ -424,34 +403,23 @@ void App::batch_panel(ui::Rect area) {
     y += 37;
     auto& items = list->items;
     button(
-        21940,
-        PanelScroll,
-        {8, y, w, 32},
-        tr("batch.preview"),
-        [this] { batch_start(); },
-        true,
+        21940, PanelScroll, {8, y, w, 32}, tr("batch.preview"), [this] { batch_start(); }, true,
         items.size() > 2 && project.active_id() && !motion && !gesture);
     y += 42;
     for (std::size_t i = 1; i + 1 < items.size(); ++i) {
         auto& src = items[i];
         std::string label = std::to_string(i) + "   " + operation(src.kind);
         button(
-            dynamic_id++,
-            PanelScroll,
-            {8, y, w - 100, 30},
-            label,
+            dynamic_id++, PanelScroll, {8, y, w - 100, 30}, label,
             [this, i] {
                 batch.selected = i;
                 batch.change();
                 rebuild = true;
             },
-            i == batch.selected,
-            true);
+            i == batch.selected, true);
         for (int k = 0; k < 3; ++k)
             icon(
-                dynamic_id++,
-                PanelScroll,
-                {w - 88 + k * 33, y, 30, 30},
+                dynamic_id++, PanelScroll, {w - 88 + k * 33, y, 30, 30},
                 k == 0   ? Glyph::Up
                 : k == 1 ? Glyph::Down
                          : Glyph::Remove,
@@ -470,19 +438,14 @@ void App::batch_panel(ui::Rect area) {
                     batch.change();
                     rebuild = true;
                 },
-                false,
-                k == 2 || (k == 0 ? i > 1 : i + 2 < items.size()),
-                15);
+                false, k == 2 || (k == 0 ? i > 1 : i + 2 < items.size()), 15);
         y += 34;
     }
     if (batch.selected && batch.selected + 1 < items.size()) {
         auto& current = items[batch.selected];
         if (auto fill = std::get_if<ConsecutiveFillItem>(&current.value)) {
             button(
-                21960,
-                PanelScroll,
-                {8, y, w, 31},
-                tr(batch.recording ? "batch.finish_record" : "batch.record"),
+                21960, PanelScroll, {8, y, w, 31}, tr(batch.recording ? "batch.finish_record" : "batch.record"),
                 [this] {
                     batch.recording = !batch.recording;
                     rebuild = true;
@@ -493,9 +456,7 @@ void App::batch_panel(ui::Rect area) {
                 auto& r = fill->rows[i];
                 if (!r.done)
                     continue;
-                label(dynamic_id++,
-                      PanelScroll,
-                      {10, y, w - 40, 28},
+                label(dynamic_id++, PanelScroll, {10, y, w - 40, 28},
                       std::to_string(i + 1) + "    (" + std::to_string(r.x) + ", " + std::to_string(r.y) + ")");
                 icon(dynamic_id++, PanelScroll, {w - 22, y, 28, 27}, Glyph::Remove, tr("batch.remove"), [this, i] {
                     auto& op = std::get<ConsecutiveFillItem>(batch.recipe()->items.at(batch.selected).value);
@@ -511,10 +472,7 @@ void App::batch_panel(ui::Rect area) {
                 return std::get<BatchOperationItem>(batch.recipe()->items.at(index).value);
             };
             button(
-                21961,
-                PanelScroll,
-                {8, y, w, 30},
-                tr("batch.enabled"),
+                21961, PanelScroll, {8, y, w, 30}, tr("batch.enabled"),
                 [this, cfg] {
                     cfg().common.selected = !cfg().common.selected;
                     rebuild = true;
@@ -527,10 +485,7 @@ void App::batch_panel(ui::Rect area) {
                     continue;
                 auto key = "batch.layer." + std::to_string(i);
                 button(
-                    dynamic_id++,
-                    PanelScroll,
-                    {8, y, w, 28},
-                    tr(key),
+                    dynamic_id++, PanelScroll, {8, y, w, 28}, tr(key),
                     [this, i, cfg] {
                         auto& v = cfg().common.layers.at(i).check;
                         v = !v;
@@ -550,12 +505,8 @@ void App::batch_panel(ui::Rect area) {
                 auto key = "batch.field." + raw;
                 auto caption = tr(key);
                 label(dynamic_id++, PanelScroll, {8, y, w - 79, 28}, caption == key ? raw : caption, 12);
-                ui::Widget field{dynamic_id++,
-                                 PanelScroll,
-                                 ui::Kind::TextField,
-                                 {w - 66, y, 73, 28},
-                                 0,
-                                 std::to_string(read_pref_i32(record.payload))};
+                ui::Widget field{dynamic_id++,        PanelScroll, ui::Kind::TextField,
+                                 {w - 66, y, 73, 28}, 0,           std::to_string(read_pref_i32(record.payload))};
                 field.on_event = [this, cfg, i](auto& s, auto id, const auto& e) {
                     if (e.type != ui::Input::Change)
                         return;
@@ -572,4 +523,4 @@ void App::batch_panel(ui::Rect area) {
     }
     scroll_panel(PanelScroll, y + 6);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

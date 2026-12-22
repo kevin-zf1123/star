@@ -13,4 +13,4 @@ inline constexpr std::uint64_t pixels = bytes / sizeof(std::uint64_t);
 inline constexpr std::int32_t extent = (std::numeric_limits<std::int32_t>::max)() / 16;
 inline constexpr std::int32_t count = (std::numeric_limits<std::int32_t>::max)();
 inline constexpr std::uint64_t section = (std::numeric_limits<std::uint32_t>::max)();
-}
+}  // namespace retas::capacity

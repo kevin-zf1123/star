@@ -7,43 +7,57 @@
 #include <new>
 #include <stdexcept>
 
-namespace { bool fail_next_allocation{}; }
+namespace {
+bool fail_next_allocation{};
+}
 void* operator new(std::size_t size) {
     if (fail_next_allocation) {
         fail_next_allocation = false;
         throw std::bad_alloc();
     }
-    if (void* value = std::malloc(size ? size : 1)) return value;
+    if (void* value = std::malloc(size ? size : 1))
+        return value;
     throw std::bad_alloc();
 }
-void operator delete(void* value) noexcept { std::free(value); }
-void operator delete(void* value, std::size_t) noexcept { std::free(value); }
+void operator delete(void* value) noexcept {
+    std::free(value);
+}
+void operator delete(void* value, std::size_t) noexcept {
+    std::free(value);
+}
 
 namespace {
 using namespace retas;
 unsigned checks{};
 void check(bool condition, const char* message) {
     ++checks;
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
-template<class Function> void rejects(Function function, const char* message) {
+template <class Function> void rejects(Function function, const char* message) {
     bool rejected = false;
-    try { function(); } catch (const std::exception&) { rejected = true; }
+    try {
+        function();
+    } catch (const std::exception&) {
+        rejected = true;
+    }
     check(rejected, message);
 }
 bool same_raw(const Raster& a, const Raster& b) {
-    if (a.width != b.width || a.height != b.height || a.depth != b.depth ||
-        a.resolution != b.resolution || a.color_order != b.color_order ||
-        a.tiles.size() != b.tiles.size()) return false;
+    if (a.width != b.width || a.height != b.height || a.depth != b.depth || a.resolution != b.resolution ||
+        a.color_order != b.color_order || a.tiles.size() != b.tiles.size())
+        return false;
     auto i = a.tiles.begin(), j = b.tiles.begin();
     for (; i != a.tiles.end(); ++i, ++j)
-        if (i->first != j->first || *i->second != *j->second) return false;
+        if (i->first != j->first || *i->second != *j->second)
+            return false;
     return true;
 }
 void bytes_at(const Raster& image, int x, int y, std::initializer_list<unsigned> expected) {
     const auto& backing = *image.tiles.at({x / 256, y / 256});
     auto offset = (std::size_t(y % 256) * 256 + x % 256) * unsigned(image.depth / 8);
-    for (auto byte : expected) check(backing.at(offset++) == byte, "literal raw-channel mismatch");
+    for (auto byte : expected)
+        check(backing.at(offset++) == byte, "literal raw-channel mismatch");
 }
 void literal_vectors() {
     Raster half(2, 2);
@@ -58,7 +72,8 @@ void literal_vectors() {
 
     Raster quarter(4, 4);
     for (int y = 0; y < 4; ++y)
-        for (int x = 0; x < 4; ++x) quarter.set_pixel(x, y, Pixel::rgba8(0, 0, 0, 0));
+        for (int x = 0; x < 4; ++x)
+            quarter.set_pixel(x, y, Pixel::rgba8(0, 0, 0, 0));
     quarter.set_pixel(3, 3, Pixel::rgba8(15, 31, 63, 127));
     auto q = resolution_raster(quarter, {0, 0, 4, 4}, 1, 1, 144);
     bytes_at(q, 0, 0, {3, 1, 0, 7});
@@ -77,7 +92,8 @@ void literal_vectors() {
     bytes_at(t, 0, 0, {1, 1, 0, 129});
     check(t.pixel(0, 0).g == 257, "General exact half ties toward zero");
     Raster enlarge(3, 1);
-    for (int x = 0; x < 3; ++x) enlarge.set_pixel(x, 0, Pixel::rgba8(10 + 10 * x, 0, 0, 0));
+    for (int x = 0; x < 3; ++x)
+        enlarge.set_pixel(x, 0, Pixel::rgba8(10 + 10 * x, 0, 0, 0));
     const auto enlarged = resolution_raster(enlarge, {0, 0, 3, 1}, 7, 1, 144);
     constexpr std::array<unsigned, 7> enlarged_red{10, 10, 17, 20, 23, 30, 30};
     for (int x = 0; x < 7; ++x)
@@ -110,7 +126,8 @@ void literal_vectors() {
     bytes_at(wt, 0, 0, {0xe8, 0xfd, 0x01, 0x01, 0, 0, 0xff, 0x7f});
     Raster word_quarter(4, 4, 64);
     for (int y = 0; y < 4; ++y)
-        for (int x = 0; x < 4; ++x) word_quarter.set_pixel(x, y, {0, 0, 0, 0});
+        for (int x = 0; x < 4; ++x)
+            word_quarter.set_pixel(x, y, {0, 0, 0, 0});
     word_quarter.set_pixel(3, 3, {31, 47, 65535, 32767});
     auto wq = resolution_raster(word_quarter, {0, 0, 4, 4}, 1, 1, 144);
     check(wq.pixel(0, 0) == Pixel{1, 2, 4095, 2047}, "64-bit Quarter floor channels");
@@ -125,9 +142,8 @@ void literal_vectors() {
     upscale_tie.set_pixel(0, 0, Pixel::rgba8(0, 0, 0, 0));
     upscale_tie.set_pixel(1, 0, Pixel::rgba8(255, 255, 255, 255));
     auto up = resolution_raster(upscale_tie, {0, 0, 2, 1}, 3, 1, 144);
-    check(up.pixel(0, 0) == Pixel::rgba8(0, 0, 0, 0) &&
-          up.pixel(1, 0) == Pixel::rgba8(127, 127, 127, 127) &&
-          up.pixel(2, 0) == Pixel::rgba8(255, 255, 255, 255),
+    check(up.pixel(0, 0) == Pixel::rgba8(0, 0, 0, 0) && up.pixel(1, 0) == Pixel::rgba8(127, 127, 127, 127) &&
+              up.pixel(2, 0) == Pixel::rgba8(255, 255, 255, 255),
           "Upsampling center uses original RT half tie");
     Raster thousandths(2001, 1);
     for (int x = 0; x < 2001; ++x)
@@ -139,65 +155,128 @@ void literal_vectors() {
     bytes_at(quantized, 0, 0, {0, 0, 1, 0});
 }
 void low_depth_vectors() {
-    const auto allocated=[](int w,int h,int depth){Raster r(w,h,depth);r.tiles[{0,0}]=std::make_shared<Bytes>(r.tile_bytes());return r;};
-    auto bit=allocated(3,1,1);(*bit.tiles.at({0,0}))[0]=0xa0;
-    auto down=resolution_raster(bit,{0,0,3,1},2,1,72);
-    check((*down.tiles.at({0,0}))[0]==0x80,"One-bit integer bins use strict majority and ties0");
-    auto up=resolution_raster(bit,{0,0,3,1},7,1,72);
-    check((*up.tiles.at({0,0}))[0]==0xe6,"One-bit enlargement repeats collapsed bins without advancing their original ends");
-    auto tie=allocated(2,2,1);(*tie.tiles.at({0,0}))[0]=0xc0;
-    auto half=resolution_raster(tie,{0,0,2,2},1,1,144);
-    check((*half.tiles.at({0,0}))[0]==0,"One-bit2x2 reduction stays mode0 and ties are empty");
-    Raster split(600,1,1);split.tiles[{1,0}]=std::make_shared<Bytes>(split.tile_bytes());(*split.tiles.at({1,0}))[0]=0x80;
-    auto split_out=resolution_raster(split,{0,0,600,1},400,1,144);
-    check(split_out.tiles.size()==2&&(*split_out.tiles.at({0,0}))[21]==0x20,"One-bit source and destination tile partitions reset integer bins");
-    check(std::all_of(split_out.tiles.at({1,0})->begin(),split_out.tiles.at({1,0})->end(),[](auto b){return b==0;}),"One-bit backed zero source allocates its destination tile");
-    auto single=allocated(1,1,1);(*single.tiles.at({0,0}))[0]=0x80;auto collapsed=resolution_raster(single,{0,0,1,1},1000,1,144);
-    check(collapsed.tiles.size()==2&&collapsed.tiles.contains({0,0})&&collapsed.tiles.contains({3,0}),"One-bit collapsed mapped rectangles skip intermediate destination tiles");
-    check((*collapsed.tiles.at({3,0}))[0]==255&&(*collapsed.tiles.at({3,0}))[28]==255&&(*collapsed.tiles.at({3,0}))[29]==0,"One-bit collapsed mapping writes only final232 pixels");
-    auto codes=allocated(4,1,2);(*codes.tiles.at({0,0}))[0]=0x1b;
-    auto copy=resolution_raster(codes,{0,0,4,1},4,1,144);
-    check((*copy.tiles.at({0,0}))[0]==0x1b,"Two-bit identity keeps all raw codes including undefined1");
-    auto undefined=allocated(5,1,2);(*undefined.tiles.at({0,0}))[0]=0x1b;(*undefined.tiles.at({0,0}))[1]=0x40;
-    auto shifted=resolution_raster(undefined,{1,0,4,1},4,1,144);
-    check((*shifted.tiles.at({0,0}))[0]==0x2c,"Two-bit unaligned Copy normalizes undefined1 through fast getter");
-    auto general2=allocated(2,1,2);(*general2.tiles.at({0,0}))[0]=0xe0; //3,2
-    auto g2=resolution_raster(general2,{0,0,2,1},1,1,144);
-    check((*g2.tiles.at({0,0}))[0]==0xc0,"Two-bit general black indicator127 passes Set8Bit threshold");
-    auto half2=allocated(2,2,2);(*half2.tiles.at({0,0}))[0]=0xe0;(*half2.tiles.at({0,0}))[64]=0xe0;
-    auto h2=resolution_raster(half2,{0,0,2,2},1,1,144);
-    check((*h2.tiles.at({0,0}))[0]==0x80,"Two-bit Half converted gray127 passes Set32Bit white threshold");
-    (*half2.tiles.at({0,0}))[0]=0xc0;(*half2.tiles.at({0,0}))[64]=0;
-    auto transparent2=resolution_raster(half2,{0,0,2,2},1,1,144);
-    check((*transparent2.tiles.at({0,0}))[0]==0,"Two-bit Half alpha63 becomes transparent");
-    auto gray=allocated(3,1,8);auto& gb=*gray.tiles.at({0,0});gb[0]=30;gb[1]=60;gb[2]=90;
-    auto g8=resolution_raster(gray,{0,0,3,1},2,1,144);bytes_at(g8,0,0,{40,80});
-    auto gray_half=allocated(2,2,8);auto& hb=*gray_half.tiles.at({0,0});hb[0]=10;hb[1]=21;hb[256]=32;hb[257]=43;
-    auto h8=resolution_raster(gray_half,{0,0,2,2},1,1,144);bytes_at(h8,0,0,{26});
-    auto gray_alpha=allocated(3,1,16);auto& ab=*gray_alpha.tiles.at({0,0});ab[0]=0;ab[1]=30;ab[2]=3;ab[3]=60;ab[4]=6;ab[5]=90;
-    auto g16=resolution_raster(gray_alpha,{0,0,3,1},2,1,144);bytes_at(g16,0,0,{1,40,5,80});
-    auto alpha_half=allocated(2,2,16);auto& ah=*alpha_half.tiles.at({0,0});ah[0]=1;ah[1]=10;ah[2]=2;ah[3]=21;ah[512]=3;ah[513]=32;ah[514]=4;ah[515]=43;
-    auto h16=resolution_raster(alpha_half,{0,0,2,2},1,1,144);bytes_at(h16,0,0,{2,26});
-    auto rgb=allocated(258,1,24);
-    auto rgb_out=resolution_raster(rgb,{255,0,3,1},2,1,144);bytes_at(rgb_out,0,0,{85,85,85,255,255,255});
-    auto rgb_half=allocated(513,2,24);rgb_half.tiles.erase({0,0});rgb_half.tiles[{2,0}]=std::make_shared<Bytes>(rgb_half.tile_bytes(),255);
-    auto white_mix=resolution_raster(rgb_half,{1,0,512,2},256,1,144);bytes_at(white_mix,255,0,{127,127,127});
-    Raster empty_rgb(3,1,24);auto empty_out=resolution_raster(empty_rgb,{0,0,3,1},2,1,144);bytes_at(empty_out,0,0,{255,255,255});
-    for(int depth:{1,2,8,16,24}){
-        auto src=allocated(3,1,depth);(*src.tiles.at({0,0})).back()=0x73;
-        auto exact=resolution_raster(src,{0,0,3,1},3,1,72);
-        check(*exact.tiles.at({0,0})==*src.tiles.at({0,0})&&exact.tiles.at({0,0})!=src.tiles.at({0,0}),"Low-depth full identity owns all physical padding bytes");
+    const auto allocated = [](int w, int h, int depth) {
+        Raster r(w, h, depth);
+        r.tiles[{0, 0}] = std::make_shared<Bytes>(r.tile_bytes());
+        return r;
+    };
+    auto bit = allocated(3, 1, 1);
+    (*bit.tiles.at({0, 0}))[0] = 0xa0;
+    auto down = resolution_raster(bit, {0, 0, 3, 1}, 2, 1, 72);
+    check((*down.tiles.at({0, 0}))[0] == 0x80, "One-bit integer bins use strict majority and ties0");
+    auto up = resolution_raster(bit, {0, 0, 3, 1}, 7, 1, 72);
+    check((*up.tiles.at({0, 0}))[0] == 0xe6,
+          "One-bit enlargement repeats collapsed bins without advancing their original ends");
+    auto tie = allocated(2, 2, 1);
+    (*tie.tiles.at({0, 0}))[0] = 0xc0;
+    auto half = resolution_raster(tie, {0, 0, 2, 2}, 1, 1, 144);
+    check((*half.tiles.at({0, 0}))[0] == 0, "One-bit2x2 reduction stays mode0 and ties are empty");
+    Raster split(600, 1, 1);
+    split.tiles[{1, 0}] = std::make_shared<Bytes>(split.tile_bytes());
+    (*split.tiles.at({1, 0}))[0] = 0x80;
+    auto split_out = resolution_raster(split, {0, 0, 600, 1}, 400, 1, 144);
+    check(split_out.tiles.size() == 2 && (*split_out.tiles.at({0, 0}))[21] == 0x20,
+          "One-bit source and destination tile partitions reset integer bins");
+    check(std::all_of(split_out.tiles.at({1, 0})->begin(), split_out.tiles.at({1, 0})->end(),
+                      [](auto b) { return b == 0; }),
+          "One-bit backed zero source allocates its destination tile");
+    auto single = allocated(1, 1, 1);
+    (*single.tiles.at({0, 0}))[0] = 0x80;
+    auto collapsed = resolution_raster(single, {0, 0, 1, 1}, 1000, 1, 144);
+    check(collapsed.tiles.size() == 2 && collapsed.tiles.contains({0, 0}) && collapsed.tiles.contains({3, 0}),
+          "One-bit collapsed mapped rectangles skip intermediate destination tiles");
+    check((*collapsed.tiles.at({3, 0}))[0] == 255 && (*collapsed.tiles.at({3, 0}))[28] == 255 &&
+              (*collapsed.tiles.at({3, 0}))[29] == 0,
+          "One-bit collapsed mapping writes only final232 pixels");
+    auto codes = allocated(4, 1, 2);
+    (*codes.tiles.at({0, 0}))[0] = 0x1b;
+    auto copy = resolution_raster(codes, {0, 0, 4, 1}, 4, 1, 144);
+    check((*copy.tiles.at({0, 0}))[0] == 0x1b, "Two-bit identity keeps all raw codes including undefined1");
+    auto undefined = allocated(5, 1, 2);
+    (*undefined.tiles.at({0, 0}))[0] = 0x1b;
+    (*undefined.tiles.at({0, 0}))[1] = 0x40;
+    auto shifted = resolution_raster(undefined, {1, 0, 4, 1}, 4, 1, 144);
+    check((*shifted.tiles.at({0, 0}))[0] == 0x2c, "Two-bit unaligned Copy normalizes undefined1 through fast getter");
+    auto general2 = allocated(2, 1, 2);
+    (*general2.tiles.at({0, 0}))[0] = 0xe0;  // 3,2
+    auto g2 = resolution_raster(general2, {0, 0, 2, 1}, 1, 1, 144);
+    check((*g2.tiles.at({0, 0}))[0] == 0xc0, "Two-bit general black indicator127 passes Set8Bit threshold");
+    auto half2 = allocated(2, 2, 2);
+    (*half2.tiles.at({0, 0}))[0] = 0xe0;
+    (*half2.tiles.at({0, 0}))[64] = 0xe0;
+    auto h2 = resolution_raster(half2, {0, 0, 2, 2}, 1, 1, 144);
+    check((*h2.tiles.at({0, 0}))[0] == 0x80, "Two-bit Half converted gray127 passes Set32Bit white threshold");
+    (*half2.tiles.at({0, 0}))[0] = 0xc0;
+    (*half2.tiles.at({0, 0}))[64] = 0;
+    auto transparent2 = resolution_raster(half2, {0, 0, 2, 2}, 1, 1, 144);
+    check((*transparent2.tiles.at({0, 0}))[0] == 0, "Two-bit Half alpha63 becomes transparent");
+    auto gray = allocated(3, 1, 8);
+    auto& gb = *gray.tiles.at({0, 0});
+    gb[0] = 30;
+    gb[1] = 60;
+    gb[2] = 90;
+    auto g8 = resolution_raster(gray, {0, 0, 3, 1}, 2, 1, 144);
+    bytes_at(g8, 0, 0, {40, 80});
+    auto gray_half = allocated(2, 2, 8);
+    auto& hb = *gray_half.tiles.at({0, 0});
+    hb[0] = 10;
+    hb[1] = 21;
+    hb[256] = 32;
+    hb[257] = 43;
+    auto h8 = resolution_raster(gray_half, {0, 0, 2, 2}, 1, 1, 144);
+    bytes_at(h8, 0, 0, {26});
+    auto gray_alpha = allocated(3, 1, 16);
+    auto& ab = *gray_alpha.tiles.at({0, 0});
+    ab[0] = 0;
+    ab[1] = 30;
+    ab[2] = 3;
+    ab[3] = 60;
+    ab[4] = 6;
+    ab[5] = 90;
+    auto g16 = resolution_raster(gray_alpha, {0, 0, 3, 1}, 2, 1, 144);
+    bytes_at(g16, 0, 0, {1, 40, 5, 80});
+    auto alpha_half = allocated(2, 2, 16);
+    auto& ah = *alpha_half.tiles.at({0, 0});
+    ah[0] = 1;
+    ah[1] = 10;
+    ah[2] = 2;
+    ah[3] = 21;
+    ah[512] = 3;
+    ah[513] = 32;
+    ah[514] = 4;
+    ah[515] = 43;
+    auto h16 = resolution_raster(alpha_half, {0, 0, 2, 2}, 1, 1, 144);
+    bytes_at(h16, 0, 0, {2, 26});
+    auto rgb = allocated(258, 1, 24);
+    auto rgb_out = resolution_raster(rgb, {255, 0, 3, 1}, 2, 1, 144);
+    bytes_at(rgb_out, 0, 0, {85, 85, 85, 255, 255, 255});
+    auto rgb_half = allocated(513, 2, 24);
+    rgb_half.tiles.erase({0, 0});
+    rgb_half.tiles[{2, 0}] = std::make_shared<Bytes>(rgb_half.tile_bytes(), 255);
+    auto white_mix = resolution_raster(rgb_half, {1, 0, 512, 2}, 256, 1, 144);
+    bytes_at(white_mix, 255, 0, {127, 127, 127});
+    Raster empty_rgb(3, 1, 24);
+    auto empty_out = resolution_raster(empty_rgb, {0, 0, 3, 1}, 2, 1, 144);
+    bytes_at(empty_out, 0, 0, {255, 255, 255});
+    for (int depth : {1, 2, 8, 16, 24}) {
+        auto src = allocated(3, 1, depth);
+        (*src.tiles.at({0, 0})).back() = 0x73;
+        auto exact = resolution_raster(src, {0, 0, 3, 1}, 3, 1, 72);
+        check(*exact.tiles.at({0, 0}) == *src.tiles.at({0, 0}) && exact.tiles.at({0, 0}) != src.tiles.at({0, 0}),
+              "Low-depth full identity owns all physical padding bytes");
     }
 }
 void sparse_and_clipping() {
     Raster odd(513, 4);
-    for (int y = 0; y < 4; ++y) odd.set_pixel(512, y, Pixel::rgba8(200, 120, 80, 60));
+    for (int y = 0; y < 4; ++y)
+        odd.set_pixel(512, y, Pixel::rgba8(200, 120, 80, 60));
     auto q = resolution_raster(odd, {1, 0, 512, 4}, 128, 1, 144);
     bytes_at(q, 127, 0, {20, 30, 50, 15});
     check(q.pixel(0, 0) == Pixel{}, "Quarter sparse unwritten pixel stays transparent WHITE");
     check(q.tiles.size() == 1, "Quarter initial write-lock backing");
     Raster odd_word(513, 4, 64);
-    for (int y = 0; y < 4; ++y) odd_word.set_pixel(512, y, {65535, 32767, 16383, 8191});
+    for (int y = 0; y < 4; ++y)
+        odd_word.set_pixel(512, y, {65535, 32767, 16383, 8191});
     auto qw = resolution_raster(odd_word, {1, 0, 512, 4}, 128, 1, 144);
     check(qw.pixel(127, 0) == Pixel{16383, 8191, 4095, 2047},
           "64-bit Quarter odd aligned block edge includes missing getter zero");
@@ -210,8 +289,8 @@ void sparse_and_clipping() {
     Raster general_missing(1023, 2);
     auto g = resolution_raster(general_missing, {0, 0, 1023, 2}, 512, 1, 144);
     check(g.tiles.size() == 2, "General writes all destination blocks");
-    check(g.pixel(0, 0) == Pixel{0, 0, 0, 0} &&
-          g.pixel(511, 0) == Pixel{0, 0, 0, 0}, "General missing getter RGBA zero");
+    check(g.pixel(0, 0) == Pixel{0, 0, 0, 0} && g.pixel(511, 0) == Pixel{0, 0, 0, 0},
+          "General missing getter RGBA zero");
     for (int depth : {32, 64}) {
         Raster isolated(257, 1, depth);
         isolated.set_pixel(256, 0, {65535, 0, 0, 0});
@@ -261,8 +340,7 @@ void sparse_and_clipping() {
         auto mixed = resolution_raster(partial, {256, 0, 512, 512}, 512, 512, 72);
         check(mixed.pixel(0, 0) == Pixel{9 * 257, 8 * 257, 7 * 257, 0},
               "Partial identity keeps transparent hidden channels");
-        check(mixed.tiles.size() == (depth == 32 ? 1u : 4u),
-              "Partial identity combines present and missing jobs");
+        check(mixed.tiles.size() == (depth == 32 ? 1u : 4u), "Partial identity combines present and missing jobs");
         auto edge = resolution_raster(partial, {256, 0, 257, 256}, 257, 256, 144);
         check(edge.tiles.size() == 2, "Partial missing edge is allocated even for aligned Copy32");
     }
@@ -285,8 +363,7 @@ void ownership_and_rejection() {
     check(same_raw(source, snapshot), "Mutable output cannot mutate source");
     auto resampled = resolution_raster(source, {0, 0, 513, 2}, 256, 1, 72);
     check(same_raw(source, snapshot), "Source untouched by filtering");
-    check(resampled.width == 256 && resampled.height == 1 && resampled.depth == 64,
-          "Target metadata established");
+    check(resampled.width == 256 && resampled.height == 1 && resampled.depth == 64, "Target metadata established");
     std::stop_source cancellation;
     cancellation.request_stop();
     rejects([&] { (void)resolution_raster(source, {0, 0, 513, 2}, 1, 1, 144, cancellation.get_token()); },
@@ -294,14 +371,20 @@ void ownership_and_rejection() {
     check(same_raw(source, snapshot), "Cancelled source preserved");
     fail_next_allocation = true;
     bool allocation_failed = false;
-    try { (void)resolution_raster(source, {0, 0, 513, 2}, 513, 2, 144); }
-    catch (const std::bad_alloc&) { allocation_failed = true; }
+    try {
+        (void)resolution_raster(source, {0, 0, 513, 2}, 513, 2, 144);
+    } catch (const std::bad_alloc&) {
+        allocation_failed = true;
+    }
     fail_next_allocation = false;
     check(allocation_failed && same_raw(source, snapshot), "Identity allocation failure preserves source backing");
     fail_next_allocation = true;
     allocation_failed = false;
-    try { (void)resolution_raster(source, {0, 0, 513, 2}, 256, 1, 144); }
-    catch (const std::bad_alloc&) { allocation_failed = true; }
+    try {
+        (void)resolution_raster(source, {0, 0, 513, 2}, 256, 1, 144);
+    } catch (const std::bad_alloc&) {
+        allocation_failed = true;
+    }
     fail_next_allocation = false;
     check(allocation_failed && same_raw(source, snapshot), "Area-table allocation failure preserves source backing");
     rejects([&] { (void)resolution_raster(source, {0, 0, 0, 2}, 1, 1, 144); }, "Empty source rectangle rejected");
@@ -309,13 +392,15 @@ void ownership_and_rejection() {
             "Native signed edge overflow rejected");
     rejects([&] { (void)resolution_raster(source, {0, 0, 513, 2}, 0, 1, 144); }, "Zero target dimension rejected");
     rejects([&] { (void)resolution_raster(source, {0, 0, 513, 2}, 1, 1, 0); }, "Nonpositive target DPI rejected");
-    rejects([&] { (void)resolution_raster(source, {0, 0, 513, 2}, 1, 1,
-                                                 std::numeric_limits<double>::quiet_NaN()); }, "NaN DPI rejected");
-    Raster unsupported(1, 1);unsupported.depth=4;
+    rejects([&] { (void)resolution_raster(source, {0, 0, 513, 2}, 1, 1, std::numeric_limits<double>::quiet_NaN()); },
+            "NaN DPI rejected");
+    Raster unsupported(1, 1);
+    unsupported.depth = 4;
     rejects([&] { (void)resolution_raster(unsupported, {0, 0, 1, 1}, 1, 1, 144); }, "Unadmitted depth rejected");
     unsupported = Raster(1, 1);
     unsupported.color_order = 4;
-    rejects([&] { (void)resolution_raster(unsupported, {0, 0, 1, 1}, 1, 1, 144); }, "Unadmitted channel order rejected");
+    rejects([&] { (void)resolution_raster(unsupported, {0, 0, 1, 1}, 1, 1, 144); },
+            "Unadmitted channel order rejected");
     Raster invalid(1, 1);
     invalid.tiles.emplace(TileCoord{0, 0}, nullptr);
     rejects([&] { (void)resolution_raster(invalid, {0, 0, 1, 1}, 1, 1, 144); }, "Null backing rejected");
@@ -342,7 +427,7 @@ void ownership_and_rejection() {
     check(excessive.tiles.size() == 1025 && excessive.tiles.begin()->second == shared_backing,
           "Source storage rejection preserves tile aliases");
 }
-}
+}  // namespace
 int main() {
     try {
         literal_vectors();

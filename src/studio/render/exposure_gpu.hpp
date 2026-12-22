@@ -5,6 +5,7 @@ namespace retas::studio {
 struct ExposureLayer {
     int width{}, height{};
     std::span<const PreviewPixel> pixels;
+    std::optional<ExposureStyle> track;
 };
 // One instance per cache job. It owns its compute queue and releases scratch
 // buffers on cancellation or completion, separately from the UI swapchain.
@@ -22,4 +23,4 @@ public:
     const std::string& fallback() const { return error_; }
     static bool available();
 };
-} // namespace retas::studio
+}  // namespace retas::studio

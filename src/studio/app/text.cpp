@@ -41,4 +41,4 @@ void App::switch_language(std::string locale) {
     } else if (service.language() != preferences_.language)
         message(tr("locale.notReady"));
 }
-} // namespace retas::studio
+}  // namespace retas::studio

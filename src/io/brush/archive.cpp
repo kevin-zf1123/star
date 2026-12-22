@@ -4,6 +4,7 @@
 #include "../../tools/brush/vector_ink.hpp"
 #include "../cel/layer_style.hpp"
 #include "library_data.hpp"
+#include "sut_write.hpp"
 #include "retas/studio/process.hpp"
 #include "../../tools/brush/path_order.hpp"
 #include "retas/brush/archive.hpp"
@@ -20,21 +21,9 @@ namespace retas::brush {
 namespace {
 using J = nlohmann::ordered_json;
 using Blob = std::vector<std::uint8_t>;
-constexpr const char* channels[]{"size",
-                                 "flow",
-                                 "opacity",
-                                 "thickness",
-                                 "interval",
-                                 "ink",
-                                 "inkDensity",
-                                 "texture",
-                                 "blur",
-                                 "secondary",
-                                 "hue",
-                                 "saturation",
-                                 "value",
-                                 "particle",
-                                 "particleCount"};
+constexpr const char* channels[]{"size", "flow",       "opacity", "thickness", "interval",
+                                 "ink",  "inkDensity", "texture", "blur",      "secondary",
+                                 "hue",  "saturation", "value",   "particle",  "particleCount"};
 static_assert(std::size(channels) == std::size_t(Channel::Count));
 void require(bool ok) {
     if (!ok)
@@ -50,9 +39,8 @@ Blob compress_plane(const Blob& pixels, const Blob& packed) {
     uLongf size = compressBound(static_cast<uLong>(pixels.size()));
     require(size >= pixels.size());
     Blob encoded(size);
-    require(
-        compress2(encoded.data(), &size, pixels.data(), static_cast<uLong>(pixels.size()), Z_DEFAULT_COMPRESSION) ==
-        Z_OK);
+    require(compress2(encoded.data(), &size, pixels.data(), static_cast<uLong>(pixels.size()), Z_DEFAULT_COMPRESSION) ==
+            Z_OK);
     encoded.resize(size);
     return encoded;
 }
@@ -91,6 +79,19 @@ std::shared_ptr<Mask> unpack(const J& item, bool color) {
     mask->width = item.at("width").get<int>();
     mask->height = item.at("height").get<int>();
     const auto count = std::size_t(mask->width) * mask->height;
+    if (auto saved = item.find("material"); saved != item.end()) {
+        auto package = std::make_shared<MaterialFile>();
+        package->path = saved->at("path").get<std::string>();
+        package->catalog = saved->at("catalog").get<std::string>();
+        package->uuid = saved->value("uuid", "");
+        package->folder = saved->value("folder", 0);
+        package->legacy = saved->value("legacy", 0);
+        const auto& contents = saved->at("data").get_binary();
+        require(!contents.empty() && !package->path.empty() && package->path.size() <= 8192 &&
+                package->path.find('\0') == std::string::npos);
+        package->data.assign(contents.begin(), contents.end());
+        mask->material = std::move(package);
+    }
     mask->compressed = item.at("pixels").get_binary();
     mask->pixels = read_plane(mask->compressed, count);
     if (item.contains("tones") || item.contains("channels")) {
@@ -129,7 +130,7 @@ struct Assets {
     bool colored() const {
         return std::ranges::any_of(data, [](const auto& i) { return !i->tones.empty(); });
     }
-    J encode() const {
+    J encode(bool portable = false) const {
         J list = J::array();
         for (auto& img : data) {
             J item = {{"width", img->width},
@@ -138,6 +139,11 @@ struct Assets {
             if (auto channels = img->color_channels()) {
                 item["channels"] = channels;
                 item["tones"] = J::binary(compress_plane(img->tones, img->compressed_tones));
+            }
+            if (portable && img->material) {
+                const auto& file = *img->material;
+                item["material"] = {{"path", file.path},     {"catalog", file.catalog}, {"uuid", file.uuid},
+                                    {"folder", file.folder}, {"legacy", file.legacy},   {"data", binary(file.data)}};
             }
             list.push_back(std::move(item));
         }
@@ -156,26 +162,27 @@ template <class S, class F> void fields(S& s, F field) {
     field("interval", s.interval, true);
     field("spacing", s.spacing);
     field("aa", s.aa);
+    field("quality", s.quality);
     field("stabilization", s.stabilization);
     field("stabilizeBySpeed", s.stabilize_by_speed);
     field("adaptiveWindow", s.adaptive_window);
     field("adjustVelocity", s.adjust_velocity);
     field("flick", s.flick);
-    field("snap",s.snap);
-    field("vectorMagnet",s.vector_magnet);
-    field("magnetPower",s.magnet_power,true);
-    field("vectorErase",s.vector_erase);
-    field("vectorEraseMode",s.erase_mode);
-    field("intersectAll",s.erase_intersections_all);
-    field("eraseAll",s.erase_all);
-    field("eraseScope",s.erase_scope);
-    field("limitReference",s.limit_reference);
-    field("referenceCenter",s.reference_center);
-    field("referenceTolerance",s.reference_tolerance,true);
-    field("expandReference",s.expand_reference);
-    field("referenceGrowth",s.reference_growth);
-    field("referenceUnit",s.reference_unit);
-    field("referenceMethod",s.reference_method);
+    field("snap", s.snap);
+    field("vectorMagnet", s.vector_magnet);
+    field("magnetPower", s.magnet_power, true);
+    field("vectorErase", s.vector_erase);
+    field("vectorEraseMode", s.erase_mode);
+    field("intersectAll", s.erase_intersections_all);
+    field("eraseAll", s.erase_all);
+    field("eraseScope", s.erase_scope);
+    field("limitReference", s.limit_reference);
+    field("referenceCenter", s.reference_center);
+    field("referenceTolerance", s.reference_tolerance, true);
+    field("expandReference", s.expand_reference);
+    field("referenceGrowth", s.reference_growth);
+    field("referenceUnit", s.reference_unit);
+    field("referenceMethod", s.reference_method);
     field("fixedSize", s.fixed_size);
     field("minimumPixel", s.minimum_pixel);
     field("adjustFlow", s.adjust_flow);
@@ -272,6 +279,7 @@ std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets,
     auto style = std::make_shared<Style>();
     if (material) {
         style->tips = material->tips;
+        style->parked_tips = material->parked_tips;
         style->paper = material->paper;
         style->dual = material->dual;
     }
@@ -285,9 +293,9 @@ std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets,
         if constexpr (std::is_same_v<T, bool>) {
             require(it->is_boolean() || it->is_number_integer());
             target = it->is_boolean() ? it->get<bool>() : it->get<int>() != 0;
-        } else if constexpr (std::is_same_v<T,studio::EraseScope>) {
-            require(it->is_number_integer() && *it>=0 && *it<=unsigned(studio::EraseScope::All));
-            target=studio::EraseScope(it->get<unsigned>());
+        } else if constexpr (std::is_same_v<T, studio::EraseScope>) {
+            require(it->is_number_integer() && *it >= 0 && *it <= unsigned(studio::EraseScope::All));
+            target = studio::EraseScope(it->get<unsigned>());
         } else if constexpr (std::is_integral_v<T>) {
             if (it->is_boolean() && (std::string_view(name) == "mirrorX" || std::string_view(name) == "mirrorY")) {
                 target = it->get<bool>() ? 1 : 0;
@@ -303,6 +311,8 @@ std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets,
     if (config.contains("tips"))
         for (auto& index : config.at("tips"))
             style->tips.push_back(assets.get(index));
+    if (config.value("roundTip", false))
+        style->pattern_enabled(false);
     if (config.contains("paper") && !config.at("paper").empty())
         style->paper = assets.get(config.at("paper").at(0));
     if (auto it = config.find("dual"); it != config.end()) {
@@ -358,8 +368,10 @@ J encode_style(const Style& s, Assets& assets) {
     s.validate();
     J out = {{"normalized", true}, {"blend", unsigned(s.blend)}};
     fields(s, [&](const char* key, const auto& value, bool = false) { out[key] = value; });
-    for (auto& tip : s.tips)
+    for (auto& tip : s.tip_list())
         out["tips"].push_back(assets.add(tip));
+    if (!s.parked_tips.empty())
+        out["roundTip"] = true;
     if (s.paper)
         out["paper"] = J::array({assets.add(s.paper)});
     if (s.dual)
@@ -370,12 +382,8 @@ J encode_style(const Style& s, Assets& assets) {
         out["taper"][std::to_string(id)] = value;
     for (std::size_t i = 0; i < std::size(channels); ++i) {
         const auto& d = s.dynamics[i];
-        J data = {{"flags", d.flags},
-                  {"minimum", d.minimum},
-                  {"tiltMin", d.tilt_min},
-                  {"tiltMax", d.tilt_max},
-                  {"randomMin", d.random_min},
-                  {"speedMin", d.speed_min}};
+        J data = {{"flags", d.flags},      {"minimum", d.minimum},      {"tiltMin", d.tilt_min},
+                  {"tiltMax", d.tilt_max}, {"randomMin", d.random_min}, {"speedMin", d.speed_min}};
         auto put = [&](const char* name, const Graph& g) {
             for (auto p : g.points)
                 data[name].push_back(J::array({p.x, p.y}));
@@ -402,16 +410,9 @@ std::vector<Sample> samples(const J& values, unsigned edition, std::optional<std
     require(values.is_array() && !values.empty());
     std::vector<Sample> result;
     for (const auto& q : values) {
-        require(q.is_array() &&
-                (q.size() == 8 || (q.size() == 9 && edition >= 5) || (q.size() == 10 && edition >= 6)));
-        Sample s{q.at(0).get<double>(),
-                 q.at(1).get<double>(),
-                 q.at(2).get<double>(),
-                 q.at(3).get<double>(),
-                 q.at(4).get<double>(),
-                 q.at(5).get<double>(),
-                 q.at(6).get<std::uint64_t>(),
-                 q.at(7).get<double>()};
+        require(q.is_array() && (q.size() == 8 || (q.size() == 9 && edition >= 5) || (q.size() == 10 && edition >= 6)));
+        Sample s{q.at(0).get<double>(), q.at(1).get<double>(), q.at(2).get<double>(),        q.at(3).get<double>(),
+                 q.at(4).get<double>(), q.at(5).get<double>(), q.at(6).get<std::uint64_t>(), q.at(7).get<double>()};
         if (q.size() == 10) {
             require(q[9].is_number());
             s.velocity = q[9].get<double>();
@@ -419,10 +420,11 @@ std::vector<Sample> samples(const J& values, unsigned edition, std::optional<std
         }
         if (q.size() >= 9) {
             require(q.at(8).is_number_unsigned());
-            const auto n=q.at(8).get<std::uint64_t>();
-            require(n<=UINT32_MAX && n<=budget.value_or(1));
-            if(budget)*budget-=std::size_t(n);
-            s.pulses=std::uint32_t(n);
+            const auto n = q.at(8).get<std::uint64_t>();
+            require(n <= UINT32_MAX && n <= budget.value_or(1));
+            if (budget)
+                *budget -= std::size_t(n);
+            s.pulses = std::uint32_t(n);
         }
         require(std::isfinite(s.x) && std::isfinite(s.y) && s.pressure >= 0 && s.pressure <= 1 &&
                 std::isfinite(s.tilt_x) && std::isfinite(s.tilt_y) && std::isfinite(s.rotation) &&
@@ -439,25 +441,53 @@ J binding(const NativeStroke& g) {
         J width = J::array();
         for (auto& w : s.width)
             width.push_back(J::array({w.parameter_bits, w.scale_bits}));
-        spans.push_back(J::array({s.x0,
-                                  s.y0,
-                                  s.control_x,
-                                  s.control_y,
-                                  s.x1,
-                                  s.y1,
-                                  s.linear,
-                                  s.fixed_width,
-                                  s.selector,
-                                  std::move(width)}));
+        spans.push_back(J::array(
+            {s.x0, s.y0, s.control_x, s.control_y, s.x1, s.y1, s.linear, s.fixed_width, s.selector, std::move(width)}));
     }
     return J::array({g.line, g.half_width_bits, g.color, std::move(spans)});
 }
-} // namespace
-Library read_library(const std::filesystem::path& file) {return read_overrides(file,{});}
+}  // namespace
+Library read_library(const std::filesystem::path& file) {
+    return read_overrides(file, {});
+}
+J library_data::source_parameters(const Style& style) {
+    J result = {{"blend", unsigned(style.blend)}};
+    fields(style, [&](const char* key, const auto& value, bool percent = false) {
+        if constexpr (std::is_floating_point_v<std::remove_cvref_t<decltype(value)>>)
+            result[key] = percent ? value * 100. : value;
+        else
+            result[key] = value;
+    });
+    return result;
+}
+std::shared_ptr<const ToolSource> sut::decode_source(std::span<const std::uint8_t> records) {
+    auto source = std::make_shared<ToolSource>();
+    require(!records.empty() && records.size() <= 64u * 1024 * 1024);
+    auto object = J::from_msgpack(records.begin(), records.end());
+    require(object.at("node").is_object() && object.at("current").is_object() && object.at("initial").is_object());
+    auto read = [&](std::string_view name, auto& result) {
+        const auto& row = object.at(std::string(name));
+        auto it = row.find("VariantShowParam");
+        if (it == row.end() || it->is_null())
+            return;
+        Reader data(it->get_binary());
+        require(data.u32() == 12);
+        auto count = data.u32();
+        require(data.u32() == 4 && count <= 8192 && count * 4 == data.remaining());
+        auto& pins = result.emplace();
+        for (unsigned i = 0; i < count; ++i)
+            pins.push_back(data.u32());
+    };
+    read("current", source->visible);
+    read("initial", source->initial_visible);
+    source->records.assign(records.begin(), records.end());
+    return source;
+}
 J library_data::parameters(const Style& style) {
     Assets assets;
     auto data = encode_style(style, assets);
-    for (const auto* field : {"tips", "paper", "dual", "missingTip"}) data.erase(field);
+    for (const auto* field : {"tips", "paper", "dual", "missingTip", "roundTip"})
+        data.erase(field);
     return data;
 }
 std::shared_ptr<const Style> library_data::with_parameters(const Style& material, const J& fields) {
@@ -467,7 +497,7 @@ std::shared_ptr<const Style> library_data::with_parameters(const Style& material
     data["missingTip"] = material.missing_tip;
     return decode_style(data, Assets{}, &material);
 }
-Library read_overrides(const std::filesystem::path& file,std::span<const Preset> factory) {
+Library read_overrides(const std::filesystem::path& file, std::span<const Preset> factory) {
     return library_data::decode(J::from_msgpack(read_file(file)), factory);
 }
 Library library_data::decode(const J& root, std::span<const Preset> factory) {
@@ -476,49 +506,68 @@ Library library_data::decode(const J& root, std::span<const Preset> factory) {
     assets.load(root.at("assets"), root.at("version") == 2);
     Library result;
     std::set<std::string> unique;
-    std::size_t remaining=32u<<20;
-    auto load_tips=[&](const Style& s,const J& cfg) {
-        auto it=cfg.find("tipLut");
-        if(it!=cfg.end() && it->is_binary())
-            remaining-=std::min(remaining,plot::unpack_tips(s,it->get_binary(),remaining));
+    std::size_t remaining = 32u << 20;
+    auto load_tips = [&](const Style& s, const J& cfg) {
+        auto it = cfg.find("tipLut");
+        if (it != cfg.end() && it->is_binary())
+            remaining -= std::min(remaining, plot::unpack_tips(s, it->get_binary(), remaining));
     };
     for (const auto& entry : root.at("presets")) {
         auto id = entry.at("id").get<std::string>(), title = entry.at("title").get<std::string>();
         require(!id.empty() && !title.empty() && unique.insert(id).second);
-        const auto& recorded=entry.at("settings");
-        auto base=std::ranges::find(factory,id,&Preset::id);
-        const bool eraser=entry.value("eraserTool",base!=factory.end() && base->eraser_tool);
-        auto input=base==factory.end()?studio::Form::Brush:base->initial_input;
-        if(auto i=entry.find("gesture");i!=entry.end()) {
-            auto name=i->get<std::string>();
-            auto forms=studio::compatible_inputs(*studio::direct_output(studio::Tool::Ink));
-            auto it=std::ranges::find_if(forms,[&](auto f){return studio::input_name(f)==name;});
-            require(it!=forms.end());
-            input=*it;
+        const auto& recorded = entry.at("settings");
+        auto base = std::ranges::find(factory, id, &Preset::id);
+        const bool eraser = entry.value("eraserTool", base != factory.end() && base->eraser_tool);
+        auto input = base == factory.end() ? studio::Form::Brush : base->initial_input;
+        if (auto i = entry.find("gesture"); i != entry.end()) {
+            auto name = i->get<std::string>();
+            auto forms = studio::compatible_inputs(*studio::direct_output(studio::Tool::Ink));
+            auto it = std::ranges::find_if(forms, [&](auto f) { return studio::input_name(f) == name; });
+            require(it != forms.end());
+            input = *it;
         }
-        if(base==factory.end()||!base->style||!recorded.value("normalized",false)){
-            result.push_back({id,title,decode_style(recorded,assets),eraser,input});
-            auto& loaded=*result.back().style;
-            load_tips(loaded,recorded);
-            if(loaded.dual && recorded.contains("dual"))load_tips(*loaded.dual,recorded.at("dual"));
+        auto metadata = [&](Preset& preset) {
+            if (auto it = entry.find("native"); it != entry.end())
+                preset.source = sut::decode_source(it->get_binary());
+            if (auto it = entry.find("initial"); it != entry.end())
+                preset.initial_style = decode_style(*it, assets);
+            if (auto it = entry.find("nativeSource"); it != entry.end()) {
+                // External converters retain the same native rows. Compute
+                // round-trip overrides once, before the first local edit.
+                require(!preset.source && it->is_object() && it->size() == 3);
+                auto raw = J::to_msgpack(*it);
+                preset.source = sut::decode_source(raw);
+                preset.source = sut::detail::remember_conversion(sut::drawing_tool(preset), 200.);
+            }
+        };
+        if (base == factory.end() || !base->style || !recorded.value("normalized", false)) {
+            result.push_back({id, title, decode_style(recorded, assets), eraser, input});
+            metadata(result.back());
+            auto& loaded = *result.back().style;
+            load_tips(loaded, recorded);
+            if (loaded.dual && recorded.contains("dual"))
+                load_tips(*loaded.dual, recorded.at("dual"));
             continue;
         }
         // The local editor writes every supported field and dynamics channel.
         // Older versions may lack newly exposed properties. Never override
         // explicit false, zero, or empty user settings and never import a
         // material index from a different library's asset table.
-        auto config=recorded;
-        fields(*base->style,[&](const char* key,const auto& value,bool=false){
-            if(!config.contains(key))config[key]=value;
+        auto config = recorded;
+        fields(*base->style, [&](const char* key, const auto& value, bool = false) {
+            if (!config.contains(key))
+                config[key] = value;
         });
-        auto style=std::make_shared<Style>(*decode_style(config,assets));
-        for(std::size_t i=0;i<std::size(channels);++i)
-            if(!config.contains("dynamics")||!config.at("dynamics").contains(channels[i]))
-                style->dynamics[i]=base->style->dynamics[i];
+        auto style = std::make_shared<Style>(*decode_style(config, assets));
+        for (std::size_t i = 0; i < std::size(channels); ++i)
+            if (!config.contains("dynamics") || !config.at("dynamics").contains(channels[i]))
+                style->dynamics[i] = base->style->dynamics[i];
         style->validate();
-        load_tips(*style,config);
-        if(style->dual && config.contains("dual"))load_tips(*style->dual,config.at("dual"));
-        result.push_back({id,title,std::move(style),eraser,input});
+        load_tips(*style, config);
+        if (style->dual && config.contains("dual"))
+            load_tips(*style->dual, config.at("dual"));
+        result.push_back({id, title, std::move(style), eraser, input});
+        metadata(result.back());
     }
     return result;
 }
@@ -526,30 +575,37 @@ J library_data::encode(const Library& entries, bool include_cache) {
     J root = {{"version", 1}, {"presets", J::array()}};
     Assets assets;
     std::set<std::string> unique;
-    std::size_t remaining=32u<<20;
-    auto save_tips=[&](const Style& s,J& cfg) {
-        auto packed=plot::pack_tips(s,remaining);
-        if(packed.empty())return;
-        remaining-=std::min(remaining,tip_cache_stats(s).bytes);
-        cfg["tipLut"]=binary(packed);
+    std::size_t remaining = 32u << 20;
+    auto save_tips = [&](const Style& s, J& cfg) {
+        auto packed = plot::pack_tips(s, remaining);
+        if (packed.empty())
+            return;
+        remaining -= std::min(remaining, tip_cache_stats(s).bytes);
+        cfg["tipLut"] = binary(packed);
     };
     for (auto& p : entries) {
         require(p.style && !p.id.empty() && !p.title.empty() && unique.insert(p.id).second);
-        auto settings=encode_style(*p.style,assets);
+        auto settings = encode_style(*p.style, assets);
         if (include_cache) {
-            save_tips(*p.style,settings);
-            if(p.style->dual)save_tips(*p.style->dual,settings["dual"]);
+            save_tips(*p.style, settings);
+            if (p.style->dual)
+                save_tips(*p.style->dual, settings["dual"]);
         }
-        root["presets"].push_back({{"id", p.id}, {"title", p.title}, {"settings",std::move(settings)}});
-        if(p.eraser_tool)root["presets"].back()["eraserTool"]=true;
-        if(p.initial_input!=studio::Form::Brush) {
-            require(studio::accepts_input(*studio::direct_output(studio::Tool::Ink),p.initial_input));
-            root["presets"].back()["gesture"]=studio::input_name(p.initial_input);
+        root["presets"].push_back({{"id", p.id}, {"title", p.title}, {"settings", std::move(settings)}});
+        if (p.source)
+            root["presets"].back()["native"] = binary(p.source->records);
+        if (p.initial_style)
+            root["presets"].back()["initial"] = encode_style(*p.initial_style, assets);
+        if (p.eraser_tool)
+            root["presets"].back()["eraserTool"] = true;
+        if (p.initial_input != studio::Form::Brush) {
+            require(studio::accepts_input(*studio::direct_output(studio::Tool::Ink), p.initial_input));
+            root["presets"].back()["gesture"] = studio::input_name(p.initial_input);
         }
     }
     if (assets.colored())
         root["version"] = 2;
-    root["assets"] = assets.encode();
+    root["assets"] = assets.encode(true);
     return root;
 }
 void save_library(const std::filesystem::path& file, const Library& entries) {
@@ -564,18 +620,16 @@ std::filesystem::path ink_path(const std::filesystem::path& file) {
     return path;
 }
 Bytes encode_ink(const DocumentData& data, bool include_empty) {
-    J root = {
-        {"application", "RETAS Studio Rebuild"}, {"version", 1}, {"styles", J::array()}, {"layers", J::array()}};
+    J root = {{"application", "RETAS Studio Rebuild"}, {"version", 1}, {"styles", J::array()}, {"layers", J::array()}};
     Assets assets;
-    bool boundaries=false,point_opacity=false;
+    bool boundaries = false, point_opacity = false;
     unsigned sampler_version = 0;
     std::map<const Style*, std::size_t> styles;
     for (std::size_t i = 0; i < data.layers.size(); ++i)
         for (std::size_t j = 0; j < data.layers[i].planes.size(); ++j) {
             auto& plane = data.layers[i].planes[j];
-            if (!plane.ink ||
-                (plane.ink->vector ? !vector_ink::matches(data.layers[i], j, *plane.ink)
-                                   : !plane.raster || !plane.ink->rendered.same_pixels(*plane.raster)))
+            if (!plane.ink || (plane.ink->vector ? !vector_ink::matches(data.layers[i], j, *plane.ink)
+                                                 : !plane.raster || !plane.ink->rendered.same_pixels(*plane.raster)))
                 continue;
             const auto& ink = *plane.ink;
             J layer = {
@@ -605,7 +659,8 @@ Bytes encode_ink(const DocumentData& data, bool include_empty) {
                           {"color", {c.r, c.g, c.b, c.a}},
                           {"points", J::array()},
                           {"clip", {line.clip.x, line.clip.y, line.clip.width, line.clip.height}}};
-                if(line.keep_alpha)item["keepAlpha"]=true;
+                if (line.keep_alpha)
+                    item["keepAlpha"] = true;
                 if (auto sampler = effective_sampler(line); sampler != Sampler::Legacy) {
                     require(sampler == Sampler::FixedPoint || sampler == Sampler::Material);
                     item["sampler"] = sampler == Sampler::FixedPoint ? 1 : 2;
@@ -615,11 +670,12 @@ Bytes encode_ink(const DocumentData& data, bool include_empty) {
                     }
                     sampler_version = std::max(sampler_version, sampler == Sampler::Material ? 4u : 3u);
                 }
-                const auto& style=*line.style;
-                if(style.continuous||style.ribbon||(style.dual&&(style.dual->continuous||style.dual->ribbon))||
-                   std::ranges::any_of(line.samples,[](auto& s){return s.pulses!=0;}))
+                const auto& style = *line.style;
+                if (style.continuous || style.ribbon ||
+                    (style.dual && (style.dual->continuous || style.dual->ribbon)) ||
+                    std::ranges::any_of(line.samples, [](auto& s) { return s.pulses != 0; }))
                     sampler_version = std::max(sampler_version, 5u);
-                if (line.revises() || line.tracks_input() ||
+                if (line.revises() || line.tracks_input() || style.quality || (style.dual && style.dual->quality) ||
                     (line.path &&
                      std::ranges::any_of(line.path->keys, [](const auto& q) { return q.velocity >= 0; })) ||
                     std::ranges::any_of(line.samples, [](const auto& q) { return q.velocity >= 0; })) {
@@ -633,39 +689,43 @@ Bytes encode_ink(const DocumentData& data, bool include_empty) {
                     item["fixedInk"] = line.fixed_ink;
                 if (line.stencil)
                     item["stencil"] = assets.add(line.stencil);
-                if(line.references) {
-                    boundaries=true;
-                    auto& tiles=item["referenceTiles"]=J::array();
-                    for(const auto& [p,image]:line.references->tiles)
-                        if(image)tiles.push_back({p.x,p.y,assets.add(image)});
+                if (line.references) {
+                    boundaries = true;
+                    auto& tiles = item["referenceTiles"] = J::array();
+                    for (const auto& [p, image] : line.references->tiles)
+                        if (image)
+                            tiles.push_back({p.x, p.y, assets.add(image)});
                 }
                 item["points"] = points(line.samples);
                 if (line.path) {
-                    if(std::ranges::any_of(line.path->keys,[](const auto& s){return s.opacity!=1.;})) {
-                        auto& alpha=item["pointOpacity"]=J::array();
-                        for(const auto& s:line.path->keys) {
-                            require(s.opacity>=0 && s.opacity<=1);
+                    if (std::ranges::any_of(line.path->keys, [](const auto& s) { return s.opacity != 1.; })) {
+                        auto& alpha = item["pointOpacity"] = J::array();
+                        for (const auto& s : line.path->keys) {
+                            require(s.opacity >= 0 && s.opacity <= 1);
                             alpha.push_back(s.opacity);
                         }
-                        point_opacity=true;
+                        point_opacity = true;
                     }
                     item["binding"] = binding(line.path->geometry);
-                    if(!line.path->storage_order && has_reversed_model(line.path->geometry))
-                        item["modelOrder"]=true;
+                    if (!line.path->storage_order && has_reversed_model(line.path->geometry))
+                        item["modelOrder"] = true;
                     item["keys"] = points(line.path->keys);
                 }
                 layer["strokes"].push_back(std::move(item));
             }
             root["layers"].push_back(std::move(layer));
         }
-    if(point_opacity)root["version"]=9;
-    else if(boundaries)root["version"]=8;
+    if (point_opacity)
+        root["version"] = 9;
+    else if (boundaries)
+        root["version"] = 8;
     else if (assets.colored())
         root["version"] = 7;
     else if (sampler_version)
         root["version"] = sampler_version;
-    auto appearance=studio::encode_appearance(data);
-    if(!appearance.empty())root["appearance"]=binary(appearance);
+    auto appearance = studio::encode_appearance(data);
+    if (!appearance.empty())
+        root["appearance"] = binary(appearance);
     if (!include_empty && root["layers"].empty() && appearance.empty())
         return {};
     root["assets"] = assets.encode();
@@ -706,8 +766,8 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
         require(!reader.remaining() && ink->base.can_edit());
         if (ink->vector) {
             const auto& c = data.layers[i].common;
-            if (ink->base.width != c.width || ink->base.height != c.height ||
-                ink->base.resolution != c.resolution || ink->base.depth != 32 || !ink->base.tiles.empty())
+            if (ink->base.width != c.width || ink->base.height != c.height || ink->base.resolution != c.resolution ||
+                ink->base.depth != 32 || !ink->base.tiles.empty())
                 return false;
         } else if (ink->base.width != plane.raster->width || ink->base.height != plane.raster->height ||
                    ink->base.depth != plane.raster->depth)
@@ -743,7 +803,7 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
                 stroke->sampler = tag == 2 ? Sampler::Material : Sampler::FixedPoint;
             }
             stroke->style = styles.at(s.at("style").get<std::size_t>());
-            stroke->keep_alpha=s.value("keepAlpha",false);
+            stroke->keep_alpha = s.value("keepAlpha", false);
             if (s.contains("fixedInk")) {
                 require(version >= 7 && s.at("fixedInk").is_boolean());
                 stroke->fixed_ink = s.at("fixedInk").get<bool>();
@@ -754,39 +814,36 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
             stroke->seed = s.at("seed").get<std::uint32_t>();
             stroke->diameter = s.at("diameter").get<double>();
             const auto& c = s.at("color");
-            stroke->color = {c.at(0).get<std::uint16_t>(),
-                             c.at(1).get<std::uint16_t>(),
-                             c.at(2).get<std::uint16_t>(),
+            stroke->color = {c.at(0).get<std::uint16_t>(), c.at(1).get<std::uint16_t>(), c.at(2).get<std::uint16_t>(),
                              c.at(3).get<std::uint16_t>()};
             if (s.contains("secondary")) {
                 const auto& secondary = s.at("secondary");
                 require(secondary.is_array() && secondary.size() == 4);
-                stroke->secondary = {secondary.at(0).get<std::uint16_t>(),
-                                     secondary.at(1).get<std::uint16_t>(),
-                                     secondary.at(2).get<std::uint16_t>(),
-                                     secondary.at(3).get<std::uint16_t>()};
+                stroke->secondary = {secondary.at(0).get<std::uint16_t>(), secondary.at(1).get<std::uint16_t>(),
+                                     secondary.at(2).get<std::uint16_t>(), secondary.at(3).get<std::uint16_t>()};
             }
             const auto& b = s.at("clip");
             stroke->clip = {b.at(0).get<int>(), b.at(1).get<int>(), b.at(2).get<int>(), b.at(3).get<int>()};
             if (s.contains("stencil"))
                 stroke->stencil = assets.get(s.at("stencil"), false);
-            if(auto list=s.find("referenceTiles");list!=s.end()) {
-                require(version>=8 && list->is_array() && stroke->style->limit_reference &&
-                        stroke->sampler!=Sampler::Legacy);
-                auto boundaries=std::make_shared<ReferenceTiles>(*stroke->style,ink->base.resolution);
-                constexpr int edge=ReferenceTiles::side;
-                for(const auto& entry:*list) {
-                    require(entry.is_array() && entry.size()==3 &&
-                            entry[0].is_number_unsigned() && entry[0]<=(ink->base.width-1)/edge &&
-                            entry[1].is_number_unsigned() && entry[1]<=(ink->base.height-1)/edge);
-                    TileCoord pos{entry[0].get<int>(),entry[1].get<int>()};
-                    auto tile=assets.get(entry[2],false);
-                    require(tile->width==edge && tile->height==edge && tile->color_channels()==3 &&
-                            boundaries->tiles.emplace(pos,tile).second);
+            if (auto list = s.find("referenceTiles"); list != s.end()) {
+                require(version >= 8 && list->is_array() && stroke->style->limit_reference &&
+                        stroke->sampler != Sampler::Legacy);
+                auto boundaries = std::make_shared<ReferenceTiles>(*stroke->style, ink->base.resolution);
+                constexpr int edge = ReferenceTiles::side;
+                for (const auto& entry : *list) {
+                    require(entry.is_array() && entry.size() == 3 && entry[0].is_number_unsigned() &&
+                            entry[0] <= (ink->base.width - 1) / edge && entry[1].is_number_unsigned() &&
+                            entry[1] <= (ink->base.height - 1) / edge);
+                    TileCoord pos{entry[0].get<int>(), entry[1].get<int>()};
+                    auto tile = assets.get(entry[2], false);
+                    require(tile->width == edge && tile->height == edge && tile->color_channels() == 3 &&
+                            boundaries->tiles.emplace(pos, tile).second);
                 }
-                stroke->references=std::move(boundaries);
+                stroke->references = std::move(boundaries);
             }
-            if(s.contains("pointOpacity"))require(ink->vector && version>=9);
+            if (s.contains("pointOpacity"))
+                require(ink->vector && version >= 9);
             stroke->samples = samples(s.at("points"), version.get<unsigned>());
             if (ink->vector) {
                 const auto& saved = s.at("binding");
@@ -794,20 +851,20 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
                 if (ref == native.end() || binding(ref->second) != saved)
                     return false;
                 auto path = std::make_shared<VectorStroke>();
-                const auto ticks=std::ranges::count_if(stroke->samples,[](const auto& q){return q.pulses!=0;});
+                const auto ticks = std::ranges::count_if(stroke->samples, [](const auto& q) { return q.pulses != 0; });
                 path->keys = samples(s.at("keys"), version.get<unsigned>(), std::size_t(ticks));
                 path->geometry = std::move(ref->second);
-                path->storage_order=has_reversed_model(path->geometry) && !s.value("modelOrder",false);
+                path->storage_order = has_reversed_model(path->geometry) && !s.value("modelOrder", false);
                 require(path->keys.size() == path->geometry.spans.size() + 1);
                 native.erase(ref);
-                if(auto alpha=s.find("pointOpacity");alpha!=s.end()) {
-                    require(alpha->is_array() && alpha->size()==path->keys.size());
-                    for(std::size_t n=0;n<path->keys.size();++n) {
-                        auto& item=alpha->at(n);
+                if (auto alpha = s.find("pointOpacity"); alpha != s.end()) {
+                    require(alpha->is_array() && alpha->size() == path->keys.size());
+                    for (std::size_t n = 0; n < path->keys.size(); ++n) {
+                        auto& item = alpha->at(n);
                         require(item.is_number());
-                        auto value=item.get<double>();
-                        require(value>=0 && value<=1);
-                        path->keys[n].opacity=value;
+                        auto value = item.get<double>();
+                        require(value >= 0 && value <= 1);
+                        path->keys[n].opacity = value;
                     }
                 }
                 stroke->path = std::move(path);
@@ -825,10 +882,10 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
         }
         ready.emplace_back(&plane, std::move(ink));
     }
-    if(auto style=root.find("appearance");style!=root.end())
-        studio::apply_appearance(data,style->get_binary());
+    if (auto style = root.find("appearance"); style != root.end())
+        studio::apply_appearance(data, style->get_binary());
     for (auto& [plane, ink] : ready)
         plane->ink = std::move(ink);
     return true;
 }
-} // namespace retas::brush
+}  // namespace retas::brush

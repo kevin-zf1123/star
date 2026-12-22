@@ -8,9 +8,10 @@ namespace retas {
 // coincident-point aliases. All strokes must share the caller's packed pen.
 // Endpoint profiles contribute native bounds only; no profile curve is drawn.
 // The caller clip intersects all-floor native line bounds inflated by two pixels.
-bool can_paint_vector_thin_line_geometry(
-    const Raster&,const VectorLineGeometry&,std::span<const VectorSpanProfiles> profiles={},
-    std::optional<VectorBounds> clip={},const RasterSelection* selection=nullptr);
+bool can_paint_vector_thin_line_geometry(const Raster&, const VectorLineGeometry&,
+                                         std::span<const VectorSpanProfiles> profiles = {},
+                                         std::optional<VectorBounds> clip = {},
+                                         const RasterSelection* selection = nullptr);
 // Returns an atomic candidate, preserving the source and shared tile bytes.
 // Covered pixels are overwritten directly. Effective alpha zero skips absent
 // destination tiles, then applies alpha-only Optimize to whole physical tiles
@@ -23,7 +24,8 @@ bool can_paint_vector_thin_line_geometry(
 // scaled-DPI or mode4 adapter is implied.
 // Curve arithmetic is deterministic binary64/default CRT PC53 with F32 t;
 // rendering-time native FPU state remains unverified.
-Raster paint_vector_thin_line_geometry(
-    const Raster&,const VectorLineGeometry&,std::span<const VectorSpanProfiles> profiles={},
-    std::optional<VectorBounds> clip={},const RasterSelection* selection=nullptr,std::stop_token stop={});
-}
+Raster paint_vector_thin_line_geometry(const Raster&, const VectorLineGeometry&,
+                                       std::span<const VectorSpanProfiles> profiles = {},
+                                       std::optional<VectorBounds> clip = {},
+                                       const RasterSelection* selection = nullptr, std::stop_token stop = {});
+}  // namespace retas

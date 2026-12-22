@@ -11,48 +11,60 @@ std::optional<Assignment> at(Project& p, std::size_t frame) {
     require(p.sheet() && p.production(), "ATS source missing");
     return p.production()->assignment(p.sheet()->data(), p.encoding(), 0, frame);
 }
-void notes_and_voice(){
-    auto p = Project::create(50,60,144,10,true);
+void notes_and_voice() {
+    auto p = Project::create(50, 60, 144, 10, true);
     auto data = p.sheet()->data();
-    data.voice_stride=9;
-    for(auto& row:data.voice){row.resize(9);row[7]=37;}
+    data.voice_stride = 9;
+    for (auto& row : data.voice) {
+        row.resize(9);
+        row[7] = 37;
+    }
     ScoreDocument s(data);
-    auto original=s.data();
-    std::array<Bytes,2> words{ascii("VOICE1"),ascii("ON")};
-    require(s.write_voice(1,words)&&s.data().voice[2][7]==37&&s.data().voice[2][2]==0,
+    auto original = s.data();
+    std::array<Bytes, 2> words{ascii("VOICE1"), ascii("ON")};
+    require(s.write_voice(1, words) && s.data().voice[2][7] == 37 && s.data().voice[2][2] == 0,
             "voice prefix or suffix damaged");
-    require(!s.write_voice(1,words),"same voice created history");
-    auto wrong=words;wrong[1].push_back(0);
-    refused([&]{s.write_voice(1,wrong);},"embedded NUL in voice");
-    refused([&]{s.write_voice(s.data().voice.size()-1,words);},"voice overrun");
-    require(s.data().voice[1][0]=='V',"invalid voice was partially published");
+    require(!s.write_voice(1, words), "same voice created history");
+    auto wrong = words;
+    wrong[1].push_back(0);
+    refused([&] { s.write_voice(1, wrong); }, "embedded NUL in voice");
+    refused([&] { s.write_voice(s.data().voice.size() - 1, words); }, "voice overrun");
+    require(s.data().voice[1][0] == 'V', "invalid voice was partially published");
     s.undo();
-    require(s.data()==original,"voice undo kept hidden bytes");
+    require(s.data() == original, "voice undo kept hidden bytes");
     s.redo();
     ScoreMotionObject arrow;
-    arrow.common={1,16,0,0,1,4,1,0,20,14,0,{4,7}};
-    arrow.attributes=ScoreArrowAttributes{4,2,0x7491a7,{8,9}};
-    require(s.edit_motion({},arrow),"insert arrow");
-    ScoreMotionObject fade;fade.common=arrow.common;fade.common.kind_flags=4;
-    require(s.edit_motion({},fade),"insert fade");
-    auto order=s.typed_objects().motion;
-    auto changed=arrow;changed.common.frame1=6;
-    require(s.edit_motion(0,changed)&&!s.edit_motion(0,changed),"replace motion");
-    require(s.edit_motion(0,{})&&s.typed_objects().motion.front()==fade,"delete specific motion");
-    s.undo();s.undo();
-    require(s.typed_objects().motion==order,"motion order or attributes lost after undo");
-    s.redo();s.redo();s.undo();
-    auto moved=s.typed_objects().motion;
-    require(moved[0]==changed&&moved[1]==fade,"wrong motion restored");
-    require(s.insert_frames(1,2,true),"insert with annotations");
+    arrow.common = {1, 16, 0, 0, 1, 4, 1, 0, 20, 14, 0, {4, 7}};
+    arrow.attributes = ScoreArrowAttributes{4, 2, 0x7491a7, {8, 9}};
+    require(s.edit_motion({}, arrow), "insert arrow");
+    ScoreMotionObject fade;
+    fade.common = arrow.common;
+    fade.common.kind_flags = 4;
+    require(s.edit_motion({}, fade), "insert fade");
+    auto order = s.typed_objects().motion;
+    auto changed = arrow;
+    changed.common.frame1 = 6;
+    require(s.edit_motion(0, changed) && !s.edit_motion(0, changed), "replace motion");
+    require(s.edit_motion(0, {}) && s.typed_objects().motion.front() == fade, "delete specific motion");
     s.undo();
-    require(s.typed_objects().motion==moved,"structural edit lost annotations");
-    auto recovered=decode_score(encode_score(s.data()));
-    require(decode_score_objects(recovered.objects).motion==moved&&recovered.voice==s.data().voice&&
-            recovered.sound_reference==original.sound_reference,"SXF round trip");
-    auto invalid=arrow;invalid.common.frame0=-1;
-    refused([&]{s.edit_motion(0,invalid);},"negative camera frame");
-    require(s.typed_objects().motion==moved,"rejected edit changed a camera cue");
+    s.undo();
+    require(s.typed_objects().motion == order, "motion order or attributes lost after undo");
+    s.redo();
+    s.redo();
+    s.undo();
+    auto moved = s.typed_objects().motion;
+    require(moved[0] == changed && moved[1] == fade, "wrong motion restored");
+    require(s.insert_frames(1, 2, true), "insert with annotations");
+    s.undo();
+    require(s.typed_objects().motion == moved, "structural edit lost annotations");
+    auto recovered = decode_score(encode_score(s.data()));
+    require(decode_score_objects(recovered.objects).motion == moved && recovered.voice == s.data().voice &&
+                recovered.sound_reference == original.sound_reference,
+            "SXF round trip");
+    auto invalid = arrow;
+    invalid.common.frame0 = -1;
+    refused([&] { s.edit_motion(0, invalid); }, "negative camera frame");
+    require(s.typed_objects().motion == moved, "rejected edit changed a camera cue");
 }
 void roundtrip(const fs::path& path) {
     Temporary output;
@@ -112,8 +124,7 @@ void board(const fs::path& file) {
         for (auto& d : layer["Drawings"])
             if (changed.drawings.contains(d["Key"].get<std::string>()))
                 d["Value"]["Complete"] = true;
-    require(Json::parse(read_file(work)) == expected && read_file(ats) == source,
-            "batch changed unrelated records");
+    require(Json::parse(read_file(work)) == expected && read_file(ats) == source, "batch changed unrelated records");
     auto after = Project::open(path);
     for (auto& task : after.production()->tasks(after.sheet()->data(), after.encoding()))
         if (changed.drawings.contains(task.drawing.id))
@@ -138,8 +149,7 @@ void assignments() {
     change.person = Person{Production::new_id(), "青", "#1357DB"};
     p.finish_production(p.save_production_async(change).get());
     auto path = p.production_path();
-    require(path == p.root() / "C01.ats.json" && p.production()->people().size() == 1,
-            "native companion not attached");
+    require(path == p.root() / "C01.ats.json" && p.production()->people().size() == 1, "native companion not attached");
     auto list = p.production()->tasks(s.data(), p.encoding());
     require(list.size() == 3 && list[0].uses == 2 && list[0].first == 0 && list[2].track == 1 &&
                 list[2].drawing.id != list[0].drawing.id,
@@ -208,8 +218,8 @@ void roles_and_references() {
     auto p = Project::open(path);
     auto& model = *p.production();
     auto work = model.tasks(p.sheet()->data(), p.encoding());
-    require(work.size() == 4 && work[0].drawing.id == "b" && work[1].drawing.id == "c" &&
-                work[2].drawing.id == "a" && work[3].drawing.id == "u",
+    require(work.size() == 4 && work[0].drawing.id == "b" && work[1].drawing.id == "c" && work[2].drawing.id == "a" &&
+                work[3].drawing.id == "u",
             "number and redraw ordering");
     require(work[0].role == DrawingRole::Inbetween && work[1].role == DrawingRole::Key &&
                 work[2].role == DrawingRole::Key && work[3].role == DrawingRole::Unclassified && work[1].redraw &&
@@ -249,14 +259,9 @@ void original_sources() {
     Temporary temp;
     auto p = Project::create(48, 48, 144, 1);
     const auto bytes = encode_cel(p.active().document->data);
-    for (auto path : {"Key Animation/A/A_0001.dga",
-                      "Key Animation/A/alternate.dga",
-                      "Key Animation/B/B0001.dga",
-                      "Key Animation/reference/A0007.dga",
-                      "Key Animation/reference/other/A7.dga",
-                      "Inbetween/A/A0007.dga",
-                      "Inbetween/A/A0008.dga",
-                      "Inbetween/A/A0009.dga"}) {
+    for (auto path : {"Key Animation/A/A_0001.dga", "Key Animation/A/alternate.dga", "Key Animation/B/B0001.dga",
+                      "Key Animation/reference/A0007.dga", "Key Animation/reference/other/A7.dga",
+                      "Inbetween/A/A0007.dga", "Inbetween/A/A0008.dga", "Inbetween/A/A0009.dga"}) {
         const auto output = temp.path / path;
         fs::create_directories(output.parent_path());
         write_file_atomic(output, bytes);
@@ -433,10 +438,9 @@ void synthetic() {
             "mismatched ATS affected native project");
     write_file_atomic(source, ascii("{"));
     auto corrupt = Project::open(sxf);
-    require(corrupt.sheet() && !corrupt.production() && !corrupt.production_notice().empty(),
-            "bad ATS blocked SXF");
+    require(corrupt.sheet() && !corrupt.production() && !corrupt.production_notice().empty(), "bad ATS blocked SXF");
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         notes_and_voice();

@@ -44,8 +44,8 @@ public:
         current = ma_uint64(first) + got;
     }
 };
-} // namespace
+}  // namespace
 std::unique_ptr<Decoder> audio_file(const fs::path& path) {
     return std::make_unique<AudioFile>(path);
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

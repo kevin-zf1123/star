@@ -19,8 +19,8 @@ struct Coverage {
     }
 };
 
-void fill(const std::vector<Polygon> &polygons, const Projection &p, int samples, Coverage &mask,
-          std::uint64_t &budget) {
+void fill(const std::vector<Polygon>& polygons, const Projection& p, int samples, Coverage& mask,
+          std::uint64_t& budget) {
     struct Crossing {
         int top, bottom;
         double x, slope;
@@ -28,7 +28,7 @@ void fill(const std::vector<Polygon> &polygons, const Projection &p, int samples
     const int right = p.width;
     std::vector<Crossing> edges;
     int first = p.height * samples, last = 0;
-    for (const auto &polygon : polygons)
+    for (const auto& polygon : polygons)
         for (std::size_t i = 0; i < polygon.size(); ++i) {
             auto a = polygon[i], b = polygon[(i + 1) % polygon.size()];
             if (a.y == b.y)
@@ -51,7 +51,7 @@ void fill(const std::vector<Polygon> &polygons, const Projection &p, int samples
     for (int y = first; y < last; ++y) {
         spend(budget, edges.size());
         intersections.clear();
-        for (auto &e : edges)
+        for (auto& e : edges)
             if (y >= e.top && y < e.bottom) {
                 intersections.push_back(e.x);
                 e.x += e.slope;
@@ -80,11 +80,11 @@ Pixel combine(Pixel dest, Pixel ink, unsigned as, unsigned limit) {
     return Pixel::rgba8(channel(dest.r >> 8, ink.r >> 8), channel(dest.g >> 8, ink.g >> 8),
                         channel(dest.b >> 8, ink.b >> 8), std::max(ad, std::min(limit, ad + as)));
 }
-void publish(Raster &out, const Coverage &mask, Pixel ink, int samples, int density, std::uint64_t &budget) {
+void publish(Raster& out, const Coverage& mask, Pixel ink, int samples, int density, std::uint64_t& budget) {
     const unsigned opacity = unsigned(std::clamp(density, 0, 100)) * 65535u / 100;
     const unsigned alpha = ((65535u * ((opacity * ink.a) >> 16)) >> 16) >> 8;
     spend(budget, mask.tiles.size() * 1024);
-    for (const auto &[key, tile] : mask.tiles)
+    for (const auto& [key, tile] : mask.tiles)
         for (int i = 0; i < 32 * 32; ++i) {
             const auto bits = tile[i];
             if (!bits)
@@ -96,8 +96,8 @@ void publish(Raster &out, const Coverage &mask, Pixel ink, int samples, int dens
                 out.set_pixel(x, y, combine(out.pixel(x, y), ink, as, alpha));
         }
 }
-void composite_plane(Raster &out, const Raster &plane, std::uint64_t &budget) {
-    for (const auto &[coord, bytes] : plane.tiles) {
+void composite_plane(Raster& out, const Raster& plane, std::uint64_t& budget) {
+    for (const auto& [coord, bytes] : plane.tiles) {
         const auto x0 = coord.x * Raster::tile_side, y0 = coord.y * Raster::tile_side;
         const auto xmax = std::min(out.width, x0 + Raster::tile_side),
                    ymax = std::min(out.height, y0 + Raster::tile_side);
@@ -110,14 +110,14 @@ void composite_plane(Raster &out, const Raster &plane, std::uint64_t &budget) {
             }
     }
 }
-} // namespace
-void render_vectors(Raster &out, const VectorDrawing &drawing, const Projection &projection, int samples,
-                    int density, bool direction, std::uint64_t &budget) {
+}  // namespace
+void render_vectors(Raster& out, const VectorDrawing& drawing, const Projection& projection, int samples, int density,
+                    bool direction, std::uint64_t& budget) {
     if (!direction && drawing.effects)
         throw std::invalid_argument("WCEL face effects require the extended vector renderer");
     auto shapes = direction ? std::vector<Shape>{} : face_shapes(drawing, projection, samples, budget);
-    std::vector<const Edge *> records;
-    for (const auto &edge : drawing.edges)
+    std::vector<const Edge*> records;
+    for (const auto& edge : drawing.edges)
         if (!(edge.flags & 0x413u) && edge.ink.a)
             records.push_back(&edge);
     const auto black = Pixel::rgba8(0, 0, 0);
@@ -126,11 +126,11 @@ void render_vectors(Raster &out, const VectorDrawing &drawing, const Projection 
             return b->ink == black;
         return a->id < b->id;
     });
-    for (auto &shape : stroke_shapes(records, projection, samples))
+    for (auto& shape : stroke_shapes(records, projection, samples))
         shapes.push_back(std::move(shape));
     int right = 0, bottom = 0;
-    for (const auto &shape : shapes)
-        for (const auto &contour : shape.contours)
+    for (const auto& shape : shapes)
+        for (const auto& contour : shape.contours)
             for (auto pt : contour) {
                 right = std::max(right, pt.x / samples);
                 bottom = std::max(bottom, pt.y / samples);
@@ -141,7 +141,7 @@ void render_vectors(Raster &out, const VectorDrawing &drawing, const Projection 
     std::optional<Raster> plane;
     if (!out.tiles.empty())
         plane.emplace(out.width, out.height, 32, out.resolution);
-    auto &destination = plane ? *plane : out;
+    auto& destination = plane ? *plane : out;
     for (std::size_t i = 0; i < shapes.size();) {
         const auto color = shapes[i].color;
         Coverage mask;
@@ -153,4 +153,4 @@ void render_vectors(Raster &out, const VectorDrawing &drawing, const Projection 
     if (plane)
         composite_plane(out, *plane, budget);
 }
-} // namespace retas::svd_detail
+}  // namespace retas::svd_detail

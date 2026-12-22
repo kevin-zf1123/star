@@ -294,7 +294,7 @@ void create_version(const fs::path& path, const Values& values, Kind kind) {
     for (const auto& plane : planes)
         writer.section(plane);
     check(writer.data.size() + 4 <= max_archive);
-    writer.u32(crc32(0, writer.data.data(), uInt(writer.data.size())));
+    writer.u32(std::uint32_t(crc32(0, writer.data.data(), uInt(writer.data.size()))));
     write_new(path, writer.data);
 }
 void read_version(Values& target, Version& info, const fs::path& file, Bytes* verified) {

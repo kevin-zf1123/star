@@ -28,4 +28,4 @@ bool present(const Book& book) {
     }
     return SDL_OpenURL(url.c_str());
 }
-} // namespace retas::studio::print
+}  // namespace retas::studio::print

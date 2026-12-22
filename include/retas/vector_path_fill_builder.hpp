@@ -5,8 +5,8 @@ namespace retas {
 // Fresh PLLN straight centerline, in normalized integer raw1/16 coordinates.
 // H0/color0 are intrinsic; no dormant pen setting is read. Closing adds a
 // distinct coordinate-equal endpoint, as in 55B4E0, before face normalization.
-VectorLineGeometry build_vector_linear_path_centerline(
-    std::span<const VectorPoint>,bool closed,std::stop_token stop={});
+VectorLineGeometry build_vector_linear_path_centerline(std::span<const VectorPoint>, bool closed,
+                                                       std::stop_token stop = {});
 
 // Converts a single fresh source contour, not a decoded archive. Source model
 // flags&3 remain authoritative; projected quadratic endpoint aliases do not
@@ -37,6 +37,6 @@ VectorLineGeometry build_vector_linear_path_centerline(
 // must fit signed32 differences. Invalid input throws invalid_argument,
 // arithmetic overflow throws length_error and cancellation throws
 // runtime_error. Graph construction and certification precede publication.
-std::optional<VectorFaceGeometry> build_vector_path_fill_geometry(
-    const VectorLineGeometry&,std::uint64_t fill_color,std::stop_token stop={});
-}
+std::optional<VectorFaceGeometry> build_vector_path_fill_geometry(const VectorLineGeometry&, std::uint64_t fill_color,
+                                                                  std::stop_token stop = {});
+}  // namespace retas

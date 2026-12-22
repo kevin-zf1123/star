@@ -34,9 +34,8 @@ Result Child::render(const RenderKey& key, const DocumentData& data, unsigned) {
     // does not leave every source tile resident in the editor.
     const auto has_packed = [](const Layer& layer) {
         return std::ranges::any_of(layer.planes, [](const Plane& plane) {
-            return plane.raster && std::ranges::any_of(plane.raster->tiles, [](const auto& tile) {
-                       return !tile.second.encoded().empty();
-                   });
+            return plane.raster && std::ranges::any_of(plane.raster->tiles,
+                                                       [](const auto& tile) { return !tile.second.encoded().empty(); });
         });
     };
     if (!display && std::ranges::any_of(data.layers, has_packed))
@@ -63,10 +62,7 @@ Result Child::render(const RenderKey& key, const DocumentData& data, unsigned) {
     if (key.thumbnail) {
         result.thumbnail =
             reduce({reinterpret_cast<const std::uint8_t*>(pixels.data()), pixels.size() * sizeof(PreviewPixel)},
-                   key.region.width,
-                   key.region.height,
-                   result.background,
-                   *key.thumbnail);
+                   key.region.width, key.region.height, result.background, *key.thumbnail);
     }
     if (key.thumbnail && key.thumbnail->retain_sparse)
         result.sparse = SparsePreview::pack(
@@ -75,4 +71,4 @@ Result Child::render(const RenderKey& key, const DocumentData& data, unsigned) {
         result.pixels = pixels;
     return result;
 }
-} // namespace retas::studio::ipc
+}  // namespace retas::studio::ipc

@@ -96,39 +96,49 @@ struct Pages {
         return data.subspan(offset - prefix, page_size);
     }
     std::size_t inline_bytes(std::uint64_t size) const {
-        if(size<=page_size-35)return std::size_t(size);
-        const auto least=(page_size-12)*32/255-23;
-        const auto n=least+(size-least)%(page_size-4);
-        return n<=page_size-35?std::size_t(n):least;
+        if (size <= page_size - 35)
+            return std::size_t(size);
+        const auto least = (page_size - 12) * 32 / 255 - 23;
+        const auto n = least + (size - least) % (page_size - 4);
+        return n <= page_size - 35 ? std::size_t(n) : least;
     }
     // A smaller page can be mistaken for a large one when its address is
     // aligned to both sizes. Check the end of the last cell on each leaf
     // before following any overflow links or choosing a raster resolution.
     std::size_t complete_leaves() const {
-        if((prefix+data.size())%page_size)return 0;
-        std::size_t hits=0;
-        for(std::size_t i=1;i<=count();++i) {
-            auto leaf=page(i);
-            if(leaf.empty() || leaf[0]!=13 || leaf[7]>60)continue;
+        if ((prefix + data.size()) % page_size)
+            return 0;
+        std::size_t hits = 0;
+        for (std::size_t i = 1; i <= count(); ++i) {
+            auto leaf = page(i);
+            if (leaf.empty() || leaf[0] != 13 || leaf[7] > 60)
+                continue;
             Reader directory(leaf.subspan(3));
-            const auto cells=directory.u16(),start=directory.u16();
-            if(!cells || start<8+cells*2 || start>=page_size)continue;
+            const auto cells = directory.u16(), start = directory.u16();
+            if (!cells || start < 8 + cells * 2 || start >= page_size)
+                continue;
             directory.u8();
-            unsigned last=0;
-            for(unsigned k=0;k<cells;++k) {
-                const auto offset=directory.u16();
-                if(offset<start || offset>=page_size-1){last=0;break;}
-                last=std::max(last,unsigned(offset));
+            unsigned last = 0;
+            for (unsigned k = 0; k < cells; ++k) {
+                const auto offset = directory.u16();
+                if (offset < start || offset >= page_size - 1) {
+                    last = 0;
+                    break;
+                }
+                last = std::max(last, unsigned(offset));
             }
-            if(!last)continue;
+            if (!last)
+                continue;
             try {
                 Reader cell(leaf.subspan(last));
-                auto bytes=varint(cell);
+                auto bytes = varint(cell);
                 (void)varint(cell);
-                if(!bytes || bytes>data.size())continue;
-                auto n=inline_bytes(bytes);
-                if(n+(n<bytes?4:0)==cell.remaining())++hits;
-            } catch(const FormatError&) {
+                if (!bytes || bytes > data.size())
+                    continue;
+                auto n = inline_bytes(bytes);
+                if (n + (n < bytes ? 4 : 0) == cell.remaining())
+                    ++hits;
+            } catch (const FormatError&) {
                 // A misaligned page header can point inside another record.
             }
         }
@@ -140,7 +150,7 @@ struct Pages {
         (void)varint(in);
         if (!size || size > data.size())
             return {};
-        const auto local=inline_bytes(size);
+        const auto local = inline_bytes(size);
         auto start = in.take(local);
         Buffer result(start.begin(), start.end());
         std::set<std::uint32_t> visited;
@@ -206,17 +216,19 @@ struct Tile {
         Buffer raw(length);
         uLongf count = length;
         auto consumed = static_cast<uLong>(compressed.size());
-        check(uncompress2(raw.data(), &count, compressed.data(), &consumed) == Z_OK &&
-              consumed == compressed.size() && count == length);
-        if(length==area/4) {
+        check(uncompress2(raw.data(), &count, compressed.data(), &consumed) == Z_OK && consumed == compressed.size() &&
+              count == length);
+        if (length == area / 4) {
             Buffer alpha(area);
-            if(channels)tones.resize(area);
-            for(std::size_t i=0;i<area;++i) {
-                auto bit=128u>>(i%8);
-                auto a=raw[i/8]&bit;
-                auto color=raw[area/8+i/8]&bit;
-                alpha[i]=(a && (channels || !color))?255:0;
-                if(channels)tones[i]=color?255:0;
+            if (channels)
+                tones.resize(area);
+            for (std::size_t i = 0; i < area; ++i) {
+                auto bit = 128u >> (i % 8);
+                auto a = raw[i / 8] & bit;
+                auto color = raw[area / 8 + i / 8] & bit;
+                alpha[i] = (a && (channels || !color)) ? 255 : 0;
+                if (channels)
+                    tones[i] = color ? 255 : 0;
             }
             return alpha;
         }
@@ -328,8 +340,8 @@ struct Material {
                     const auto dest = pos + v * w + x * side;
                     std::copy_n(raw.data() + v * side, count, result.data() + dest);
                     if (depth)
-                        std::copy_n(
-                            block_colors.data() + v * side * depth, count * depth, colors.data() + dest * depth);
+                        std::copy_n(block_colors.data() + v * side * depth, count * depth,
+                                    colors.data() + dest * depth);
                 }
             }
             result.resize(pos + lines * w);
@@ -343,7 +355,7 @@ struct Material {
         channels = depth;
     }
 };
-} // namespace
+}  // namespace
 std::vector<std::string> links(View input) {
     std::vector<std::string> result;
     if (input.empty())
@@ -356,8 +368,8 @@ std::vector<std::string> links(View input) {
         std::string path;
         for (i += 4; i + 1 < input.size() && !input[i + 1]; i += 2) {
             const auto c = input[i];
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' ||
-                c == '-' || c == '_') {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '-' ||
+                c == '_') {
                 path += char(c);
             } else if (c == '.' && i + 12 <= input.size() && path.find(":material") != path.npos) {
                 constexpr std::uint8_t ending[]{'.', 0, 'l', 0, 'a', 0, 'y', 0, 'e', 0, 'r', 0};
@@ -372,27 +384,29 @@ std::vector<std::string> links(View input) {
         throw MissingMaterial();
     return result;
 }
-Image read_image_blocks(View parameter_and_tiles,bool tip) {
+Image read_image_blocks(View parameter_and_tiles, bool tip) {
     Material material;
-    material.read(parameter_and_tiles,tip);
-    if(material.pixels.empty())return {};
-    auto image=std::make_shared<Mask>();
-    image->width=int(material.width);
-    image->height=int(material.height);
-    image->pixels=std::move(material.pixels);
-    image->tones=std::move(material.tones);
+    material.read(parameter_and_tiles, tip);
+    if (material.pixels.empty())
+        return {};
+    auto image = std::make_shared<Mask>();
+    image->width = int(material.width);
+    image->height = int(material.height);
+    image->pixels = std::move(material.pixels);
+    image->tones = std::move(material.tones);
     return image;
 }
 J unpack_material(View archive, std::string_view item, bool tip) {
     auto data = material_pages(tar_member(archive, item));
     Material material;
-    std::array<std::pair<std::size_t,unsigned>,4> layouts{};
-    std::size_t index=0;
-    for(auto bytes:{4096u,1024u,2048u,8192u})
-        layouts[index++]={Pages{data,bytes}.complete_leaves(),bytes};
-    std::stable_sort(layouts.begin(),layouts.end(),[](auto a,auto b){return a.first>b.first;});
-    for (auto [leaves,page_size]:layouts) {
-        if(leaves<layouts.front().first)break;
+    std::array<std::pair<std::size_t, unsigned>, 4> layouts{};
+    std::size_t index = 0;
+    for (auto bytes : {4096u, 1024u, 2048u, 8192u})
+        layouts[index++] = {Pages{data, bytes}.complete_leaves(), bytes};
+    std::stable_sort(layouts.begin(), layouts.end(), [](auto a, auto b) { return a.first > b.first; });
+    for (auto [leaves, page_size] : layouts) {
+        if (leaves < layouts.front().first)
+            break;
         Pages{data, page_size}.visit([&](View row) { material.read(row, tip); });
         if (!material.pixels.empty())
             break;
@@ -402,8 +416,7 @@ J unpack_material(View archive, std::string_view item, bool tip) {
         auto size = compressBound(static_cast<uLong>(plane.size()));
         check(size >= plane.size());
         Buffer encoded(size);
-        check(compress2(
-                  encoded.data(), &size, plane.data(), static_cast<uLong>(plane.size()), Z_DEFAULT_COMPRESSION) ==
+        check(compress2(encoded.data(), &size, plane.data(), static_cast<uLong>(plane.size()), Z_DEFAULT_COMPRESSION) ==
               Z_OK);
         encoded.resize(size);
         return J::binary(std::move(encoded));
@@ -415,4 +428,4 @@ J unpack_material(View archive, std::string_view item, bool tip) {
     }
     return image;
 }
-} // namespace retas::brush::sut
+}  // namespace retas::brush::sut

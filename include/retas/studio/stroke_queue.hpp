@@ -3,7 +3,9 @@
 #include <chrono>
 #include <functional>
 
-namespace retas::drawing_edit { class Index; }
+namespace retas::drawing_edit {
+class Index;
+}
 namespace retas::studio {
 // Single producer on the window thread, one persistent consumer for drawing.
 // No reference to a live Project is passed to the consumer.
@@ -21,7 +23,7 @@ public:
         std::uint64_t time_ns{};
         std::chrono::steady_clock::time_point received;
         double work_ms{}, display_ms{};
-        unsigned gpu_batches{},cpu_batches{};
+        unsigned gpu_batches{}, cpu_batches{};
     };
     class Contact {
         friend class StrokeQueue;
@@ -60,11 +62,7 @@ public:
     void prime(Project&, bool antialias);
     // Shared-source fills still use AA line art in the raw-pixel display mode.
     void warm_fill(Project&, Tool, const ProcessSettings&);
-    std::unique_ptr<Contact> begin(Project&,
-                                   const StrokeOptions&,
-                                   VectorBrushStrokeSample,
-                                   PenAxes,
-                                   std::string label,
+    std::unique_ptr<Contact> begin(Project&, const StrokeOptions&, VectorBrushStrokeSample, PenAxes, std::string label,
                                    std::function<void()> wake = {});
 };
-} // namespace retas::studio
+}  // namespace retas::studio

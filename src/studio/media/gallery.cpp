@@ -17,10 +17,23 @@ bool safe(const fs::path& path) {
     return !s.empty() && s.find('\0') == s.npos && path == path.filename() && !path.has_root_path() &&
            s.find_first_of("/\\:") == s.npos && image_extension(path);
 }
-bool folder_name(std::string_view name) {
+bool component_name(std::string_view name) {
     return !name.empty() && name != "." && name != ".." && name.find_first_of("/\\") == name.npos &&
            !std::ranges::any_of(name, [](unsigned char c) { return c < 32 || c == 127; }) &&
            name.find_first_not_of(' ') != name.npos;
+}
+bool folder_name(std::string_view name) {
+    if (name.size() > 2048)
+        return false;
+    for (int n = 0; n < 64; ++n) {
+        auto slash = name.find('/');
+        if (!component_name(name.substr(0, slash)))
+            return false;
+        if (slash == name.npos)
+            return true;
+        name.remove_prefix(slash + 1);
+    }
+    return false;
 }
 fs::path collection(const fs::path& root, std::uint64_t id) {
     return root / ("item-" + std::to_string(id));
@@ -39,7 +52,7 @@ void discard_owned(const fs::path& root, const ReferenceRecord& item) noexcept {
     } catch (...) {
     }
 }
-} // namespace
+}  // namespace
 Gallery Gallery::open(const fs::path& dir) {
     check(!dir.empty());
     Gallery out;
@@ -68,6 +81,10 @@ Gallery Gallery::open(const fs::path& dir) {
         check(!item.name.empty() && item.name.find('\0') == std::string::npos);
         item.folder = row.value("folder", std::string{});
         check(item.folder.empty() || folders.contains(item.folder));
+        item.albums = row.value("albums", std::vector<std::string>{});
+        std::set<std::string> unique{item.folder};
+        for (auto& name : item.albums)
+            check(folders.contains(name) && unique.insert(name).second);
         item.stored = row.at("stored").get<bool>();
         auto path = path_of(row.at("path").get<std::string>());
         if (item.stored) {
@@ -100,6 +117,8 @@ void Gallery::publish() {
                     {"path", utf8(item.stored ? item.file.filename() : item.file)}};
         if (!item.folder.empty())
             row["folder"] = item.folder;
+        if (!item.albums.empty())
+            row["albums"] = item.albums;
         if (!item.locator.empty())
             row["bookmark"] = Json::binary({item.locator.begin(), item.locator.end()});
         items.push_back(std::move(row));
@@ -118,7 +137,7 @@ LibraryImage Gallery::load(std::uint64_t id) const {
     if (item->stored)
         check(!fs::is_symlink(item->file.parent_path()) && !fs::is_symlink(item->file));
     auto path = resolve(item->file, item->locator);
-    return {decode_image(path.file), id};
+    return {subview_image(path.file), id};
 }
 ReferenceRecord Gallery::prepare_file(const fs::path& path, bool copy, const std::string& folder) {
     check(!root_.empty() && image_extension(path) && next_ && next_ != UINT64_MAX);
@@ -166,11 +185,12 @@ LibraryImage Gallery::import_file(const fs::path& file, bool copy, std::uint64_t
     Gallery next = *this;
     auto record = next.prepare_file(path, copy, folder);
     try {
-        auto image = decode_image(record.file);
+        auto image = subview_image(record.file);
         std::optional<ReferenceRecord> old;
         if (replace) {
             auto it = std::ranges::find(next.entries_, replace, &ReferenceRecord::id);
             old = *it;
+            record.albums = it->albums;
             *it = record;
         } else
             next.entries_.push_back(record);
@@ -184,31 +204,193 @@ LibraryImage Gallery::import_file(const fs::path& file, bool copy, std::uint64_t
         throw;
     }
 }
+namespace {
+bool child_of(std::string_view folder, std::string_view parent) {
+    return folder.size() > parent.size() && folder.starts_with(parent) && folder[parent.size()] == '/';
+}
+std::string parent_of(std::string_view folder) {
+    auto slash = folder.rfind('/');
+    return slash == folder.npos ? std::string{} : std::string(folder.substr(0, slash));
+}
+void unique_folders(ReferenceRecord& item) {
+    std::set<std::string> seen{item.folder};
+    std::erase_if(item.albums, [&](const auto& name) { return name.empty() || !seen.insert(name).second; });
+    if (item.folder.empty() && !item.albums.empty()) {
+        item.folder = item.albums.front();
+        item.albums.erase(item.albums.begin());
+    }
+}
+}  // namespace
 void Gallery::add_folder(const std::string& folder) {
-    if (!folder_name(folder) || std::ranges::find(folders_, folder) != folders_.end())
+    add_folder(folder, {});
+}
+void Gallery::add_folder(const std::string& folder, std::span<const std::uint64_t> ids) {
+    auto parent = parent_of(folder);
+    if (!folder_name(folder) || std::ranges::find(folders_, folder) != folders_.end() ||
+        (!parent.empty() && std::ranges::find(folders_, parent) == folders_.end()))
         throw std::invalid_argument("browser.bad_folder");
     auto next = *this;
     next.folders_.push_back(folder);
+    for (auto id : ids) {
+        auto it = std::ranges::find(next.entries_, id, &ReferenceRecord::id);
+        check(it != next.entries_.end());
+        it->folder = folder;
+        unique_folders(*it);
+    }
     next.publish();
     *this = std::move(next);
 }
 void Gallery::move_to(std::uint64_t id, const std::string& folder) {
+    move_to(std::array{id}, folder);
+}
+void Gallery::move_to(std::span<const std::uint64_t> ids, const std::string& folder, bool also,
+                      const std::string& from) {
     check(folder.empty() || std::ranges::find(folders_, folder) != folders_.end());
     auto next = *this;
-    auto item = std::ranges::find(next.entries_, id, &ReferenceRecord::id);
-    check(item != next.entries_.end());
-    item->folder = folder;
+    for (auto id : ids) {
+        auto it = std::ranges::find(next.entries_, id, &ReferenceRecord::id);
+        check(it != next.entries_.end());
+        auto& item = *it;
+        if (also && !folder.empty() && !item.folder.empty())
+            item.albums.push_back(folder);
+        else if (!from.empty() && from != item.folder) {
+            std::erase(item.albums, from);
+            if (!folder.empty())
+                item.albums.push_back(folder);
+        } else
+            item.folder = folder;
+        unique_folders(item);
+    }
+    next.publish();
+    *this = std::move(next);
+}
+void Gallery::rename(std::uint64_t id, const std::string& name) {
+    auto next = *this;
+    auto it = std::ranges::find(next.entries_, id, &ReferenceRecord::id);
+    if (it == next.entries_.end() || !component_name(name))
+        throw std::invalid_argument("browser.bad_folder");
+    auto title = path_of(name);
+    if (title.extension() != it->file.extension())
+        title += it->file.extension();
+    it->name = utf8(title);
+    next.publish();
+    *this = std::move(next);
+}
+void Gallery::move_folder(const std::string& folder, const std::string& target, const std::string& before) {
+    auto parent = parent_of(target);
+    auto contains = [&](const std::string& n) { return std::ranges::find(folders_, n) != folders_.end(); };
+    if (!contains(folder) || !folder_name(target) || child_of(target, folder) ||
+        (folder != target && contains(target)) || (!parent.empty() && !contains(parent)) ||
+        (!before.empty() &&
+         (!contains(before) || child_of(before, folder) || before == folder || parent_of(before) != parent)))
+        throw std::invalid_argument("browser.bad_folder");
+    auto next = *this;
+    auto transform = [&](std::string& n) {
+        if (n == folder || child_of(n, folder)) {
+            n.replace(0, folder.size(), target);
+            if (!folder_name(n))
+                throw std::invalid_argument("browser.bad_folder");
+            return true;
+        }
+        return false;
+    };
+    for (auto& r : next.entries_) {
+        transform(r.folder);
+        for (auto& n : r.albums)
+            transform(n);
+    }
+    if (before.empty() && parent == parent_of(folder) && target != folder) {
+        for (auto& n : next.folders_)
+            transform(n);
+    } else {
+        std::vector<std::string> changed;
+        std::erase_if(next.folders_, [&](const auto& n) {
+            auto name = n;
+            if (!transform(name))
+                return false;
+            changed.push_back(std::move(name));
+            return true;
+        });
+        auto slot = std::ranges::find(next.folders_, before);
+        next.folders_.insert(slot, changed.begin(), changed.end());
+    }
     next.publish();
     *this = std::move(next);
 }
 void Gallery::dissolve(const std::string& folder) {
     auto next = *this;
     check(std::erase(next.folders_, folder) > 0);
-    for (auto& item : next.entries_)
-        if (item.folder == folder)
-            item.folder.clear();
+    const auto parent = parent_of(folder);
+    auto lower = [&](std::string& n) {
+        if (n == folder)
+            n = parent;
+        else if (child_of(n, folder))
+            n.replace(0, folder.size() + 1, parent.empty() ? "" : parent + "/");
+    };
+    std::set<std::string> names;
+    for (auto& n : next.folders_) {
+        lower(n);
+        if (!names.insert(n).second)
+            throw std::invalid_argument("browser.bad_folder");
+    }
+    for (auto& r : next.entries_) {
+        lower(r.folder);
+        for (auto& n : r.albums)
+            lower(n);
+        unique_folders(r);
+    }
     next.publish();
     *this = std::move(next);
+}
+Gallery Gallery::relocated(const fs::path& directory, bool copy) const {
+    auto destination = Gallery::open(directory);
+    auto root = destination.root_;
+    if (root_ == root)
+        return *this;
+    if (!destination.original_.empty())
+        return destination;
+    if (!copy || root_.empty()) {
+        destination.publish();
+        return destination;
+    }
+    // The chosen parent is not owned by STAR. Only create our own catalog
+    // and its private item directories. Never copy linked artwork or scan
+    // unrelated contents in either parent.
+    destination.next_ = next_;
+    destination.folders_ = folders_;
+    std::vector<fs::path> created;
+    try {
+        fs::create_directories(root);
+        for (auto& r : entries_) {
+            auto item = r;
+            if (r.stored) {
+                auto folder = collection(root, r.id);
+                check(!fs::is_symlink(r.file.parent_path()) && fs::is_regular_file(fs::symlink_status(r.file)));
+                check(fs::create_directory(folder));
+                created.push_back(folder);
+                item.file = folder / r.file.filename();
+                auto transfer = [&](const fs::path& src, const fs::path& dst) {
+                    const auto stamp = fs::last_write_time(src);
+                    check(fs::is_regular_file(fs::symlink_status(src)) && fs::copy_file(src, dst));
+                    created.push_back(dst);
+                    check(fs::last_write_time(src) == stamp && fs::file_size(dst) == fs::file_size(src));
+                };
+                transfer(r.file, item.file);
+                if (fs::exists(brush::ink_path(r.file)))
+                    transfer(brush::ink_path(r.file), brush::ink_path(item.file));
+            }
+            destination.entries_.push_back(std::move(item));
+        }
+        if (!original_.empty())
+            check(read_file(root_ / "index.msgpack") == original_);
+        destination.publish();
+    } catch (...) {
+        std::error_code ec;
+        for (auto i = created.rbegin(); i != created.rend(); ++i)
+            fs::remove(*i, ec);
+        throw;
+    }
+    return destination;
 }
 std::string Gallery::import_folder(const fs::path& directory, bool copy) {
     auto dir = fs::canonical(directory);
@@ -220,21 +402,40 @@ std::string Gallery::import_folder(const fs::path& directory, bool copy) {
     for (std::size_t i = 2; std::ranges::find(folders_, name) != folders_.end(); ++i)
         name = base + " (" + std::to_string(i) + ")";
     std::vector<fs::path> files;
-    for (const auto& entry : fs::directory_iterator(dir))
-        if (!entry.is_symlink() && entry.is_regular_file() && !utf8(entry.path().filename()).starts_with('.') &&
-            image_extension(entry.path()))
+    std::set<std::string> children;
+    for (auto it = fs::recursive_directory_iterator(dir); it != fs::recursive_directory_iterator{}; ++it) {
+        const auto& entry = *it;
+        if (entry.is_symlink() || utf8(entry.path().filename()).starts_with('.') || entry.path() == root_) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (entry.is_directory()) {
+            auto relative = entry.path().lexically_relative(dir).generic_u8string();
+            auto child = name + "/" + std::string(relative.begin(), relative.end());
+            if (!folder_name(child))
+                throw std::invalid_argument("browser.bad_folder");
+            children.insert(std::move(child));
+        } else if (entry.is_regular_file() && image_extension(entry.path()))
             files.push_back(entry.path());
+    }
     if (files.empty())
         throw std::invalid_argument("browser.no_files");
     std::ranges::sort(files);
     auto next = *this;
     next.folders_.push_back(name);
+    next.folders_.insert(next.folders_.end(), children.begin(), children.end());
     next.entries_.reserve(entries_.size() + files.size());
     try {
         // Register the selection at once. Decode only visible thumbnails
         // and the full-size picture explicitly requested by a reader.
-        for (const auto& file : files)
-            next.entries_.push_back(next.prepare_file(file, copy, name));
+        for (const auto& file : files) {
+            auto folder = name;
+            if (file.parent_path() != dir) {
+                auto sub = file.parent_path().lexically_relative(dir).generic_u8string();
+                folder += "/" + std::string(sub.begin(), sub.end());
+            }
+            next.entries_.push_back(next.prepare_file(file, copy, folder));
+        }
         next.publish();
     } catch (...) {
         for (auto i = entries_.size(); i < next.entries_.size(); ++i)
@@ -255,4 +456,4 @@ void Gallery::remove(std::uint64_t id) {
     *this = std::move(next);
     discard_owned(root_, item);
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

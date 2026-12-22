@@ -4,6 +4,7 @@
 #include "../media/decoder.hpp"
 #include "../media/image.hpp"
 #include "retas/document.hpp"
+#include "retas/studio/project.hpp"
 #include "retas/png.hpp"
 #include <zlib.h>
 #if defined(_WIN32) && defined(_MSC_VER)
@@ -120,11 +121,19 @@ void clip_reference(const fs::path& directory) {
     auto pic = media::decode_image(path);
     require(pic.picture && !pic.saved_preview && pic.picture->width == 257 && pic.picture->height == 2,
             "full embedded resolution");
+    auto tile = media::thumbnail(path, 40);
+    require(tile.saved_preview && tile.picture->width == 13 && tile.picture->height == 6, "grid decoded a full CLIP");
     auto& rgba = pic.picture->rgba;
     require(rgba[0] == 137 && rgba[2] == 7 && rgba[3] == 128 && rgba[4 * 254] == 25 && rgba[4 * 255] == 211 &&
                 rgba[4 * 256 + 3] == 0,
             "clip grid seams, opacity and placement");
     sql("UPDATE Layer SET LayerComposite=3 WHERE MainId=10;");
+    pack();
+    pic = media::decode_image(path);
+    require(pic.picture && !pic.saved_preview && pic.picture->width == 257 && pic.picture->height == 2 &&
+                pic.picture->rgba[3] == 128 && pic.picture->rgba[4 * 255] == 211,
+            "a blend mode dropped the CLIP preview to thumbnail resolution");
+    sql("UPDATE Layer SET LayerComposite=999 WHERE MainId=10;");
     pack();
     pic = media::decode_image(path);
     require(pic.picture && pic.saved_preview && pic.picture->width == 13 && pic.picture->height == 6,
@@ -134,6 +143,91 @@ void clip_reference(const fs::path& directory) {
     refused([&] { media::decode_image(path); }, "cyclic layer hierarchy was accepted");
     fs::resize_file(path, 30);
     refused([&] { media::decode_image(path); }, "truncated CLIP file was accepted");
+}
+// Two one-pixel paint layers overlap inside a half-opacity folder. The
+// top one has a black mask over its second pixel. No app-specific data.
+void psd_reference(const fs::path& directory) {
+    using namespace retas;
+    Writer header;
+    header.raw(ascii("8BPS"));
+    header.u16(1);
+    header.data.resize(12);
+    header.u16(3);
+    header.u32(1);
+    header.u32(2);
+    header.u16(8);
+    header.u16(3);
+    header.u32(0);
+    header.u32(0);
+    Writer rows, pixels;
+    rows.u16(7);
+    auto record = [&](std::string name, unsigned section, unsigned shade, unsigned opacity, bool hidden, bool mask) {
+        rows.u32(0);
+        rows.u32(0);
+        rows.u32(section ? 0 : 1);
+        rows.u32(section ? 0 : 2);
+        rows.u16(section ? 0 : mask ? 5 : 4);
+        if (!section) {
+            for (int c = 0; c != (mask ? 5 : 4); ++c) {
+                rows.u16(c == 4 ? 65534 : c == 3 ? 65535 : c);
+                rows.u32(4);
+                pixels.u16(0);
+                pixels.u8(c == 3 || c == 4 || c == int(shade) ? 255 : 0);
+                pixels.u8(c == 3 || c == int(shade) ? 255 : 0);
+            }
+        }
+        rows.raw(ascii("8BIMnorm"));
+        rows.u8(opacity);
+        rows.u8(0);
+        rows.u8(hidden ? 2 : 0);
+        rows.u8(0);
+        Writer extra;
+        extra.u32(mask ? 20 : 0);
+        if (mask) {
+            for (int n : {0, 0, 1, 2})
+                extra.u32(n);
+            extra.u32(0);
+        }
+        extra.u32(0);
+        extra.u8(unsigned(name.size()));
+        extra.raw(ascii(name));
+        while (extra.data.size() % 4)
+            extra.u8(0);
+        if (section) {
+            extra.raw(ascii("8BIMlsct"));
+            extra.u32(4);
+            extra.u32(section);
+        }
+        rows.section(extra.data);
+    };
+    record("end", 3, 0, 255, true, false);
+    record("end", 3, 0, 255, true, false);
+    record("red", 0, 0, 255, false, false);
+    record("blue", 0, 2, 255, false, true);
+    record("green", 0, 1, 255, true, false);
+    record("inner", 2, 0, 128, false, false);
+    record("outer", 1, 0, 255, false, false);
+    rows.raw(pixels.data);
+    Writer table;
+    table.section(rows.data);
+    header.section(table.data);
+    header.u16(0);
+    header.raw(Bytes{0, 255, 0, 0, 255, 0});
+    const auto file = directory / "groups.psd";
+    write_file_atomic(file, header.data);
+    const auto catalog = media::layer_catalog(file);
+    require(catalog.items.size() == 5 && catalog.items[0].folder && catalog.items[1].folder &&
+                catalog.items[2].level == 2 && !catalog.items[2].visible && catalog.items.back().id == 3,
+            "PSD folder hierarchy");
+    const auto outer = media::reference_layer(file, 7);
+    require(outer->width == 2 && outer->height == 1 && outer->rgba[2] == 255 && outer->rgba[3] == 128 &&
+                outer->rgba[4] == 255 && outer->rgba[6] == 0 && outer->rgba[7] == 128,
+            "nested PSD group mask, stack order and opacity");
+    auto hidden = media::reference_layer(file, 5);
+    require(hidden->rgba[1] == 255 && hidden->rgba[3] == 255, "isolating a hidden PSD layer");
+    auto blue = media::reference_layer(file, 4);
+    require(blue->rgba[2] == 255 && blue->rgba[3] == 255 && !blue->rgba[7], "isolating a masked PSD layer");
+    refused([&] { media::reference_layer(file, 1); }, "PSD divider was selectable");
 }
 void wave(const fs::path& directory) {
     const auto file = directory / fs::path(u8"音声 01.wav");
@@ -162,8 +256,7 @@ void wave(const fs::path& directory) {
     f.close();
     require(f.good(), "write stereo test");
     const auto info = media::inspect(file);
-    require(info.audio && !info.video() && std::lround(info.seconds * rate) == count,
-            "PCM duration and track layout");
+    require(info.audio && !info.video() && std::lround(info.seconds * rate) == count, "PCM duration and track layout");
     auto reader = media::open(file);
     require(!reader->video(0), "audio-only media has no picture");
     auto expect = [&](std::int64_t start) {
@@ -232,8 +325,8 @@ void paired_transport(const fs::path& file) {
                 throw std::runtime_error("reference video decode timeout");
             std::this_thread::yield();
         }
-        require(frames->serial == clock.serial && frames->revision == timeline.revision() &&
-                    frames->fps == clock.fps && frames->frame == at && frames->error.empty(),
+        require(frames->serial == clock.serial && frames->revision == timeline.revision() && frames->fps == clock.fps &&
+                    frames->frame == at && frames->error.empty(),
                 "stale video survived a seek, rate or track change");
         const auto seconds = video.at(at, clock.fps);
         if (!seconds) {
@@ -261,6 +354,114 @@ void paired_transport(const fs::path& file) {
     expect(25);
     clock.serial = 12;
     expect(26);
+
+    // Two simultaneous trims of the same file must advance independently.
+    // A rewind to an already displayed pair is served in the posting tick.
+    video.start = 0;
+    video.trim = 0;
+    require(timeline.update(video), "reset first trim");
+    auto second = video;
+    second.trim = 24;
+    second.id = timeline.add(second);
+    clock.fps = 24;
+    clock.prefetch_frames = 0;
+    clock.prefetch_bytes = 6 * 320 * 192 * 4;
+    auto pair = [&](std::size_t f, bool immediate = false) {
+        clock.frame = f;
+        player.update(clock, timeline);
+        std::string error;
+        auto img = player.poll(error);
+        if (immediate)
+            require(bool(img), "cached pair delayed after rewind");
+        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!img && std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+            img = player.poll(error);
+        }
+        require(img && img->frame == f && img->revision == timeline.revision() && img->error.empty() &&
+                    img->pictures.size() == 2,
+                "incomplete or stale reference pair");
+        return img;
+    };
+    auto first_pair = pair(3);
+    auto red = [&](const auto& p) {
+        auto* px = p->rgba.data() + (320 * 48 + 160) * 4;
+        return px[0] > px[2];
+    };
+    require(red(first_pair->pictures.at(video.id)) && !red(first_pair->pictures.at(second.id)),
+            "two trims shared a decoder position");
+    pair(9);
+    require(pair(3, true) == first_pair, "rewind decoded the pair a second time");
+    std::string media_error;
+    require(player.poll(media_error, true) == first_pair, "lost the current pair after view invalidation");
+    second.trim = 0;
+    require(timeline.update(second), "second trim unchanged");
+    require(red(pair(3)->pictures.at(second.id)), "changed trim kept cached picture");
+}
+// Optional local CSP document. Exercise the same decoder used by the
+// canvas and audio mixer without retaining or changing the source file.
+void clip_sources(const fs::path& file) {
+    auto project = Project::open(file);
+    require(project.clip_file() && !project.modified() && !project.media().incomplete(), "incomplete CLIP import");
+    std::cout << utf8(file.filename()) << " drawings=" << project.drawings().size()
+              << " media=" << project.media().all_tracks().size() << '\n';
+    if (project.active_id()) {
+        const auto& d = project.active().document->data;
+        std::cout << "  layers=" << d.layers.size() << " active=" << d.current_layer + 1;
+        for (const auto& layer : d.layers)
+            std::cout << ' ' << std::string(layer.common.name.begin(), layer.common.name.end()) << '('
+                      << layer.planes.size() << (layer.common.flags[1] ? ")" : " hidden)");
+        std::cout << '\n';
+    }
+    for (std::size_t i = 0; i < project.timeline_count(); ++i) {
+        project.select_timeline(i);
+        const auto fps = project.frame_rate();
+        const auto& g = project.sheet()->data().general;
+        const auto bank = project.timeline_info(i).bank;
+        const auto track = std::size_t(g.current_layer);
+        std::size_t blanks = 0, changes = 0;
+        std::optional<DrawingId> previous;
+        for (int f = 0; f < project.frame_count(); ++f) {
+            const auto id = project.resolve(bank, track, f);
+            project.seek(bank, track, f);
+            require(project.blank() == !id && (!id || project.active_id() == *id), "incorrect current exposure");
+            blanks += !id;
+            changes += previous != id;
+            previous = id;
+        }
+        std::cout << "  page=" << i << " frames=" << project.frame_count() << " track=" << track << " blank=" << blanks
+                  << " transitions=" << changes << '\n';
+        for (const auto& clip : project.media().tracks()) {
+            auto decoder = media::open(clip.file);
+            const auto& info = decoder->info();
+            require((!clip.info.audio || info.audio) && (!clip.info.video() || info.video()), "wrong media stream");
+            std::cout << "  " << utf8(clip.file.extension()) << " trim=" << clip.trim << " start=" << clip.start
+                      << " source=" << info.seconds << "s opacity=" << clip.opacity << " rect=" << clip.x << ','
+                      << clip.y << ',' << clip.width << ',' << clip.height;
+            double peak = 0.;
+            for (auto frame : {0, project.frame_count() / 2, project.frame_count() - 1, 1}) {
+                auto seconds = clip.position(frame, fps, clip.info.audio);
+                if (!seconds)
+                    continue;
+                std::cout << " f" << frame << "=" << *seconds;
+                if (clip.info.video()) {
+                    auto image = decoder->video(*seconds);
+                    require(image && image->width == info.width && image->height == info.height, "bad movie seek");
+                }
+                if (clip.info.audio) {
+                    std::array<float, 8192> samples{};
+                    decoder->audio(std::llround(*seconds * media::rate), samples);
+                    for (auto s : samples) {
+                        require(std::isfinite(s), "invalid sound sample");
+                        peak = std::max(peak, std::abs(double(s)));
+                    }
+                }
+            }
+            if (clip.info.audio)
+                std::cout << " peak=" << peak;
+            std::cout << '\n';
+        }
+    }
 }
 // Optional two-second, 24 fps caller-supplied test strip. An upper red/blue
 // switch and left/right audio switch at t=1, lower half remains green.
@@ -289,14 +490,19 @@ void strip(const fs::path& file) {
         require(level[channel] > level[1 - channel], "movie audio follows source time");
     }
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         Temporary temp;
         clip_reference(temp.path);
+        psd_reference(temp.path);
         wave(temp.path);
         std::cout << "stereo PCM seek, tail and rejection passed\n";
         for (int i = 1; i < argc; ++i) {
+            if (std::string_view(argv[i]) == "--clip" && i + 1 < argc) {
+                clip_sources(fs::absolute(path_of(argv[++i])));
+                continue;
+            }
             if (std::string_view(argv[i]) == "--audio" && i + 1 < argc) {
                 auto file = fs::absolute(path_of(argv[++i]));
                 audio_track(file);

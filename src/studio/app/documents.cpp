@@ -16,7 +16,7 @@ bool same_path(const fs::path& a, const fs::path& b) {
 bool has_drawing(const Project& project, DrawingId id) {
     return id && std::ranges::find(project.drawings(), id, &Drawing::id) != project.drawings().end();
 }
-} // namespace
+}  // namespace
 ProjectSession* App::session(std::uint64_t serial) {
     if (serial == project_serial)
         return this;
@@ -30,11 +30,13 @@ std::string App::project_label(const ProjectSession& s) const {
         name = p.active().name;
     if (name.empty())
         name = tr("cut.untitled");
-    if(p.packed()){
-        const auto archive=utf8(p.source_path().filename());
-        name=name==utf8(p.source_path().stem())?archive:name+" ["+archive+"]";
-    } else if(p.working_cut())name+="  ·  "+tr("save.folder");
-    if(!s.save_error.empty())name+="  ·  "+tr("save.notWritten");
+    if (p.packed() || p.clip_file()) {
+        const auto archive = utf8(p.source_path().filename());
+        name = name == utf8(p.source_path().stem()) ? archive : name + " [" + archive + "]";
+    } else if (p.working_cut())
+        name += "  ·  " + tr("save.folder");
+    if (!s.save_error.empty())
+        name += "  ·  " + tr("save.notWritten");
     if (p.modified())
         name += " •";
     if (s.busy())
@@ -68,7 +70,13 @@ DocumentPosition App::live_position() const {
             file_view.from_sheet,
             xview.display,
             xview.readers.contains(0) ? xview.readers.at(0) : SheetReader{},
-            file_view.second,file_view.split,file_view.right,file_view.second_opened};
+            file_view.second,
+            file_view.split,
+            file_view.right,
+            file_view.second_opened,
+            file_view.marked,
+            file_view.anchor,
+            file_view.access};
 }
 void App::remember_document() {
     if (project_serial)
@@ -79,18 +87,21 @@ void App::apply_document(DocumentPosition pos) {
     bank = pos.bank;
     track = pos.track;
     frame = pos.frame;
-    file_view.open=pos.files && file_mode_available();
+    file_view.open = pos.files && file_mode_available();
     if (file_view.open) {
-        browse_pane(false,pos.folder);
+        browse_pane(false, pos.folder);
+        file_view.access = std::move(pos.folder_access);
         file_view.rows = pos.file_rows;
         file_view.selected = pos.file_selection;
+        file_view.marked = std::move(pos.file_marks);
+        file_view.anchor = std::move(pos.file_anchor);
         file_view.scroll = pos.file_scroll;
         file_view.from_sheet = pos.from_sheet;
-        static_cast<FilePosition&>(file_view.second)=std::move(pos.other_files);
-        file_view.second.dirty=true;
-        file_view.split=pos.split_files;
-        file_view.right=pos.right_files && pos.split_files;
-        file_view.second_opened=pos.other_visited;
+        static_cast<FilePosition&>(file_view.second) = std::move(pos.other_files);
+        file_view.second.dirty = true;
+        file_view.split = pos.split_files;
+        file_view.right = pos.right_files && pos.split_files;
+        file_view.second_opened = pos.other_visited;
     }
     xview.display = pos.display;
     xview.readers[0] = pos.reader;
@@ -159,6 +170,8 @@ void App::reset_document_ui() {
     light_refs.clear();
     inspection.reset();
     selection_mask.reset();
+    applied_transform.reset();
+    line_highlight.reset();
     selection_damage = {};
     selection_owner = 0;
     edit_draft.reset();
@@ -188,8 +201,8 @@ void App::park_current() {
     for (auto& [id, entry] : cache) {
         if (std::ranges::any_of(documents, [&](const auto& slot) {
                 const auto& pos = slot.second;
-                return slot.first != active_view && pos.serial == project_serial &&
-                       !pos.hidden && !pos.sheet && pos.drawing == id;
+                return slot.first != active_view && pos.serial == project_serial && !pos.hidden && !pos.sheet &&
+                       pos.drawing == id;
             }))
             continue;
         entry.picture.reset();
@@ -204,12 +217,15 @@ void App::park_current() {
     active = ProjectSession{};
 }
 void App::open_project(Project incoming) {
-    if (project_serial && (!placeholder || project.modified() || project.light_modified() || busy() || documents.size() > 1)) {
+    if (file_view.standalone)
+        show_files(false);
+    if (project_serial &&
+        (!placeholder || project.modified() || project.light_modified() || busy() || documents.size() > 1)) {
         reset_document_ui();
         remember_document();
         park_current();
     }
-    load(std::move(incoming),true);
+    load(std::move(incoming), true);
     remember_document();
 }
 bool App::focus_existing(const fs::path& path) {
@@ -224,7 +240,8 @@ bool App::focus_existing(const fs::path& path) {
         auto serial = state.project_serial;
         if (!serial)
             return false;
-        if (same_path(target, p.source_path()) || same_path(target,p.import_origin()) || same_path(target, p.sheet_path()) ||
+        if (same_path(target, p.source_path()) || same_path(target, p.import_origin()) ||
+            same_path(target, p.sheet_path()) ||
             (p.working_cut() &&
              (same_path(target, p.root()) || same_path(target, p.root() / path_of(p.cut_name() + ".mn6"))))) {
             focus_project(serial);
@@ -249,8 +266,7 @@ bool App::focus_existing(const fs::path& path) {
     return false;
 }
 void App::focus_project(std::uint64_t serial) {
-    if (!serial || serial == project_serial || !parked.contains(serial) || gesture || helper_drag ||
-        opening.valid())
+    if (!serial || serial == project_serial || !parked.contains(serial) || gesture || helper_drag || opening.valid())
         return;
     reset_document_ui();
     remember_document();
@@ -323,8 +339,8 @@ void App::new_document(bool detach) {
         const auto area = main->area;
         const float middle = area.x + area.w * .62f;
         r.w = std::min(r.w, std::max(layout.minimum(id).x, host.w - middle - 8));
-        r.x = std::min(host.w-r.w-8, std::max(r.x, middle));
-        r.y = std::min(host.h-r.h-12, std::max(r.y,area.y+66));
+        r.x = std::min(host.w - r.w - 8, std::max(r.x, middle));
+        r.y = std::min(host.h - r.h - 12, std::max(r.y, area.y + 66));
         layout.dock.move_float(root, r);
     }
     if (detach && panels.desktop.can_detach())
@@ -383,6 +399,7 @@ void App::close_session() {
         motion_cancel.request_stop();
     Project empty;
     paint_history.reset();
+    edits.leave(project_serial);
     history.replace(project, empty);
     auto& current = static_cast<ProjectSession&>(*this);
     // Releasing large tiles and joining a cancelled cache fill can both
@@ -438,26 +455,19 @@ void App::document_header(Id view, Box area) {
     const auto picker = 20300u;
     const auto buttons = w >= 265 ? 4 : 2;
     auto main = area.w - buttons * 30.f - 4;
-    dropdown(
-        picker, 0, {area.x, area.y + 1, main, 26}, std::move(names), 0, [this, keys = std::move(keys)](auto n) {
-            focus_project(keys.at(n));
-        });
+    dropdown(picker, 0, {area.x, area.y + 1, main, 26}, std::move(names), 0,
+             [this, keys = std::move(keys)](auto n) { focus_project(keys.at(n)); });
     float x = area.x + main + 2;
     icon(20301, 0, {x, area.y, 28, 28}, Glyph::Duplicate, tr("views.new"), [this] { new_document(); });
     if (buttons == 4) {
         icon(20302, 0, {x + 30, area.y, 28, 28}, Glyph::Float, tr("views.float"), [this] { new_document(true); });
         icon(
-            20303,
-            0,
-            {x + 60, area.y, 28, 28},
-            Glyph::Sheet,
-            tr("xsheet.title"),
-            [this] { toggle_sheet(); },
-            xview.open,
-            project.has_sheet_view());
+            20303, 0, {x + 60, area.y, 28, 28}, Glyph::Sheet, tr("xsheet.title"), [this] { toggle_sheet(); },
+            xview.open, project.has_sheet_view());
     }
-    icon(20304, 0, {x + (buttons - 1) * 30.f, area.y, 28, 28}, Glyph::CloseProject,
-         tr("cut.close_current"), [this] { cut_page(CutPage::Close); }, false, !opening.valid() && !busy());
+    icon(
+        20304, 0, {x + (buttons - 1) * 30.f, area.y, 28, 28}, Glyph::CloseProject, tr("cut.close_current"),
+        [this] { cut_page(CutPage::Close); }, false, !opening.valid() && !busy());
     (void)view;
 }
 void App::passive_document(Id view, Box area) {
@@ -474,7 +484,8 @@ void App::passive_document(Id view, Box area) {
     }
     auto title = project_label(*ctx);
     const bool sheet = pos.sheet && p.sheet();
-    if (pos.files)title+="   ·   "+tr("files.title");
+    if (pos.files)
+        title += "   ·   " + tr("files.title");
     else if (sheet)
         title += "   ·   " + tr("xsheet.title");
     else if (has_drawing(p, pos.drawing))
@@ -500,49 +511,44 @@ void App::passive_document(Id view, Box area) {
             return;
         auto clipped = paint.clipped(r);
         if (pos.files) {
-            const FilePosition left{pos.folder,pos.file_selection,pos.file_scroll,pos.file_rows};
-            paint_file_preview(clipped,r,colors,p,left,pos.split_files?&pos.other_files:nullptr,pos.right_files);
+            const FilePosition left{pos.folder,    pos.file_selection, pos.file_scroll,
+                                    pos.file_rows, pos.file_marks,     pos.file_anchor};
+            paint_file_preview(clipped, r, colors, p, left, pos.split_files ? &pos.other_files : nullptr,
+                               pos.right_files);
             return;
         }
         if (sheet && p.sheet()) {
-            r.y+=42;
-            r.h-=42;
-            colors=sheet_colors();
-            clipped.box(r,colors.background,5);
+            r.y += 42;
+            r.h -= 42;
+            colors = sheet_colors();
+            clipped.box(r, colors.background, 5);
             const auto& data = p.sheet()->data();
             const auto& rows = layers(data, pos.bank);
             constexpr float col = 70, line = 25;
             const auto top = std::min(pos.first_frame, pos.frame), left = std::min(pos.first_track, pos.track);
             clipped.text({r.x + 5, r.y, 44, line},
-                         tr(pos.bank == ScoreBank::Derived ? "sheet_panels.ib" : "sheet_panels.key"),
-                         colors.secondary,
+                         tr(pos.bank == ScoreBank::Derived ? "sheet_panels.ib" : "sheet_panels.key"), colors.secondary,
                          11);
             for (auto t = left; t < rows.size() && (t - left) * col + 47 < r.w; ++t) {
                 float x = r.x + 47 + (t - left) * col;
-                clipped.text({x, r.y, col, line},
-                             decode_native_preference_text(rows[t].name, p.encoding()),
-                             colors.ink,
-                             12,
-                             ui::Align::Center);
+                clipped.text({x, r.y, col, line}, decode_native_preference_text(rows[t].name, p.encoding()), colors.ink,
+                             12, ui::Align::Center);
                 for (auto f = top; f < std::size_t(data.general.frame_count) && (f - top + 1) * line < r.h; ++f) {
                     float y = r.y + (f - top + 1) * line;
                     if (t == left)
-                        clipped.text(
-                            {r.x + 1, y, 41, line}, std::to_string(f + 1), colors.secondary, 11, ui::Align::Right);
+                        clipped.text({r.x + 1, y, 41, line}, std::to_string(f + 1), colors.secondary, 11,
+                                     ui::Align::Right);
                     bool selected = pos.track == t && pos.frame == f;
                     clipped.box({x, y, col - 1, line - 1}, selected ? colors.accent : colors.panel, 3);
-                    clipped.text({x, y, col, line},
-                                 exposure_marker(rows[t].cells[f], p.encoding()),
-                                 selected ? colors.on_accent : colors.ink,
-                                 12,
-                                 ui::Align::Center);
+                    clipped.text({x, y, col, line}, exposure_marker(rows[t].cells[f], p.encoding()),
+                                 selected ? colors.on_accent : colors.ink, 12, ui::Align::Center);
                 }
             }
             return;
         }
-        if(wallpaper.image) {
-            const bool shared=!panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
-            paint_background(clipped,shared?panels.host:r);
+        if (wallpaper.image) {
+            const bool shared = !panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
+            paint_background(clipped, shared ? panels.host : r);
         }
         if (!has_drawing(p, pos.drawing) || pos.hidden) {
             clipped.text(r, tr("commands.blank_exposure"), colors.secondary, 13, ui::Align::Center);
@@ -556,8 +562,8 @@ void App::passive_document(Id view, Box area) {
         if (!pic)
             return;
         if (panels.layout.tabs && r.h > 98 && r.w >= 150) {
-            if(r.w>342)
-                clipped.text({r.x+198,r.y,r.w-207,30}, p.drawing(pos.drawing).name, colors.ink,12);
+            if (r.w > 342)
+                clipped.text({r.x + 198, r.y, r.w - 207, 30}, p.drawing(pos.drawing).name, colors.ink, 12);
             r.y += 30;
             r.h -= 30;
         }
@@ -584,42 +590,51 @@ void App::passive_document(Id view, Box area) {
         if (c.updated_key == p.key(pos.drawing))
             for (auto& patch : c.updates) {
                 const auto& region = patch.area;
-                canvas.transformed_image({paper.x + region.x * scale,
-                                          paper.y + region.y * scale,
-                                          region.width * scale,
+                canvas.transformed_image({paper.x + region.x * scale, paper.y + region.y * scale, region.width * scale,
                                           region.height * scale},
-                                         patch.image,
-                                         transform, {1, 1, 1, 1}, ui::Sampling::Linear, pos.serial);
+                                         patch.image, transform, {1, 1, 1, 1}, ui::Sampling::Linear, pos.serial);
             }
     };
     put(std::move(pane));
     passive_documents.emplace(host, view);
-    if (area.w>=144 && area.h>90) {
-        auto& ids=document_switches[view];
+    if (area.w >= 144 && area.h > 90) {
+        auto& ids = document_switches[view];
         const bool files = ProjectFiles::available(p);
-        const auto tab_w=std::min(58.f,(area.w-10)/3);
-        const auto top=pos.files||sheet||panels.layout.tabs?31.f:1.f;
+        const auto tab_w = std::min(58.f, (area.w - 10) / 3);
+        const auto top = pos.files || sheet || panels.layout.tabs ? 31.f : 1.f;
         std::vector<SwitchChoice> modes;
-        std::size_t selected=0;
-        for(unsigned item=0;item<3;++item) {
-            if ((item==1&&!p.has_sheet_view())||(item==2&&!files))continue;
-            if(item==(pos.files?2:sheet?1:0))selected=modes.size();
-            ids[item]=dynamic_id++;
-            modes.push_back({ids[item],tr(item==0?"reference.drawing":item==1?"xsheet.title":"files.tab"),
-                [this,view,item]{
-                    if(!documents.contains(view))return;
-                    focus_document(view);
-                    if(active_view!=view)return;
-                    if(item==2)show_files();
-                    else {
-                        if(file_view.open){file_view.from_sheet=false;show_files(false);}
-                        if(xview.open!=(item==1))toggle_sheet();
-                    }
-                    rebuild=true;
-                }});
+        std::size_t selected = 0;
+        for (unsigned item = 0; item < 3; ++item) {
+            if ((item == 1 && !p.has_sheet_view()) || (item == 2 && !files))
+                continue;
+            if (item == (pos.files ? 2 : sheet ? 1 : 0))
+                selected = modes.size();
+            ids[item] = dynamic_id++;
+            modes.push_back({ids[item],
+                             tr(item == 0   ? "reference.drawing"
+                                : item == 1 ? "xsheet.title"
+                                            : "files.tab"),
+                             [this, view, item] {
+                                 if (!documents.contains(view))
+                                     return;
+                                 focus_document(view);
+                                 if (active_view != view)
+                                     return;
+                                 if (item == 2)
+                                     show_files();
+                                 else {
+                                     if (file_view.open) {
+                                         file_view.from_sheet = false;
+                                         show_files(false);
+                                     }
+                                     if (xview.open != (item == 1))
+                                         toggle_sheet();
+                                 }
+                                 rebuild = true;
+                             }});
         }
-        const auto width=(tab_w+2)*modes.size();
-        switch_row(20821,host,{4,top,width,28},std::move(modes),selected,view);
+        const auto width = (tab_w + 2) * modes.size();
+        switch_row(20821, host, {4, top, width, 28}, std::move(modes), selected, view);
     }
 }
 void App::document_view(Id view, Box b, Id parent) {
@@ -642,4 +657,4 @@ void App::document_view(Id view, Box b, Id parent) {
     document_origin = {};
     panels.building = previous;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

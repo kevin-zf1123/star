@@ -24,4 +24,4 @@ public:
     Point extent(double x, double y) const;
     void row(int left, int y, std::span<std::uint16_t>, int flow, TipColors colors = {}) const;
 };
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

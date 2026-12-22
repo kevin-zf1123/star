@@ -21,7 +21,7 @@ DrawingId allocate_id() {
             return n;
     }
 }
-} // namespace
+}  // namespace
 void Project::prepare_drawing(DocumentData& data) {
     if (!data.dga)
         return;
@@ -39,7 +39,7 @@ void Project::prepare_drawing(DocumentData& data) {
 }
 void Project::append(DocumentData data, fs::path path, std::string name) {
     prepare_drawing(data);
-    lettering::prepare(data,encoding());
+    lettering::prepare(data, encoding());
     auto doc = std::make_shared<Document>(std::move(data));
     if (options_.history_depth)
         doc->set_history_limit(*options_.history_depth);
@@ -78,8 +78,7 @@ void Project::build_sequence_sheet() {
     std::set<std::string> seen;
     const auto& track = drawings_.front().track;
     for (const auto& item : drawings_) {
-        if (item.track != track || item.number.empty() || item.number.size() > 8 ||
-            !seen.insert(item.number).second)
+        if (item.track != track || item.number.empty() || item.number.size() > 8 || !seen.insert(item.number).second)
             return;
     }
     ScoreGeneral g;
@@ -105,9 +104,9 @@ void Project::build_sequence_sheet() {
     if (drawings_.size() < row.cells.size())
         row.cells[drawings_.size()].marker = 8;
     data.derived_layers = data.primary_layers;
-    sheet_.emplace(std::move(data));
+    set_sheet(std::move(data));
     if (options_.history_depth)
-        sheet_->set_history_limit(*options_.history_depth);
+        sheet()->set_history_limit(*options_.history_depth);
 }
 const Drawing& Project::drawing(DrawingId id) const {
     auto p = std::ranges::find(drawings_, id, &Drawing::id);
@@ -123,7 +122,8 @@ bool Project::current(DrawingKey k) const {
     return it != drawings_.end() && it->document->state_generation() == k.generation;
 }
 bool Project::modified() const {
-    return pending_relocations() || media_.modified() || saved_mappings_ != mapping_generation_ || (sheet_ && sheet_->modified()) ||
+    return pending_relocations() || media_.modified() || saved_mappings_ != mapping_generation_ ||
+           timelines_modified() ||
            std::ranges::any_of(drawings_, [](auto& a) { return a.pending_registration || a.document->modified(); });
 }
 void Project::activate(DrawingId id) {
@@ -179,14 +179,14 @@ std::optional<DrawingId> Project::neighbor(DrawingId id, int direction, bool wra
     return {};
 }
 std::optional<Placement> Project::locate(DrawingId id, ScoreBank preferred) const {
-    if (!sheet_)
+    if (!sheet())
         return {};
     const auto& d = drawing(id);
     auto bank = d.bank.value_or(preferred);
-    const auto& rows = layers(sheet_->data(), bank);
+    const auto& rows = layers(sheet()->data(), bank);
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        const auto shown = decode_native_preference_text(rows[i].name,encoding());
-        if (ascii_lower(production_?production_->catalog_track(i,shown):shown) != ascii_lower(d.track))
+        const auto shown = decode_native_preference_text(rows[i].name, encoding());
+        if (ascii_lower(production_ ? production_->catalog_track(i, shown) : shown) != ascii_lower(d.track))
             continue;
         for (std::size_t f = 0; f < rows[i].cells.size(); ++f)
             if ((rows[i].cells[f].marker & 1) && resolve(bank, i, f) == id)
@@ -201,12 +201,12 @@ void Project::step(int direction) {
     activate(drawings_[direction > 0 ? (i + 1) % drawings_.size() : (i ? i - 1 : drawings_.size() - 1)].id);
 }
 std::optional<Project::Binding> Project::binding(ScoreBank bank, std::size_t track, std::size_t frame) const {
-    if (!sheet_)
+    if (!sheet())
         return {};
-    auto label = held_label(sheet_->data(), bank, track, frame, encoding());
+    auto label = held_label(sheet()->data(), bank, track, frame, encoding());
     if (!label)
         return {};
-    const auto& layer = layers(sheet_->data(), bank).at(track);
+    const auto& layer = layers(sheet()->data(), bank).at(track);
     return Binding{bank, track, decode_native_preference_text(layer.name, encoding()), std::move(*label)};
 }
 std::optional<DrawingId> Project::manual_mapping(ScoreBank bank, std::size_t track, std::size_t frame) const {
@@ -217,19 +217,20 @@ std::optional<DrawingId> Project::manual_mapping(ScoreBank bank, std::size_t tra
     }
     return {};
 }
-bool Project::unlinked(ScoreBank bank,std::size_t track,std::size_t frame) const {
-    auto key=binding(bank,track,frame);
-    if(!key)return false;
-    auto entry=mappings_.find(*key);
-    return entry!=mappings_.end() && !entry->second;
+bool Project::unlinked(ScoreBank bank, std::size_t track, std::size_t frame) const {
+    auto key = binding(bank, track, frame);
+    if (!key)
+        return false;
+    auto entry = mappings_.find(*key);
+    return entry != mappings_.end() && !entry->second;
 }
-std::vector<DrawingId>
-Project::candidates(ScoreBank bank, std::size_t track, std::size_t frame, bool all_tracks) const {
+std::vector<DrawingId> Project::candidates(ScoreBank bank, std::size_t track, std::size_t frame,
+                                           bool all_tracks) const {
     std::vector<DrawingId> result;
     const auto b = binding(bank, track, frame);
     if (!b)
         return result;
-    const auto name = ascii_lower(production_?production_->catalog_track(track,b->name):b->name),
+    const auto name = ascii_lower(production_ ? production_->catalog_track(track, b->name) : b->name),
                label = ascii_lower(b->label);
     const auto numeric = animation_alias(label);
     std::array<std::vector<DrawingId>, 6> ranked;
@@ -248,7 +249,8 @@ Project::candidates(ScoreBank bank, std::size_t track, std::size_t frame, bool a
     return result;
 }
 void Project::map_exposure(ScoreBank bank, std::size_t track, std::size_t frame, DrawingId picked) {
-    if(sheet_)sheet_->require_unlocked(bank,track);
+    if (sheet())
+        sheet()->require_unlocked(bank, track);
     auto b = binding(bank, track, frame);
     if (!b)
         throw std::invalid_argument("An empty exposure cannot be mapped");
@@ -262,7 +264,8 @@ void Project::map_exposure(ScoreBank bank, std::size_t track, std::size_t frame,
     ++mapping_generation_;
 }
 void Project::clear_mapping(ScoreBank bank, std::size_t track, std::size_t frame) {
-    if(sheet_)sheet_->require_unlocked(bank,track);
+    if (sheet())
+        sheet()->require_unlocked(bank, track);
     if (auto b = binding(bank, track, frame))
         mapping_generation_ += mappings_.erase(*b);
 }
@@ -275,8 +278,11 @@ std::optional<DrawingId> Project::resolve(ScoreBank bank, std::size_t track, std
 std::optional<DrawingId> Project::resolve_binding(const Binding& key_binding) const {
     if (auto i = mappings_.find(key_binding); i != mappings_.end())
         return i->second;
-    const auto name = ascii_lower(production_ ? production_->catalog_track(key_binding.track,key_binding.name)
-                                                : key_binding.name);
+    return registered_film(key_binding);
+}
+std::optional<DrawingId> Project::registered_film(const Binding& key_binding) const {
+    const auto name =
+        ascii_lower(production_ ? production_->catalog_track(key_binding.track, key_binding.name) : key_binding.name);
     const auto& label = key_binding.label;
     const auto bank = key_binding.bank;
     const Drawing* exact = nullptr;
@@ -304,21 +310,22 @@ std::optional<DrawingId> Project::resolve_binding(const Binding& key_binding) co
         return exact->id;
     return ambiguous ? std::nullopt : numeric;
 }
-bool Project::place_exposure(
-    ScoreBank bank, std::size_t track, std::size_t frame, DrawingId picked, std::string label) {
-    if(sheet_)sheet_->require_unlocked(bank,track);
-    if (!sheet_)
+bool Project::place_exposure(ScoreBank bank, std::size_t track, std::size_t frame, DrawingId picked,
+                             std::string label) {
+    if (sheet())
+        sheet()->require_unlocked(bank, track);
+    if (!sheet())
         throw std::logic_error("work.need_sheet");
     const auto& source = drawing(picked);
     if (source.pinned)
         throw std::invalid_argument("film.pinned");
     if (label.empty())
         label = source.number;
-    if (label.empty() || label.starts_with("SYMBOL_") || label.find_first_not_of(" \t")==label.npos ||
-        std::ranges::any_of(label,[](unsigned char c){return c<32 || c==127;}) ||
+    if (label.empty() || label.starts_with("SYMBOL_") || label.find_first_not_of(" \t") == label.npos ||
+        std::ranges::any_of(label, [](unsigned char c) { return c < 32 || c == 127; }) ||
         encode_native_preference_text(label, encoding()).size() > 8)
         throw std::invalid_argument("film.need_number");
-    const auto& row = layers(sheet_->data(), bank).at(track);
+    const auto& row = layers(sheet()->data(), bank).at(track);
     if (frame >= row.cells.size())
         throw std::out_of_range("xsheet.outside");
     auto name = decode_native_preference_text(row.name, encoding());
@@ -326,34 +333,35 @@ bool Project::place_exposure(
     auto registered = resolve_binding(key);
     if (registered && *registered != picked)
         throw std::logic_error("film.number_used");
-    if(registered && (row.cells[frame].marker&1) &&
-       held_label(sheet_->data(),bank,track,frame,encoding())==label)return false;
-    if(production_ && bank==ScoreBank::Derived) {
-        auto progress=production_->progress(sheet_->data(),encoding());
-        for(auto f=frame; f<row.cells.size() && (f==frame || !(row.cells[f].marker&9)); ++f)
-            if(auto* work=progress.at(track,f);work && work->locked)
+    if (registered && (row.cells[frame].marker & 1) &&
+        held_label(sheet()->data(), bank, track, frame, encoding()) == label)
+        return false;
+    if (production_ && bank == ScoreBank::Derived) {
+        auto progress = production_->progress(sheet()->data(), encoding());
+        for (auto f = frame; f < row.cells.size() && (f == frame || !(row.cells[f].marker & 9)); ++f)
+            if (auto* work = progress.at(track, f); work && work->locked)
                 throw std::invalid_argument("work.locked_native_number");
     }
     if (!registered) {
         // Relinking an explicitly disconnected number restores all its
         // occurrences in this one column without manufacturing a key in a hold.
-        if(auto it=mappings_.find(key);it!=mappings_.end() && !it->second)
-            return assign_number(key,frame,picked);
+        if (auto it = mappings_.find(key); it != mappings_.end() && !it->second)
+            return assign_number(key, frame, picked);
         // A drag explicitly selects a file for this one unambiguous number.
         // Do not redirect an existing exposure elsewhere in the column.
         for (std::size_t f = 0; f < row.cells.size(); ++f)
             if (f != frame && (row.cells[f].marker & 1) &&
-                held_label(sheet_->data(), bank, track, f, encoding()) == label)
+                held_label(sheet()->data(), bank, track, f, encoding()) == label)
                 throw std::logic_error("film.number_used");
-        return assign_number(key,frame,picked);
+        return assign_number(key, frame, picked);
     }
-    return set_exposure(*sheet_, bank, track, frame, {Mark::Drawing, label}, encoding());
+    return set_exposure(*sheet(), bank, track, frame, {Mark::Drawing, label}, encoding());
 }
-std::optional<DrawingId>
-Project::adjacent_exposure(ScoreBank bank, std::size_t track, std::size_t frame, int direction, bool wrap) const {
-    if (!sheet_ || !direction)
+std::optional<DrawingId> Project::adjacent_exposure(ScoreBank bank, std::size_t track, std::size_t frame, int direction,
+                                                    bool wrap) const {
+    if (!sheet() || !direction)
         return {};
-    const auto& cells = layers(sheet_->data(), bank).at(track).cells;
+    const auto& cells = layers(sheet()->data(), bank).at(track).cells;
     if (frame >= cells.size())
         throw std::out_of_range("Unknown exposure");
     for (std::size_t n = 1; n < cells.size(); ++n) {
@@ -370,10 +378,10 @@ Project::adjacent_exposure(ScoreBank bank, std::size_t track, std::size_t frame,
 }
 ExposureReport Project::exposure_report() const {
     ExposureReport result;
-    if (!sheet_)
+    if (!sheet())
         return result;
     for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
-        auto& rows = layers(sheet_->data(), bank);
+        auto& rows = layers(sheet()->data(), bank);
         for (std::size_t t = 0; t < rows.size(); ++t) {
             std::map<std::string, std::size_t> missing;
             for (std::size_t f = 0; f < rows[t].cells.size(); ++f) {
@@ -384,7 +392,7 @@ ExposureReport Project::exposure_report() const {
                     ++result.resolved;
                     continue;
                 }
-                auto label = held_label(sheet_->data(), bank, t, f, encoding()).value_or("");
+                auto label = held_label(sheet()->data(), bank, t, f, encoding()).value_or("");
                 const auto [it, inserted] = missing.emplace(label, result.missing.size());
                 if (inserted)
                     result.missing.push_back(
@@ -397,13 +405,13 @@ ExposureReport Project::exposure_report() const {
 }
 bool Project::seek(ScoreBank bank, std::size_t track, std::size_t frame) {
     auto id = resolve(bank, track, frame);
-    if (!sheet_)
+    if (!sheet())
         return false;
     const bool tracking = follow_ && id && bank == ScoreBank::Derived;
     const auto original = tracking ? original_at(track, frame) : OriginalMatch{};
     if (id)
         activate(*id);
-    sheet_->set_cursor(int(frame), int(track));
+    sheet()->set_cursor(int(frame), int(track));
     blank_ = !id;
     if (tracking && (original.id || !production_))
         track_original(original.id);
@@ -460,7 +468,8 @@ bool Project::set_reference_opacity(DrawingId id, unsigned percent, std::optiona
     if (!ref || ref->opacity == percent)
         return false;
     ref->opacity = percent;
-    if (ref->tracked) ref->follow_opacity_override=true;
+    if (ref->tracked)
+        ref->follow_opacity_override = true;
     ++light_revision_;
     return true;
 }
@@ -472,56 +481,101 @@ bool Project::set_reference_visible(DrawingId id, bool visible, ReferenceScope s
     ++light_revision_;
     return true;
 }
-bool Project::table_opacity(unsigned n){
-    if(n>100)throw std::out_of_range("Reference opacity must be between 0 and 100");
-    if(n==table_opacity_)return false;
-    table_opacity_=n;++light_revision_;return true;
+bool Project::table_opacity(unsigned n) {
+    if (n > 100)
+        throw std::out_of_range("Reference opacity must be between 0 and 100");
+    if (n == table_opacity_)
+        return false;
+    table_opacity_ = n;
+    ++light_revision_;
+    return true;
 }
-std::optional<Reference> Project::reference_info(DrawingId id,std::optional<ReferenceScope> scope) const {
-    const auto& list=scope?references(*scope):references();
-    auto it=std::ranges::find(list,id,&Reference::id);
-    if(it==list.end())return {};
+std::optional<Reference> Project::reference_info(DrawingId id, std::optional<ReferenceScope> scope) const {
+    const auto& list = scope ? references(*scope) : references();
+    auto it = std::ranges::find(list, id, &Reference::id);
+    if (it == list.end())
+        return {};
     return *it;
 }
 bool Project::configure_references(std::span<const Reference> values) {
     std::vector<Reference*> rows;
     rows.reserve(values.size());
     for (const auto& next : values) {
-        auto* row = find_reference(next.id,next.scope);
-        if (!row || std::ranges::find(rows,row)!=rows.end() || next.opacity>100 || next.tint>0xffffff ||
-            next.mode>PreviewReferenceMode::Halftone)
+        auto* row = find_reference(next.id, next.scope);
+        if (!row || std::ranges::find(rows, row) != rows.end() || next.opacity > 100 || next.tint > 0xffffff ||
+            next.mode > PreviewReferenceMode::Halftone)
             throw std::invalid_argument("light.invalid");
         (void)next.pose.inverse();
         (void)next.matrix().inverse();
         rows.push_back(row);
     }
     bool changed = false;
-    for (std::size_t i=0;i<rows.size();++i) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
         changed |= *rows[i] != values[i];
         *rows[i] = values[i];
     }
-    if (changed) ++light_revision_;
+    if (changed)
+        ++light_revision_;
     return changed;
 }
 bool Project::configure_reference(const Reference& next) {
-    auto* row=find_reference(next.id,next.scope);
-    if (!row || *row == next) return false;
-    return configure_references(std::span(&next,1));
+    auto* row = find_reference(next.id, next.scope);
+    if (!row || *row == next)
+        return false;
+    return configure_references(std::span(&next, 1));
 }
-bool Project::replace_reference(DrawingId from,DrawingId to,ReferenceScope scope){
-    auto* entry=find_reference(from,scope);
-    if(!entry || from==to)return false;
-    auto& before=drawing(from);auto& after=drawing(to);
-    if(before.bank!=after.bank||before.track!=after.track||after.pinned||to==active_)throw std::invalid_argument("light.invalid");
-    if(find_reference(to,scope))throw std::invalid_argument("light.duplicate");
-    entry->id=to;entry->tracked=false;
-    ++light_revision_;return true;
+bool Project::replace_reference(DrawingId from, DrawingId to, ReferenceScope scope) {
+    auto* entry = find_reference(from, scope);
+    if (!entry || from == to)
+        return false;
+    auto& before = drawing(from);
+    auto& after = drawing(to);
+    if (before.bank != after.bank || before.track != after.track || after.pinned || to == active_)
+        throw std::invalid_argument("light.invalid");
+    if (find_reference(to, scope))
+        throw std::invalid_argument("light.duplicate");
+    entry->id = to;
+    entry->tracked = false;
+    ++light_revision_;
+    return true;
 }
 void Project::clear_references() {
-    if(manual_.empty()&&!local_.contains(active_))return;
+    if (manual_.empty() && !local_.contains(active_))
+        return;
     manual_.clear();
     local_.erase(active_);
     ++light_revision_;
+}
+bool Project::has_light_tables() const {
+    return follow_ || !manual_.empty() ||
+           std::ranges::any_of(local_, [](const auto& row) { return !row.second.empty(); });
+}
+bool Project::clear_all_references() {
+    if (!has_light_tables())
+        return false;
+    auto& last = cleared_tables_.emplace();
+    last.shared.swap(manual_);
+    last.local.swap(local_);
+    last.following = std::exchange(follow_, false);
+    last.mappings = mapping_generation_;
+    last.revision = ++light_revision_;
+    return true;
+}
+bool Project::can_restore_references() const {
+    // A later registration or file deletion must never be overwritten by
+    // restoring a stale list of drawing IDs.
+    return cleared_tables_ && cleared_tables_->revision == light_revision_ &&
+           cleared_tables_->mappings == mapping_generation_;
+}
+bool Project::restore_cleared_references() {
+    if (!can_restore_references())
+        return false;
+    manual_.swap(cleared_tables_->shared);
+    local_.swap(cleared_tables_->local);
+    follow_ = cleared_tables_->following;
+    cleared_tables_.reset();
+    ++light_revision_;
+    return true;
 }
 bool Project::move_reference(DrawingId id, ReferenceScope from, ReferenceScope to, std::size_t gap) {
     if ((from == ReferenceScope::Drawing || to == ReferenceScope::Drawing) && (!active_ || blank_))
@@ -529,24 +583,28 @@ bool Project::move_reference(DrawingId id, ReferenceScope from, ReferenceScope t
     if (to == ReferenceScope::Drawing && active_ == id)
         throw std::invalid_argument("light.same");
     auto source = references(from);
-    auto it = std::ranges::find(source,id,&Reference::id);
-    if (it == source.end()) throw std::invalid_argument("light.invalid");
+    auto it = std::ranges::find(source, id, &Reference::id);
+    if (it == source.end())
+        throw std::invalid_argument("light.invalid");
     const auto index = std::size_t(it - source.begin());
     auto moved = *it;
     if (from == to) {
-        if (gap > source.size()) throw std::invalid_argument("light.invalid");
-        if (gap == index || gap == index + 1) return false;
+        if (gap > source.size())
+            throw std::invalid_argument("light.invalid");
+        if (gap == index || gap == index + 1)
+            return false;
         source.erase(it);
-        source.insert(source.begin() + (gap > index ? gap - 1 : gap),moved);
+        source.insert(source.begin() + (gap > index ? gap - 1 : gap), moved);
         (from == ReferenceScope::Shared ? manual_ : local_.at(active_)).swap(source);
     } else {
         auto target = references(to);
-        if (gap > target.size()) throw std::invalid_argument("light.invalid");
-        if (std::ranges::find(target,id,&Reference::id) != target.end())
+        if (gap > target.size())
+            throw std::invalid_argument("light.invalid");
+        if (std::ranges::find(target, id, &Reference::id) != target.end())
             throw std::invalid_argument("light.duplicate");
         moved.scope = to;
         moved.tracked = false;
-        target.insert(target.begin() + gap,moved);
+        target.insert(target.begin() + gap, moved);
         source.erase(it);
         // All allocation and input validation precede either publication.
         auto& local = local_[active_];
@@ -563,6 +621,41 @@ void Project::unreference(DrawingId id, std::optional<ReferenceScope> scope) {
     auto& list = ref->scope == ReferenceScope::Drawing ? local_.at(active_) : manual_;
     std::erase_if(list, [&](auto& r) { return r.id == id; });
     ++light_revision_;
+}
+DrawingId Project::insert_reference(Version version, DocumentData data, std::string name, DrawingId owner,
+                                    ReferenceScope scope, std::size_t gap, unsigned opacity) {
+    if (!version.drawing || version.asset.empty() || !version.revision || opacity > 100 || name.empty())
+        throw std::invalid_argument("light.invalid");
+    (void)drawing(owner);
+    auto& list = scope == ReferenceScope::Drawing ? local_[owner] : manual_;
+    if (gap > list.size())
+        throw std::invalid_argument("light.invalid");
+    auto found = std::ranges::find_if(drawings_, [&](const Drawing& d) {
+        return d.pinned && d.pinned->asset == version.asset && d.pinned->drawing &&
+               *d.pinned->drawing == *version.drawing;
+    });
+    DrawingId id{};
+    list.reserve(list.size() + 1);
+    if (found == drawings_.end()) {
+        append(std::move(data), {}, std::move(name));
+        auto& d = drawings_.back();
+        d.reference_only = true;
+        d.pinned = std::move(version);
+        id = d.id;
+    } else
+        id = found->id;
+    auto it = std::ranges::find(list, id, &Reference::id);
+    Reference added{id, opacity, false, true, scope};
+    if (it != list.end()) {
+        if (std::size_t(it - list.begin()) < gap)
+            --gap;
+        added = *it;
+        added.visible = true;
+        list.erase(it);
+    }
+    list.insert(list.begin() + gap, added);
+    ++light_revision_;
+    return id;
 }
 DrawingId Project::pin(Version version, fs::path local_source) {
     if (!version.revision || !version.drawing || version.asset.empty())
@@ -616,14 +709,14 @@ DrawingId Project::update_pin(DrawingId id) {
         for (auto& r : list)
             if (r.id == id)
                 r.id = key;
-    for (auto& binding:versions_)
-        if (binding.image==id) {
-            binding.image=key;
+    for (auto& binding : versions_)
+        if (binding.image == id) {
+            binding.image = key;
             ++version_revision_;
         }
-    for (auto& [_,display]:displays_)
-        if (display.image==id) {
-            display.image=key;
+    for (auto& [_, display] : displays_)
+        if (display.image == id) {
+            display.image = key;
             ++display_epoch_;
         }
     if (auto node = local_.extract(id); !node.empty()) {
@@ -636,19 +729,22 @@ DrawingId Project::update_pin(DrawingId id) {
     return key;
 }
 void Project::set_original_opacity(std::optional<unsigned> percent) {
-    if (percent && *percent>100)
+    if (percent && *percent > 100)
         throw std::out_of_range("Reference opacity must be between 0 and 100");
-    if (original_opacity_==percent) return;
-    original_opacity_=percent;
-    if (!percent) return;
-    bool changed=false;
-    for (auto& [_, rows]:local_)
-        for (auto& ref:rows)
-            if (ref.tracked && !ref.follow_opacity_override && ref.opacity!=*percent) {
-                ref.opacity=*percent;
-                changed=true;
+    if (original_opacity_ == percent)
+        return;
+    original_opacity_ = percent;
+    if (!percent)
+        return;
+    bool changed = false;
+    for (auto& [_, rows] : local_)
+        for (auto& ref : rows)
+            if (ref.tracked && !ref.follow_opacity_override && ref.opacity != *percent) {
+                ref.opacity = *percent;
+                changed = true;
             }
-    if (changed) ++light_revision_;
+    if (changed)
+        ++light_revision_;
 }
 void Project::track_original(std::optional<DrawingId> original) {
     if (!active_ || blank_)
@@ -657,8 +753,9 @@ void Project::track_original(std::optional<DrawingId> original) {
     auto tracked = std::ranges::find_if(list, &Reference::tracked);
     if (original && tracked != list.end() && tracked->id == original)
         return;
-    auto previous = tracked != list.end() ? *tracked :
-        Reference{0, original_opacity_.value_or(100), true, true, ReferenceScope::Drawing};
+    auto previous = tracked != list.end()
+                        ? *tracked
+                        : Reference{0, original_opacity_.value_or(100), true, true, ReferenceScope::Drawing};
     if (tracked != list.end()) {
         list.erase(tracked);
         ++light_revision_;
@@ -675,12 +772,12 @@ void Project::follow_original(bool on) {
     follow_ = on;
     if (!on) {
         for (auto& [_, list] : local_)
-            std::erase_if(list, [](const Reference& ref){return ref.tracked;});
+            std::erase_if(list, [](const Reference& ref) { return ref.tracked; });
         return;
     }
-    if (!sheet_ || !active_ || blank_)
+    if (!sheet() || !active_ || blank_)
         return;
-    const auto& g = sheet_->data().general;
+    const auto& g = sheet()->data().general;
     if (resolve(ScoreBank::Derived, g.current_layer, g.current_frame) == active_) {
         const auto match = original_at(g.current_layer, g.current_frame);
         if (match.id || !production_)
@@ -704,7 +801,7 @@ std::vector<Reference> Project::references_for(DrawingId owner) const {
             result.push_back(ref);
     };
     const auto it = local_.find(owner);
-    const auto local = it==local_.end() ? std::span<const Reference>{} : std::span<const Reference>{it->second};
+    const auto local = it == local_.end() ? std::span<const Reference>{} : std::span<const Reference>{it->second};
     for (auto& ref : local)
         if (!ref.tracked)
             add(ref);
@@ -715,30 +812,29 @@ std::vector<Reference> Project::references_for(DrawingId owner) const {
             add(ref);
     return result;
 }
-std::vector<Reference> Project::paging_references(DrawingId owner,unsigned owner_opacity) const {
-    if (!display_.show_all || display_.hidden || !active_ || blank_ || !owner) return {};
+std::vector<Reference> Project::paging_references(DrawingId owner, unsigned owner_opacity) const {
+    if (!display_.show_all || display_.hidden || !active_ || blank_ || !owner)
+        return {};
     auto rows = references_for(owner);
-    auto current = std::ranges::find(rows,active_,&Reference::id);
+    auto current = std::ranges::find(rows, active_, &Reference::id);
     Homography to_current;
-    if (current!=rows.end()) {
+    if (current != rows.end()) {
         // Artwork is always displayed and edited in its own space. Move
         // every background reference into that space, including mirroring.
-        const auto& base=active().document->data.base;
-        Homography flip{{current->flip_x?-1.:1.,0,current->flip_x?double(base.width()):0.,
-                         0,current->flip_y?-1.:1.,current->flip_y?double(base.height()):0.,0,0,1}};
-        to_current=(current->matrix()*flip).inverse();
+        const auto& base = active().document->data.base;
+        Homography flip{{current->flip_x ? -1. : 1., 0, current->flip_x ? double(base.width()) : 0., 0,
+                         current->flip_y ? -1. : 1., current->flip_y ? double(base.height()) : 0., 0, 0, 1}};
+        to_current = (current->matrix() * flip).inverse();
         rows.erase(current);
     }
-    if (active_!=owner && std::ranges::find(rows,owner,&Reference::id)==rows.end())
-        rows.push_back({owner,std::min(100u,owner_opacity)});
-    for (auto& r:rows) r=r.transformed(to_current);
+    if (active_ != owner && std::ranges::find(rows, owner, &Reference::id) == rows.end())
+        rows.push_back({owner, std::min(100u, owner_opacity)});
+    for (auto& r : rows)
+        r = r.transformed(to_current);
     return rows;
 }
-bool Project::stroke(DrawingKey target,
-                     const StylosPenSettings& settings,
-                     std::uint64_t color,
-                     std::span<const VectorBrushStrokeSample> points,
-                     const VectorBrushStrokeView& view) {
+bool Project::stroke(DrawingKey target, const StylosPenSettings& settings, std::uint64_t color,
+                     std::span<const VectorBrushStrokeSample> points, const VectorBrushStrokeView& view) {
     if (!editable() || active_ != target.id || !current(target))
         throw std::logic_error("Stale pen target");
     auto& doc = *active().document;
@@ -746,9 +842,7 @@ bool Project::stroke(DrawingKey target,
         throw std::invalid_argument("The vector pen requires a DGA drawing");
     return execute_stylos_pen(doc, settings, color, points, view);
 }
-bool Project::erase(DrawingKey target,
-                    const EraserSettings& settings,
-                    std::span<const VectorBrushStrokeSample> points,
+bool Project::erase(DrawingKey target, const EraserSettings& settings, std::span<const VectorBrushStrokeSample> points,
                     const VectorEraserStrokeView& view) {
     if (!editable() || active_ != target.id || !current(target))
         throw std::logic_error("Stale eraser target");
@@ -756,17 +850,17 @@ bool Project::erase(DrawingKey target,
     std::vector<VectorEraserStrokeSample> samples;
     for (auto p : points)
         samples.push_back({p.client, p.pressure});
-    auto r =
-        doc.data.dga
-            ? erase_drawing(doc,settings,samples,view,stylos_vector_eraser_targets(doc.data),{},false)
-            : execute_vector_eraser_stroke(doc, settings, samples, view);
+    auto r = doc.data.dga
+                 ? erase_drawing(doc, settings, samples, view, stylos_vector_eraser_targets(doc.data), {}, false)
+                 : execute_vector_eraser_stroke(doc, settings, samples, view);
     if (!r.handled || !r.error.empty())
         throw std::runtime_error(r.error.empty() ? "Unsupported eraser target" : r.error);
     return r.performed;
 }
-bool Project::bucket(DrawingKey target, Point point, Pixel color, const FillSettings& settings,
-                     Rect* local_damage, std::stop_token stop) {
-    if(local_damage)*local_damage={};
+bool Project::bucket(DrawingKey target, Point point, Pixel color, const FillSettings& settings, Rect* local_damage,
+                     std::stop_token stop) {
+    if (local_damage)
+        *local_damage = {};
     if (!editable() || active_ != target.id || !current(target))
         throw std::logic_error("Stale bucket target");
     auto& doc = *active().document;
@@ -783,9 +877,9 @@ bool Project::bucket(DrawingKey target, Point point, Pixel color, const FillSett
         throw std::runtime_error(r.error.empty() ? "Unsupported bucket target" : r.error);
     if (r.cancelled || (!r.changed && !r.storage_changed && !r.performed))
         return false;
-    if(local_damage)*local_damage=r.dirty;
-    doc.transact(
-        "Bucket", [&](DocumentData& data) { data = std::move(candidate); }, HistorySelection::PreserveCurrent);
+    if (local_damage)
+        *local_damage = r.dirty;
+    doc.transact("Bucket", [&](DocumentData& data) { data = std::move(candidate); }, HistorySelection::PreserveCurrent);
     return true;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -1,4 +1,5 @@
 #include "support.hpp"
+#include "../media/preview_image.hpp"
 #include "config_comparison.hpp"
 #include "retas/studio/content_id.hpp"
 #include <algorithm>
@@ -9,6 +10,56 @@ using namespace retas;
 using namespace retas::studio;
 using namespace retas::studio::config;
 namespace {
+void tool_units() {
+    StrokeOptions state;
+    auto input = InputProfile::read({}, state);
+    auto* item = input.edit_slot(input.current(Tool::Liquify));
+    require(item != nullptr, "no liquify preset");
+    state.tool = item->tool;
+    const auto id = item->id;
+    item->size_metric = true;
+    auto size = tool_size(state.tool, state, input);
+    require(size && size.metric, "liquify ignored unit override");
+    size.set(2.54);
+    auto pixels = *size.pixels;
+    require(std::abs(size.at_dpi(254) - 25) < .01, "liquify millimetres ignored owner resolution");
+    auto other = input.duplicate_tool(id, "Small tip");
+    input.edit_slot(other)->size_metric = false;
+    input.select(other, state);
+    auto second = tool_size(state.tool, state, input);
+    require(second && !second.metric, "unit shared by independent tools");
+    second.set(31);
+    input.selection_mask = input.modifiers(ui::Alt);
+    input.selection_action = 4;
+    input.native_units[Tool::Join] = true;
+    StrokeOptions loaded;
+    auto q = InputProfile::decode(input.encoded(state), loaded);
+    require(q.size_unit(Tool::Join) == true && q.size_unit(Tool::Liquify, id) == true &&
+                q.size_unit(Tool::Liquify, other) == false && q.slot(id)->options.process.diameter == pixels &&
+                q.slot(other)->options.process.diameter == 31,
+            "exported subtool sizes or units changed");
+    q.contact(id, loaded);
+    require(loaded.physical_width, "temporary contact did not resolve its own unit");
+    const auto alt = q.modifiers(ui::Alt);
+    require(q.selection_mode(Tool::SelectRegion, 1, alt) == 2 && q.selection_mode(Tool::Rectangle, 2, alt) == 1 &&
+                q.selection_mode(Tool::Pen, 1, alt) == 1 && q.selection_mode(Tool::SelectRegion, 1, 0) == 1,
+            "selection modifier leaked to another output or base mode");
+    q.selection_action = 3;
+    require(q.selection_mode(Tool::Trace, 0, alt) == 3, "selection intersect chord");
+}
+void preview_filters() {
+    auto img = std::make_shared<ui::Image>(9, 9);
+    img->rgba[0] = 255;
+    img->rgba[3] = 255;
+    auto tiny = media::fit_image(img, 1);
+    require(tiny->rgba[0] == 255 && tiny->rgba[3] == 3, "thumbnail dropped a fine line or darkened a translucent edge");
+    auto detail = media::fit_image(img, 20, true);
+    require(detail->width == 2 && detail->height == 2 && detail->rgba[0] == 255,
+            "content crop skipped the last nonempty pixel");
+    auto blurred = media::blur_image(img, 50);
+    require(blurred->rgba[7] > 0 && blurred->rgba[4] == 255 && img->rgba[7] == 0,
+            "blur modified the source or lost edge chroma");
+}
 Values factory() {
     Values v;
     v.keys = InputProfile::read({}, v.tools);
@@ -411,6 +462,8 @@ void staged_tools() {
 int main(int argc, char** argv) {
     try {
         Temporary tmp;
+        tool_units();
+        preview_filters();
         auto values = factory();
         if (argc == 4) {
             values.preferences = encode_preferences(Preferences::read(argv[1]));

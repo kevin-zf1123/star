@@ -49,22 +49,14 @@ Process::Process(const std::filesystem::path& program, Role role) {
         ~Cleanup() { DeleteProcThreadAttributeList(list); }
     } cleanup{start.lpAttributeList};
     HANDLE list[]{s.hStdInput, s.hStdOutput, s.hStdError};
-    if (!UpdateProcThreadAttribute(
-            start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, sizeof(list), nullptr, nullptr))
+    if (!UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, sizeof(list),
+                                   nullptr, nullptr))
         fail("Set worker handles");
     std::wstring command =
         L"\"" + program.wstring() + L"\" " + (role == Role::Render ? L"--render-channel" : L"--plugin-channel");
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(program.c_str(),
-                        command.data(),
-                        nullptr,
-                        nullptr,
-                        TRUE,
-                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                        nullptr,
-                        nullptr,
-                        &s,
-                        &pi))
+    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE,
+                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &s, &pi))
         fail("Launch child process");
     process.reset(pi.hProcess);
     CloseHandle(pi.hThread);
@@ -181,4 +173,4 @@ bool Endpoint::read(std::span<std::uint8_t> bytes) const {
     }
     return true;
 }
-} // namespace retas::studio::transport
+}  // namespace retas::studio::transport

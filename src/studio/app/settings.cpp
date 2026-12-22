@@ -19,7 +19,8 @@ Json read_settings(const fs::path& path) {
         throw std::invalid_argument("Invalid workspace settings path");
     const auto bytes = read_file(path);
     const auto settings = exchange::parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-    if (!settings.is_object() || (settings.value("application","")!="STAR" && settings.value("application","")!="RETAS Studio"))
+    if (!settings.is_object() ||
+        (settings.value("application", "") != "STAR" && settings.value("application", "") != "RETAS Studio"))
         throw std::invalid_argument("Choose a STAR settings file");
     return settings;
 }
@@ -35,48 +36,52 @@ void write_settings(const fs::path& path, const Json& j) {
 void validate(const ui::Glass& g) {
     (void)ui::trace(g, 0, g.index);
 }
-} // namespace
+}  // namespace
 #ifndef RETAS_MOBILE
 ui::WindowPlacement read_window_placement(const fs::path& path) {
     try {
-        const auto j=read_settings(path);
-        auto where=j.find("mainWindow");
-        if(where==j.end() || !where->is_object())return {};
-        const auto& record=*where;
-        auto rect=[](const Json& a) {
-            if(!a.is_array() || a.size()!=4 ||
-               !std::ranges::all_of(a,[](const Json& n){return n.is_number();}))return ui::Rect{};
-            return ui::Rect{a[0].get<float>(),a[1].get<float>(),a[2].get<float>(),a[3].get<float>()};
+        const auto j = read_settings(path);
+        auto where = j.find("mainWindow");
+        if (where == j.end() || !where->is_object())
+            return {};
+        const auto& record = *where;
+        auto rect = [](const Json& a) {
+            if (!a.is_array() || a.size() != 4 || !std::ranges::all_of(a, [](const Json& n) { return n.is_number(); }))
+                return ui::Rect{};
+            return ui::Rect{a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), a[3].get<float>()};
         };
         ui::WindowPlacement result;
-        result.bounds=rect(record.at("client"));
-        result.maximized=record.value("maximized",false);
-        if(auto it=record.find("workArea");it!=record.end()) {
-            result.work_area=rect(*it);
-            result.positioned=true;
-            result.display=record.value("display",std::string{});
-            result.content_scale=record.value("contentScale",1.f);
+        result.bounds = rect(record.at("client"));
+        result.maximized = record.value("maximized", false);
+        if (auto it = record.find("workArea"); it != record.end()) {
+            result.work_area = rect(*it);
+            result.positioned = true;
+            result.display = record.value("display", std::string{});
+            result.content_scale = record.value("contentScale", 1.f);
         }
-        if(result.valid())return result;
-    } catch(const std::exception&) {
+        if (result.valid())
+            return result;
+    } catch (const std::exception&) {
         // A bad placement is independent of named workspaces and input.
     }
     return {};
 }
-void save_window_placement(const fs::path& path,const ui::WindowPlacement& state) {
-    if(path.empty() || !state.valid())return;
-    auto j=read_settings(path);
-    auto rect=[](ui::Rect r){return Json::array({r.x,r.y,r.w,r.h});};
-    Json record{{"client",rect(state.bounds)},{"maximized",state.maximized}};
-    if(state.positioned) {
-        record["workArea"]=rect(state.work_area);
-        record["contentScale"]=state.content_scale;
-        record["display"]=state.display;
+void save_window_placement(const fs::path& path, const ui::WindowPlacement& state) {
+    if (path.empty() || !state.valid())
+        return;
+    auto j = read_settings(path);
+    auto rect = [](ui::Rect r) { return Json::array({r.x, r.y, r.w, r.h}); };
+    Json record{{"client", rect(state.bounds)}, {"maximized", state.maximized}};
+    if (state.positioned) {
+        record["workArea"] = rect(state.work_area);
+        record["contentScale"] = state.content_scale;
+        record["display"] = state.display;
     }
-    if(j.contains("mainWindow") && j.at("mainWindow")==record)return;
-    j["application"]="STAR";
-    j["mainWindow"]=std::move(record);
-    write_settings(path,j);
+    if (j.contains("mainWindow") && j.at("mainWindow") == record)
+        return;
+    j["application"] = "STAR";
+    j["mainWindow"] = std::move(record);
+    write_settings(path, j);
 }
 #endif
 fs::path Preferences::default_path() {
@@ -105,108 +110,147 @@ void Preferences::adopt_previous(const fs::path& path) {
     // Old input trials used a different directory for every bundle name.
     // Merge independently saved preferences and layouts just once, with a
     // new-file publication. Never replace an existing STAR configuration.
-    if(path.empty() || fs::exists(path) || fs::is_symlink(path))return;
-    const auto target=path.parent_path();
-    auto previous=target.parent_path()/"RETAS Studio Rebuild";
-    if(!fs::is_directory(fs::symlink_status(previous)) || fs::is_symlink(target))return;
+    if (path.empty() || fs::exists(path) || fs::is_symlink(path))
+        return;
+    const auto target = path.parent_path();
+    auto previous = target.parent_path() / "RETAS Studio Rebuild";
+    if (!fs::is_directory(fs::symlink_status(previous)) || fs::is_symlink(target))
+        return;
     std::vector<fs::path> roots{previous};
-    auto trials=previous/"Input Trial";
-    if(fs::is_directory(fs::symlink_status(trials))){
+    auto trials = previous / "Input Trial";
+    if (fs::is_directory(fs::symlink_status(trials))) {
         roots.push_back(trials);
-        for(const auto& child:fs::directory_iterator(trials,fs::directory_options::skip_permission_denied))
-            if(fs::is_directory(child.symlink_status()) && utf8(child.path().filename()).starts_with("RETAS Studio"))
+        for (const auto& child : fs::directory_iterator(trials, fs::directory_options::skip_permission_denied))
+            if (fs::is_directory(child.symlink_status()) && utf8(child.path().filename()).starts_with("RETAS Studio"))
                 roots.push_back(child.path());
     }
-    auto sources=[&](const char* name) {
+    auto sources = [&](const char* name) {
         std::vector<fs::path> files;
-        for(auto& dir:roots){
-            auto file=dir/name;
-            if(fs::is_regular_file(fs::symlink_status(file)))files.push_back(file);
+        for (auto& dir : roots) {
+            auto file = dir / name;
+            if (fs::is_regular_file(fs::symlink_status(file)))
+                files.push_back(file);
         }
-        std::ranges::sort(files,{},[](auto& path){return fs::last_write_time(path);});
+        std::ranges::sort(files, {}, [](auto& path) { return fs::last_write_time(path); });
         return files;
     };
-    Json merged=Json::object();
-    for(auto& file:sources("settings.json")){
-        try{
-            auto j=read_settings(file);
+    Json merged = Json::object();
+    for (auto& file : sources("settings.json")) {
+        try {
+            auto j = read_settings(file);
             (void)Preferences::read(file);
-            auto layouts=Layouts::read(file);
-            for(auto& [key,value]:j.items())if(key!="workspaces")merged[key]=value;
-            if(j.contains("workspaces")&&!layouts.damaged){
-                auto& src=j.at("workspaces");
-                auto& dst=merged["workspaces"];
-                if(src.contains("session"))dst["session"]=src.at("session");
-                if(src.contains("selected"))dst["selected"]=src.at("selected");
-                if(!dst.contains("named"))dst["named"]=Json::object();
-                for(auto& [key,value]:src.at("named").items())dst["named"][key]=value;
+            auto layouts = Layouts::read(file);
+            for (auto& [key, value] : j.items())
+                if (key != "workspaces")
+                    merged[key] = value;
+            if (j.contains("workspaces") && !layouts.damaged) {
+                auto& src = j.at("workspaces");
+                auto& dst = merged["workspaces"];
+                if (src.contains("session"))
+                    dst["session"] = src.at("session");
+                if (src.contains("selected"))
+                    dst["selected"] = src.at("selected");
+                if (!dst.contains("named"))
+                    dst["named"] = Json::object();
+                for (auto& [key, value] : src.at("named").items())
+                    dst["named"][key] = value;
             }
-        }catch(const std::exception&){continue;}
+        } catch (const std::exception&) {
+            continue;
+        }
     }
-    if(merged.empty())return;
+    if (merged.empty())
+        return;
     fs::create_directories(target);
-    auto copy_if_missing=[](const fs::path& from,const fs::path& to){
-        if(!fs::is_regular_file(fs::symlink_status(from)) || fs::symlink_status(to).type()!=fs::file_type::not_found)return;
-        fs::copy_file(from,to,fs::copy_options::skip_existing);
+    auto copy_if_missing = [](const fs::path& from, const fs::path& to) {
+        if (!fs::is_regular_file(fs::symlink_status(from)) || fs::symlink_status(to).type() != fs::file_type::not_found)
+            return;
+        fs::copy_file(from, to, fs::copy_options::skip_existing);
     };
-    for(auto file:{"settings.input.json","settings.brushes.msgpack","stylos-input.json","brushes.msgpack","settings.session.msgpack"}){
-        auto available=sources(file);
-        if(available.empty())continue;
-        const auto& from=available.back();
-        const auto destination=target/file;
-        if(std::string_view(file)=="settings.session.msgpack"){
-            auto members=from;members+=".projects";
-            if(fs::is_directory(fs::symlink_status(members))){
-                auto parts=destination;parts+=".projects";
-                if(fs::is_symlink(parts))continue;
+    for (auto file : {"settings.input.json", "settings.brushes.msgpack", "stylos-input.json", "brushes.msgpack",
+                      "settings.session.msgpack"}) {
+        auto available = sources(file);
+        if (available.empty())
+            continue;
+        const auto& from = available.back();
+        const auto destination = target / file;
+        if (std::string_view(file) == "settings.session.msgpack") {
+            auto members = from;
+            members += ".projects";
+            if (fs::is_directory(fs::symlink_status(members))) {
+                auto parts = destination;
+                parts += ".projects";
+                if (fs::is_symlink(parts))
+                    continue;
                 fs::create_directories(parts);
-                for(auto& entry:fs::directory_iterator(members)){
-                    auto id=utf8(entry.path().stem());
-                    if(entry.path().extension()==".msgpack" && id.size()==32 && id.find_first_not_of("0123456789abcdef")==id.npos)
-                        copy_if_missing(entry.path(),parts/entry.path().filename());
+                for (auto& entry : fs::directory_iterator(members)) {
+                    auto id = utf8(entry.path().stem());
+                    if (entry.path().extension() == ".msgpack" && id.size() == 32 &&
+                        id.find_first_not_of("0123456789abcdef") == id.npos)
+                        copy_if_missing(entry.path(), parts / entry.path().filename());
                 }
             }
         }
-        copy_if_missing(from,destination);
+        copy_if_missing(from, destination);
     }
-    merged["application"]="STAR";
-    auto data=merged.dump(2)+"\n";
-    storage_detail::write_new_checked(path,{reinterpret_cast<const std::uint8_t*>(data.data()),data.size()},{});
+    merged["application"] = "STAR";
+    auto data = merged.dump(2) + "\n";
+    storage_detail::write_new_checked(path, {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()}, {});
 }
 namespace {
-template<class Map> auto tablet_item(const Map& profiles, ui::TabletModel model) {
-    if (auto it=profiles.find(model); it!=profiles.end()) return it;
-    if (auto it=profiles.find({model.vendor,0}); it!=profiles.end()) return it;
+template <class Map> auto tablet_item(const Map& profiles, ui::TabletModel model) {
+    if (auto it = profiles.find(model); it != profiles.end())
+        return it;
+    if (auto it = profiles.find({model.vendor, 0}); it != profiles.end())
+        return it;
     return profiles.find({});
 }
-} // namespace
+}  // namespace
 unsigned Preferences::side_eraser(ui::TabletModel model) const {
-    auto it=tablet_item(eraser_buttons,model);
-    return it==eraser_buttons.end()?0:it->second;
+    auto it = tablet_item(eraser_buttons, model);
+    return it == eraser_buttons.end() ? 0 : it->second;
 }
-const brush::PressureCurve& Preferences::response(unsigned vendor,bool tilt,unsigned product) const {
-    const auto& curves=tilt?tilt_curves:pressure_curves;
-    if (auto it=tablet_item(curves,{vendor,product}); it!=curves.end()) return it->second;
+const brush::PressureCurve& Preferences::response(unsigned vendor, bool tilt, unsigned product) const {
+    const auto& curves = tilt ? tilt_curves : pressure_curves;
+    if (auto it = tablet_item(curves, {vendor, product}); it != curves.end())
+        return it->second;
     static const brush::PressureCurve identity;
     return identity;
 }
-ui::Point Preferences::tilt(unsigned vendor,float x,float y,unsigned product) const {
-    if (!std::isfinite(x)||!std::isfinite(y))return {};
-    auto raw=std::max(std::abs(x),std::abs(y));
-    if (raw==0)return {};
-    if(tilt_curves.empty()&&raw<=90)return {x,y};
-    float mapped=response(vendor,true,product).map(raw/90.f)*90.f;
-    return {x/raw*mapped,y/raw*mapped};
+ui::Point Preferences::tilt(unsigned vendor, float x, float y, unsigned product) const {
+    if (!std::isfinite(x) || !std::isfinite(y))
+        return {};
+    auto raw = std::max(std::abs(x), std::abs(y));
+    if (raw == 0)
+        return {};
+    if (tilt_curves.empty() && raw <= 90)
+        return {x, y};
+    float mapped = response(vendor, true, product).map(raw / 90.f) * 90.f;
+    return {x / raw * mapped, y / raw * mapped};
 }
 Preferences Preferences::read(const fs::path& path) {
-    return config::decode_preferences(read_settings(path));
+    const auto record = read_settings(path);
+    auto result = config::decode_preferences(record);
+    // Library locations belong to this machine, not to a portable tool backup.
+    auto local = [&](const char* key) {
+        if (auto it = record.find(key); it != record.end() && it->is_string()) {
+            const auto& text = it->get_ref<const std::string&>();
+            if (text.find('\0') == text.npos && path_of(text).is_absolute())
+                return path_of(text);
+        }
+        return fs::path{};
+    };
+    result.csp_tools = local("cspTools");
+    result.csp_materials = local("cspMaterials");
+    return result;
 }
 Preferences config::decode_preferences(const Json& j) {
     Preferences prefs;
     prefs.language = j.value("language", prefs.language);
     if (auto it = j.find("backupFolder"); it != j.end() && it->is_string()) {
         const auto& text = it->get_ref<const std::string&>();
-        if (text.find('\0') == text.npos && path_of(text).is_absolute()) prefs.backup_folder = path_of(text);
+        if (text.find('\0') == text.npos && path_of(text).is_absolute())
+            prefs.backup_folder = path_of(text);
     }
     for (auto c : j.value("traceColors", std::vector<unsigned>{}))
         if (c <= 0xffffff && std::ranges::find(drawing_colors, c) == drawing_colors.end() &&
@@ -219,31 +263,31 @@ Preferences config::decode_preferences(const Json& j) {
         auto& options = prefs.liquid;
         auto touch = l.value("touch", "pen"), taps = l.value("fingerTaps", "history"),
              pen = l.value("pencilDoubleTap", "eraser");
-        options.touch = touch == "off"    ? TouchPolicy::Off
-                        : touch == "draw" ? TouchPolicy::Draw
-                                          : TouchPolicy::PenOnly;
+        options.touch = touch == "off" ? TouchPolicy::Off : touch == "draw" ? TouchPolicy::Draw : TouchPolicy::PenOnly;
         options.taps = taps == "off"        ? FingerTaps::Disabled
                        : taps == "drawings" ? FingerTaps::PreviousNext
                                             : FingerTaps::UndoRedo;
-        options.pencil = pen == "off"     ? PencilTap::Disabled
-                         : pen == "cycle" ? PencilTap::Cycle
-                                          : PencilTap::PenEraser;
+        options.pencil = pen == "off" ? PencilTap::Disabled : pen == "cycle" ? PencilTap::Cycle : PencilTap::PenEraser;
         options.rotate = l.value("rotate", true);
         options.quick_fit = l.value("quickFit", true);
         options.clipboard = l.value("clipboard", true);
-        options.draft_swipe=l.value("swipeToDraft",true);
-        const auto action=l.value("draftAction",std::string("switch"));
-        options.draft=action=="layer"?DraftAction::Layer:action=="track"?DraftAction::Track:DraftAction::Switch;
+        options.draft_swipe = l.value("swipeToDraft", true);
+        const auto action = l.value("draftAction", std::string("switch"));
+        options.draft = action == "layer"   ? DraftAction::Layer
+                        : action == "track" ? DraftAction::Track
+                                            : DraftAction::Switch;
         options.rapid = l.value("rapid", false);
         options.reduce_motion = l.value("reduceMotion", false);
         for (auto c : l.value("favoriteColors", std::vector<unsigned>{}))
             if (c <= 0xffffff && std::ranges::find(options.favorites, c) == options.favorites.end())
                 options.favorites.push_back(c);
-        auto rest=l.value("pageReturn",std::string("path"));
-        options.page_return=rest=="direct"?PageReturn::Direct:rest=="stay"?PageReturn::Stay:PageReturn::Sequential;
-        options.single_stage=l.value("singleExposureStage",false);
-        options.suffixes=l.value("stageSuffixes",options.suffixes);
-        options.show_background=l.value("showBackground",false);
+        auto rest = l.value("pageReturn", std::string("path"));
+        options.page_return = rest == "direct" ? PageReturn::Direct
+                              : rest == "stay" ? PageReturn::Stay
+                                               : PageReturn::Sequential;
+        options.single_stage = l.value("singleExposureStage", false);
+        options.suffixes = l.value("stageSuffixes", options.suffixes);
+        options.show_background = l.value("showBackground", false);
         prefs.liquid.subtools = l.value("subtools", false);
         prefs.liquid.group_order = l.value("groupOrder", prefs.liquid.group_order);
         prefs.liquid.child_order = l.value("childOrder", prefs.liquid.child_order);
@@ -253,21 +297,66 @@ Preferences config::decode_preferences(const Json& j) {
     auto snap = j.value("floatingDock", "hold");
     prefs.snap = snap == "free" ? DockSnap::Free : snap == "instant" ? DockSnap::Immediate : DockSnap::Deliberate;
     prefs.light = j.value("light", prefs.light);
-    if(auto it=j.find("workspaceAppearance");it!=j.end() && it->is_object()) {
-        auto& style=prefs.appearance;
-        using Tone=WorkspaceAppearance::Sheet;
-        if(auto mode=it->find("sheet");mode!=it->end())
-            style.sheet=*mode=="light"?Tone::Light:*mode=="dark"?Tone::Dark:*mode=="custom"?Tone::Custom:Tone::Follow;
-        if(auto paper=it->find("paper");paper!=it->end() && paper->is_number_unsigned() && *paper<=0xffffff)
-            style.paper=paper->get<unsigned>();
-        else if(style.sheet==Tone::Custom)style.sheet=Tone::Follow;
-        if(auto image=it->find("background");image!=it->end() && image->is_string() &&
-           WorkspaceAppearance::managed_image(image->get_ref<const std::string&>())) {
-            style.background=image->get<std::string>();
-            if(auto name=it->find("name");name!=it->end() && name->is_string())style.name=name->get<std::string>();
+    auto palette = [&](const char* name, std::vector<unsigned>& colors) {
+        auto i = j.find(name);
+        if (i == j.end() || !i->is_array() || i->size() > 64)
+            return;
+        std::vector<unsigned> next;
+        for (auto& v : *i) {
+            if (!v.is_number_unsigned() || v > 0xffffff)
+                return;
+            next.push_back(v.get<unsigned>());
         }
-        if(auto alpha=it->find("opacity");alpha!=it->end() && alpha->is_number_unsigned() && *alpha<=100)
-            style.opacity=alpha->get<unsigned>();
+        colors = std::move(next);
+    };
+    palette("drawingPlanes", prefs.default_planes);
+    palette("drawingSwatches", prefs.trace_palette);
+    if (auto it = j.find("workspaceAppearance"); it != j.end() && it->is_object()) {
+        auto& style = prefs.appearance;
+        auto number = [&](const char* key, unsigned& dest, unsigned low, unsigned high) {
+            if (auto field = it->find(key);
+                field != it->end() && field->is_number_unsigned() && *field >= low && *field <= high)
+                dest = field->get<unsigned>();
+        };
+        style.system_theme = it->value("systemTheme", false);
+        style.lock_orientation = it->value("lockOrientation", false);
+        number("darkGlassRGB", style.glass_rgb[0], 0, 0xffffff);
+        number("lightGlassRGB", style.glass_rgb[1], 0, 0xffffff);
+        number("darkGlassOpacity", style.glass_alpha[0], 0, 100);
+        number("lightGlassOpacity", style.glass_alpha[1], 0, 100);
+        number("cropX", style.crop_x, 0, 1000);
+        number("cropY", style.crop_y, 0, 1000);
+        number("cropZoom", style.crop_zoom, 100, 500);
+        number("blur", style.blur, 0, 100);
+        number("overlay", style.overlay, 0, 0xffffff);
+        number("overlayOpacity", style.overlay_opacity, 0, 100);
+        number("filmSize", style.film_size, 60, 240);
+        number("layerSize", style.layer_size, 60, 240);
+        number("timelineSize", style.timeline_size, 60, 240);
+        number("gallerySize", style.gallery_size, 60, 240);
+        style.crop_film = it->value("cropFilm", false);
+        style.crop_timeline = it->value("cropTimeline", false);
+        style.crop_layers = it->value("cropLayers", false);
+        style.crop_gallery = it->value("cropGallery", false);
+        using Tone = WorkspaceAppearance::Sheet;
+        if (auto mode = it->find("sheet"); mode != it->end())
+            style.sheet = *mode == "light"    ? Tone::Light
+                          : *mode == "dark"   ? Tone::Dark
+                          : *mode == "custom" ? Tone::Custom
+                                              : Tone::Follow;
+        if (auto paper = it->find("paper"); paper != it->end() && paper->is_number_unsigned() && *paper <= 0xffffff)
+            style.paper = paper->get<unsigned>();
+        else if (style.sheet == Tone::Custom)
+            style.sheet = Tone::Follow;
+        if (auto image = it->find("background");
+            image != it->end() && image->is_string() &&
+            WorkspaceAppearance::managed_image(image->get_ref<const std::string&>())) {
+            style.background = image->get<std::string>();
+            if (auto name = it->find("name"); name != it->end() && name->is_string())
+                style.name = name->get<std::string>();
+        }
+        if (auto alpha = it->find("opacity"); alpha != it->end() && alpha->is_number_unsigned() && *alpha <= 100)
+            style.opacity = alpha->get<unsigned>();
     }
     prefs.vertical = j.value("vertical", prefs.vertical);
     prefs.vsync = j.value("vsync", prefs.vsync);
@@ -291,18 +380,18 @@ Preferences config::decode_preferences(const Json& j) {
         prefs.trackpad_rotate = it->value("rotate", true);
         prefs.trackpad_swipe = it->value("swipe", true);
     }
-    if (auto fill=j.find("slideFill");fill!=j.end()) {
-        prefs.slide_fill=fill->value("enabled",true);
-        prefs.fill_over=fill->value("overwrite",false);
-        prefs.bucket.close_gap_on=fill->value("bridge",false);
-        prefs.bucket.close_gap_distance_px=std::clamp(fill->value("gap",5),0,200);
-        prefs.bucket.color_margin=std::clamp(fill->value("margin",0),0,255);
-        prefs.bucket.stop_if_leaked=fill->value("stopLeak",false);
-        prefs.bucket.fill_separated=fill->value("separated",false);
-        prefs.bucket.use_light_line=fill->value("lightLine",false);
-        prefs.bucket.use_light_color=fill->value("lightColor",false);
+    if (auto fill = j.find("slideFill"); fill != j.end()) {
+        prefs.slide_fill = fill->value("enabled", true);
+        prefs.fill_over = fill->value("overwrite", false);
+        prefs.bucket.close_gap_on = fill->value("bridge", false);
+        prefs.bucket.close_gap_distance_px = std::clamp(fill->value("gap", 5), 0, 200);
+        prefs.bucket.color_margin = std::clamp(fill->value("margin", 0), 0, 255);
+        prefs.bucket.stop_if_leaked = fill->value("stopLeak", false);
+        prefs.bucket.fill_separated = fill->value("separated", false);
+        prefs.bucket.use_light_line = fill->value("lightLine", false);
+        prefs.bucket.use_light_color = fill->value("lightColor", false);
     }
-    if (const auto it=j.find("finishExport");it!=j.end()) {
+    if (const auto it = j.find("finishExport"); it != j.end()) {
         auto& o = prefs.finish_export;
         o.format = finish::Format(std::clamp(it->value("format", int(o.format)), 0, int(finish::Format::Pict)));
         o.selected = it->value("groups", o.selected);
@@ -317,151 +406,179 @@ Preferences config::decode_preferences(const Json& j) {
         o.png16 = it->value("png16", o.png16);
         o.pal = it->value("pal", o.pal);
         o.interlaced = it->value("interlaced", o.interlaced);
-        o.jpeg_quality = std::clamp(it->value("jpegQuality", o.jpeg_quality),0,100);
-        if (auto a=it->find("profiles"); a!=it->end() && a->is_array())
-            for (std::size_t i=0;i<std::min(a->size(),o.style.size());++i) {
-                const auto& row=a->at(i);
-                auto& s=o.style[i];
-                s.include=row.value("include",s.include);
-                s.vectors=finish::VectorMode(std::clamp(row.value("vectors",int(s.vectors)),0,2));
-                s.vector_level=std::clamp(row.value("vectorLevel",100),0,255);
-                s.raster_level=std::clamp(row.value("rasterLevel",100),0,255);
-                s.binary_raster=row.value("binary",true);
-                s.change_main=row.value("changeMain",false);
-                s.main_color=row.value("main",0u)&0xffffff;
-                s.join=row.value("join",false);
-                s.gap_mm=std::max(0.,row.value("gap",.5));
+        o.jpeg_quality = std::clamp(it->value("jpegQuality", o.jpeg_quality), 0, 100);
+        if (auto a = it->find("profiles"); a != it->end() && a->is_array())
+            for (std::size_t i = 0; i < std::min(a->size(), o.style.size()); ++i) {
+                const auto& row = a->at(i);
+                auto& s = o.style[i];
+                s.include = row.value("include", s.include);
+                s.vectors = finish::VectorMode(std::clamp(row.value("vectors", int(s.vectors)), 0, 2));
+                s.vector_level = std::clamp(row.value("vectorLevel", 100), 0, 255);
+                s.raster_level = std::clamp(row.value("rasterLevel", 100), 0, 255);
+                s.binary_raster = row.value("binary", true);
+                s.change_main = row.value("changeMain", false);
+                s.main_color = row.value("main", 0u) & 0xffffff;
+                s.join = row.value("join", false);
+                s.gap_mm = std::max(0., row.value("gap", .5));
             }
     }
-    if (auto it=j.find("motionExport");it!=j.end()) {
-        auto& m=prefs.video_export;
-        m.format=media::MovieFormat(std::clamp(it->value("format",0),0,2));
-        m.ask=it->value("ask",true);
-        m.range=it->value("playbackOnly",false);
-        m.sound=it->value("audio",false);
-        m.show_shadow=it->value("showShadow",true);
-        m.underlay=it->value("video",false);
-        m.folder=it->value("folder",false);
-        m.layers=it->value("layers",false);
-        m.lo=it->value("lo",false);
-        m.base=it->value("base",std::string{});
-        m.directory=path_of(it->value("directory",std::string{}));
-        m.bookmark=it->value("bookmark",Bytes{});
+    if (auto it = j.find("motionExport"); it != j.end()) {
+        auto& m = prefs.video_export;
+        m.format = media::MovieFormat(std::clamp(it->value("format", 0), 0, 2));
+        m.ask = it->value("ask", true);
+        m.range = it->value("playbackOnly", false);
+        m.timeline = it->value("timelineSource", false);
+        m.sound = it->value("audio", false);
+        m.show_shadow = it->value("showShadow", true);
+        m.underlay = it->value("video", false);
+        m.folder = it->value("folder", false);
+        m.layers = it->value("layers", false);
+        m.lo = it->value("lo", false);
+        m.base = it->value("base", std::string{});
+        m.directory = path_of(it->value("directory", std::string{}));
+        m.bookmark = it->value("bookmark", Bytes{});
     }
-    prefs.store_references=j.value("copyReferences",false);
-    if(auto it=j.find("print");it!=j.end()) {
-        auto& p=prefs.page;
-        p.paper=print::Paper(std::clamp(it->value("paper",0),0,3));
-        p.landscape=it->value("landscape",false);
-        p.fit=it->value("fit",true);
-        p.frames=it->value("frames",true);
-        p.margin_mm=it->value("margin",p.margin_mm);
-        p.rows=it->value("rows",p.rows);
-        p.tracks=it->value("tracks",p.tracks);
+    prefs.store_references = j.value("copyReferences", false);
+    if (auto it = j.find("print"); it != j.end()) {
+        auto& p = prefs.page;
+        p.paper = print::Paper(std::clamp(it->value("paper", 0), 0, 3));
+        p.landscape = it->value("landscape", false);
+        p.fit = it->value("fit", true);
+        p.frames = it->value("frames", true);
+        p.margin_mm = it->value("margin", p.margin_mm);
+        p.rows = it->value("rows", p.rows);
+        p.tracks = it->value("tracks", p.tracks);
     }
     prefs.reopen = j.value("reopen", true);
     prefs.write_back = j.value("autosaveOriginals", true);
-    prefs.every_step=j.value("autosaveEveryStep",false);
+    prefs.every_step = j.value("autosaveEveryStep", false);
     auto seconds = j.value("autosaveSeconds", 60);
     if (seconds >= 0)
         prefs.autosave_seconds = unsigned(seconds);
     prefs.physical_width = j.value("brushUnit", "px") == "mm";
-    auto read_curves=[&](const char* key,auto& target) {
-        auto found=j.find(key);
-        if(found==j.end())return;
+    prefs.exponential_size = j.value("exponentialBrushSize", false);
+    prefs.history.enabled = j.value("undoNonCanvas", false);
+    prefs.history.classes = j.value("undoClasses", HistoryOptions::all) & HistoryOptions::all;
+    prefs.brush_size_base =
+        std::clamp(j.value("brushSizeBase", 1.20), SizeSteps::minimum_base, SizeSteps::maximum_base);
+    auto read_curves = [&](const char* key, auto& target) {
+        auto found = j.find(key);
+        if (found == j.end())
+            return;
         for (const auto& profile : *found) {
             brush::Graph points;
             for (auto& p : profile.at("points"))
                 points.points.push_back({p.at(0).get<double>(), p.at(1).get<double>()});
-            ui::TabletModel device{profile.at("vendor").get<unsigned>(),profile.value("product",0u)};
+            ui::TabletModel device{profile.at("vendor").get<unsigned>(), profile.value("product", 0u)};
             target.try_emplace(device, std::move(points));
         }
     };
-    read_curves("pressureCurves",prefs.pressure_curves);
-    read_curves("tiltCurves",prefs.tilt_curves);
-    if (auto found=j.find("penEraserButtons"); found!=j.end() && found->is_array())
-        for (const auto& raw:*found) {
-            const auto buttons=raw.value("mask",0u);
-            if (buttons<=3)
-                prefs.eraser_buttons[{raw.at("vendor").get<unsigned>(),raw.value("product",0u)}]=buttons;
+    read_curves("pressureCurves", prefs.pressure_curves);
+    read_curves("tiltCurves", prefs.tilt_curves);
+    if (auto found = j.find("penEraserButtons"); found != j.end() && found->is_array())
+        for (const auto& raw : *found) {
+            const auto buttons = raw.value("mask", 0u);
+            if (buttons <= 3)
+                prefs.eraser_buttons[{raw.at("vendor").get<unsigned>(), raw.value("product", 0u)}] = buttons;
         }
     prefs.bridge_drag_gaps = j.value("bridgeDragGaps", true);
-    prefs.normalize_sut_multiply = j.value("normalizeSutMultiply", true);
-    prefs.implicit_canvas = j.value("useCanvasWithoutSelection",false);
-    prefs.canvas_antialias = j.value("canvasAntialias",true);
-    prefs.paper_guides = j.value("paperGuides",true);
+    prefs.normalize_sut_multiply = j.value("normalizeSutMultiply", false);
+    prefs.implicit_canvas = j.value("useCanvasWithoutSelection", false);
+    prefs.canvas_antialias = j.value("canvasAntialias", true);
+    prefs.paper_guides = j.value("paperGuides", true);
+    if (auto it = j.find("referenceControls"); it != j.end() && it->is_object()) {
+        auto& controls = prefs.reference_controls;
+        controls.rotate_drag = it->value("rotateDrag", false);
+        controls.click_center = it->value("clickCenter", true);
+        controls.keep_ratio = it->value("keepRatio", false);
+        controls.touch_move = it->value("touchMove", false);
+        controls.touch_scale = it->value("touchScale", false);
+        controls.touch_rotate = it->value("touchRotate", false);
+    }
     if (auto scope = j.find("modifierScope"); scope != j.end() && scope->is_number_unsigned() && *scope < 6)
         prefs.modifier_scope = scope->get<std::size_t>();
     auto selection = j.value("lineSelection", 0x321u);
-    if (selection == 0x322 || selection == 0x324) prefs.line_selection = selection;
+    if (selection == 0x322 || selection == 0x324)
+        prefs.line_selection = selection;
     prefs.auto_shadow = j.value("autoShadowBoundary", true);
     prefs.live_antialias = j.value("liveAntialias", true);
     prefs.film_cache = j.value("backgroundFilm", true);
     prefs.motion_shadow = j.value("motionShowShadow", true);
     prefs.motion_playhead = j.value("motionStartAtPlayhead", true);
-    prefs.gpu_exposures=j.value("gpuExposures",prefs.gpu_exposures);
+    prefs.gpu_exposures = j.value("gpuExposures", prefs.gpu_exposures);
     prefs.exposure_cache = unsigned(std::clamp(j.value("backgroundExposures", int(prefs.exposure_cache)), 0, 2));
-    if(auto it=j.find("renderCache");it!=j.end()) {
-        auto& c=prefs.cache_policy;
-        const auto bytes=[&](const char* key) {
-            if(!it->contains(key))return std::uint64_t{};
-            const auto& value=it->at(key);
-            if(!value.is_number_unsigned())throw std::invalid_argument("cache.number");
+    if (auto it = j.find("renderCache"); it != j.end()) {
+        auto& c = prefs.cache_policy;
+        const auto bytes = [&](const char* key) {
+            if (!it->contains(key))
+                return std::uint64_t{};
+            const auto& value = it->at(key);
+            if (!value.is_number_unsigned())
+                throw std::invalid_argument("cache.number");
             return value.get<std::uint64_t>();
         };
-        c.film=bytes("filmBytes");
-        c.exposures=bytes("exposureBytes");
-        c.thumbnails=bytes("thumbnailBytes");
-        c.all_tracks=it->value("allTracks",true);
-        if(it->contains("lookahead"))c.lookahead=unsigned(std::min<std::uint64_t>(bytes("lookahead"),UINT_MAX));
-        auto dir=it->value("directory","");
-        if(dir.find('\0')==dir.npos && path_of(dir).is_absolute())c.directory=path_of(dir);
+        c.film = bytes("filmBytes");
+        c.exposures = bytes("exposureBytes");
+        c.thumbnails = bytes("thumbnailBytes");
+        c.all_tracks = it->value("allTracks", true);
+        if (it->contains("lookahead"))
+            c.lookahead = unsigned(std::min<std::uint64_t>(bytes("lookahead"), UINT_MAX));
+        auto dir = it->value("directory", "");
+        if (dir.find('\0') == dir.npos && path_of(dir).is_absolute())
+            c.directory = path_of(dir);
     }
-    prefs.extra_onions=unsigned(std::clamp(j.value("onionExtraLimit",3),3,5));
+    prefs.extra_onions = unsigned(std::clamp(j.value("onionExtraLimit", 3), 3, 5));
     if (j.contains("onionSteps")) {
-        const auto selected=j.at("onionSteps").get<std::set<int>>();
-        unsigned previous{},next{};
+        const auto selected = j.at("onionSteps").get<std::set<int>>();
+        unsigned previous{}, next{};
         prefs.onion_steps.clear();
-        for (auto n:selected) {
-            if (!n || n==INT_MIN || (n<-5 && previous++ >=5) || (n>5 && next++>=5))
+        for (auto n : selected) {
+            if (!n || n == INT_MIN || (n < -5 && previous++ >= 5) || (n > 5 && next++ >= 5))
                 continue;
             prefs.onion_steps.insert(n);
         }
     }
-    prefs.numbering = j.value("animationNumbering","appearance")==std::string("keyNumber")?
-                        NumberingOrder::KeyNumber:NumberingOrder::Appearance;
+    prefs.numbering = j.value("animationNumbering", "appearance") == std::string("keyNumber")
+                          ? NumberingOrder::KeyNumber
+                          : NumberingOrder::Appearance;
     prefs.all_tracks = j.value("showOtherTracks", true);
     prefs.background_opacity = unsigned(std::clamp(j.value("otherTrackOpacity", 100), 0, 100));
     prefs.timeline_thumbnails = j.value("timelineThumbnails", true);
     prefs.timeline_edits = j.value("timelineEdits", true);
     prefs.timeline_solo = j.value("timelineSolo", false);
-    if(auto it=j.find("lightTable");it!=j.end()){
-        auto& o=prefs.table;
-        auto read_value=[&](const char* key,unsigned fallback){return unsigned(std::clamp(it->value(key,int(fallback)),0,100));};
-        o.neighbors=read_value("neighbors",o.neighbors);
-        o.initial=read_value("startPercent",o.initial);
-        o.decrease=read_value("decreasePercent",o.decrease);
-        o.clear=it->value("clearBeforeRegister",false);
-        o.automatic=it->value("automaticOpacity",true);
-        o.multiply=it->value("multiply",true);
-        o.see_through=it->value("transparentOverlap",false);
-        o.quality=it->value("qualityTransform",false);
-        o.original=it->value("includeOriginal",false);
-        o.through_on_flip=it->value("throughOnFlip",false);
+    if (auto it = j.find("lightTable"); it != j.end()) {
+        auto& o = prefs.table;
+        auto read_value = [&](const char* key, unsigned fallback) {
+            return unsigned(std::clamp(it->value(key, int(fallback)), 0, 100));
+        };
+        o.neighbors = read_value("neighbors", o.neighbors);
+        o.initial = read_value("startPercent", o.initial);
+        o.decrease = read_value("decreasePercent", o.decrease);
+        o.clear = it->value("clearBeforeRegister", false);
+        o.automatic = it->value("automaticOpacity", true);
+        o.multiply = it->value("multiply", true);
+        o.see_through = it->value("transparentOverlap", false);
+        o.quality = it->value("qualityTransform", false);
+        o.original = it->value("includeOriginal", false);
+        o.through_on_flip = it->value("throughOnFlip", false);
     }
-    prefs.four_point = j.value("pickAlignmentLandmarks",false);
+    prefs.four_point = j.value("pickAlignmentLandmarks", false);
     prefs.drag_align = j.value("liveRegistration", true);
     prefs.skip_align_preview = j.value("skipRegistrationPreview", false);
-    prefs.direct_half=j.value("directHalfInbetween",false);
-    if(auto it=j.find("inbetweenRatios");it!=j.end() && it->is_array()) {
+    prefs.direct_half = j.value("directHalfInbetween", false);
+    if (auto it = j.find("inbetweenRatios"); it != j.end() && it->is_array()) {
         std::vector<std::string> ratios;
-        for(const auto& entry:*it) {
-            if (!entry.is_string())continue;
-            auto ratio=InbetweenRatios::canonical(entry.get_ref<const std::string&>());
-            if(ratio && std::ranges::find(ratios,*ratio)==ratios.end())ratios.push_back(*ratio);
-            if(ratios.size()==InbetweenRatios::limit)break;
+        for (const auto& entry : *it) {
+            if (!entry.is_string())
+                continue;
+            auto ratio = InbetweenRatios::canonical(entry.get_ref<const std::string&>());
+            if (ratio && std::ranges::find(ratios, *ratio) == ratios.end())
+                ratios.push_back(*ratio);
+            if (ratios.size() == InbetweenRatios::limit)
+                break;
         }
-        if(!ratios.empty())prefs.inbetween.values=std::move(ratios);
+        if (!ratios.empty())
+            prefs.inbetween.values = std::move(ratios);
     }
     prefs.keep_all_previews = j.value("keepAllPreviews", prefs.keep_all_previews);
     if (j.contains("savedMinimumLineWidth") && !j.at("savedMinimumLineWidth").is_null())
@@ -504,19 +621,25 @@ void Preferences::save(const fs::path& path) const {
     }
     if (path.empty())
         throw std::invalid_argument("No application settings directory");
-    write_settings(path, config::encode_preferences(*this, read_settings(path)));
+    auto record = config::encode_preferences(*this, read_settings(path));
+    record["cspTools"] = utf8(csp_tools);
+    record["cspMaterials"] = utf8(csp_materials);
+    write_settings(path, record);
 }
 Json config::encode_preferences(const Preferences& p, Json j) {
     validate(p.glass);
     j["application"] = "STAR";
     j["language"] = p.language;
-    if (!p.backup_folder.empty()) j["backupFolder"] = utf8(p.backup_folder);
+    if (!p.backup_folder.empty())
+        j["backupFolder"] = utf8(p.backup_folder);
     j["traceColors"] = p.trace_colors;
     auto& l = j["liquid"];
-    l["pageReturn"]=p.liquid.page_return==PageReturn::Sequential?"pages":p.liquid.page_return==PageReturn::Direct?"direct":"stay";
-    l["singleExposureStage"]=p.liquid.single_stage;
-    l["stageSuffixes"]=p.liquid.suffixes;
-    l["showBackground"]=p.liquid.show_background;
+    l["pageReturn"] = p.liquid.page_return == PageReturn::Sequential ? "pages"
+                      : p.liquid.page_return == PageReturn::Direct   ? "direct"
+                                                                     : "stay";
+    l["singleExposureStage"] = p.liquid.single_stage;
+    l["stageSuffixes"] = p.liquid.suffixes;
+    l["showBackground"] = p.liquid.show_background;
     l["subtools"] = p.liquid.subtools;
     l["groupOrder"] = p.liquid.group_order;
     l["childOrder"] = p.liquid.child_order;
@@ -525,30 +648,57 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     l["touch"] = p.liquid.touch == TouchPolicy::Off ? "off" : p.liquid.touch == TouchPolicy::Draw ? "draw" : "pen";
     l["fingerTaps"] = p.liquid.taps == FingerTaps::Disabled       ? "off"
                       : p.liquid.taps == FingerTaps::PreviousNext ? "drawings"
-                                                                : "history";
+                                                                  : "history";
     l["pencilDoubleTap"] = p.liquid.pencil == PencilTap::Disabled ? "off"
                            : p.liquid.pencil == PencilTap::Cycle  ? "cycle"
-                                                                : "eraser";
+                                                                  : "eraser";
     l["rotate"] = p.liquid.rotate;
     l["quickFit"] = p.liquid.quick_fit;
     l["clipboard"] = p.liquid.clipboard;
-    l["swipeToDraft"]=p.liquid.draft_swipe;
-    l["draftAction"]=p.liquid.draft==DraftAction::Layer?"layer":p.liquid.draft==DraftAction::Track?"track":"switch";
+    l["swipeToDraft"] = p.liquid.draft_swipe;
+    l["draftAction"] = p.liquid.draft == DraftAction::Layer   ? "layer"
+                       : p.liquid.draft == DraftAction::Track ? "track"
+                                                              : "switch";
     l["rapid"] = p.liquid.rapid;
     l["reduceMotion"] = p.liquid.reduce_motion;
     l["favoriteColors"] = p.liquid.favorites;
     j["floatingDock"] = p.snap == DockSnap::Free ? "free" : p.snap == DockSnap::Immediate ? "instant" : "hold";
     j["light"] = p.light;
-    using Tone=WorkspaceAppearance::Sheet;
-    auto& style=j["workspaceAppearance"];
-    if(!style.is_object())style=Json::object();
-    style["sheet"]=p.appearance.sheet==Tone::Light?"light":p.appearance.sheet==Tone::Dark?"dark":
-                   p.appearance.sheet==Tone::Custom?"custom":"follow";
-    style["paper"]=p.appearance.paper;
-    style["opacity"]=p.appearance.opacity;
-    if(WorkspaceAppearance::managed_image(p.appearance.background)) {
-        style["background"]=p.appearance.background;
-        style["name"]=p.appearance.name;
+    using Tone = WorkspaceAppearance::Sheet;
+    j["drawingPlanes"] = p.default_planes;
+    j["drawingSwatches"] = p.trace_palette;
+    auto& style = j["workspaceAppearance"];
+    if (!style.is_object())
+        style = Json::object();
+    style["sheet"] = p.appearance.sheet == Tone::Light    ? "light"
+                     : p.appearance.sheet == Tone::Dark   ? "dark"
+                     : p.appearance.sheet == Tone::Custom ? "custom"
+                                                          : "follow";
+    style["paper"] = p.appearance.paper;
+    style["opacity"] = p.appearance.opacity;
+    style["systemTheme"] = p.appearance.system_theme;
+    style["darkGlassRGB"] = p.appearance.glass_rgb[0];
+    style["lightGlassRGB"] = p.appearance.glass_rgb[1];
+    style["darkGlassOpacity"] = p.appearance.glass_alpha[0];
+    style["lightGlassOpacity"] = p.appearance.glass_alpha[1];
+    style["lockOrientation"] = p.appearance.lock_orientation;
+    style["cropX"] = p.appearance.crop_x;
+    style["cropY"] = p.appearance.crop_y;
+    style["cropZoom"] = p.appearance.crop_zoom;
+    style["blur"] = p.appearance.blur;
+    style["overlay"] = p.appearance.overlay;
+    style["overlayOpacity"] = p.appearance.overlay_opacity;
+    style["filmSize"] = p.appearance.film_size;
+    style["layerSize"] = p.appearance.layer_size;
+    style["timelineSize"] = p.appearance.timeline_size;
+    style["gallerySize"] = p.appearance.gallery_size;
+    style["cropFilm"] = p.appearance.crop_film;
+    style["cropTimeline"] = p.appearance.crop_timeline;
+    style["cropLayers"] = p.appearance.crop_layers;
+    style["cropGallery"] = p.appearance.crop_gallery;
+    if (WorkspaceAppearance::managed_image(p.appearance.background)) {
+        style["background"] = p.appearance.background;
+        style["name"] = p.appearance.name;
     } else {
         style.erase("background");
         style.erase("name");
@@ -565,34 +715,68 @@ Json config::encode_preferences(const Preferences& p, Json j) {
                     {"hideDrawing", p.cursors.hide_drawing}};
     j["trackpad"] = {
         {"pan", p.trackpad_pan}, {"zoom", p.trackpad_zoom}, {"rotate", p.trackpad_rotate}, {"swipe", p.trackpad_swipe}};
-    j["slideFill"]={{"enabled",p.slide_fill},{"overwrite",p.fill_over},{"bridge",bool(p.bucket.close_gap_on)},
-        {"gap",p.bucket.close_gap_distance_px},{"margin",p.bucket.color_margin},
-        {"stopLeak",bool(p.bucket.stop_if_leaked)},{"separated",bool(p.bucket.fill_separated)},
-        {"lightLine",bool(p.bucket.use_light_line)},{"lightColor",bool(p.bucket.use_light_color)}};
+    j["slideFill"] = {{"enabled", p.slide_fill},
+                      {"overwrite", p.fill_over},
+                      {"bridge", bool(p.bucket.close_gap_on)},
+                      {"gap", p.bucket.close_gap_distance_px},
+                      {"margin", p.bucket.color_margin},
+                      {"stopLeak", bool(p.bucket.stop_if_leaked)},
+                      {"separated", bool(p.bucket.fill_separated)},
+                      {"lightLine", bool(p.bucket.use_light_line)},
+                      {"lightColor", bool(p.bucket.use_light_color)}};
     const auto& o = p.finish_export;
-    j["finishExport"] = {{"format", int(o.format)}, {"groups",o.selected}, {"white",o.white},
-                         {"margins",o.margins}, {"skipEmpty",o.skip_empty}, {"exposedOnly",o.exposed},
-                         {"enabledOnly",o.enabled}, {"tsf",o.core_sheet}, {"sheetImages",o.sheet_images},
-                         {"compressed",o.compressed}, {"png16",o.png16}, {"pal",o.pal},
-                         {"interlaced",o.interlaced}, {"jpegQuality",o.jpeg_quality}};
-    for (const auto& s:o.style)
-        j["finishExport"]["profiles"].push_back({{"include",s.include},{"vectors",int(s.vectors)},
-            {"vectorLevel",s.vector_level},{"rasterLevel",s.raster_level},{"binary",s.binary_raster},
-            {"changeMain",s.change_main},{"main",s.main_color},{"join",s.join},{"gap",s.gap_mm}});
-    const auto& movie=p.video_export;
-    j["motionExport"]={{"format",int(movie.format)},{"ask",movie.ask},{"playbackOnly",movie.range},
-                       {"showShadow",movie.show_shadow},{"audio",movie.sound},{"video",movie.underlay},{"folder",movie.folder},
-                       {"layers",movie.layers},{"lo",movie.lo},{"base",movie.base},
-                       {"directory",utf8(movie.directory)},{"bookmark",movie.bookmark}};
-    j["copyReferences"]=p.store_references;
-    j["print"]={{"paper",int(p.page.paper)},{"landscape",p.page.landscape},{"fit",p.page.fit},
-                {"frames",p.page.frames},{"margin",p.page.margin_mm},{"rows",p.page.rows},{"tracks",p.page.tracks}};
+    j["finishExport"] = {{"format", int(o.format)},
+                         {"groups", o.selected},
+                         {"white", o.white},
+                         {"margins", o.margins},
+                         {"skipEmpty", o.skip_empty},
+                         {"exposedOnly", o.exposed},
+                         {"enabledOnly", o.enabled},
+                         {"tsf", o.core_sheet},
+                         {"sheetImages", o.sheet_images},
+                         {"compressed", o.compressed},
+                         {"png16", o.png16},
+                         {"pal", o.pal},
+                         {"interlaced", o.interlaced},
+                         {"jpegQuality", o.jpeg_quality}};
+    for (const auto& s : o.style)
+        j["finishExport"]["profiles"].push_back({{"include", s.include},
+                                                 {"vectors", int(s.vectors)},
+                                                 {"vectorLevel", s.vector_level},
+                                                 {"rasterLevel", s.raster_level},
+                                                 {"binary", s.binary_raster},
+                                                 {"changeMain", s.change_main},
+                                                 {"main", s.main_color},
+                                                 {"join", s.join},
+                                                 {"gap", s.gap_mm}});
+    const auto& movie = p.video_export;
+    j["motionExport"] = {{"format", int(movie.format)},
+                         {"ask", movie.ask},
+                         {"playbackOnly", movie.range},
+                         {"timelineSource", movie.timeline},
+                         {"showShadow", movie.show_shadow},
+                         {"audio", movie.sound},
+                         {"video", movie.underlay},
+                         {"folder", movie.folder},
+                         {"layers", movie.layers},
+                         {"lo", movie.lo},
+                         {"base", movie.base},
+                         {"directory", utf8(movie.directory)},
+                         {"bookmark", movie.bookmark}};
+    j["copyReferences"] = p.store_references;
+    j["print"] = {{"paper", int(p.page.paper)}, {"landscape", p.page.landscape}, {"fit", p.page.fit},
+                  {"frames", p.page.frames},    {"margin", p.page.margin_mm},    {"rows", p.page.rows},
+                  {"tracks", p.page.tracks}};
     j["reopen"] = p.reopen;
     j["autosaveOriginals"] = p.write_back;
-    j["autosaveEveryStep"]=p.every_step;
+    j["autosaveEveryStep"] = p.every_step;
     j["autosaveSeconds"] = p.autosave_seconds;
     j["brushUnit"] = p.physical_width ? "mm" : "px";
-    auto save_curves=[&](const char* name,const auto& profiles) {
+    j["exponentialBrushSize"] = p.exponential_size;
+    j["undoNonCanvas"] = p.history.enabled;
+    j["undoClasses"] = p.history.classes;
+    j["brushSizeBase"] = p.brush_size_base;
+    auto save_curves = [&](const char* name, const auto& profiles) {
         auto& response = j[name];
         response = Json::array();
         for (const auto& [id, curve] : profiles) {
@@ -600,20 +784,25 @@ Json config::encode_preferences(const Preferences& p, Json j) {
             for (auto q : curve.response.points)
                 points.push_back({q.x, q.y});
             response.push_back({{"vendor", id.vendor}, {"points", std::move(points)}});
-            if (id.product) response.back()["product"]=id.product;
+            if (id.product)
+                response.back()["product"] = id.product;
         }
     };
-    auto& buttons=j["penEraserButtons"];
-    buttons=Json::array();
-    for (const auto& [model,mask]:p.eraser_buttons)
-        buttons.push_back({{"vendor",model.vendor},{"product",model.product},{"mask",mask}});
-    save_curves("pressureCurves",p.pressure_curves);
-    save_curves("tiltCurves",p.tilt_curves);
+    auto& buttons = j["penEraserButtons"];
+    buttons = Json::array();
+    for (const auto& [model, mask] : p.eraser_buttons)
+        buttons.push_back({{"vendor", model.vendor}, {"product", model.product}, {"mask", mask}});
+    save_curves("pressureCurves", p.pressure_curves);
+    save_curves("tiltCurves", p.tilt_curves);
     j["bridgeDragGaps"] = p.bridge_drag_gaps;
     j["normalizeSutMultiply"] = p.normalize_sut_multiply;
     j["useCanvasWithoutSelection"] = p.implicit_canvas;
     j["canvasAntialias"] = p.canvas_antialias;
     j["paperGuides"] = p.paper_guides;
+    const auto& controls = p.reference_controls;
+    j["referenceControls"] = {{"rotateDrag", controls.rotate_drag}, {"clickCenter", controls.click_center},
+                              {"keepRatio", controls.keep_ratio},   {"touchMove", controls.touch_move},
+                              {"touchScale", controls.touch_scale}, {"touchRotate", controls.touch_rotate}};
     j["modifierScope"] = p.modifier_scope;
     j["lineSelection"] = p.line_selection;
     j["autoShadowBoundary"] = p.auto_shadow;
@@ -621,28 +810,37 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     j["backgroundFilm"] = p.film_cache;
     j["motionShowShadow"] = p.motion_shadow;
     j["motionStartAtPlayhead"] = p.motion_playhead;
-    j["gpuExposures"]=p.gpu_exposures;
+    j["gpuExposures"] = p.gpu_exposures;
     j["backgroundExposures"] = p.exposure_cache;
-    j["renderCache"]={{"filmBytes",p.cache_policy.film},{"exposureBytes",p.cache_policy.exposures},
-                      {"thumbnailBytes",p.cache_policy.thumbnails},{"directory",utf8(p.cache_policy.directory)},
-                      {"lookahead",p.cache_policy.lookahead},{"allTracks",p.cache_policy.all_tracks}};
-    j["onionExtraLimit"]=p.extra_onions;
-    j["onionSteps"]=p.onion_steps;
-    j["animationNumbering"]=p.numbering==NumberingOrder::KeyNumber?"keyNumber":"appearance";
+    j["renderCache"] = {{"filmBytes", p.cache_policy.film},
+                        {"exposureBytes", p.cache_policy.exposures},
+                        {"thumbnailBytes", p.cache_policy.thumbnails},
+                        {"directory", utf8(p.cache_policy.directory)},
+                        {"lookahead", p.cache_policy.lookahead},
+                        {"allTracks", p.cache_policy.all_tracks}};
+    j["onionExtraLimit"] = p.extra_onions;
+    j["onionSteps"] = p.onion_steps;
+    j["animationNumbering"] = p.numbering == NumberingOrder::KeyNumber ? "keyNumber" : "appearance";
     j["showOtherTracks"] = p.all_tracks;
     j["otherTrackOpacity"] = p.background_opacity;
     j["timelineThumbnails"] = p.timeline_thumbnails;
     j["timelineEdits"] = p.timeline_edits;
     j["timelineSolo"] = p.timeline_solo;
-    j["lightTable"]={{"neighbors",p.table.neighbors},{"startPercent",p.table.initial},{"decreasePercent",p.table.decrease},
-                     {"clearBeforeRegister",p.table.clear},{"automaticOpacity",p.table.automatic},
-                     {"multiply",p.table.multiply},{"transparentOverlap",p.table.see_through},{"qualityTransform",p.table.quality},
-                     {"includeOriginal",p.table.original},{"throughOnFlip",p.table.through_on_flip}};
-    j["pickAlignmentLandmarks"]=p.four_point;
+    j["lightTable"] = {{"neighbors", p.table.neighbors},
+                       {"startPercent", p.table.initial},
+                       {"decreasePercent", p.table.decrease},
+                       {"clearBeforeRegister", p.table.clear},
+                       {"automaticOpacity", p.table.automatic},
+                       {"multiply", p.table.multiply},
+                       {"transparentOverlap", p.table.see_through},
+                       {"qualityTransform", p.table.quality},
+                       {"includeOriginal", p.table.original},
+                       {"throughOnFlip", p.table.through_on_flip}};
+    j["pickAlignmentLandmarks"] = p.four_point;
     j["liveRegistration"] = p.drag_align;
     j["skipRegistrationPreview"] = p.skip_align_preview;
-    j["directHalfInbetween"]=p.direct_half;
-    j["inbetweenRatios"]=p.inbetween.values;
+    j["directHalfInbetween"] = p.direct_half;
+    j["inbetweenRatios"] = p.inbetween.values;
     j["keepAllPreviews"] = p.keep_all_previews;
     if (p.saved_minimum_width)
         j["savedMinimumLineWidth"] = *p.saved_minimum_width;
@@ -651,7 +849,7 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     auto& material = j["glass"];
     material["placement"] = p.placement == GlassPlacement::Panels     ? "panels"
                             : p.placement == GlassPlacement::Overlays ? "overlays"
-                                                                    : "off";
+                                                                      : "off";
     material["frost"] = p.glass.frost;
     material["dispersion"] = p.glass.dispersion;
     material["caustic"] = p.glass.caustic;
@@ -680,10 +878,9 @@ Json encode_layout(const StudioLayout& layout) {
     Json nodes = Json::array(), panels = Json::array(), floats = Json::array();
     for (const auto& [id, n] : s.nodes) {
         Json entry{{"id", id},
-                   {"fold",
-                    n.fold == ui::DockFold::Open    ? "open"
-                    : n.fold == ui::DockFold::Icons ? "icons"
-                                                    : "hidden"}};
+                   {"fold", n.fold == ui::DockFold::Open    ? "open"
+                            : n.fold == ui::DockFold::Icons ? "icons"
+                                                            : "hidden"}};
         if (n.split()) {
             entry["axis"] = n.axis == ui::Axis::Horizontal ? "x" : "y";
             entry["first"] = n.first;
@@ -698,7 +895,8 @@ Json encode_layout(const StudioLayout& layout) {
     for (const auto& f : s.floats) {
         auto b = f.bounds;
         Json floating{{"root", f.root}, {"box", {b.x, b.y, b.w, b.h}}};
-        if (f.desktop) floating["desktop"]={f.desktop->x,f.desktop->y};
+        if (f.desktop)
+            floating["desktop"] = {f.desktop->x, f.desktop->y};
         floats.push_back(std::move(floating));
     }
     for (const auto& [id, v] : layout.panels) {
@@ -711,35 +909,50 @@ Json encode_layout(const StudioLayout& layout) {
                {"sliderLeft", v.slider_left},
                {"allTicks", v.all_ticks},
                {"scroll", v.scroll}};
-        if (v.kind==Panel::Subtools && !v.toolbox.empty())e["toolbox"]=v.toolbox;
-        if (v.kind==Panel::Properties && v.details)e["showAllProperties"]=true;
-        if (v.keep_in_focus) e["keepInFocus"]=true;
+        if (v.kind == Panel::Subtools && !v.toolbox.empty())
+            e["pinnedToolbox"] = v.toolbox;
+        if (v.kind == Panel::ToolDetail && !v.detail_section.empty())
+            e["propertySection"] = v.detail_section;
+        if (v.kind == Panel::Properties && v.show_categories)
+            e["propertyCategories"] = true;
+        if (v.keep_in_focus)
+            e["keepInFocus"] = true;
         if (auto it = layout.orbs.find(id); it != layout.orbs.end()) {
             const auto& ball = it->second;
             e["orb"] = {{"relative", {ball.relative.x, ball.relative.y}},
                         {"radius", ball.radius},
                         {"open", ball.open},
                         {"edge", int(ball.edge)}};
-            if (ball.role!=OrbRole::Panel) e["orb"]["role"]=unsigned(ball.role);
-            if (ball.attached) e["orb"]["parent"]=ball.attached;
-            if (ball.pager_vertical) e["orb"]["verticalPager"]=true;
-            if (ball.panel_size.x>0 && ball.panel_size.y>0)
-                e["orb"]["panelSize"]={ball.panel_size.x,ball.panel_size.y};
-            if (!ball.tool_group.empty() && v.kind==Panel::Tools) e["orb"]["toolGroup"]=ball.tool_group;
+            if (ball.role != OrbRole::Panel)
+                e["orb"]["role"] = unsigned(ball.role);
+            if (ball.attached)
+                e["orb"]["parent"] = ball.attached;
+            if (ball.pager_vertical)
+                e["orb"]["verticalPager"] = true;
+            if (layout.standard_pager == id)
+                e["orb"]["standardPager"] = true;
+            if (ball.panel_size.x > 0 && ball.panel_size.y > 0)
+                e["orb"]["panelSize"] = {ball.panel_size.x, ball.panel_size.y};
+            if (!ball.tool_group.empty() && v.kind == Panel::Tools)
+                e["orb"]["toolGroup"] = ball.tool_group;
         }
-        if(v.kind==Panel::LightTable)e["controlsOpen"]=v.light_expanded;
-        if (v.kind==Panel::Filmstrip && !v.film_category.empty())
-            e["filmCategory"]=v.film_category;
-        if (v.kind==Panel::Timing) {
-            e["timeZoom"]=v.zoom;
-            e["span"]=v.frame_span;
-            e["visiblePlayback"]=v.play_visible;
+        if (v.kind == Panel::LightTable)
+            e["controlsOpen"] = v.light_expanded;
+        if (v.kind == Panel::Filmstrip && !v.film_category.empty())
+            e["filmCategory"] = v.film_category;
+        if (v.kind == Panel::Timing) {
+            e["timeZoom"] = v.zoom;
+            e["span"] = v.frame_span;
+            e["visiblePlayback"] = v.play_visible;
         }
         if (v.kind == Panel::Channels)
             e["model"] = model_names[unsigned(v.model)];
         if (v.kind == Panel::Subview) {
-            e["imageId"]=v.image_id;
-            e["syncScroll"]=v.sync_view;
+            e["imageId"] = v.image_id;
+            e["syncScroll"] = v.sync_view;
+            e["rotation"] = v.rotation;
+            e["mirrorX"] = v.mirror_x;
+            e["mirrorY"] = v.mirror_y;
             e["content"] = unsigned(v.subview_mode);
             e["pickColor"] = v.pick_color;
             e["registerColor"] = v.register_color;
@@ -754,8 +967,11 @@ Json encode_layout(const StudioLayout& layout) {
             {"panels", std::move(panels)},
             {"rulers", layout.rulers},
             {"tabs", layout.tabs},
-            {"touchShortcutsConfigured",true},{"modifierOrbConfigured",true},
-            {"lightOrbConfigured",true},{"independentFlippers",true},
+            {"touchShortcutsConfigured", true},
+            {"modifierOrbConfigured", true},
+            {"lightOrbConfigured", true},
+            {"independentFlippers", true},
+            {"compactPagerSize", {layout.compact_pager_size.x, layout.compact_pager_size.y}},
             {"liquid", layout.liquid}};
 }
 StudioLayout decode_layout(const Json& j) {
@@ -764,6 +980,11 @@ StudioLayout decode_layout(const Json& j) {
     state.nodes.clear();
     state.root = number(j.at("root"));
     layout.liquid = j.value("liquid", false);
+    if (auto item = j.find("compactPagerSize"); item != j.end()) {
+        check(item->is_array() && item->size() == 2);
+        layout.compact_pager_size = {coordinate(item->at(0)), coordinate(item->at(1))};
+        check(layout.compact_pager_size.x > 0 && layout.compact_pager_size.y > 0);
+    }
     layout.rulers = j.value("rulers", true);
     layout.tabs = j.value("tabs", true);
     check(j.at("nodes").is_array() && j.at("panels").is_array() && j.at("floats").is_array());
@@ -795,11 +1016,12 @@ StudioLayout decode_layout(const Json& j) {
     for (const auto& f : j.at("floats")) {
         auto& b = f.at("box");
         check(b.is_array() && b.size() == 4);
-        ui::DockFloat frame{number(f.at("root")), {coordinate(b[0]), coordinate(b[1]), coordinate(b[2]), coordinate(b[3])}, {}};
+        ui::DockFloat frame{
+            number(f.at("root")), {coordinate(b[0]), coordinate(b[1]), coordinate(b[2]), coordinate(b[3])}, {}};
         if (f.contains("desktop")) {
-            const auto& origin=f.at("desktop");
-            check(origin.is_array() && origin.size()==2);
-            frame.desktop=ui::Point{coordinate(origin[0]),coordinate(origin[1])};
+            const auto& origin = f.at("desktop");
+            check(origin.is_array() && origin.size() == 2);
+            frame.desktop = ui::Point{coordinate(origin[0]), coordinate(origin[1])};
         }
         state.floats.push_back(frame);
     }
@@ -809,23 +1031,29 @@ StudioLayout decode_layout(const Json& j) {
         auto it = std::ranges::find_if(known, [&](const auto& t) { return type == t.key; });
         check(it != known.end());
         PanelView view{it->kind};
-        view.keep_in_focus=p.value("keepInFocus",false);
+        view.keep_in_focus = p.value("keepInFocus", false);
         view.compact = p.value("compact", false);
         view.vertical = p.value("vertical", false);
         view.slider_left = p.value("sliderLeft", false);
         view.all_ticks = p.value("allTicks", false);
         view.scroll = coordinate(p.at("scroll"));
         check(view.scroll >= 0);
-        if(view.kind==Panel::Subtools)view.toolbox=p.value("toolbox","");
-        if(view.kind==Panel::Properties)view.details=p.value("showAllProperties",false);
-        if(view.kind==Panel::LightTable)view.light_expanded=p.value("controlsOpen",true);
-        if (view.kind==Panel::Filmstrip)
-            view.film_category=p.value("filmCategory","");
-        if (view.kind==Panel::Timing) {
-            view.frame_span=p.value("span",std::size_t{});
-            view.play_visible=p.value("visiblePlayback",false);
-            view.zoom=p.value("timeZoom",1.);
-            check(std::isfinite(view.zoom) && view.zoom>0);
+        // Only an explicit pin suppresses following the active tool.
+        if (view.kind == Panel::Subtools)
+            view.toolbox = p.value("pinnedToolbox", "");
+        if (view.kind == Panel::ToolDetail)
+            view.detail_section = p.value("propertySection", "");
+        if (view.kind == Panel::Properties)
+            view.show_categories = p.value("propertyCategories", false);
+        if (view.kind == Panel::LightTable)
+            view.light_expanded = p.value("controlsOpen", true);
+        if (view.kind == Panel::Filmstrip)
+            view.film_category = p.value("filmCategory", "");
+        if (view.kind == Panel::Timing) {
+            view.frame_span = p.value("span", std::size_t{});
+            view.play_visible = p.value("visiblePlayback", false);
+            view.zoom = p.value("timeZoom", 1.);
+            check(std::isfinite(view.zoom) && view.zoom > 0);
         }
         if (view.kind == Panel::Channels) {
             auto model = p.value("model", "HSV");
@@ -834,13 +1062,17 @@ StudioLayout decode_layout(const Json& j) {
             view.model = ColorModel(it - model_names.begin());
         }
         if (view.kind == Panel::Subview) {
-            view.image_id=p.value("imageId",std::uint64_t{});
-            view.sync_view=p.value("syncScroll",false);
-            auto sub = p.value("content",0u);
-            check(sub<=unsigned(SubviewMode::Video));
+            view.image_id = p.value("imageId", std::uint64_t{});
+            view.sync_view = p.value("syncScroll", false);
+            view.rotation = std::remainder(p.value("rotation", 0.), 360.);
+            check(std::isfinite(view.rotation));
+            view.mirror_x = p.value("mirrorX", false);
+            view.mirror_y = p.value("mirrorY", false);
+            auto sub = p.value("content", 0u);
+            check(sub <= unsigned(SubviewMode::Video));
             view.subview_mode = SubviewMode(sub);
-            view.pick_color = p.value("pickColor",false);
-            view.register_color = p.value("registerColor",false);
+            view.pick_color = p.value("pickColor", false);
+            view.register_color = p.value("registerColor", false);
             view.zoom = p.value("zoom", 1.);
             check(std::isfinite(view.zoom) && view.zoom > 0);
             if (p.contains("pan")) {
@@ -858,19 +1090,25 @@ StudioLayout decode_layout(const Json& j) {
                               coordinate(b.at("radius")),
                               ui::DockEdge(edge),
                               b.value("open", false)};
-            const auto role=b.value("role",0u);
-            check(role<=unsigned(OrbRole::Draft));
-            ball.role=OrbRole(role);
-            ball.attached=b.contains("parent")?number(b.at("parent")):0;
-            ball.pager_vertical=b.value("verticalPager",false);
-            check(ball.role==OrbRole::Panel || (ball.pager()?view.kind==Panel::Timing:view.kind==Panel::Commands));
-            if (b.contains("panelSize")) {
-                const auto& size=b.at("panelSize");
-                check(size.is_array() && size.size()==2);
-                ball.panel_size={coordinate(size[0]),coordinate(size[1])};
-                check(ball.panel_size.x>0 && ball.panel_size.y>0);
+            const auto role = b.value("role", 0u);
+            check(role <= unsigned(OrbRole::Draft));
+            ball.role = OrbRole(role);
+            ball.attached = b.contains("parent") ? number(b.at("parent")) : 0;
+            ball.pager_vertical = b.value("verticalPager", false);
+            if (b.value("standardPager", false)) {
+                check(!layout.standard_pager && ball.pager() && !ball.attached);
+                layout.standard_pager = number(p.at("id"));
             }
-            if (view.kind==Panel::Tools) ball.tool_group=b.value("toolGroup","");
+            check(ball.role == OrbRole::Panel ||
+                  (ball.pager() ? view.kind == Panel::Timing : view.kind == Panel::Commands));
+            if (b.contains("panelSize")) {
+                const auto& size = b.at("panelSize");
+                check(size.is_array() && size.size() == 2);
+                ball.panel_size = {coordinate(size[0]), coordinate(size[1])};
+                check(ball.panel_size.x > 0 && ball.panel_size.y > 0);
+            }
+            if (view.kind == Panel::Tools)
+                ball.tool_group = b.value("toolGroup", "");
             check(ball.radius > 0 && ball.relative.x >= 0 && ball.relative.x <= 1 && ball.relative.y >= 0 &&
                   ball.relative.y <= 1);
             check(number(p.at("id")) != 0);
@@ -885,44 +1123,50 @@ StudioLayout decode_layout(const Json& j) {
             ++count;
         }
     check(layout.panels.size() == count + layout.orbs.size());
-    for(const auto& [id,orb]:layout.orbs)if (orb.attached)
-        check(orb.pager() && orb.attached!=id && layout.orbs.contains(orb.attached) &&
-              !layout.orbs.at(orb.attached).pager() &&
-              layout.panels.at(orb.attached).kind==(orb.role==OrbRole::LightPager?Panel::LightTable:Panel::Timing));
-    if(!j.value("independentFlippers",false) &&
-       std::ranges::any_of(layout.orbs,[](auto& item){return item.second.pager();}) &&
-       std::ranges::none_of(layout.orbs,[&](auto& item){
-           return !item.second.pager() && layout.panels.at(item.first).kind==Panel::Timing;
-       }))layout.orb(Panel::Timing,{{.905f,.91f},32});
+    for (const auto& [id, orb] : layout.orbs)
+        if (orb.attached)
+            check(orb.pager() && orb.attached != id && layout.orbs.contains(orb.attached) &&
+                  !layout.orbs.at(orb.attached).pager() &&
+                  layout.panels.at(orb.attached).kind ==
+                      (orb.role == OrbRole::LightPager ? Panel::LightTable : Panel::Timing));
+    if (!j.value("independentFlippers", false) &&
+        std::ranges::any_of(layout.orbs, [](auto& item) { return item.second.pager(); }) &&
+        std::ranges::none_of(layout.orbs, [&](auto& item) {
+            return !item.second.pager() && layout.panels.at(item.first).kind == Panel::Timing;
+        }))
+        layout.orb(Panel::Timing, {{.905f, .91f}, 32});
     // Introduce the shortcuts once for older compact layouts. A saved
     // workspace in which the user removed this orb keeps that choice.
-    if (!layout.orbs.empty() && !j.value("lightOrbConfigured",false) &&
-        std::ranges::none_of(layout.orbs,[&](auto& entry){return layout.panels.at(entry.first).kind==Panel::LightTable;})) {
-        constexpr ui::Point slots[]={{.94f,.46f},{.06f,.46f},{.94f,.68f},{.06f,.27f}};
-        auto clearance=[&](ui::Point p) {
-            float nearest=2;
-            for (const auto& [_,orb]:layout.orbs)
-                nearest=std::min(nearest,std::hypot(orb.relative.x-p.x,orb.relative.y-p.y));
+    if (!layout.orbs.empty() && !j.value("lightOrbConfigured", false) &&
+        std::ranges::none_of(layout.orbs,
+                             [&](auto& entry) { return layout.panels.at(entry.first).kind == Panel::LightTable; })) {
+        constexpr ui::Point slots[] = {{.94f, .46f}, {.06f, .46f}, {.94f, .68f}, {.06f, .27f}};
+        auto clearance = [&](ui::Point p) {
+            float nearest = 2;
+            for (const auto& [_, orb] : layout.orbs)
+                nearest = std::min(nearest, std::hypot(orb.relative.x - p.x, orb.relative.y - p.y));
             return nearest;
         };
-        layout.orb(Panel::LightTable,{*std::ranges::max_element(slots,{},clearance),30});
+        layout.orb(Panel::LightTable, {*std::ranges::max_element(slots, {}, clearance), 30});
     }
     if (!layout.orbs.empty()) {
-        for(auto role:{OrbRole::ColorPick,OrbRole::Playback,OrbRole::Modifiers}) {
-            if(j.value(role==OrbRole::Modifiers?"modifierOrbConfigured":"touchShortcutsConfigured",false) ||
-               std::ranges::any_of(layout.orbs,[&](const auto& item){return item.second.role==role;}))continue;
-            const auto anchor=role==OrbRole::Modifiers?ui::Point{.063f,.51f}:
-                role==OrbRole::ColorPick?ui::Point{.06f,.25f}:ui::Point{.94f,.74f};
-            const std::array slots{anchor,ui::Point{anchor.x,.52f},ui::Point{anchor.x,.34f},
-                                   ui::Point{anchor.x,.65f},ui::Point{1-anchor.x,anchor.y}};
-            auto clearance=[&](ui::Point p) {
-                float nearest=2;
-                for(auto& [_,orb]:layout.orbs)
-                    nearest=std::min(nearest,std::hypot(orb.relative.x-p.x,orb.relative.y-p.y));
+        for (auto role : {OrbRole::ColorPick, OrbRole::Playback, OrbRole::Modifiers}) {
+            if (j.value(role == OrbRole::Modifiers ? "modifierOrbConfigured" : "touchShortcutsConfigured", false) ||
+                std::ranges::any_of(layout.orbs, [&](const auto& item) { return item.second.role == role; }))
+                continue;
+            const auto anchor = role == OrbRole::Modifiers   ? ui::Point{.063f, .51f}
+                                : role == OrbRole::ColorPick ? ui::Point{.06f, .25f}
+                                                             : ui::Point{.94f, .74f};
+            const std::array slots{anchor, ui::Point{anchor.x, .52f}, ui::Point{anchor.x, .34f},
+                                   ui::Point{anchor.x, .65f}, ui::Point{1 - anchor.x, anchor.y}};
+            auto clearance = [&](ui::Point p) {
+                float nearest = 2;
+                for (auto& [_, orb] : layout.orbs)
+                    nearest = std::min(nearest, std::hypot(orb.relative.x - p.x, orb.relative.y - p.y));
                 return nearest;
             };
-            auto pos=clearance(anchor)>.1f?anchor:*std::ranges::max_element(slots,{},clearance);
-            layout.orbs.at(layout.orb(Panel::Commands,{pos,role==OrbRole::Modifiers?30.f:26.f})).role=role;
+            auto pos = clearance(anchor) > .1f ? anchor : *std::ranges::max_element(slots, {}, clearance);
+            layout.orbs.at(layout.orb(Panel::Commands, {pos, role == OrbRole::Modifiers ? 30.f : 26.f})).role = role;
         }
     }
     if (layout.liquid)
@@ -931,7 +1175,7 @@ StudioLayout decode_layout(const Json& j) {
     layout.orient_timelines();
     return layout;
 }
-} // namespace
+}  // namespace
 Layouts Layouts::read(const fs::path& path) {
     Layouts layouts;
     const auto j = read_settings(path);
@@ -972,4 +1216,4 @@ void Layouts::save(const fs::path& path) const {
         block["session"] = encode_layout(*session);
     write_settings(path, j);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

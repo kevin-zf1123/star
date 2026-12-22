@@ -26,4 +26,4 @@ public:
     void build(const MaterialSurface&, Rect area, const Raster&, int radius);
     EdgeSample at(int x, int y) const { return output_.at(std::size_t(y - area_.y) * area_.width + (x - area_.x)); }
 };
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

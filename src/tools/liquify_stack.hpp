@@ -7,12 +7,13 @@ namespace retas::studio {
 class LiquifyStack {
     struct State;
     std::unique_ptr<State> state_;
+
 public:
-    LiquifyStack(const Document&,const StrokeOptions&,VectorBrushStrokeSample,std::shared_ptr<StrokeSurface>);
+    LiquifyStack(const Document&, const StrokeOptions&, VectorBrushStrokeSample, std::shared_ptr<StrokeSurface>);
     ~LiquifyStack();
-    bool append(VectorBrushStrokeSample,bool stationary);
+    bool append(VectorBrushStrokeSample, bool stationary);
     std::vector<Rect> flush(bool final);
     const DocumentData& data() const;
     bool commit(Document&);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

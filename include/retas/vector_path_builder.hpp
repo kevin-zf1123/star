@@ -13,8 +13,8 @@ struct VectorLinearPathContour {
     std::vector<VectorSpanProfiles> profiles;
 };
 // Same-DPI raw half-width conversion used by native SHAP/PLLN material records.
-float vector_path_raw_half_width(double owner_dpi,double width_mm,int width_px,bool use_millimeters);
-VectorLinearPathContour build_vector_linear_path_contour(
-    std::span<const VectorPoint>,float raw_half_width,std::uint64_t runtime_color,
-    bool close_shape,std::stop_token stop={});
-}
+float vector_path_raw_half_width(double owner_dpi, double width_mm, int width_px, bool use_millimeters);
+VectorLinearPathContour build_vector_linear_path_contour(std::span<const VectorPoint>, float raw_half_width,
+                                                         std::uint64_t runtime_color, bool close_shape,
+                                                         std::stop_token stop = {});
+}  // namespace retas

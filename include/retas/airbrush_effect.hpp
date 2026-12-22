@@ -9,7 +9,7 @@ struct AirbrushEffectSettings {
     auto operator<=>(const AirbrushEffectSettings&) const = default;
 };
 struct AirbrushEffectResult {
-    bool handled{},performed{},cancelled{};
+    bool handled{}, performed{}, cancelled{};
     std::size_t changed_pixels{};
     Rect dirty{};
     std::string error;
@@ -22,8 +22,8 @@ bool can_apply_airbrush_effect(const DocumentData&) noexcept;
 // The pre-halo accepted Q is damage; W expands Q by radius+1 for sampling.
 // Failed/cancelled work is atomic; history publication belongs to the caller.
 // Check the sampling area and touched tile storage before materialization.
-AirbrushEffectResult apply_airbrush_effect(DocumentData&,
-    const AirbrushEffectSettings&,bool use_millimeters,
-    const std::optional<Rect>& owner_work={},
-    const std::optional<RasterSelection>& selection={},std::stop_token stop={});
-}
+AirbrushEffectResult apply_airbrush_effect(DocumentData&, const AirbrushEffectSettings&, bool use_millimeters,
+                                           const std::optional<Rect>& owner_work = {},
+                                           const std::optional<RasterSelection>& selection = {},
+                                           std::stop_token stop = {});
+}  // namespace retas

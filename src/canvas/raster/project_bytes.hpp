@@ -21,4 +21,4 @@ public:
     ProjectReadScope(const ProjectReadScope&) = delete;
     ProjectReadScope& operator=(const ProjectReadScope&) = delete;
 };
-} // namespace retas::storage_detail
+}  // namespace retas::storage_detail

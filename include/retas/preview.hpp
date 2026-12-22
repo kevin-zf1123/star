@@ -13,32 +13,33 @@ public:
 // It is neither straight nor premultiplied RGBA. Do not pass it to retas::over
 // and convert against an explicit background only when producing display.
 struct PreviewPixel {
-    std::uint8_t r{255},g{255},b{255},a{};
+    std::uint8_t r{255}, g{255}, b{255}, a{};
     bool operator==(const PreviewPixel&) const = default;
 };
 // Treat source channels as an ordinary raster sample, even when the source
 // was itself a flattened kind1 helper. Foreground and result are cache values.
-PreviewPixel preview_behind(PreviewPixel foreground,PreviewPixel source) noexcept;
+PreviewPixel preview_behind(PreviewPixel foreground, PreviewPixel source) noexcept;
 // Unlike an ordinary raster source, an already accumulated LightTable set
 // carries alpha in its RGB complement. Do not attenuate that RGB again.
-PreviewPixel preview_cache_behind(PreviewPixel foreground,PreviewPixel cache) noexcept;
-Pixel preview_display(PreviewPixel cache,Pixel opaque_background=Pixel::rgba8(255,255,255)) noexcept;
-Pixel preview_color_check(PreviewPixel cache,bool preserve_primary,bool paint_mono_present) noexcept;
+PreviewPixel preview_cache_behind(PreviewPixel foreground, PreviewPixel cache) noexcept;
+Pixel preview_display(PreviewPixel cache, Pixel opaque_background = Pixel::rgba8(255, 255, 255)) noexcept;
+Pixel preview_color_check(PreviewPixel cache, bool preserve_primary, bool paint_mono_present) noexcept;
 
-enum class PreviewReferenceMode {Color,Monotone,Halftone};
+enum class PreviewReferenceMode { Color, Monotone, Halftone };
 struct PreviewReferenceOptions {
     // rtMulDiv(row percent, set percent, 100), before the separate 256 scale.
     int effective_opacity_percent{100};
     bool see_through{true};
     PreviewReferenceMode mode{PreviewReferenceMode::Color};
-    Pixel monotone_color{Pixel::rgba8(0,0,0)};
+    Pixel monotone_color{Pixel::rgba8(0, 0, 0)};
     // For adapters retaining an already mapped row cache. Keep mode because
     // the non-SeeThrough mapped-color branch still has a different weight.
     bool color_mapping_applied{};
 };
 // A prepared 32-bit row-cache sample, before the row's color/opacity mapping.
 // Geometry and preparing the reference cache are separate caller operations.
-PreviewPixel preview_reference_behind(PreviewPixel foreground,PreviewPixel sample,PreviewReferenceOptions options={});
+PreviewPixel preview_reference_behind(PreviewPixel foreground, PreviewPixel sample,
+                                      PreviewReferenceOptions options = {});
 
 // Pixels are row-major within the document-coordinate bounds. A damage
 // render uses exactly the same kernels as a full render, with no callbacks
@@ -46,12 +47,13 @@ PreviewPixel preview_reference_behind(PreviewPixel foreground,PreviewPixel sampl
 class PreviewImage {
     Rect bounds_;
     std::vector<PreviewPixel> pixels_;
+
 public:
     explicit PreviewImage(Rect bounds);
-    Rect bounds() const noexcept{return bounds_;}
-    PreviewPixel pixel(int document_x,int document_y) const noexcept;
-    void set_pixel(int document_x,int document_y,PreviewPixel value) noexcept;
-    const std::vector<PreviewPixel>& pixels() const noexcept{return pixels_;}
+    Rect bounds() const noexcept { return bounds_; }
+    PreviewPixel pixel(int document_x, int document_y) const noexcept;
+    void set_pixel(int document_x, int document_y, PreviewPixel value) noexcept;
+    const std::vector<PreviewPixel>& pixels() const noexcept { return pixels_; }
 };
 struct PreviewOptions {
     // Native LAYP plane-view mode. Default rendering enumerates all planes;
@@ -72,10 +74,10 @@ struct PreviewOptions {
     // Native440500 MotionCheck request: AA2 Line output, explicit
     // background handled by the caller, production paint visibility and no
     // main-preview cutoff. These flags do not change the ordinary preview.
-    bool motion_check{},motion_show_shadow{},motion_only_line{};
+    bool motion_check{}, motion_show_shadow{}, motion_only_line{};
     bool stylos_score_pixels{};
     // Resources retained by MotionCheck or an explicit LightTable font source.
-    std::array<std::uint64_t,2> resources{};
+    std::array<std::uint64_t, 2> resources{};
     // Motion's independent positive-placement Text consumer. It rebuilds
     // private masks from raw payload, ignoring all external display caches.
     bool motion_platform_text_fonts{};
@@ -85,7 +87,7 @@ struct PreviewOptions {
     // Its bounded vector caches/redraws share costs and the root-copy terminal.
     bool reference_platform_text_fonts{};
     std::stop_token reference_stop;
-    //611D80's nonzero quality sets440500 flag200 for direct vector redraws.
+    // 611D80's nonzero quality sets440500 flag200 for direct vector redraws.
     bool reference_vector_aa2{};
     bool minimum_line_width{};
     // A held Stylos pen uses the active child's insertion point in its owner.
@@ -101,31 +103,33 @@ struct PreviewOptions {
     bool drawing_plane_inks{};
 };
 class FloatingPreview;
-std::shared_ptr<const FloatingPreview> prepare_floating_preview(const DocumentData&,const FloatingSelection&,PreviewOptions options={});
+std::shared_ptr<const FloatingPreview> prepare_floating_preview(const DocumentData&, const FloatingSelection&,
+                                                                PreviewOptions options = {});
 // Native paste helper-to-selection path. Uses primary alpha, or the union of
 // both PaintMono helpers with white-key transparency. Retains carrier size,
 // resets origin/indication, and preserves visited empty mask blocks when the
 // result has selected content. Requires a normalized foreign paste at delta0.
-RegionSelection prepare_paste_content_selection(const DocumentData&,const FloatingSelection&,
-    const RegionSelection& carrier={});
+RegionSelection prepare_paste_content_selection(const DocumentData&, const FloatingSelection&,
+                                                const RegionSelection& carrier = {});
 // Immutable source snapshots keep a render independent of later document or
 // history publication. A prepared floating helper may be reused across moves.
 // Construction is serialized with document writes; snapshots rely on Raster
 // COW mutators and do not freeze externally retained raw tile-byte aliases.
 struct DrawingPreviewMask {
     std::shared_ptr<const Raster> backing;
-    std::uint64_t owner_identity{},color{};
-    int x{},y{};
-    bool vector_antialias{true},above_stack{};
+    std::uint64_t owner_identity{}, color{};
+    int x{}, y{};
+    bool vector_antialias{true}, above_stack{};
     int opacity{100};
 };
 class PreviewScene {
     friend struct StrokeProjection;
     struct Impl;
     std::shared_ptr<const Impl> impl_;
+
 public:
-    PreviewScene(const DocumentData&,const FloatingSelection* floating=nullptr,
-                 std::shared_ptr<const FloatingPreview> prepared={},PreviewOptions options={});
+    PreviewScene(const DocumentData&, const FloatingSelection* floating = nullptr,
+                 std::shared_ptr<const FloatingPreview> prepared = {}, PreviewOptions options = {});
     std::optional<PreviewPixel> background() const noexcept;
     Rect page_bounds() const noexcept;
     Rect floating_bounds() const noexcept;
@@ -140,8 +144,8 @@ public:
     // Returns cumulative preparation/render admission, including the
     // image-source resource seed. Allows multiple Score columns to share one
     // budget; the immutable scene keeps no per-render mutable counters.
-    PreviewImage render_layers(Rect document_region,
-        std::array<std::uint64_t,2>& resource_admission,const DrawingPreviewMask* temporary=nullptr) const;
+    PreviewImage render_layers(Rect document_region, std::array<std::uint64_t, 2>& resource_admission,
+                               const DrawingPreviewMask* temporary = nullptr) const;
     void finish_background(PreviewImage&) const noexcept;
 };
-}
+}  // namespace retas

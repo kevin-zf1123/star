@@ -58,4 +58,4 @@ inline Json parse(std::string_view bytes) {
         return true;
     });
 }
-} // namespace retas::studio::exchange
+}  // namespace retas::studio::exchange

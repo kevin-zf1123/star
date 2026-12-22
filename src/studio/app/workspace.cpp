@@ -30,8 +30,9 @@ constexpr PanelType types[] = {{Panel::Commands, "commands", "workspace.command_
                                {Panel::Chart, "color-chart", "chart.title", {205, 185}},
                                {Panel::Batch, "batch", "key_manager.batch", {238, 212}},
                                {Panel::Subtools, "subtools", "shelf.title", {208, 154}},
-                               {Panel::Versions, "versions", "versions.title", {252, 252}}};
-} // namespace
+                               {Panel::Versions, "versions", "versions.title", {252, 252}},
+                               {Panel::ToolDetail, "tool-detail", "shelf.details", {248, 190}}};
+}  // namespace
 std::string PanelType::title() const {
     return tr(title_key);
 }
@@ -63,17 +64,17 @@ Id StudioLayout::orb(Panel type, OrbPlacement pos, Id source) {
     return id;
 }
 void StudioLayout::seed_orbs() {
-    if (!orbs.empty())
+    if (has_compact_orbs())
         return;
     orb(Panel::Tools, {{.065f, .846f}, 36});
     orb(Panel::Wheel, {{.064f, .11f}, 27});
     orb(Panel::Navigator, {{.94f, .11f}, 28});
     orb(Panel::Timing, {{.905f, .91f}, 32});
     orb(Panel::LightTable, {{.94f, .46f}, 30});
-    orbs.at(orb(Panel::Commands,{{.063f,.255f},25})).role=OrbRole::ColorPick;
-    orbs.at(orb(Panel::Commands,{{.94f,.746f},26})).role=OrbRole::Playback;
-    orbs.at(orb(Panel::Commands,{{.063f,.51f},30})).role=OrbRole::Modifiers;
-    orbs.at(orb(Panel::Commands,{{.94f,.29f},26})).role=OrbRole::Draft;
+    orbs.at(orb(Panel::Commands, {{.063f, .255f}, 25})).role = OrbRole::ColorPick;
+    orbs.at(orb(Panel::Commands, {{.94f, .746f}, 26})).role = OrbRole::Playback;
+    orbs.at(orb(Panel::Commands, {{.063f, .51f}, 30})).role = OrbRole::Modifiers;
+    orbs.at(orb(Panel::Commands, {{.94f, .29f}, 26})).role = OrbRole::Draft;
 }
 Id StudioLayout::duplicate(Id source) {
     auto view = panels.at(source);
@@ -84,8 +85,11 @@ Id StudioLayout::duplicate(Id source) {
 }
 void StudioLayout::close(Id id) {
     dock.close(id);
-    for(auto& [_,orb]:orbs)
-        if(orb.attached==id)orb.attached=0;
+    if (id == standard_pager)
+        standard_pager = 0;
+    for (auto& [_, orb] : orbs)
+        if (orb.attached == id)
+            orb.attached = 0;
     orbs.erase(id);
     panels.erase(id);
 }
@@ -99,8 +103,8 @@ void StudioLayout::reset_pages() {
         view.film_offsets.clear();
         view.manual_page = false;
         view.page = view.track_page = 0;
-        if (view.kind==Panel::Timing)
-            view.pan={};
+        if (view.kind == Panel::Timing)
+            view.pan = {};
     }
 }
 ui::Point StudioLayout::minimum(Id view) const {
@@ -128,7 +132,7 @@ DockEdge StudioLayout::edge(Id leaf) const {
     const Id branch = group(leaf);
     const Id owner = dock.parent(branch);
     if (!owner)
-        return DockEdge::Above; // Floating stacks roll up towards their title bar.
+        return DockEdge::Above;  // Floating stacks roll up towards their title bar.
     const auto& split = dock.state().nodes.at(owner);
     if (split.axis == ui::Axis::Horizontal)
         return split.first == branch ? DockEdge::Left : DockEdge::Right;
@@ -169,9 +173,11 @@ void StudioLayout::orient_timelines() {
     // A floating view owns its direction, including when several views
     // share one window. Only a docked timeline follows the document edge.
     for (auto& [id, view] : panels) {
-        if (view.kind != Panel::Timing) continue;
+        if (view.kind != Panel::Timing)
+            continue;
         const auto leaf = dock.stack(id);
-        if (leaf && dock.parent(group(leaf))) view.vertical = docked_side(id);
+        if (leaf && dock.parent(group(leaf)))
+            view.vertical = docked_side(id);
     }
 }
 void StudioLayout::move_timeline(bool vertical) {
@@ -179,7 +185,8 @@ void StudioLayout::move_timeline(bool vertical) {
     if (!id)
         id = make(Panel::Timing);
     panels.at(id).vertical = vertical;
-    dock.dock(id, DockLayout::document, vertical ? DockEdge::Left : DockEdge::Below, vertical ? .24f : .197f);
+    dock.dock(id, DockLayout::document, vertical ? DockEdge::Left : DockEdge::Below,
+              vertical ? timing_width : timing_height);
 }
 StudioLayout StudioLayout::standard(bool vertical) {
     StudioLayout s;
@@ -210,4 +217,4 @@ StudioLayout StudioLayout::standard(bool vertical) {
         s.move_timeline(true);
     return s;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

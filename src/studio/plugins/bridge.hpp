@@ -16,4 +16,4 @@ public:
     bool running() const { return running_; }
 };
 int serve();
-} // namespace retas::studio::extension
+}  // namespace retas::studio::extension

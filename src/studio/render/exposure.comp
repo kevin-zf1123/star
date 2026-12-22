@@ -4,7 +4,7 @@
 layout(local_size_x=8, local_size_y=8) in;
 layout(set=2, binding=0, std140) uniform Grid {
     uvec4 size;  // source W,H then output W,H
-    uvec4 band;  // first output row, row count, input count, transparent
+    uvec4 band;  // first output row, row count, input count, output flags
 } grid;
 layout(set=0, binding=0, std430) readonly buffer Unpack { uint convert[]; } straight;
 layout(set=0, binding=1, std430) readonly buffer Sources { uint pixel[]; } layers;
@@ -23,6 +23,29 @@ uvec4 behind(uvec4 prev, uint packed) {
     uvec3 take=((255u-ink)*weight)>>8;
     return uvec4(prev.rgb-min(prev.rgb,take),255u-((255u-a)*freeSpace>>8));
 }
+// Match the canvas cache's white-complement representation, including integer
+// tint rounding. Complete both stacks before multiplying their display RGB.
+uvec4 trackBehind(uvec4 prev, uint packed, uint flags, uint tint) {
+    uint a=packed>>24;
+    uint opacity=flags&255u;
+    if(a==0u || prev.a==255u || opacity==0u)return prev;
+    uint mode=(flags>>8)&255u;
+    uvec3 rgb=uvec3(packed,packed>>8,packed>>16)&255u;
+    uvec3 ink=255u-rgb;
+    uvec3 color=uvec3(tint>>16,tint>>8,tint)&255u;
+    if(mode==1u){
+        uint dark=255u-(rgb.r+4u*rgb.g+2u*rgb.b)/7u;
+        ink=min(uvec3(a),(dark*(255u-color)+255u)/256u);
+    } else if(mode==2u){
+        ink=min(uvec3(a),(ink+((255u-color)*a+127u)/255u+1u)/2u);
+    }
+    ink=(ink*opacity+50u)/100u;
+    a=(a*opacity+50u)/100u;
+    if(a==0u)return prev;
+    uint space=255u-prev.a;
+    uvec3 take=ink*space/255u;
+    return uvec4(prev.rgb-min(prev.rgb,take),255u-(255u-a)*space/255u);
+}
 void main() {
     uvec2 at=gl_GlobalInvocationID.xy;
     if(at.x>=grid.size.z || at.y>=grid.band.y)return;
@@ -30,22 +53,32 @@ void main() {
     uvec2 low=p*grid.size.xy/grid.size.zw;
     uvec2 high=(p+1u)*grid.size.xy/grid.size.zw;
     uvec4 sum=uvec4(0);
+    bool grouped=(grid.band.w&2u)!=0u;
     for(uint y=low.y;y<high.y;++y)
         for(uint x=low.x;x<high.x;++x){
             uvec4 d=uvec4(255,255,255,0);
-            for(uint i=0;i<grid.band.z && d.a<255u;++i){
-                uint addr=i*4u;
+            uvec4 keys=uvec4(255,255,255,0);
+            for(uint i=0;i<grid.band.z && (d.a<255u || (grouped && keys.a<255u));++i){
+                uint addr=i*(grouped?6u:4u);
                 uint w=layers.pixel[addr],h=layers.pixel[addr+1u];
                 if(x<w && y<h){
                     uint source=layers.pixel[addr+2u]+(y-layers.pixel[addr+3u])*w+x;
-                    d=behind(d,layers.pixel[source]);
+                    if(grouped) {
+                        uint flags=layers.pixel[addr+4u], tint=layers.pixel[addr+5u];
+                        if((flags&65536u)!=0u)keys=trackBehind(keys,layers.pixel[source],flags,tint);
+                        else d=trackBehind(d,layers.pixel[source],flags,tint);
+                    } else d=behind(d,layers.pixel[source]);
                 }
+            }
+            if(grouped && keys.a!=0u){
+                d.rgb=(d.rgb*keys.rgb+127u)/255u;
+                d.a=255u-((255u-d.a)*(255u-keys.a)+127u)/255u;
             }
             sum+=d;
         }
     uint count=(high.x-low.x)*(high.y-low.y);
     uvec4 result;
-    if(grid.band.w!=0u){
+    if((grid.band.w&1u)!=0u){
         uvec3 paint=min(uvec3(sum.a),uvec3(count*255u)-sum.rgb);
         result.rgb=uvec3(255u)-(paint*255u+sum.a/2u)/max(sum.a,1u);
         result.a=(sum.a+count/2u)/count;

@@ -7,7 +7,7 @@ namespace retas::vector_archive_detail {
 // Shape/Ruler may admit isolated Model0..3 closed chains and saved
 // descriptors; new variable domains need two normalized width nodes per span.
 // Archive load does not reconstruct seams.
-enum class LineClosurePolicy {OpenOnly,ShapeStoredNull,StoredProfiles,NativeStored};
+enum class LineClosurePolicy { OpenOnly, ShapeStoredNull, StoredProfiles, NativeStored };
 // Complete stored owner attachment admission, including unused and Border
 // records. Nullable adjacency slots are retained; live edges must be reciprocal.
 // This does not reconstruct descriptors or constrain cross-Model attachments.
@@ -22,15 +22,17 @@ VectorBounds span_bounds(const VectorLineSpan&);
 VectorEndpointProfile endpoint_profile(const VectorCrosspoint&);
 struct LineProjectionIndex {
     explicit LineProjectionIndex(const VectorLineArchive&);
-    std::map<int,const VectorVertex*> vertices;
-    std::map<int,const VectorLineScale*> scales;
-    std::map<int,const VectorSubcurve*> subcurves;
-    std::map<int,const VectorModelCurve*> models;
-    std::map<int,const VectorLine*> lines;
-    std::map<int,const VectorCrosspoint*> crosspoints;
-    std::map<int,std::vector<std::pair<int,int>>> incidences;
-    std::vector<VectorLineStroke> strokes(std::span<const std::int32_t>,LineClosurePolicy,
-        std::vector<VectorSpanProfiles>*) const;
+    std::map<int, const VectorVertex*> vertices;
+    std::map<int, const VectorLineScale*> scales;
+    std::map<int, const VectorSubcurve*> subcurves;
+    std::map<int, const VectorModelCurve*> models;
+    std::map<int, const VectorLine*> lines;
+    std::map<int, const VectorCrosspoint*> crosspoints;
+    std::map<int, std::vector<std::pair<int, int>>> incidences;
+    std::vector<VectorLineStroke> strokes(std::span<const std::int32_t>, LineClosurePolicy,
+                                          std::vector<VectorSpanProfiles>*) const;
 };
-std::vector<VectorLineStroke> project_line_strokes(const VectorLineArchive&,std::span<const std::int32_t>,LineClosurePolicy=LineClosurePolicy::OpenOnly,std::vector<VectorSpanProfiles>* profiles=nullptr);
-}
+std::vector<VectorLineStroke> project_line_strokes(const VectorLineArchive&, std::span<const std::int32_t>,
+                                                   LineClosurePolicy = LineClosurePolicy::OpenOnly,
+                                                   std::vector<VectorSpanProfiles>* profiles = nullptr);
+}  // namespace retas::vector_archive_detail

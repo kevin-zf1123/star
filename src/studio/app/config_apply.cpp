@@ -236,7 +236,8 @@ void apply_extensions(App& app, const Values& values) {
 
 Values capture_values(App& app, Origin origin) {
     auto p = app.preferences_;
-    p.light = app.scene().theme() == ui::Theme::Light;
+    if (!app.appearance.system_theme)
+        p.light = app.scene().theme() == ui::Theme::Light;
     p.vertical = app.vertical;
     p.vsync = app.window->vsync();
     p.glass = app.scene().glass();
@@ -419,6 +420,8 @@ void Comparison::commit(Manager& m, App& app) {
     next.held = app.preferences_.held;
     next.cache_policy.disk = app.preferences_.cache_policy.disk;
     next.backup_folder = app.preferences_.backup_folder;
+    next.csp_tools = app.preferences_.csp_tools;
+    next.csp_materials = app.preferences_.csp_materials;
     auto next_image =
         live.wallpaper == right.wallpaper ? app.wallpaper : App::background_image(live.wallpaper, live.image_name);
     auto appearance = next.appearance;
@@ -446,6 +449,8 @@ void Comparison::commit(Manager& m, App& app) {
 
     auto persistent = decode_preferences(disk.preferences);
     persistent.backup_folder = app.preferences_.backup_folder;
+    persistent.csp_tools = app.preferences_.csp_tools;
+    persistent.csp_materials = app.preferences_.csp_materials;
     auto pending = app.temporary_settings;
     Comparison remainder;
     if (!pending.empty()) {
@@ -501,6 +506,8 @@ void Comparison::commit(Manager& m, App& app) {
         if (wrote_prefs) {
             auto rollback = decode_preferences(saved.preferences);
             rollback.backup_folder = app.preferences_.backup_folder;
+            rollback.csp_tools = app.preferences_.csp_tools;
+            rollback.csp_materials = app.preferences_.csp_materials;
             rollback.save(app.opts.settings);
             if (replace_image && persistent.appearance.background != rollback.appearance.background)
                 app.discard_background(persistent.appearance.background);
@@ -511,6 +518,9 @@ void Comparison::commit(Manager& m, App& app) {
     // committed. A failed all-settings restore can still refer to that file.
     if (wrote_prefs && replace_image && persistent.appearance.background != app.preferences_.appearance.background)
         app.discard_background(app.preferences_.appearance.background);
+    auto restore_environment =
+        prefs_changed ? app.environment_checkpoint(SettingsChoice::Save) : std::function<void()>{};
+    auto restore_input = input_changed ? app.input_checkpoint(EditKind::Bindings, true) : std::function<void()>{};
     if (prefs_changed) {
         auto retained = app.project.light_version().display;
         if (saved.preferences.at("lightTable").at("throughOnFlip") != persistent.table.through_on_flip)
@@ -614,6 +624,12 @@ void Comparison::commit(Manager& m, App& app) {
     app.temporary_settings = std::move(pending);
     if (plugins_changed)
         apply_extensions(app, live);
+    app.configure_history();
+    if (restore_environment)
+        restore_environment();
+    if (restore_input)
+        restore_input();
+    app.reset_history_observers();
 }
 void Manager::apply(App& app) {
     if (!comparison || !ready())

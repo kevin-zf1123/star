@@ -64,8 +64,7 @@ void closely_spaced_samples() {
         }
         full.finish();
         line.path = std::make_shared<VectorStroke>(full.path());
-        require(line.path->keys.size() == line.path->geometry.spans.size() + 1,
-                "subpixel collapse lost width keys");
+        require(line.path->keys.size() == line.path->geometry.spans.size() + 1, "subpixel collapse lost width keys");
         std::uint32_t deposits{};
         for (const auto& key : line.path->keys)
             deposits += key.pulses;
@@ -75,19 +74,63 @@ void closely_spaced_samples() {
         line.path.reset();
     }
 }
+void tilt_widths() {
+    for (bool vector : {false, true}) {
+        auto width = [&](double tilt, double pressure) {
+            auto project = Project::create(240, 176, 144, 1, vector);
+            auto& doc = *project.active().document;
+            auto style = std::make_shared<Style>();
+            style->size = 20;
+            style->aa = 0;
+            auto& d = style->control(Channel::Size);
+            d.flags = 16 | 32;
+            d.tilt_min = 1.;
+            d.tilt_max = 4.;
+            d.tilt.points = {{0, 1}, {1, 0}};
+            d.pressure.points = {{0, 0}, {1, 1}};
+            Stroke line;
+            line.style = style;
+            line.device = ContactSource::Tablet;
+            line.diameter = style->size;
+            line.color = Pixel::rgba8(0, 0, 0);
+            Contact contact(doc, line);
+            for (int i = 0; i < 36; ++i)
+                contact.append({30. + 5 * i, 88, pressure, tilt, 0, 0, 1000000ull + 4000000ull * i});
+            require(contact.finish({210, 88, pressure, tilt, 0, 0, 145000000ull}, "Tilt"), "no tilted stroke");
+            const auto& image = ink_layer(doc.data)->rendered;
+            int diameter = 0;
+            for (int y = 0; y < 176; ++y)
+                diameter += image.pixel(120, y).a > 32767;
+            return diameter;
+        };
+        const auto upright = width(0, 1), angled = width(45, 1), low = width(81, 1), light = width(45, .5);
+        std::cout << (vector ? "Vector" : "Raster") << " 20px tilt widths " << upright << ", " << angled << ", " << low
+                  << ", half pressure " << light << '\n';
+        require(std::abs(upright - 20) <= 1 && std::abs(angled - 50) <= 1 && std::abs(low - 74) <= 1 &&
+                    std::abs(light - 25) <= 1,
+                "tilt enlargement clipped or discarded pressure");
+    }
+}
 void input_axes() {
     using namespace retas::brush::input;
     Style base;
     base.adjust_velocity = true;
-    auto q = [](double x, double pressure, std::uint64_t t) {
-        return Sample{x, 26., pressure, 0, 0, 0, t * 1000000};
-    };
+    auto q = [](double x, double pressure, std::uint64_t t) { return Sample{x, 26., pressure, 0, 0, 0, t * 1000000}; };
     Filter velocity(base, ContactSource::Tablet, 1.);
     require(velocity.feed(q(0, 1, 10)).velocity == 0 && velocity.feed(q(4, 1, 20)).velocity == .1 &&
                 velocity.feed(q(12, 1, 40)).velocity == .1 && velocity.feed(q(20, 1, 60)).velocity == .1,
             "velocity must read the first timestamp before rolling the history");
     require(velocity.feed(q(1000, 1, 60)).velocity == 1 && velocity.feed(q(999, 1, 30)).velocity == 0,
             "velocity saturation and reordered input timestamps");
+    Filter reversal(base, ContactSource::Tablet, 1.);
+    reversal.feed(q(0, 1, 10));
+    reversal.feed(q(4, 1, 20));
+    require(reversal.feed(q(0, 1, 30)).velocity == .1, "a moving pen reversed direction at zero reported speed");
+    Filter precise(base, ContactSource::Tablet, 1.);
+    precise.feed(q(0, 1, 10));
+    auto half = q(1, 1, 10);
+    half.time_ns += 500'000;
+    require(precise.feed(half).velocity == .5, "submillisecond pen interval was truncated before velocity calculation");
     Filter pointer(base, ContactSource::Pointer, 2.);
     pointer.feed(q(0, 1, 10));
     require(pointer.feed(q(25, 1, 20)).velocity == .5, "pointer velocity should follow logical distance");
@@ -259,8 +302,7 @@ void post_correction() {
             "magnified correction must preserve the visible detail");
     style->correct_speed = true;
     auto slow = apply(varied, *style, 1., style->size);
-    require(!slow || slow->anchors.size() > coarse->anchors.size(),
-            "speed-dependent correction ignored slow input");
+    require(!slow || slow->anchors.size() > coarse->anchors.size(), "speed-dependent correction ignored slow input");
     style->correct_speed = false;
     style->correct_bezier = true;
     auto fitted = apply(line, *style, 1., style->size);
@@ -320,8 +362,7 @@ void post_correction() {
                         loaded->strokes.front()->samples.size() == varied.size(),
                     "correction settings, samples or texture changed across native reopen");
             if (vector)
-                require(loaded->strokes.front()->path->geometry ==
-                            ink_layer(doc.data)->strokes.front()->path->geometry,
+                require(loaded->strokes.front()->path->geometry == ink_layer(doc.data)->strokes.front()->path->geometry,
                         "reapplied correction to editable DGA geometry");
             doc.undo();
             require(!ink_layer(doc.data), "corrected ink not undone");
@@ -354,37 +395,41 @@ void post_correction() {
 }
 void profile_upgrade() {
     Temporary dir;
-    auto path=dir.path/"profile.msgpack";
+    auto path = dir.path / "profile.msgpack";
     {
-        auto eraser=std::make_shared<Style>();
-        eraser->blend=Composite::Erase;eraser->erase_all=true;
-        eraser->erase_scope=retas::studio::EraseScope::Group;
-        save_library(path,{{"test-erase","Group eraser",eraser}});
-        auto loaded=read_library(path).at(0).style;
-        require(loaded->erase_all && loaded->erase_scope==retas::studio::EraseScope::Group,
+        auto eraser = std::make_shared<Style>();
+        eraser->blend = Composite::Erase;
+        eraser->erase_all = true;
+        eraser->erase_scope = retas::studio::EraseScope::Group;
+        save_library(path, {{"test-erase", "Group eraser", eraser}});
+        auto loaded = read_library(path).at(0).style;
+        require(loaded->erase_all && loaded->erase_scope == retas::studio::EraseScope::Group,
                 "material eraser lost scope");
     }
-    auto installed=std::make_shared<Style>();
-    installed->continuous=true;
-    installed->start_unit=2;
-    installed->control(Channel::Blur).flags=16;
-    installed->control(Channel::Blur).pressure.points={{0,0},{1,1}};
-    Library presets{{"ink-test","factory",installed}};
-    auto local=std::make_shared<Style>();
-    local->size=31;local->blend=Composite::Normal;
-    save_library(path,{{"ink-test","my settings",local}});
-    auto current=read_overrides(path,presets);
-    require(!current[0].style->continuous && current[0].style->start_unit==0,
+    auto installed = std::make_shared<Style>();
+    installed->continuous = true;
+    installed->start_unit = 2;
+    installed->control(Channel::Blur).flags = 16;
+    installed->control(Channel::Blur).pressure.points = {{0, 0}, {1, 1}};
+    Library presets{{"ink-test", "factory", installed}};
+    auto local = std::make_shared<Style>();
+    local->size = 31;
+    local->blend = Composite::Normal;
+    save_library(path, {{"ink-test", "my settings", local}});
+    auto current = read_overrides(path, presets);
+    require(!current[0].style->continuous && current[0].style->start_unit == 0,
             "explicit zero in saved settings was overwritten");
-    using Json=nlohmann::ordered_json;
-    auto data=Json::from_msgpack(read_file(path));
-    auto& old=data.at("presets").at(0).at("settings");
-    old.erase("continuous");old.erase("startUnit");old.at("dynamics").erase("blur");
-    write_file_atomic(path,Json::to_msgpack(data));
-    auto upgraded=read_overrides(path,presets);
-    const auto& s=*upgraded[0].style;
-    require(s.size==31&&s.start_unit==2&&s.continuous&&s.control(Channel::Blur).pressure.points.size()==2&&
-            upgraded[0].title=="my settings"&&!read_library(path)[0].style->continuous,
+    using Json = nlohmann::ordered_json;
+    auto data = Json::from_msgpack(read_file(path));
+    auto& old = data.at("presets").at(0).at("settings");
+    old.erase("continuous");
+    old.erase("startUnit");
+    old.at("dynamics").erase("blur");
+    write_file_atomic(path, Json::to_msgpack(data));
+    auto upgraded = read_overrides(path, presets);
+    const auto& s = *upgraded[0].style;
+    require(s.size == 31 && s.start_unit == 2 && s.continuous && s.control(Channel::Blur).pressure.points.size() == 2 &&
+                upgraded[0].title == "my settings" && !read_library(path)[0].style->continuous,
             "missing properties should come from the matching preset only");
 }
 void tip_samples() {
@@ -506,105 +551,113 @@ void tip_archive() {
     require(secondary.result().pixel(30, 30) == line.secondary, "white tip did not use secondary ink");
 }
 void strip_paths() {
-    auto style=std::make_shared<Style>();
-    style->ribbon=true;
-    style->aa=0;
-    auto image=[](int alpha) {
-        auto mask=std::make_shared<Mask>();
-        mask->width=8;mask->height=11;
-        mask->pixels.assign(8*11,std::uint8_t(alpha));
+    auto style = std::make_shared<Style>();
+    style->ribbon = true;
+    style->aa = 0;
+    auto image = [](int alpha) {
+        auto mask = std::make_shared<Mask>();
+        mask->width = 8;
+        mask->height = 11;
+        mask->pixels.assign(8 * 11, std::uint8_t(alpha));
         return mask;
     };
-    style->tips={image(255),image(85)};
+    style->tips = {image(255), image(85)};
     Stroke line;
-    line.style=style;
-    line.color=Pixel::rgba8(0,0,0);
-    line.diameter=style->size=8;
-    auto strip=[&](int end) {
-        Engine engine(Raster(320,100),line);
-        engine.append({239,40});
-        require(engine.result().tiles.empty(),"isolated point should only prime a ribbon");
-        for(int x=242;x<end;x+=3) {
-            engine.append({double(x),40});
+    line.style = style;
+    line.color = Pixel::rgba8(0, 0, 0);
+    line.diameter = style->size = 8;
+    auto strip = [&](int end) {
+        Engine engine(Raster(320, 100), line);
+        engine.append({239, 40});
+        require(engine.result().tiles.empty(), "isolated point should only prime a ribbon");
+        for (int x = 242; x < end; x += 3) {
+            engine.append({double(x), 40});
             (void)engine.result();
         }
-        engine.append({double(end),40});
-        auto held=engine.result();
+        engine.append({double(end), 40});
+        auto held = engine.result();
         engine.finish();
-        require(engine.result().same_pixels(held),"last partial interval changed on release");
+        require(engine.result().same_pixels(held), "last partial interval changed on release");
         return held;
     };
-    auto result=strip(300);
-    for(int x=239;x<300;++x){
-        const bool pale=((x-239)/11)%2;
-        const auto alpha=result.pixel(x,40).a/257;
+    auto result = strip(300);
+    for (int x = 239; x < 300; ++x) {
+        const bool pale = ((x - 239) / 11) % 2;
+        const auto alpha = result.pixel(x, 40).a / 257;
         if (alpha != (pale ? 85 : 255))
-            throw std::runtime_error("ribbon seam or cross-tile texture phase at "+std::to_string(x)+" alpha "+std::to_string(alpha));
+            throw std::runtime_error("ribbon seam or cross-tile texture phase at " + std::to_string(x) + " alpha " +
+                                     std::to_string(alpha));
     }
-    require(!result.pixel(301,40).a&&!result.pixel(245,35).a,"ribbon exceeded width or endpoint");
-    style->pattern_order=4;
-    result=strip(300);
-    require(result.pixel(260,40).a&&!result.pixel(261,40).a,"single-pass material did not stop");
-    style->angle=90;
-    line.diameter=11;
-    result=strip(300);
-    require(result.pixel(254,40).a&&!result.pixel(255,40).a,"orientation did not exchange width and length");
-    style->pattern_order=1;
-    style->aa=2;
-    style->mirror_x=3;
-    for(bool vector:{false,true}) {
-        auto p=Project::create(600,300,144,1,vector);
-        auto& doc=*p.active().document;
-        Contact g(doc,line);
-        for(int i=0;i<60;++i) {
-            g.append({10.+i*9.,150.+102.*std::cos(i*.24),.82});
-            if(i%7==0)(void)g.drawing();
+    require(!result.pixel(301, 40).a && !result.pixel(245, 35).a, "ribbon exceeded width or endpoint");
+    style->pattern_order = 4;
+    result = strip(300);
+    require(result.pixel(260, 40).a && !result.pixel(261, 40).a, "single-pass material did not stop");
+    style->angle = 90;
+    line.diameter = 11;
+    result = strip(300);
+    require(result.pixel(254, 40).a && !result.pixel(255, 40).a, "orientation did not exchange width and length");
+    style->pattern_order = 1;
+    style->aa = 2;
+    style->mirror_x = 3;
+    for (bool vector : {false, true}) {
+        auto p = Project::create(600, 300, 144, 1, vector);
+        auto& doc = *p.active().document;
+        Contact g(doc, line);
+        for (int i = 0; i < 60; ++i) {
+            g.append({10. + i * 9., 150. + 102. * std::cos(i * .24), .82});
+            if (i % 7 == 0)
+                (void)g.drawing();
         }
-        require(g.finish({560,98,.4},"ribbon"),"curved ribbon commit");
-        auto again=decode_cel(encode_cel(doc.data));
-        require(attach_ink(again,encode_ink(doc.data))&&ink_layer(again)->strokes.front()->style->ribbon&&
-                ink_layer(doc.data)->rendered.same_pixels(ink_layer(again)->rendered),
+        require(g.finish({560, 98, .4}, "ribbon"), "curved ribbon commit");
+        auto again = decode_cel(encode_cel(doc.data));
+        require(attach_ink(again, encode_ink(doc.data)) && ink_layer(again)->strokes.front()->style->ribbon &&
+                    ink_layer(doc.data)->rendered.same_pixels(ink_layer(again)->rendered),
                 "ribbon appearance changed during re-open");
     }
 }
 void held_contact() {
-    for (bool vector : {false,true}) {
-        auto project=Project::create(180,110,144,1,vector);
-        auto& doc=*project.active().document;
-        auto style=std::make_shared<Style>();
-        style->continuous=true;
-        style->size=18;
-        style->flow=.15;
-        style->correct=true;
-        require(!style->repeats_at_rest(),"post correction did not suppress the timer");
-        style->correct=false;
-        require(style->repeats_at_rest(),"continuous timer is unavailable");
-        StrokeOptions s;s.tool=Tool::Ink;s.ink_style=style;s.ink_title="timer";
-        VectorBrushStrokeSample point{{24,38},1};
-        Gesture g(project,s,point);
-        auto center=[&](){
-            auto r=g.preview();
-            require(r&&r->area.contains(24,38),"stationary stroke was not drawn");
-            return r->pixels.at((38-r->area.y)*r->area.width+24-r->area.x).a;
+    for (bool vector : {false, true}) {
+        auto project = Project::create(180, 110, 144, 1, vector);
+        auto& doc = *project.active().document;
+        auto style = std::make_shared<Style>();
+        style->continuous = true;
+        style->size = 18;
+        style->flow = .15;
+        style->correct = true;
+        require(!style->repeats_at_rest(), "post correction did not suppress the timer");
+        style->correct = false;
+        require(style->repeats_at_rest(), "continuous timer is unavailable");
+        StrokeOptions s;
+        s.tool = Tool::Ink;
+        s.ink_style = style;
+        s.ink_title = "timer";
+        VectorBrushStrokeSample point{{24, 38}, 1};
+        Gesture g(project, s, point);
+        auto center = [&]() {
+            auto r = g.preview();
+            require(r && r->area.contains(24, 38), "stationary stroke was not drawn");
+            return r->pixels.at((38 - r->area.y) * r->area.width + 24 - r->area.x).a;
         };
-        auto density=center();
-        for(int i=1;i<=3;++i) {
-            g.feed(point,{0,0,0,100000000ull*i,true});
-            auto now=center();
-            require(now>density,"held input did not build up the paint");
-            density=now;
+        auto density = center();
+        for (int i = 1; i <= 3; ++i) {
+            g.feed(point, {0, 0, 0, 100000000ull * i, true});
+            auto now = center();
+            require(now > density, "held input did not build up the paint");
+            density = now;
         }
-        for(int i=1;i<=8;++i)g.feed({{24.+i*11,38.+i*3},.8});
-        require(g.finish({{130,61},.6}),"timed stroke did not commit");
-        auto before=ink_layer(doc.data);
-        auto frozen=decode_cel(encode_cel(doc.data));
-        require(before&&attach_ink(frozen,encode_ink(doc.data)),"timed brush attachment");
-        auto after=ink_layer(frozen);
-        require(after&&after->rendered.same_pixels(before->rendered)&&
-                after->strokes.front()->style->continuous,"DGA lost timer deposits");
-        if(vector)require(after->strokes.front()->path->keys.front().pulses==3,"held ticks lost in native path");
+        for (int i = 1; i <= 8; ++i)
+            g.feed({{24. + i * 11, 38. + i * 3}, .8});
+        require(g.finish({{130, 61}, .6}), "timed stroke did not commit");
+        auto before = ink_layer(doc.data);
+        auto frozen = decode_cel(encode_cel(doc.data));
+        require(before && attach_ink(frozen, encode_ink(doc.data)), "timed brush attachment");
+        auto after = ink_layer(frozen);
+        require(after && after->rendered.same_pixels(before->rendered) && after->strokes.front()->style->continuous,
+                "DGA lost timer deposits");
+        if (vector)
+            require(after->strokes.front()->path->keys.front().pulses == 3, "held ticks lost in native path");
         doc.undo();
-        require(!doc.can_undo()&&!ink_layer(doc.data),"timer polluted undo");
+        require(!doc.can_undo() && !ink_layer(doc.data), "timer polluted undo");
     }
 }
 void wet_pixels() {
@@ -648,8 +701,7 @@ void wet_pixels() {
         std::ranges::fill(blk.mask, 255);
         std::ranges::fill(blk.colors, red);
         filter.filter(blk, radius, true);
-        require(std::ranges::all_of(blk.colors, [&](Pixel p) { return p == red; }),
-                "smear clipped a constant edge");
+        require(std::ranges::all_of(blk.colors, [&](Pixel p) { return p == red; }), "smear clipped a constant edge");
     }
     blk.resize(3, 1);
     blk.colors = {red, Pixel{}, blue};
@@ -694,6 +746,49 @@ void wet_pixels() {
     require(bleed.pixel(255, 32).r > bleed.pixel(255, 32).b && bleed.pixel(255, 32).b > 0 &&
                 bleed.pixel(251, 32) == red,
             "local bleed flattened the whole dab");
+}
+void coverage_quality() {
+    auto paint = [](int quality, double zoom, bool bitmap, Rect clip = {}) {
+        auto style = std::make_shared<Style>();
+        style->aa = 3;
+        style->quality = quality;
+        style->size = 114;
+        if (bitmap) {
+            auto tip = std::make_shared<Mask>();
+            tip->width = tip->height = 15;
+            tip->pixels.resize(225);
+            for (int y = 0; y < 15; ++y)
+                for (int x = 0; x < 15; ++x)
+                    tip->pixels[y * 15 + x] = x > y ? 190 : 0;
+            style->tips = {tip};
+        }
+        Stroke stroke;
+        stroke.style = style;
+        stroke.input_zoom = zoom;
+        stroke.diameter = style->size;
+        stroke.clip = clip;
+        stroke.color = Pixel::rgba8(30, 24, 88);
+        Raster page(512, 256);
+        Engine engine(page, stroke);
+        engine.append({254.4, 131.8});
+        engine.finish();
+        return engine.result();
+    };
+    for (bool bitmap : {false, true}) {
+        auto full = paint(0, .25, bitmap);
+        auto medium = paint(1, .25, bitmap);
+        auto low = paint(2, .25, bitmap);
+        require(!full.same_pixels(medium) && !medium.same_pixels(low), "reduced brush quality ignored zoom");
+        require(full.same_pixels(paint(2, 1., bitmap)) && medium.same_pixels(paint(3, .25, bitmap)),
+                "quality mode changed a full-resolution stamp or ignored auto sizing");
+        auto clip = paint(2, .25, bitmap, {251, 63, 42, 148});
+        const auto page_blank = Raster(1, 1).pixel(0, 0);
+        for (int y = 62; y < 212; y++)
+            for (int x = 250; x < 294; x++)
+                require(clip.pixel(x, y) ==
+                            ((x < 251 || x >= 293 || y < 63 || y >= 211) ? page_blank : low.pixel(x, y)),
+                        "coarse brush changed sampling phase at selection or tile boundary");
+    }
 }
 void sequence_and_envelopes() {
     using namespace retas::brush::plot;
@@ -854,8 +949,7 @@ void scatter_colors() {
     unsigned next = seed;
     (void)csp504::random_fraction(next);
     auto offset = particle_offset(*s, 0, 0, 32, seed);
-    require(seed == next && offset.x * offset.x + offset.y * offset.y > 31 * 31,
-            "ring emission consumed radial RNG");
+    require(seed == next && offset.x * offset.x + offset.y * offset.y > 31 * 31, "ring emission consumed radial RNG");
     s->bias = .4;
     s->particles = 6;
     s->vary_stroke = true;
@@ -964,8 +1058,7 @@ void dual_and_edge() {
     }
     auto mask = combine_brushes(1, false, {q, a}, {0, b});
     auto color = combine_brushes(0, true, {q, a}, {q, b});
-    require(!mask.coverage && color.color == b && color.coverage == q,
-            "RGB and coverage are different brush modes");
+    require(!mask.coverage && color.color == b && color.coverage == q, "RGB and coverage are different brush modes");
     auto black = vivid({8192, Pixel::rgba8(0, 0, 0)}, q, 1, 1);
     require(black.coverage == 12288 && black.color == Pixel::rgba8(0, 0, 0), "black vivid edge");
     auto same = vivid({12513, b}, 0, 1, .4);
@@ -1136,8 +1229,7 @@ void workflow(const Preset& preset, const fs::path& dir) {
     p.finish_cut(p.publish_cut(root, ScoreBank::Derived, true).get());
     auto file = p.active().document->path, sidecar = ink_path(file);
     auto again = Project::open(root);
-    require(fs::is_regular_file(sidecar) && ink_layer(again.active().document->data),
-            "native cut lost brush archive");
+    require(fs::is_regular_file(sidecar) && ink_layer(again.active().document->data), "native cut lost brush archive");
     auto out = dir / "export";
     (void)again.publish_cut(out, ScoreBank::Derived).get();
     require(ink_layer(Project::open(out).active().document->data), "clean export omitted brush attachment");
@@ -1145,8 +1237,7 @@ void workflow(const Preset& preset, const fs::path& dir) {
     auto result = SessionArchive::save(p, {}, session, true).get();
     require(result.error.empty() && SessionArchive::finish(p, result) && !p.modified(), "named ink autosave");
     auto third = Project::open(file);
-    require(ink_layer(third.active().document->data)->strokes.size() == 2,
-            "subsequent native save lost brush strokes");
+    require(ink_layer(third.active().document->data)->strokes.size() == 2, "subsequent native save lost brush strokes");
     doc.undo();
     p.save(p.active_id(), file);
     require(ink_layer(Project::open(file).active().document->data)->strokes.size() == 1, "saved undo reload");
@@ -1173,13 +1264,8 @@ void paint(const Preset& preset, bool vector, ContactSource device = ContactSour
     auto time = std::chrono::steady_clock::now();
     Contact tool(doc, stroke);
     for (int i = 0; i < 75; ++i) {
-        tool.append({50. + i * 4,
-                     115. + 24 * std::sin(i * .13),
-                     .4 + .5 * std::sin(std::numbers::pi * i / 75),
-                     12,
-                     -15,
-                     20,
-                     1000000ull + i * 5000000ull});
+        tool.append({50. + i * 4, 115. + 24 * std::sin(i * .13), .4 + .5 * std::sin(std::numbers::pi * i / 75), 12, -15,
+                     20, 1000000ull + i * 5000000ull});
         if (i % 9 == 0) {
             auto& active = tool.drawing();
             (void)PreviewScene(active).render_layers({0, 0, 400, 260});
@@ -1193,8 +1279,7 @@ void paint(const Preset& preset, bool vector, ContactSource device = ContactSour
     require(live && live->strokes.size() == 1 && live->strokes[0]->samples.size() == 76, "input samples lost");
     const Raster painted = live->rendered;
     auto image = PreviewScene(doc.data).render_layers({0, 0, 400, 260});
-    require(std::ranges::any_of(image.pixels(), [](auto p) { return p.a > 0; }),
-            "stroke absent from native renderer");
+    require(std::ranges::any_of(image.pixels(), [](auto p) { return p.a > 0; }), "stroke absent from native renderer");
     auto encoded = encode_cel(doc.data);
     auto other = decode_cel(encoded);
     auto compatible = PreviewScene(other).render_layers({0, 0, 400, 260});
@@ -1238,15 +1323,16 @@ void paint(const Preset& preset, bool vector, ContactSource device = ContactSour
             "edit source geometry");
     doc.undo();
     require(ink_layer(doc.data)->rendered.same_pixels(painted), "undo geometry");
-    std::cout << preset.title << (device == ContactSource::Tablet ? " (pen) " : " (pointer) ")
-              << painted.tiles.size() << " tiles   " << sidecar.size() << " bytes   "
+    std::cout << preset.title << (device == ContactSource::Tablet ? " (pen) " : " (pointer) ") << painted.tiles.size()
+              << " tiles   " << sidecar.size() << " bytes   "
               << std::chrono::duration<double, std::milli>(end - time).count() << " ms including display\n";
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) {
     try {
         closely_spaced_samples();
         input_axes();
+        tilt_widths();
         post_correction();
         profile_upgrade();
         tip_samples();
@@ -1254,6 +1340,7 @@ int main(int argc, char** argv) {
         strip_paths();
         held_contact();
         wet_pixels();
+        coverage_quality();
         sequence_and_envelopes();
         incremental_material();
         scatter_colors();

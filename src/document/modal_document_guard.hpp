@@ -14,7 +14,7 @@ struct PreparedOwnerPublication {
     const DocumentData& source;
     std::function<bool()> current;
 };
-} // namespace retas
+}  // namespace retas
 
 namespace retas::modal_detail {
 constexpr std::uint64_t max_bytes = retas::capacity::bytes, max_work = retas::capacity::counter;
@@ -28,8 +28,8 @@ inline void charge(std::uint64_t& n, std::uint64_t amount, std::uint64_t cap, co
     n += amount;
 }
 inline auto sessions(const Document& d) {
-    return std::array{
-        d.has_text_preview(), d.has_floating_transform(), d.has_frame_move(), d.has_vanishing_point_move()};
+    return std::array{d.has_text_preview(), d.has_floating_transform(), d.has_frame_move(),
+                      d.has_vanishing_point_move()};
 }
 inline bool bits(double a, double b) {
     return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
@@ -156,13 +156,12 @@ inline bool data_same(const DocumentData& left, const DocumentData& right) {
             for (std::size_t k = 0; k < l.planes.size(); ++k) {
                 const auto& p = l.planes[k];
                 const auto& q = m.planes[k];
-                if (p.opaque != q.opaque || p.family != q.family ||
-                    p.runtime_adjust_cache != q.runtime_adjust_cache || !common(p.common, q.common) ||
-                    p.specific != q.specific || p.suffix != q.suffix || p.opaque_record != q.opaque_record ||
-                    p.vanishing_modified != q.vanishing_modified || p.frame_modified != q.frame_modified ||
-                    p.pixels_changed != q.pixels_changed || p.raster_modified != q.raster_modified ||
-                    p.visibility_modified != q.visibility_modified || bool(p.raster) != bool(q.raster) ||
-                    (p.raster && !raster_same(*p.raster, *q.raster)))
+                if (p.opaque != q.opaque || p.family != q.family || p.runtime_adjust_cache != q.runtime_adjust_cache ||
+                    !common(p.common, q.common) || p.specific != q.specific || p.suffix != q.suffix ||
+                    p.opaque_record != q.opaque_record || p.vanishing_modified != q.vanishing_modified ||
+                    p.frame_modified != q.frame_modified || p.pixels_changed != q.pixels_changed ||
+                    p.raster_modified != q.raster_modified || p.visibility_modified != q.visibility_modified ||
+                    bool(p.raster) != bool(q.raster) || (p.raster && !raster_same(*p.raster, *q.raster)))
                     return false;
             }
         }
@@ -276,4 +275,4 @@ inline bool selection_same(const RegionSelection& a, const RegionSelection& b, s
     return true;
 }
 
-} // namespace retas::modal_detail
+}  // namespace retas::modal_detail

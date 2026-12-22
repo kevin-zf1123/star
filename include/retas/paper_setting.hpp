@@ -5,10 +5,10 @@
 
 namespace retas {
 struct PaperSettingRequest {
-    double ratio_x{1},ratio_y{1};
-    int canvas_anchor{9}; // TL,TC,TR,MR,BR,BC,BL,ML,center.
+    double ratio_x{1}, ratio_y{1};
+    int canvas_anchor{9};  // TL,TC,TR,MR,BR,BC,BL,ML,center.
     double scale_percent{100};
-    int frame_position{1}; // TL,TR,BR,BL,center.
+    int frame_position{1};  // TL,TR,BR,BL,center.
     bool backup{};
 };
 struct PaperSettingBackup {
@@ -20,10 +20,10 @@ struct PaperSettingBackup {
     std::chrono::system_clock::time_point timestamp{std::chrono::system_clock::now()};
 };
 struct PaperSettingOutcome {
-    bool accepted{},canvas_changed{},resolution_applied{},frame_position_applied{},floating_settled{};
+    bool accepted{}, canvas_changed{}, resolution_applied{}, frame_position_applied{}, floating_settled{};
     Rect canvas_target;
     std::filesystem::path backup_path;
 };
 bool can_change_paper_setting(const DocumentData&) noexcept;
 PaperSettingRequest paper_setting_defaults(const DocumentData&);
-}
+}  // namespace retas

@@ -32,4 +32,4 @@ inline unsigned line_bitmap_scale(const Layer& layer, const Plane& p) {
     }
     return 0;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

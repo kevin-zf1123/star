@@ -3,18 +3,17 @@
 
 namespace retas::vector_boundary_detail {
 struct ModelLocationPair {
-    int first_sub{-1},second_sub{-1};
-    float first_parameter{},second_parameter{};
+    int first_sub{-1}, second_sub{-1};
+    float first_parameter{}, second_parameter{};
     bool operator==(const ModelLocationPair&) const = default;
 };
-//5BBE10 ->5BB1F0(mode0): paired raw LOCATION arrays in physical SC order.
+// 5BBE10 ->5BB1F0(mode0): paired raw LOCATION arrays in physical SC order.
 // Same-MC comparisons start at the next SC and append the reciprocal pair.
 // Equal-geometry and endpoint-nearest augmentation share the existing query
 // core. No Vertex resolution, welding, allocation, splitting or publication.
-std::vector<ModelLocationPair> collect_model_locations(
-    vector_graph_detail::Editor&,int first_model,int second_model);
+std::vector<ModelLocationPair> collect_model_locations(vector_graph_detail::Editor&, int first_model, int second_model);
 struct OrderedRegionPair {
-    int first{-1},second{-1};
+    int first{-1}, second{-1};
     std::vector<int> vertices;
     bool operator==(const OrderedRegionPair&) const = default;
 };
@@ -25,11 +24,11 @@ struct OrderedRegionPair {
 struct RepairState {
     bool events_found{};
     std::vector<OrderedRegionPair> region_pairs;
-    std::map<int,int> redirected_models;
-    std::vector<int> visited_vertices,global_vertices;
+    std::map<int, int> redirected_models;
+    std::vector<int> visited_vertices, global_vertices;
     VectorBounds context_dirty;
 };
-//5D2A00 on an already copied, unified destination topology. The same Editor
+// 5D2A00 on an already copied, unified destination topology. The same Editor
 // and sparse-pool cursors remain live through the subsequent Region commit.
 // Input arrays retain occurrence order and duplicates. Line/Face maps contain
 // physical owner-plane indices, not native pointer-order surrogates.
@@ -39,18 +38,17 @@ struct RepairState {
 // The caller owns a private Stage and publishes it only after the complete
 // Region pipeline succeeds. Cross-page native pointer comparisons, and multiple
 // Line-plane identities at one repaired Vertex, reject without publication.
-RepairState run(vector_graph_detail::Editor&,
-    const std::vector<int>& copied_models,const std::vector<int>& affected_models,
-    std::vector<int>& affected_regions,const std::map<int,std::size_t>& line_planes,
-    const std::map<int,std::size_t>& face_planes);
-//5D38E0's single intersection phase: shared_tree=true uses one aliased
-//event map for a self scan and splits only the source occurrence array.
-//Otherwise the two maps remain distinct and both arrays are split in order.
-//Both paths collect source-map Vertex occurrences AFTER the split pass, then
-//rank redirects and repair those local Line endpoints. No Region pairs or
-//fan fixpoint are created here; scratch Line topology needs no Paint extension.
-RepairState intersect_pass(vector_graph_detail::Editor&,
-    const std::vector<int>& source_models,const std::vector<int>& peer_models,
-    bool shared_tree,const std::map<int,std::size_t>& line_planes,
-    const std::map<int,std::size_t>& face_planes);
-}
+RepairState run(vector_graph_detail::Editor&, const std::vector<int>& copied_models,
+                const std::vector<int>& affected_models, std::vector<int>& affected_regions,
+                const std::map<int, std::size_t>& line_planes, const std::map<int, std::size_t>& face_planes);
+// 5D38E0's single intersection phase: shared_tree=true uses one aliased
+// event map for a self scan and splits only the source occurrence array.
+// Otherwise the two maps remain distinct and both arrays are split in order.
+// Both paths collect source-map Vertex occurrences AFTER the split pass, then
+// rank redirects and repair those local Line endpoints. No Region pairs or
+// fan fixpoint are created here; scratch Line topology needs no Paint extension.
+RepairState intersect_pass(vector_graph_detail::Editor&, const std::vector<int>& source_models,
+                           const std::vector<int>& peer_models, bool shared_tree,
+                           const std::map<int, std::size_t>& line_planes,
+                           const std::map<int, std::size_t>& face_planes);
+}  // namespace retas::vector_boundary_detail

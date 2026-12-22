@@ -54,7 +54,7 @@ void focus(Ring& r, float index, bool apply) {
         fn();
     }
 }
-} // namespace
+}  // namespace
 std::vector<Bubble> Ring::bubbles(float open) const {
     std::vector<Bubble> out;
     if (!visible || items.empty())
@@ -68,8 +68,7 @@ std::vector<Bubble> Ring::bubbles(float open) const {
         const float slot = float(i) - start;
         const float weight = 1 - smooth(std::abs(float(i) - focus));
         const float drift = visible > 1 ? std::sin(std::numbers::pi_v<float> * (slot + .5f) / visible) : .4f;
-        const float progress =
-            std::clamp((open - .035f * float(i - first)) / (1 - .035f * (visible - 1)), 0.f, 1.f);
+        const float progress = std::clamp((open - .035f * float(i - first)) / (1 - .035f * (visible - 1)), 0.f, 1.f);
         const float travel = smooth(progress);
         // A new tip starts at its own parent centre. Spreading the centres
         // before inflating the tips creates a narrow neck, then a clean break.
@@ -357,10 +356,7 @@ void App::bubble_paint(ui::Painter& p) {
         auto kind = panels.layout.panels.at(r.view).kind;
         auto ink = theme.ink;
         ink.a = 1 - expansion;
-        glyph(p,
-              circle(r.center, shrink),
-              kind == Panel::Tools ? symbol(options.tool) : symbol(kind),
-              ink,
+        glyph(p, circle(r.center, shrink), kind == Panel::Tools ? symbol(options.tool) : symbol(kind), ink,
               shrink * .92f);
     }
     auto paint = [&](const Ring& row) {
@@ -380,20 +376,15 @@ void App::bubble_paint(ui::Painter& p) {
             if (ink.a > .02f)
                 glyph(p, circle(b.center, b.radius), item.glyph, ink, b.radius * .93f);
             if (!item.slot.empty() && ink.a > .2f)
-                p.text({b.center.x + 4, b.center.y + 3, 14, 16},
-                       std::to_string(b.index + 1),
-                       ink,
-                       10,
+                p.text({b.center.x + 4, b.center.y + 3, 14, 16}, std::to_string(b.index + 1), ink, 10,
                        ui::Align::Center);
             if (b.index != focus || row.child || row.expansion <= .78f)
                 continue;
             float width = std::min(liquid.safe.w, std::clamp(24.f + float(item.title.size()) * 5, 58.f, 192.f));
             auto at = toward(b.center, row.inward, b.radius + 10 + (row.axis.x != 0 ? 14.f : width * .5f));
             auto s = liquid.safe;
-            Box label{std::clamp(at.x - width / 2, s.x, s.x + s.w - width),
-                      std::clamp(at.y - 14, s.y, s.y + s.h - 28),
-                      width,
-                      28};
+            Box label{std::clamp(at.x - width / 2, s.x, s.x + s.w - width), std::clamp(at.y - 14, s.y, s.y + s.h - 28),
+                      width, 28};
             p.box(label, theme.elevated, 14, theme.edge, 1);
             p.text(label.inset(3), item.title, theme.ink, 12, ui::Align::Center);
         }
@@ -402,4 +393,4 @@ void App::bubble_paint(ui::Painter& p) {
     if (r.child)
         paint(*r.child);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

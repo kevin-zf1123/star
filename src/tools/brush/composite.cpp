@@ -107,7 +107,7 @@ int channel(Composite mode, int d, int s) {
         return s;
     }
 }
-} // namespace
+}  // namespace
 bool supported_composite(unsigned n) {
     return n <= 36 && n != 28 && n != 30;
 }
@@ -218,4 +218,4 @@ Pixel composite(Pixel original, Pixel ink, Composite mode, int coverage, int opa
     }
     return pack(d, next);
 }
-} // namespace retas::brush
+}  // namespace retas::brush

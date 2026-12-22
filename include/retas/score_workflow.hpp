@@ -19,17 +19,18 @@ struct CutFolderScoreCreation {
 // native parse result. Arithmetic overflow rejects instead of calling atol.
 ScoreNumber score_cut_number(std::span<const std::uint8_t>);
 // Commit the CutFolder first, then optionally create <root-name>.sxf with
-//24FPS/FrameDisp8/GuideLine6/Page144 and the accepted Scene/Cut strings.
+// 24FPS/FrameDisp8/GuideLine6/Page144 and the accepted Scene/Cut strings.
 // An ordinary Score failure is reported without rolling back the new root.
-CutFolderScoreCreation create_score_cut_folder(const std::filesystem::path& parent,
-    const CutFolderNewSettings&, const CutFolderScoreOptions&,
-    CutFolderRootLoadSettings = {}, std::stop_token = {});
+CutFolderScoreCreation create_score_cut_folder(const std::filesystem::path& parent, const CutFolderNewSettings&,
+                                               const CutFolderScoreOptions&, CutFolderRootLoadSettings = {},
+                                               std::stop_token = {});
 
 // Headless owner for the native Score file/CutFolder association. The basic
 // ScoreDocument codec/editor remains independent of filesystem context.
 class ScoreWorkflow {
     struct State;
     std::unique_ptr<State> state_;
+
 public:
     explicit ScoreWorkflow(ScoreDocument, CutFolderRootLoadSettings = {});
     ~ScoreWorkflow();
@@ -37,8 +38,8 @@ public:
     ScoreWorkflow& operator=(ScoreWorkflow&&) = delete;
     ScoreWorkflow(const ScoreWorkflow&) = delete;
     ScoreWorkflow& operator=(const ScoreWorkflow&) = delete;
-    static ScoreWorkflow open(const std::filesystem::path&,
-        CutFolderRootLoadSettings = {}, std::stop_token = {},ScoreSoundPathEncoding = {});
+    static ScoreWorkflow open(const std::filesystem::path&, CutFolderRootLoadSettings = {}, std::stop_token = {},
+                              ScoreSoundPathEncoding = {});
     ScoreDocument& document();
     const ScoreDocument& document() const;
     const CutFolderRoot* cut_folder() const;
@@ -55,4 +56,4 @@ public:
     // Closes cached CF06 owners explicitly. Destruction never publishes files.
     void close(std::stop_token = {});
 };
-}
+}  // namespace retas

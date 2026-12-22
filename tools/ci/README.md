@@ -13,8 +13,8 @@ Extract the complete ZIP before launching STAR. Start with **Project > Open samp
 | Android arm64 | Install the test APK on an Android 10 or newer device with Vulkan. Open a project to edit a local copy. Under **On this device**, select the saved project and choose **Save a copy in Files** to export it. |
 | iOS and iPadOS | Simulator bundles run in the matching Apple silicon simulator. Device builds require a valid signature and provisioning profile for that device. |
 
-阅读[中文指南](../../docs/zh/studio.zh.md)或 [English guide](../../docs/studio.md)。编译步骤见 [Build instructions](../../README.md)。`sourcecode/external/` 已包含与程序对应的两个子模块。
+操作步骤见[中文指南](../../docs/zh/studio.zh.md)。常规分发包包含程序、资源和许可文件。需要源码时，请使用递归检出，或在干净的仓库中用 `--package --with-sources` 生成含两个子模块的分发包。
 
-The [build instructions](../../README.md) apply from inside `sourcecode/`. The two submodules are already populated. Use `python3 tools/ci/build.py desktop --test` to build and test from this copy. Creating a new release ZIP requires a Git checkout.
+See the [English guide](../../docs/studio.md) and [build instructions](../../README.md). Runtime ZIPs contain the programs, resources and notices. To include both submodules under `sourcecode/external/`, use `--package --with-sources` from a clean checkout.
 
 See [CHANGELOG](../../CHANGELOG) for changes and [LICENSE/](../../LICENSE) for STAR and component notices. This software is based in part on the work of the Independent JPEG Group.

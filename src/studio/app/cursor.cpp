@@ -82,7 +82,6 @@ unsigned category(Tool tool) {
     case Tool::Dust:
     case Tool::Transform:
     case Tool::Rectangle:
-    case Tool::Lasso:
         return 4;
     case Tool::FillRegion:
     case Tool::LayerPick:
@@ -93,7 +92,7 @@ unsigned category(Tool tool) {
         return 6;
     }
 }
-} // namespace
+}  // namespace
 void PenRate::sample(const ui::Event& e) {
     using enum ui::Input;
     if (e.device != ui::Device::Pen && e.device != ui::Device::Eraser)
@@ -112,8 +111,8 @@ void PenRate::sample(const ui::Event& e) {
         return;
     ++events;
     if (e.pen_vendor) {
-        vendor=e.pen_vendor;
-        product=e.pen_product;
+        vendor = e.pen_vendor;
+        product = e.pen_product;
     }
     if (e.pen_packet) {
         if (last_native && e.pen_packet > last_native + 1)
@@ -124,7 +123,13 @@ void PenRate::sample(const ui::Event& e) {
         timed_delivery = true;
         max_input_age = std::max(max_input_age, e.input_age_ms);
     }
-    if (e.time_ns > last) {
+    if (!e.time_ns)
+        ++missing;
+    else if (e.time_ns == last)
+        ++repeated;
+    else if (e.time_ns < last)
+        ++reversed;
+    else {
         if (!count)
             first = e.time_ns;
         else
@@ -136,7 +141,7 @@ void PenRate::sample(const ui::Event& e) {
         active = false;
 }
 void App::finish_pen_trace(const StrokeQueue::Update& update) {
-    if (!reporting_pen || !pen_rate.count || !pen_rate.events)
+    if (!reporting_pen || !pen_rate.events)
         return;
     auto& p = pen_rate;
     p.original = submitted_packets;
@@ -152,34 +157,39 @@ void App::finish_pen_trace(const StrokeQueue::Update& update) {
 }
 void App::frame_presented() {
     if (motion && displaying_exposure) {
+        if (playback_probe.active)
+            playback_probe.presented(*displaying_exposure, displayed_exposure, clip.frames.size());
         displayed_exposure = displaying_exposure;
         displaying_exposure.reset();
     }
-    auto submitted=std::exchange(submitted_ink,{});
-    if (!submitted) return;
+    auto submitted = std::exchange(submitted_ink, {});
+    if (!submitted)
+        return;
     auto now = Clock::now();
     auto record = [&](PenRate& p) {
         if (p.presentations)
-            p.max_gap =
-                std::max(p.max_gap, std::chrono::duration<double, std::milli>(now - p.last_present).count());
+            p.max_gap = std::max(p.max_gap, std::chrono::duration<double, std::milli>(now - p.last_present).count());
         if (submitted->packet != Clock::time_point{}) {
             if (!p.ink_frames++)
-                p.first_ink_ms = std::chrono::duration<double,std::milli>(now-p.press_time).count();
-            p.max_ink_ms = std::max(p.max_ink_ms,
-                std::chrono::duration<double,std::milli>(now-submitted->packet).count());
-            if (p.ink_received == submitted->packet) p.ink_received={};
+                p.first_ink_ms = std::chrono::duration<double, std::milli>(now - p.press_time).count();
+            p.max_ink_ms =
+                std::max(p.max_ink_ms, std::chrono::duration<double, std::milli>(now - submitted->packet).count());
+            if (p.ink_received == submitted->packet)
+                p.ink_received = {};
         }
         p.last_present = now;
         ++p.presentations;
         p.max_drawable = std::max(p.max_drawable, window->drawable_wait_ms());
         p.max_submit = std::max(p.max_submit, std::chrono::duration<double, std::milli>(now - presenting).count());
     };
-    if (!trace_completed || submitted->contact!=trace_completed->press_time) {
-        if (pen_rate.press_time==submitted->contact) record(pen_rate);
+    if (!trace_completed || submitted->contact != trace_completed->press_time) {
+        if (pen_rate.press_time == submitted->contact)
+            record(pen_rate);
         return;
     }
     record(*trace_completed);
-    if (!submitted->ended) return;
+    if (!submitted->ended)
+        return;
     auto p = *trace_completed;
     trace_completed.reset();
     pen_reports.front() = p;
@@ -199,22 +209,19 @@ void App::frame_presented() {
     const auto surface = scene().contains(Canvas) ? scene().surface_of(Canvas) : 0;
     const auto viewport = scene().viewport(surface);
     log << p.vendor << ',' << p.raw_packets << ',' << p.events << ',' << p.count << ',' << p.original << ','
-        << p.consumed << ',' << p.inserted << ',' << p.skipped << ',' << p.hz() << ',' << double(p.widest) / 1e6
-        << ',' << p.max_input_age << ',' << p.max_queue << ',' << p.max_stamp << ',' << p.presentations << ','
-        << p.max_gap << ',' << p.max_submit << ',' << p.max_drawable << ',' << window->fullscreen() << ','
-        << window->maximized() << ',' << viewport.w << ',' << viewport.h << ','
-        << window->surface_scale(surface) << '\n';
+        << p.consumed << ',' << p.inserted << ',' << p.skipped << ',' << p.hz() << ',' << double(p.widest) / 1e6 << ','
+        << p.max_input_age << ',' << p.max_queue << ',' << p.max_stamp << ',' << p.presentations << ',' << p.max_gap
+        << ',' << p.max_submit << ',' << p.max_drawable << ',' << window->fullscreen() << ',' << window->maximized()
+        << ',' << viewport.w << ',' << viewport.h << ',' << window->surface_scale(surface) << '\n';
 }
 std::string PenRate::describe() const {
-    if (!hz())
+    if (!events)
         return tr("pen.no_input");
-    char rates[112];
-    std::snprintf(rates,
-                  sizeof(rates),
-                  "%.1f Hz  ·  %llu  ·  %.2f ms",
-                  hz(),
-                  (unsigned long long)count,
-                  double(widest) / 1e6);
+    char rates[112] = "— / —  ·  —", events_text[32] = "—";
+    if (event_hz())
+        std::snprintf(events_text, sizeof(events_text), "%.1f", event_hz());
+    if (hz())
+        std::snprintf(rates, sizeof(rates), "%s / %.1f Hz  ·  %.2f ms", events_text, hz(), double(widest) / 1e6);
     return std::string(rates) + "     " + tr("pen.queue") + " " + std::to_string(original) + " / " +
            std::to_string(consumed) + "   " + tr("pen.extra") + " " + std::to_string(inserted);
 }
@@ -260,10 +267,10 @@ Tool App::cursor_tool() const {
     const auto* rule = modifier_rule(contact_modifiers(pointer_event.modifiers));
     if (rule)
         if (auto temporary = native_tool(rule->action))
-            return keys.target(*temporary,rule->target);
-    auto current=keys.target(options.tool);
+            return keys.target(*temporary, rule->target);
+    auto current = keys.target(options.tool);
     if (transparent_ink &&
-        (current==Tool::Pen || current==Tool::Ink || current==Tool::Brush || current==Tool::Pencil))
+        (current == Tool::Pen || current == Tool::Ink || current == Tool::Brush || current == Tool::Pencil))
         return keys.target(Tool::Eraser);
     return current;
 }
@@ -273,49 +280,63 @@ float App::cursor_size(Tool t) {
     auto& d = project.active().document->data;
     double scale = paper.w / d.base.width();
     auto current = options;
-    if (gesture || dragging || helper_drag)keys.contact(contact_subtool,current);
+    if (gesture || dragging || helper_drag)
+        keys.contact(contact_subtool, current, t);
     else {
-        auto group=options.tool;
+        auto group = options.tool;
         std::string_view id;
-        if(pointer_event.device==ui::Device::Eraser)group=Tool::Eraser;
-        else if(auto r=modifier_rule(contact_modifiers(pointer_event.modifiers));r && native_tool(r->action)) {
-            group=*native_tool(r->action);id=r->target;
-        } else if(transparent_ink && t==keys.target(Tool::Eraser) &&
-                  (keys.target(group)==Tool::Ink || keys.target(group)==Tool::Pen ||
-                   keys.target(group)==Tool::Brush || keys.target(group)==Tool::Pencil))group=Tool::Eraser;
-        if(id.empty())id=keys.current(group);
-        if(auto* active=keys.slot(id);active && active->target()==t)keys.contact(id,current);
+        if (pointer_event.device == ui::Device::Eraser)
+            group = Tool::Eraser;
+        else if (auto r = modifier_rule(contact_modifiers(pointer_event.modifiers)); r && native_tool(r->action)) {
+            group = *native_tool(r->action);
+            id = r->target;
+        } else if (transparent_ink && t == keys.target(Tool::Eraser) &&
+                   (keys.target(group) == Tool::Ink || keys.target(group) == Tool::Pen ||
+                    keys.target(group) == Tool::Brush || keys.target(group) == Tool::Pencil))
+            group = Tool::Eraser;
+        if (id.empty())
+            id = keys.current(group);
+        if (auto* active = keys.slot(id); active && active->target() == t)
+            keys.contact(id, current, group);
+        else
+            current.physical_width = keys.size_unit(group).value_or(options.physical_width);
     }
-    if(line_correction(t)) {
-        auto source=keys.current(options.tool);
-        if(gesture || helper_drag || dragging)source=contact_subtool;
-        else if(auto r=modifier_rule(contact_modifiers(pointer_event.modifiers));r && native_tool(r->action)) {
-            source=r->target.empty()?keys.current(*native_tool(r->action)):std::string_view(r->target);
+    if (line_correction(t)) {
+        auto source = keys.current(options.tool);
+        if (gesture || helper_drag || dragging)
+            source = contact_subtool;
+        else if (auto r = modifier_rule(contact_modifiers(pointer_event.modifiers)); r && native_tool(r->action)) {
+            source = r->target.empty() ? keys.current(*native_tool(r->action)) : std::string_view(r->target);
         }
-        if(auto* slot=keys.slot(source);slot && slot->target()==t) {
-            const auto& cfg=slot->options;
-            if(cfg.process.input!=Form::Brush)return 1;
-            auto diameter=[&](double mm,double px,bool fixed) {
-                const auto value=options.physical_width?mm*owner_dpi()/25.4:px;
-                return float(std::max(1.,std::round(std::round(value)*(fixed?1.:scale))));
+        if (auto* slot = keys.slot(source); slot && slot->target() == t) {
+            const auto& cfg = slot->options;
+            if (cfg.process.input != Form::Brush)
+                return 1;
+            auto diameter = [&](double mm, double px, bool fixed) {
+                const auto value = current.physical_width ? mm * owner_dpi() / 25.4 : px;
+                return float(std::max(1., std::round(std::round(value) * (fixed ? 1. : scale))));
             };
-            if(t==Tool::Push)return diameter(2.*cfg.push.area_mm,2.*cfg.push.area_px,cfg.push.sync_view_scale);
-            if(t==Tool::Smooth)return diameter(cfg.smooth.pen_width_mm,cfg.smooth.pen_width_px,cfg.smooth.sync_view_scale);
-            const auto& range=t==Tool::Join?cfg.joint.range:cfg.width.range;
-            return diameter(range.pen_width_mm,range.pen_width_px,range.sync_view_scale);
+            if (t == Tool::Push)
+                return diameter(2. * cfg.push.area_mm, 2. * cfg.push.area_px, cfg.push.sync_view_scale);
+            if (t == Tool::Smooth)
+                return diameter(cfg.smooth.pen_width_mm, cfg.smooth.pen_width_px, cfg.smooth.sync_view_scale);
+            const auto& range = t == Tool::Join ? cfg.joint.range : cfg.width.range;
+            return diameter(range.pen_width_mm, range.pen_width_px, range.sync_view_scale);
         }
     }
-    if(t>=Tool::Mix) {
-        auto source=keys.current(options.tool);
-        if(gesture || helper_drag || dragging) {
-            if(!contact_subtool.empty())source=contact_subtool;
-        } else if(auto r=modifier_rule(contact_modifiers(pointer_event.modifiers));r && !r->target.empty())
-            source=r->target;
-        if(auto* slot=keys.slot(source);slot && slot->target()==t) {
-            const auto& cfg=slot->options.process;
-            if(cfg.input!=Form::Brush)return 1;
-            const auto size=options.physical_width?cfg.millimeters*owner_dpi()/25.4:cfg.diameter;
-            return float(std::max(1.,size*scale));
+    if (t >= Tool::Mix) {
+        auto source = keys.current(options.tool);
+        if (gesture || helper_drag || dragging) {
+            if (!contact_subtool.empty())
+                source = contact_subtool;
+        } else if (auto r = modifier_rule(contact_modifiers(pointer_event.modifiers)); r && !r->target.empty())
+            source = r->target;
+        if (auto* slot = keys.slot(source); slot && slot->target() == t) {
+            const auto& cfg = slot->options.process;
+            if (cfg.input != Form::Brush)
+                return 1;
+            const auto size = current.physical_width ? cfg.millimeters * owner_dpi() / 25.4 : cfg.diameter;
+            return float(std::max(1., size * scale));
         }
     }
     if (t == Tool::Ink && current.ink_style) {
@@ -327,20 +348,18 @@ float App::cursor_size(Tool t) {
             driver.flags &= ~128u;
             auto p = tablet_pressure(pointer_event);
             std::uint32_t rng = 0;
-            diameter =
-                driver.apply(diameter,
-                             p,
-                             1 - std::max(std::abs(pointer_event.tilt_x), std::abs(pointer_event.tilt_y)) / 90.,
-                             0,
-                             rng);
+            diameter = driver.apply(diameter, p,
+                                    1 - std::max(std::abs(pointer_event.tilt_x), std::abs(pointer_event.tilt_y)) / 90.,
+                                    0, rng);
         }
         return float(std::max(1., diameter));
     }
     auto size = tool_size(t, current, keys);
-    const bool fixed = (t==Tool::Push && current.push.sync_view_scale) || (t == Tool::Eraser && current.eraser.sync_view_scale) ||
-                       (t == Tool::Join && keys.joint.range.sync_view_scale) ||
-                       (t == Tool::Smooth && keys.smooth.sync_view_scale) ||
-                       (t == Tool::Width && current.width.range.sync_view_scale);
+    size.metric = current.physical_width;
+    const bool fixed =
+        (t == Tool::Push && current.push.sync_view_scale) || (t == Tool::Eraser && current.eraser.sync_view_scale) ||
+        (t == Tool::Join && keys.joint.range.sync_view_scale) || (t == Tool::Smooth && keys.smooth.sync_view_scale) ||
+        (t == Tool::Width && current.width.range.sync_view_scale);
     double px = size ? size.at_dpi(owner_dpi()) : 1;
     if (t == Tool::Push)
         px *= 2;
@@ -428,12 +447,13 @@ void App::clear_cursor() {
     cursor_area = {};
 }
 void App::sync_cursor() {
-    if(size_preview.until!=Clock::time_point{} &&
-       ((navigation!=Navigation::Resize && Clock::now()>=size_preview.until) ||
-        size_preview.drawing!=project.active_id() || motion || xview.open || home.visible)) {
-        size_preview.until={};
-        cursor_dirty=true;
-        if(scene().contains(Canvas))scene().invalidate(Canvas);
+    if (size_preview.until != Clock::time_point{} &&
+        ((navigation != Navigation::Resize && Clock::now() >= size_preview.until) ||
+         size_preview.drawing != project.active_id() || motion || xview.open || home.visible)) {
+        size_preview.until = {};
+        cursor_dirty = true;
+        if (scene().contains(Canvas))
+            scene().invalidate(Canvas);
     }
     if (auto axis = resize_direction()) {
         // A captured divider or trim handle keeps its direction even after
@@ -450,14 +470,15 @@ void App::sync_cursor() {
     if (!cursor)
         return;
     auto& s = scene();
-    if (transform_owns_input(pointer_event) || !s.contains(Canvas) || s.modal() || s.popup() || !canvas_view.contains(*cursor) || motion || xview.open ||
-        !project.active_id() || project.blank() || (!s.captured() && s.hit(*cursor, s.surface_of(Canvas)) != Canvas)) {
+    if (transform_owns_input(pointer_event) || !s.contains(Canvas) || s.modal() || s.popup() ||
+        !canvas_view.contains(*cursor) || motion || xview.open || !project.active_id() || project.blank() ||
+        (!s.captured() && s.hit(*cursor, s.surface_of(Canvas)) != Canvas)) {
         clear_cursor();
         return;
     }
     auto t = cursor_tool();
     auto style = preferences_.cursors.shape[category(t)];
-    const bool sizing=size_preview.until!=Clock::time_point{} || navigation==Navigation::Resize;
+    const bool sizing = size_preview.until != Clock::time_point{} || navigation == Navigation::Resize;
     if (!sizing && preferences_.cursors.platform && style == CursorShape::Arrow &&
         !(preferences_.cursors.hide_drawing && (gesture || helper_drag))) {
         const auto& tip = triangle(preferences_.cursors.direction);
@@ -483,11 +504,12 @@ void App::sync_cursor() {
     // first can occupy the next display interval. Paint them together
     // as soon as the worker publishes a patch, without delaying input.
     if (gesture && computed_packets < submitted_packets && !s.dirty(s.surface_of(Canvas)) &&
-        (t==Tool::Pen || t==Tool::Ink || t==Tool::Eraser || t==Tool::Brush || t==Tool::Pencil))
+        (t == Tool::Pen || t == Tool::Ink || t == Tool::Eraser || t == Tool::Brush || t == Tool::Pencil))
         return;
     float extent = style >= CursorShape::Size ? std::max(23.f, cursor_size(t) * .5f + 6) : 23;
-    if(sizing)extent=std::max(extent,104.f+float(size_preview.width*paper.w/
-        project.active().document->data.base.width()));
+    if (sizing)
+        extent = std::max(extent,
+                          104.f + float(size_preview.width * paper.w / project.active().document->data.base.width()));
     ui::Rect next{cursor->x - extent, cursor->y - extent, extent * 2, extent * 2};
     if (next == cursor_area && !cursor_dirty)
         return;
@@ -500,7 +522,8 @@ void App::sync_cursor() {
 }
 void App::paint_cursor(ui::Painter& p) {
     using enum CursorShape;
-    if(paint_size_preview(p))return;
+    if (paint_size_preview(p))
+        return;
     if (native_cursor || !cursor || !canvas_view.contains(*cursor) || motion || xview.open ||
         navigation == Navigation::Resize)
         return;
@@ -536,8 +559,8 @@ void App::paint_cursor(ui::Painter& p) {
     };
     if (style >= Size) {
         auto d = cursor_size(t);
-        if(style<Tip || !paint_brush_tip(p,at,d,t,false))
-            ring(d,style>=Tip && t==Tool::Eraser && options.eraser.pattern_raw!=1);
+        if (style < Tip || !paint_brush_tip(p, at, d, t, false))
+            ring(d, style >= Tip && t == Tool::Eraser && options.eraser.pattern_raw != 1);
         if (d < 6 && pref.tiny == 1)
             dot(2);
         if (d < 6 && pref.tiny == 2)
@@ -577,4 +600,4 @@ void App::paint_cursor(ui::Painter& p) {
         break;
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -54,10 +54,11 @@ namespace {
 auto environment_fields(auto& p) {
     return std::tie(p.language, p.snap, p.placement, p.cursors, p.bridge_drag_gaps, p.trackpad_pan, p.trackpad_rotate,
                     p.trackpad_zoom, p.trackpad_swipe, p.suggest_mapping, p.reopen, p.write_back, p.autosave_seconds,
-                    p.every_step, p.implicit_canvas, p.physical_width, p.live_antialias, p.auto_shadow,
-                    p.canvas_antialias, p.cache_policy, p.film_cache, p.gpu_exposures, p.exposure_cache, p.four_point,
-                    p.drag_align, p.skip_align_preview, p.direct_half, p.inbetween.values, p.extra_onions,
-                    p.keep_all_previews, p.saved_minimum_width, p.light, p.vertical, p.vsync, p.glass, p.appearance);
+                    p.every_step, p.implicit_canvas, p.physical_width, p.exponential_size, p.brush_size_base, p.history,
+                    p.live_antialias, p.auto_shadow, p.canvas_antialias, p.cache_policy, p.film_cache, p.gpu_exposures,
+                    p.exposure_cache, p.four_point, p.drag_align, p.skip_align_preview, p.direct_half,
+                    p.inbetween.values, p.extra_onions, p.keep_all_previews, p.saved_minimum_width, p.light, p.vertical,
+                    p.vsync, p.glass, p.appearance);
 }
 auto compact_fields(auto& p) {
     auto& l = p.liquid;
@@ -169,6 +170,7 @@ void App::request_settings_exit(Area area, bool changed, std::function<void(Choi
 }
 
 void App::apply_preferences(Area area, Preferences next, Choice choice) {
+    const auto before = preferences_;
     if (choice == Choice::Session) {
         next.protect(area, preferences_);
         temporary_settings.insert(area);
@@ -181,6 +183,7 @@ void App::apply_preferences(Area area, Preferences next, Choice choice) {
         return;
     }
     preferences_ = std::move(next);
+    remember_preferences(before, area, choice);
 }
 
 void App::begin_environment() {
@@ -195,7 +198,8 @@ bool App::environment_changed() const {
         return false;
     const auto& start = *environment_edit;
     return !preferences_.same_environment(start.before) || appearance != start.appearance ||
-           wallpaper.image != start.wallpaper.image || window->scene().theme() != start.theme ||
+           wallpaper.image != start.wallpaper.image ||
+           (!appearance.system_theme && window->scene().theme() != start.theme) ||
            window->scene().glass() != start.glass || vertical != start.vertical || window->vsync() != start.vsync ||
            (interval_edit && *interval_edit != std::to_string(start.before.autosave_seconds)) ||
            (paper_edit && appearance.sheet == WorkspaceAppearance::Sheet::Custom && !valid_paper_color(*paper_edit)) ||
@@ -248,6 +252,7 @@ void App::restore_environment(const EnvironmentEdit& start) {
 bool App::finish_environment(Choice choice) {
     if (background_job.valid() || !environment_edit)
         return false;
+    auto remember = environment_checkpoint(choice);
     if (choice == Choice::Discard) {
         if (environment_changed())
             restore_environment(*environment_edit);
@@ -258,7 +263,8 @@ bool App::finish_environment(Choice choice) {
             return false;
         const bool changed = environment_changed();
         if (choice == Choice::Save || changed) {
-            preferences_.light = scene().theme() == ui::Theme::Light;
+            if (!appearance.system_theme)
+                preferences_.light = scene().theme() == ui::Theme::Light;
             preferences_.vertical = vertical;
             preferences_.vsync = window->vsync();
             preferences_.glass = scene().glass();
@@ -279,13 +285,24 @@ bool App::finish_environment(Choice choice) {
             preferences_.held.erase(Area::Environment);
     }
     environment_edit.reset();
+    if (choice != Choice::Discard) {
+        configure_history();
+        if (remember)
+            remember();
+        reset_history_observers();
+    }
     interval_edit.reset();
     paper_edit.reset();
+    glass_edit = {};
     performance_editing = show_pen_reports = modal_settings = false;
     rebuild = true;
     return true;
 }
 void App::exit_environment(std::function<void()> after) {
+    if (backdrop_edit) {
+        finish_backdrop(false);
+        return;
+    }
     if (background_job.valid()) {
         message(tr("display.loading"));
         return;

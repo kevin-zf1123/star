@@ -28,9 +28,7 @@ void assign_segment(Group& g, const std::string& next, const TransferHints& hint
     }
 }
 
-void cycle_order(const std::vector<Group>& groups,
-                 std::vector<std::size_t>& order,
-                 std::vector<std::string>& ids,
+void cycle_order(const std::vector<Group>& groups, std::vector<std::size_t>& order, std::vector<std::string>& ids,
                  const Row& row) {
     if (groups.empty() || order.empty() || groups.front().key == "1")
         return;
@@ -74,12 +72,8 @@ void cycle_order(const std::vector<Group>& groups,
     std::rotate(order.begin(), pivot, end);
 }
 
-Row number_row(const Row& originals,
-               const Row& previous,
-               const TransferHints& hints,
-               NumberingOrder mode,
-               std::vector<std::string>& ids,
-               std::size_t column) {
+Row number_row(const Row& originals, const Row& previous, const TransferHints& hints, NumberingOrder mode,
+               std::vector<std::string>& ids, std::size_t column) {
     std::vector<Group> groups;
     std::vector<std::size_t> order;
     std::vector<std::size_t> owner(originals.size());
@@ -180,12 +174,9 @@ Row number_row(const Row& originals,
     }
     return output;
 }
-} // namespace
-TransferPreview preview_transcription(const ScoreData& data,
-                                      std::size_t track,
-                                      std::size_t tracks,
-                                      NativePreferenceEncoding enc,
-                                      NumberingOrder order,
+}  // namespace
+TransferPreview preview_transcription(const ScoreData& data, std::size_t track, std::size_t tracks,
+                                      NativePreferenceEncoding enc, NumberingOrder order,
                                       const Production* production) {
     auto frames = std::size_t(data.general.frame_count);
     auto primary = read_exposures(data, ScoreBank::Primary, track, 0, tracks, frames, enc);
@@ -200,13 +191,8 @@ TransferPreview preview_transcription(const ScoreData& data,
     }
     return result;
 }
-bool transcribe_exposures(ScoreDocument& doc,
-                          std::size_t track,
-                          std::size_t frame,
-                          std::size_t tracks,
-                          std::size_t frames,
-                          NativePreferenceEncoding enc,
-                          NumberingOrder order,
+bool transcribe_exposures(ScoreDocument& doc, std::size_t track, std::size_t frame, std::size_t tracks,
+                          std::size_t frames, NativePreferenceEncoding enc, NumberingOrder order,
                           const Production* production) {
     const auto length = std::size_t(doc.data().general.frame_count);
     if (frame >= length || !frames || frames > length - frame)
@@ -223,8 +209,7 @@ bool transcribe_exposures(ScoreDocument& doc,
         auto old = exposure(doc.data().derived_layers[track + i].cells[end], enc);
         if (old.mark == Mark::Hold) {
             auto prior = held_label(doc.data(), ScoreBank::Derived, track + i, end, enc);
-            auto result =
-                frame ? held_label(doc.data(), ScoreBank::Derived, track + i, frame - 1, enc) : std::nullopt;
+            auto result = frame ? held_label(doc.data(), ScoreBank::Derived, track + i, frame - 1, enc) : std::nullopt;
             for (auto& c : out)
                 if (c.mark == Mark::Drawing)
                     result = c.label;
@@ -237,4 +222,4 @@ bool transcribe_exposures(ScoreDocument& doc,
     }
     return write_exposures(doc, ScoreBank::Derived, track, frame, selected, enc);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

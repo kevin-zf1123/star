@@ -11,4 +11,4 @@ void save_library(const std::filesystem::path&, const Library&);
 Bytes encode_ink(const DocumentData&, bool include_empty = false);
 bool attach_ink(DocumentData&, std::span<const std::uint8_t>);
 std::filesystem::path ink_path(const std::filesystem::path&);
-} // namespace retas::brush
+}  // namespace retas::brush

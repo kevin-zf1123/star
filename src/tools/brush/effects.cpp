@@ -32,9 +32,7 @@ Rect expanded(Rect r, int extent, const Raster& base) {
     if (r.width <= 0)
         return {};
     auto x = std::max(0, r.x - extent), y = std::max(0, r.y - extent);
-    return {x,
-            y,
-            int(std::min<Wide>(base.width, Wide(r.x) + r.width + extent)) - x,
+    return {x, y, int(std::min<Wide>(base.width, Wide(r.x) + r.width + extent)) - x,
             int(std::min<Wide>(base.height, Wide(r.y) + r.height + extent)) - y};
 }
 int op(int mode, int c, int h) {
@@ -61,7 +59,7 @@ int op(int mode, int c, int h) {
         return h;
     }
 }
-} // namespace
+}  // namespace
 int combine_masks(int mode, int p, int q, int g) {
     if (g <= 0)
         return 0;
@@ -130,11 +128,8 @@ Coat combine_brushes(int mode, bool rgb, Coat primary, Coat secondary) {
         return byte(lerp(c, op(mode, base, h)));
     };
     auto a = primary.color, b = secondary.color;
-    return {next,
-            Pixel::rgba8(part(a.r >> 8, b.r >> 8),
-                         part(a.g >> 8, b.g >> 8),
-                         part(a.b >> 8, b.b >> 8),
-                         unsigned(rounded(Wide(one - w) * (a.a >> 8) + Wide(w) * (b.a >> 8))))};
+    return {next, Pixel::rgba8(part(a.r >> 8, b.r >> 8), part(a.g >> 8, b.g >> 8), part(a.b >> 8, b.b >> 8),
+                               unsigned(rounded(Wide(one - w) * (a.a >> 8) + Wide(w) * (b.a >> 8))))};
 }
 Coat vivid(Coat source, int mask, double strength, double v) {
     if (!source.coverage || mask <= 0 || strength == 0)
@@ -147,8 +142,7 @@ Coat vivid(Coat source, int mask, double strength, double v) {
     const auto next = (1 - t) * alpha + t * target;
     if (next <= 1e-8)
         return {};
-    const auto upper =
-        high <= 1e-8 ? 0. : unit(target + alpha * ((1 - 1.6 * v) * low + (.5 + 1.6 * v) * high - 1.5));
+    const auto upper = high <= 1e-8 ? 0. : unit(target + alpha * ((1 - 1.6 * v) * low + (.5 + 1.6 * v) * high - 1.5));
     const auto lower =
         range <= 1e-8
             ? upper
@@ -205,8 +199,8 @@ void Effects::mark(Rect box) {
 Rect Effects::area() const {
     return expanded(merge(total_, preview_), int(std::ceil(softness_)), resolved_);
 }
-const Raster&
-Effects::resolve(const Raster& base, const MaterialSurface& primary, const MaterialSurface* second, bool finished) {
+const Raster& Effects::resolve(const Raster& base, const MaterialSurface& primary, const MaterialSurface* second,
+                               bool finished) {
     const auto& style = *stroke_.style;
     if (finished && !done_ && style.edge && style.edge_after && !second) {
         pending_ = merge(pending_, total_);
@@ -301,9 +295,7 @@ struct Means {
         for (int y = top; y < bottom; ++y) {
             const auto i = std::size_t(y - top) * box.width;
             sum_windows(
-                box.x,
-                box.width,
-                base.width,
+                box.x, box.width, base.width,
                 [&](int x) {
                     const int q = plane.at(x, y).coverage;
                     return std::pair{q, int(!q)};
@@ -316,9 +308,7 @@ struct Means {
         const auto denominator = Wide(side) * side - 1;
         for (int x = 0; x < box.width; ++x) {
             sum_windows(
-                box.y,
-                box.height,
-                base.height,
+                box.y, box.height, base.height,
                 [&](int y) {
                     const auto index = std::size_t(std::clamp(y, top, bottom - 1) - top) * box.width + x;
                     return std::pair{horizontal[index], empty[index]};
@@ -332,7 +322,7 @@ struct Means {
         }
     }
 };
-} // namespace
+}  // namespace
 void Effects::render_edge(const Raster& base, const MaterialSurface& primary, Rect changed) {
     const auto& s = *stroke_.style;
     const int k = int(std::ceil(radius_ - (s.edge_mode ? 1e-8 : 0)));
@@ -347,9 +337,7 @@ void Effects::render_edge(const Raster& base, const MaterialSurface& primary, Re
     // window. Neighbourhoods include the adjacent tile on both axes.
     for (int top = changed.y; top < changed.y + changed.height; top += step)
         for (int left = changed.x; left < changed.x + changed.width; left += step) {
-            const Rect block{left,
-                             top,
-                             std::min(step, changed.x + changed.width - left),
+            const Rect block{left, top, std::min(step, changed.x + changed.width - left),
                              std::min(step, changed.y + changed.height - top)};
             const auto box = expanded(block, soft, base);
             if (s.edge_mode)
@@ -363,9 +351,7 @@ void Effects::render_edge(const Raster& base, const MaterialSurface& primary, Re
                 if (!source.coverage || !k)
                     return source;
                 if (s.edge_mode)
-                    return vivid(source,
-                                 means.mask[std::size_t(y - box.y) * box.width + x - box.x],
-                                 s.edge_strength,
+                    return vivid(source, means.mask[std::size_t(y - box.y) * box.width + x - box.x], s.edge_strength,
                                  s.vividness);
                 const auto nearest = window.at(x, y);
                 return classic(source, std::sqrt(double(nearest.distance2)), nearest.maximum, x, y, radius_, s);
@@ -383,7 +369,7 @@ void Effects::render_edge(const Raster& base, const MaterialSurface& primary, Re
                 smoother.filter(samples, soft, true);
             }
             for (int y = block.y; y < block.y + block.height; ++y) {
-                ColorWriter row(base,resolved_,y);
+                ColorWriter row(base, resolved_, y);
                 for (int x = block.x; x < block.x + block.width; ++x) {
                     Coat p;
                     if (soft) {
@@ -398,9 +384,9 @@ void Effects::render_edge(const Raster& base, const MaterialSurface& primary, Re
                             p.coverage = 0;
                     } else
                         p = effect(x, y);
-                    row.store(x,p.color,s.blend,p.coverage,opacity,true);
+                    row.store(x, p.color, s.blend, p.coverage, opacity, true);
                 }
             }
         }
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

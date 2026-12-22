@@ -13,9 +13,6 @@ struct Revision {
     ~Revision();
     void publish(Document&, std::uint64_t generation, const std::function<bool()>& current);
 };
-std::unique_ptr<Revision> compile(Document&,
-                                  const StylosPenSettings&,
-                                  std::uint64_t color,
-                                  std::span<const VectorBrushStrokeSample>,
-                                  const VectorBrushStrokeView&);
-} // namespace retas::ink_detail
+std::unique_ptr<Revision> compile(Document&, const StylosPenSettings&, std::uint64_t color,
+                                  std::span<const VectorBrushStrokeSample>, const VectorBrushStrokeView&);
+}  // namespace retas::ink_detail

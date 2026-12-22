@@ -20,10 +20,7 @@ constexpr std::size_t stride = sizeof(PreviewPixel);
 std::span<const std::uint8_t> raw(std::span<const PreviewPixel> pixels) {
     return {reinterpret_cast<const std::uint8_t*>(pixels.data()), pixels.size_bytes()};
 }
-void add_source(Writer& w,
-                DrawingKey source,
-                const std::map<DrawingId, ContentId>& sources,
-                const ContentId& seed) {
+void add_source(Writer& w, DrawingKey source, const std::map<DrawingId, ContentId>& sources, const ContentId& seed) {
     if (auto it = sources.find(source.id); it != sources.end() && !source.generation) {
         w.u8(1);
         w.raw(it->second);
@@ -45,15 +42,14 @@ fs::path path_for(const CachePolicy& policy, const FrameToken& key) {
     return policy.directory / "retas-studio-frames-v1" / name.substr(0, 2) / (name + ".z");
 }
 std::size_t pixel_count(const FrameToken& token) {
-    if (token.width <= 0 || token.height <= 0 ||
-        std::uint64_t(token.width) * token.height > capacity::bytes / stride)
+    if (token.width <= 0 || token.height <= 0 || std::uint64_t(token.width) * token.height > capacity::bytes / stride)
         throw std::length_error("Invalid cached image dimensions");
     return std::size_t(token.width) * token.height;
 }
 unsigned tier(const FrameToken& key) {
     return key.kind == FrameToken::Exposure ? 1 : 0;
 }
-} // namespace
+}  // namespace
 
 std::vector<PreviewPixel> FrameStore::Entry::unpack() const {
     return sparse ? sparse->expand() : pixels;
@@ -92,8 +88,11 @@ fs::path FrameStore::default_directory() {
 FrameStore::FrameStore(CachePolicy policy, std::function<void()> wake)
     : limits_(std::move(policy)), wake_(std::move(wake)) {
     if (limits_.disk && limits_.directory.empty()) {
-        try { limits_.directory = default_directory(); }
-        catch (const fs::filesystem_error&) { limits_.disk = false; }
+        try {
+            limits_.directory = default_directory();
+        } catch (const fs::filesystem_error&) {
+            limits_.disk = false;
+        }
     }
     if (limits_.disk && !limits_.directory.is_absolute())
         throw std::invalid_argument("cache.directory_error");
@@ -184,11 +183,11 @@ void FrameStore::register_project(const Project& project) {
         // strokes with native colour lines. Old cached images for either
         // case can omit the correction paper or use the wrong group opacity.
         // Keep ordinary drawings warm across the change.
-        const auto& data=d.document->data;
-        if(!data.groups.empty() || std::ranges::any_of(data.layers,[](const Layer& layer) {
-            return std::ranges::any_of(layer.planes,[](const Plane& plane){return plane.ink && !plane.raster;});
-        })) {
-            w.u8(0); // not a path character
+        const auto& data = d.document->data;
+        if (!data.groups.empty() || std::ranges::any_of(data.layers, [](const Layer& layer) {
+                return std::ranges::any_of(layer.planes, [](const Plane& plane) { return plane.ink && !plane.raster; });
+            })) {
+            w.u8(0);  // not a path character
             w.u8(1);
         }
         w.raw(ascii(name));
@@ -225,6 +224,8 @@ void FrameStore::prune() {
         it = memory_.erase(it);
     }
     std::erase_if(spilling_, [&](const auto& entry) { return stale(entry.first); });
+    std::erase_if(decoded_, [&](const auto& entry) { return stale(entry.first); });
+    std::erase_if(display_window_, stale);
     std::erase_if(pending_, stale);
     std::erase_if(film_pending_, stale);
     if (loading_ && stale(*loading_))
@@ -253,8 +254,8 @@ void FrameStore::observe(DrawingKey key) {
     }
 }
 FrameToken FrameStore::token(const RenderKey& key) const {
-    FrameToken id{
-        key.motion_check ? FrameToken::MotionSource : FrameToken::Drawing, key.region.width, key.region.height};
+    FrameToken id{key.motion_check ? FrameToken::MotionSource : FrameToken::Drawing, key.region.width,
+                  key.region.height};
     Writer w;
     w.u8(id.kind);
     id.inputs.push_back(key.drawing);
@@ -277,13 +278,36 @@ FrameToken FrameStore::token(const RenderKey& key) const {
     id.digest = content_id(w.data);
     return id;
 }
-FrameToken
-FrameStore::exposure(std::span<const DrawingKey> layers, int width, int height, ThumbnailRequest limit) const {
+FrameToken FrameStore::exposure(std::span<const DrawingKey> layers, int width, int height, ThumbnailRequest limit,
+                                std::span<const ExposureStyle> styles, std::span<const StageSample> samples) const {
     const auto size = ipc::reduced_size(width, height, limit);
     FrameToken id{FrameToken::Exposure, size[0], size[1]};
     Writer w;
     w.u8(id.kind);
-    w.u8(4); // Plane inks, disjoint from the former 1..3 option flags.
+    w.u8(samples.empty() ? (styles.empty() ? 4 : 5) : (styles.empty() ? 6 : 7));
+    if (!samples.empty()) {
+        if (samples.size() != layers.size())
+            throw std::invalid_argument("Invalid exposure transforms");
+        w.u32(std::uint32_t(samples.size()));
+        for (auto& sample : samples) {
+            for (auto x : sample.inverse)
+                w.f64(x);
+            w.f64(sample.opacity);
+            for (auto n : sample.inset)
+                w.i32(n);
+        }
+    }
+    if (!styles.empty()) {
+        if (styles.size() != layers.size())
+            throw std::invalid_argument("Track count differs from exposure layer count");
+        w.u32(std::uint32_t(styles.size()));
+        for (const auto& style : styles) {
+            w.u8(style.bank == ScoreBank::Primary);
+            w.u8(std::uint8_t(style.opacity));
+            w.u8(std::uint8_t(style.mode));
+            w.u32(style.tint);
+        }
+    }
     if (limit.transparent || limit.show_shadow)
         w.u8((limit.transparent ? 1 : 0) | (limit.show_shadow ? 2 : 0));
     id.inputs.assign(layers.begin(), layers.end());
@@ -502,8 +526,8 @@ bool FrameStore::read(Result& result) {
     auto pixels = value->unpack();
     result.background = value->background;
     if (auto options = result.key.thumbnail)
-        result.thumbnail = ipc::reduce(
-            raw(pixels), result.key.region.width, result.key.region.height, result.background, *options);
+        result.thumbnail =
+            ipc::reduce(raw(pixels), result.key.region.width, result.key.region.height, result.background, *options);
     if (!result.key.thumbnail || !result.key.thumbnail->only)
         result.pixels = std::move(pixels);
     return true;
@@ -576,6 +600,21 @@ void FrameStore::prefetch_film(std::span<const FrameToken> keys) {
 void FrameStore::prefetch(std::span<const FrameToken> list) {
     std::lock_guard lock(mutex_);
     pending_.clear();
+    display_window_.clear();
+    // Keep decode-ahead bounded even when hundreds of holds share a cache.
+    // These are presentation pins, independent of the sparse/disk LRU.
+    std::uint64_t room = std::min<std::uint64_t>(limits_.exposures / 4, 64ull << 20);
+    if (compact_exposures_)
+        for (const auto& key : list) {
+            if (key.kind != FrameToken::Exposure || display_window_.contains(key))
+                continue;
+            auto size = pixel_count(key) * stride;
+            if (size > room)
+                break;
+            room -= size;
+            display_window_.insert(key);
+        }
+    std::erase_if(decoded_, [&](const auto& entry) { return !display_window_.contains(entry.first); });
     if (list.empty()) {
         wanted_.reset();
         oversized_ = {};
@@ -592,6 +631,9 @@ void FrameStore::prefetch(std::span<const FrameToken> list) {
         if (auto it = memory_.find(key); it != memory_.end()) {
             auto& lru = lru_[tier(key)];
             lru.splice(lru.begin(), lru, it->second.lru);
+            if (display_window_.contains(key) && it->second.value->sparse && !decoded_.contains(key) &&
+                loading_ != key && std::ranges::find(pending_, key) == pending_.end())
+                pending_.push_back(key);
             continue;
         }
         if (auto it = spilling_.find(key); it != spilling_.end()) {
@@ -612,8 +654,8 @@ bool FrameStore::missed(const FrameToken& key) const {
 void FrameStore::prefetch_loop(std::stop_token stop) {
     while (!stop.stop_requested()) {
         std::unique_lock lock(mutex_);
-        work_.wait(
-            lock, [&] { return stop.stop_requested() || reclaim_ || !pending_.empty() || !film_pending_.empty(); });
+        work_.wait(lock,
+                   [&] { return stop.stop_requested() || reclaim_ || !pending_.empty() || !film_pending_.empty(); });
         if (stop.stop_requested())
             return;
         if (reclaim_ && pending_.empty() && film_pending_.empty()) {
@@ -630,15 +672,22 @@ void FrameStore::prefetch_loop(std::stop_token stop) {
         const auto key = queue.front();
         queue.pop_front();
         loading_ = key;
+        const bool present = display_window_.contains(key);
         lock.unlock();
         Value value;
+        spiderui::Picture prepared;
         try {
             value = fetch(key);
+            if (present && value && value->sparse)
+                prepared = value->display(key);
         } catch (const std::exception&) {
             error();
         }
         lock.lock();
         loading_.reset();
+        if (prepared && display_window_.contains(key) && current(key))
+            decoded_.insert_or_assign(key, std::move(prepared));
+        bool notify = wanted_ == key || key.kind != FrameToken::Exposure;
         if (wanted_ == key && current(key)) {
             if (value) {
                 missed_.reset();
@@ -649,8 +698,8 @@ void FrameStore::prefetch_loop(std::stop_token stop) {
                 missed_ = key;
         }
         lock.unlock();
-        if (wake_)
+        if (notify && wake_)
             wake_();
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

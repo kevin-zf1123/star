@@ -37,7 +37,7 @@ void maxima(std::vector<int>& queue, int size, int begin, int count, int radius,
         write(i, read(queue[front]));
     }
 }
-} // namespace
+}  // namespace
 void EdgeWindow::build(const MaterialSurface& plane, Rect area, const Raster& base, int radius) {
     if (area.width < 1 || area.height < 1 || area.x < 0 || area.y < 0 || area.width > base.width - area.x ||
         area.height > base.height - area.y || radius < 0 || radius == std::numeric_limits<int>::max())
@@ -78,24 +78,14 @@ void EdgeWindow::build(const MaterialSurface& plane, Rect area, const Raster& ba
             }
         }
         maxima(
-            queue_,
-            nx,
-            x0,
-            area.width,
-            radius,
-            [&](int i) { return values_[i]; },
+            queue_, nx, x0, area.width, radius, [&](int i) { return values_[i]; },
             [row](int x, int v) { row[x].maximum = v; });
     }
     for (int x = 0; x < area.width; ++x) {
         auto row = [&](int y) { return rows_[std::size_t(y) * area.width + x]; };
         auto result = [&](int y) -> EdgeSample& { return output_[std::size_t(y) * area.width + x]; };
         maxima(
-            queue_,
-            ny,
-            y0,
-            area.height,
-            radius,
-            [&](int i) { return row(i).maximum; },
+            queue_, ny, y0, area.height, radius, [&](int i) { return row(i).maximum; },
             [&](int y, int v) { result(y).maximum = v; });
         sites_.clear();
         for (int y = 0; y < ny; ++y) {
@@ -126,4 +116,4 @@ void EdgeWindow::build(const MaterialSurface& plane, Rect area, const Raster& ba
         }
     }
 }
-} // namespace retas::brush::plot
+}  // namespace retas::brush::plot

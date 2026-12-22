@@ -51,7 +51,9 @@ Some embedded materials contain both a preview and a larger image. A page can al
 
 **SUT · Multiply to Normal** is on by default. Turn it off before importing to keep Multiply. Other blend modes retain their source value. The option does not change brushes already registered or the source file.
 
-The reader expects embedded tips and texture assets. It never looks up external paths from a dropped file. For materials available only in an installed database, use the [private library converter](../tools/brushes/import_csp.py). Both readers use the same [field mapping](../resources/studio/brush-import.json). A preset with an enabled but empty tip list shows a warning and uses a procedural tip.
+A dropped SUT supplies its own tip and texture assets. STAR reads its embedded data without following file paths from the archive. **Import from CLIP STUDIO PAINT** separately reads the [installed catalog](../src/io/brush/sut_catalog.cpp) and resolves the chosen tool's local materials. The [private library converter](../tools/brushes/import_csp.py) and the desktop importer use the same [field mapping](../resources/studio/brush-import.json). An enabled but empty tip list produces a warning and a procedural tip.
+
+The [SUT writer](../src/io/brush/sut_write.cpp) keeps the current variant and its registered defaults separate. It preserves fields it does not edit and includes available tip and texture resources. The [operation mapping](../src/io/brush/sut_operations.cpp) uses the input, output and range together. A lasso can select an area, fill a region or define the boundary for a different operation.
 
 [Pressure evaluation](../src/tools/brush/response.cpp) folds constant response curves into the channel. Unit factors skip the multiplication. The size lookup combines device calibration and brush pressure at the 4,097 calibration samples. Between samples the engine evaluates the brush curve at the interpolated device pressure. This preserves nonlinear controls. Tilt, direction, speed and random variation still use the current sample.
 

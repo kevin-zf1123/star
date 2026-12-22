@@ -67,6 +67,7 @@ def main():
         for exe in ("retas_render_worker", "retas_extension_host", "STAR"):
             file = binaries / exe
             shutil.copy2(args.build / exe, file)
+            run("xcrun", "strip", file)
             check_binary(file)
             run("codesign", "--force", "--sign", "-", "--timestamp=none", file)
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info, sort_keys=False))

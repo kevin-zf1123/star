@@ -12,8 +12,7 @@ bool present(const Book& book) {
         auto bytes = book.pdf();
         NSData* payload = [NSData dataWithBytes:bytes.data() length:bytes.size()];
 #if TARGET_OS_IPHONE
-        if (![UIPrintInteractionController isPrintingAvailable] ||
-            ![UIPrintInteractionController canPrintData:payload])
+        if (![UIPrintInteractionController isPrintingAvailable] || ![UIPrintInteractionController canPrintData:payload])
             return false;
         UIView* view = nil;
         for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
@@ -32,8 +31,7 @@ bool present(const Book& book) {
         panel.showsNumberOfCopies = YES;
         UIPrintInfo* info = [UIPrintInfo printInfo];
         info.outputType = UIPrintInfoOutputGeneral;
-        info.orientation =
-            book.width > book.height ? UIPrintInfoOrientationLandscape : UIPrintInfoOrientationPortrait;
+        info.orientation = book.width > book.height ? UIPrintInfoOrientationLandscape : UIPrintInfoOrientationPortrait;
         panel.printInfo = info;
         auto rect = CGRectMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds), 1, 1);
         return [panel presentFromRect:rect inView:view animated:YES completionHandler:nil];
@@ -57,4 +55,4 @@ bool present(const Book& book) {
 #endif
     }
 }
-} // namespace retas::studio::print
+}  // namespace retas::studio::print

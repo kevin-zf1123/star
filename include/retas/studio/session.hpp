@@ -31,12 +31,12 @@ struct StoredView {
     bool operator==(const StoredView&) const = default;
 };
 struct PlaybackPreset {
-    std::size_t first{},last{};
-    std::vector<std::pair<ScoreBank,std::size_t>> tracks;
+    std::size_t first{}, last{};
+    std::vector<std::pair<ScoreBank, std::size_t>> tracks;
     bool loop{};
     bool operator==(const PlaybackPreset&) const = default;
 };
-using PlaybackSlots=std::array<std::optional<PlaybackPreset>,10>;
+using PlaybackSlots = std::array<std::optional<PlaybackPreset>, 10>;
 struct SessionView {
     ScoreBank bank{ScoreBank::Derived};
     std::size_t track{}, frame{};
@@ -49,6 +49,8 @@ struct SessionView {
     PlaybackSlots playback;
     bool operator==(const SessionView&) const = default;
     std::string tool, subtool;
+    // Local-only identity for a drawing that has never had a file name.
+    std::string local_recording;
 };
 struct RestoredSession {
     Project project;
@@ -72,7 +74,6 @@ struct Checkpoint {
     // distinguish a failed write-back from a failed local checkpoint.
     std::filesystem::path failed_path;
     std::error_code failed_code;
-
 };
 struct SessionMember {
     std::string key;
@@ -86,23 +87,16 @@ struct GroupCheckpoint {
 };
 class SessionArchive {
 public:
-    static std::future<GroupCheckpoint> save_group(std::vector<SessionMember>,
-                                                   const std::filesystem::path&,
-                                                   bool write_named,
-                                                   std::optional<bool> minimum,
-                                                   bool discard);
+    static std::future<GroupCheckpoint> save_group(std::vector<SessionMember>, const std::filesystem::path&,
+                                                   bool write_named, std::optional<bool> minimum, bool discard);
     // Capture COW document snapshots on the editing thread. No history, UI
     // pointers, live Project or mutable backing escapes to the writer.
-    static std::future<Checkpoint> save(const Project&,
-                                        SessionView,
-                                        const std::filesystem::path&,
-                                        bool write_named,
-                                        std::optional<bool> minimum_width = {},
-                                        bool discard = false);
+    static std::future<Checkpoint> save(const Project&, SessionView, const std::filesystem::path&, bool write_named,
+                                        std::optional<bool> minimum_width = {}, bool discard = false);
     static bool finish(Project&, Checkpoint&);
     static RestoredSession read(const std::filesystem::path&, OpenOptions = {});
 
 private:
     static RestoredSession read_record(const std::filesystem::path&, OpenOptions, bool allow_group);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

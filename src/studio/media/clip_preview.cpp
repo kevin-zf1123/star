@@ -1,0 +1,271 @@
+#include "clip_source.hpp"
+#include "retas/brush/engine.hpp"
+#include "retas/light_table.hpp"
+#include <algorithm>
+#include <memory>
+#include <set>
+#include <vector>
+#include <utility>
+
+namespace retas::studio::media::clip_detail {
+namespace {
+constexpr unsigned edge = 256, plane = edge * edge;
+using Color = std::array<std::uint8_t, 4>;
+using Tile = std::unique_ptr<Color[]>;
+
+Color mix(Color base, const Color& top, unsigned mode, bool clipped) {
+    if (!top[3] || (clipped && !base[3]))
+        return base;
+    if (!base[3])
+        return top;
+    const auto alpha = base[3];
+    if (clipped)
+        base[3] = 255;
+    if (!mode) {
+        over(base.data(), top.data(), top[3]);
+    } else {
+        const auto pixel = [](Color c) { return Pixel::rgba8(c[0], c[1], c[2], c[3]); };
+        const auto v = brush::composite(pixel(base), pixel(top), brush::Composite(mode), 32768, 32768);
+        base = {std::uint8_t(v.r >> 8), std::uint8_t(v.g >> 8), std::uint8_t(v.b >> 8), std::uint8_t(v.a >> 8)};
+    }
+    if (clipped)
+        base[3] = alpha;
+    return base;
+}
+
+// Retain a single color for missing tiles. A large sheet of paper and an
+// empty mask take no pixel storage until a painted block changes them.
+class Surface {
+    unsigned width_, height_, columns_;
+    std::vector<Tile> tiles_;
+    Tile& tile(unsigned x, unsigned y) { return tiles_[std::size_t(y / edge) * columns_ + x / edge]; }
+    Color* edit(Tile& tile) {
+        if (!tile) {
+            tile = std::make_unique_for_overwrite<Color[]>(plane);
+            std::fill_n(tile.get(), plane, initial);
+        }
+        return tile.get();
+    }
+
+public:
+    Color initial{};
+    Surface(unsigned w, unsigned h)
+        : width_(w), height_(h), columns_((w + edge - 1) / edge),
+          tiles_(std::size_t(columns_) * ((h + edge - 1) / edge)) {}
+    explicit Surface(const ReaderState& page) : Surface(page.w, page.h) {}
+    Surface projected(unsigned w, unsigned h, const StageSample& sample) && {
+        if (width_ == w && height_ == h && sample.neutral())
+            return std::move(*this);
+        supports(std::uint64_t(w) * h <= max_canvas_pixels);
+        Surface result(w, h);
+        if (!initial[3] && std::ranges::none_of(tiles_, [](const auto& t) { return bool(t); }))
+            return result;
+        std::vector<PreviewPixel> input(std::size_t(width_) * height_);
+        for (unsigned y = 0; y < height_; ++y)
+            for (unsigned x = 0; x < width_; ++x) {
+                const auto& row = tile(x, y);
+                const auto& c = row ? row[(y % edge) * edge + x % edge] : initial;
+                if (c[3])
+                    input[std::size_t(y) * width_ + x] = preview_behind({}, {c[0], c[1], c[2], c[3]});
+            }
+        tiles_.clear();
+        std::vector<PreviewPixel> output(std::size_t(w) * h);
+        resample_exposure(input, int(width_), int(height_), output, int(w), int(h), sample);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x) {
+                auto c = output[std::size_t(y) * w + x];
+                if (!c.a)
+                    continue;
+                c = light_table_straight(c);
+                result.edit(result.tile(x, y))[(y % edge) * edge + x % edge] = {c.r, c.g, c.b, c.a};
+            }
+        return result;
+    }
+    void load(ReaderState& page, const Raster& grid, Id x, Id y) {
+        initial = grid.initial;
+        page.blocks(grid, [&](Id left, Id top, const Bytes& bytes) {
+            const auto dx = left + x, dy = top + y;
+            const auto first_x = std::max<Id>(0, -dx), first_y = std::max<Id>(0, -dy);
+            const auto last_x = std::min<Id>({edge, Id(grid.width) - left, Id(page.w) - dx});
+            const auto last_y = std::min<Id>({edge, Id(grid.height) - top, Id(page.h) - dy});
+            if (first_x >= last_x || first_y >= last_y)
+                return;
+            for (Id j = first_y; j < last_y; ++j) {
+                unsigned py = unsigned(j + dy);
+                for (Id i = first_x; i < last_x;) {
+                    unsigned px = unsigned(i + dx);
+                    auto* dest = edit(tile(px, py)) + (py % edge) * edge + px % edge;
+                    auto end = std::min<Id>(last_x, i + edge - px % edge);
+                    for (; i < end; ++i, ++dest) {
+                        const auto n = std::size_t(j * edge + i);
+                        if (grid.channels == 1) {
+                            (*dest)[3] = bytes[n];
+                        } else {
+                            const auto* p = bytes.data() + plane + 4 * n;
+                            *dest = {p[2], p[1], p[0], bytes[n]};
+                        }
+                    }
+                }
+            }
+        });
+    }
+    void load(const spiderui::Image& image) {
+        for (unsigned y = 0; y < image.height; ++y) {
+            const auto* p = image.rgba.data() + std::size_t(y) * image.width * 4;
+            for (unsigned x = 0; x < image.width; ++x, p += 4)
+                if (p[3])
+                    edit(tile(x, y))[(y % edge) * edge + x % edge] = {p[0], p[1], p[2], p[3]};
+        }
+    }
+    void apply(ReaderState& page, const Layer& node, StageSample mask_pose = {}) {
+        if (!node.use_mask && node.opacity == 256)
+            return;
+        Surface mask(page);
+        mask.initial[3] = 255;
+        if (node.use_mask) {
+            mask.load(page, page.raster(node.mask, false, true, true), node.mask_x, node.mask_y);
+            mask_pose.opacity = 1;
+            mask = std::move(mask).projected(width_, height_, mask_pose);
+        } else if (mask.width_ != width_ || mask.height_ != height_) {
+            mask = Surface(width_, height_);
+            mask.initial[3] = 255;
+        }
+        auto apply_alpha = [&](Color& color, const Color& coverage) {
+            color[3] = std::uint8_t((unsigned(color[3]) * coverage[3] * node.opacity + 32640) / (255 * 256));
+        };
+        for (std::size_t i = 0; i < tiles_.size(); ++i) {
+            auto& dest = tiles_[i];
+            auto& src = mask.tiles_[i];
+            if (!dest && (!src || !initial[3]))
+                continue;
+            auto* p = edit(dest);
+            for (unsigned j = 0; j < plane; ++j)
+                apply_alpha(p[j], src ? src[j] : mask.initial);
+        }
+        apply_alpha(initial, mask.initial);
+    }
+    void paint(Surface top, unsigned mode, bool clipped) {
+        supports((mode <= 26 || mode == 36) && width_ == top.width_ && height_ == top.height_);
+        for (std::size_t i = 0; i < tiles_.size(); ++i) {
+            auto& dest = tiles_[i];
+            auto& src = top.tiles_[i];
+            if ((!src && (!dest || !top.initial[3])) || (clipped && !dest && !initial[3]))
+                continue;
+            if (!dest && !initial[3]) {
+                dest = std::move(src);
+                continue;
+            }
+            auto* p = edit(dest);
+            for (unsigned j = 0; j < plane; ++j)
+                p[j] = mix(p[j], src ? src[j] : top.initial, mode, clipped);
+        }
+        initial = mix(initial, top.initial, mode, clipped);
+    }
+    spiderui::Picture image() {
+        auto image = std::make_shared<spiderui::Image>(width_, height_);
+        image->color_space = 1;
+        for (unsigned top = 0; top < height_; top += edge)
+            for (unsigned left = 0; left < width_; left += edge) {
+                auto& src = tile(left, top);
+                if (!src && !initial[3])
+                    continue;
+                const auto width = std::min(edge, width_ - left);
+                for (unsigned j = 0; j < edge && top + j < height_; ++j) {
+                    auto* p = image->rgba.data() + (std::size_t(top + j) * width_ + left) * 4;
+                    if (src) {
+                        std::memcpy(p, src.get() + j * edge, 4 * width);
+                    } else {
+                        for (unsigned i = 0; i < width; ++i)
+                            std::memcpy(p + i * 4, initial.data(), 4);
+                    }
+                }
+                src.reset();
+            }
+        return image;
+    }
+};
+
+struct Preview {
+    ReaderState& page;
+    std::set<Id> visited;
+    const TimelineStage* tree{};
+    double frame{};
+    unsigned width{}, height{};
+    std::map<Id, const StageNode*> locations;
+    explicit Preview(ReaderState& src, const TimelineStage* stage, double f)
+        : page(src), tree(stage && stage->animated() ? stage : nullptr), frame(f), width(src.w), height(src.h) {
+        if (tree) {
+            auto gate = tree->size(int(width), int(height));
+            width = unsigned(gate[0]);
+            height = unsigned(gate[1]);
+            supports(std::uint64_t(width) * height <= max_canvas_pixels);
+            for (auto& node : tree->nodes)
+                locations.emplace(node.source, &node);
+        }
+    }
+    Surface render(Id id, unsigned depth = 0) {
+        check(depth < 128 && visited.insert(id).second);
+        const auto& node = page.nodes.at(id);
+        auto item = locations.find(id);
+        const auto* stage = item == locations.end() ? nullptr : item->second;
+        const bool composed = tree && (id == page.root || id == page.paper_id || (stage && stage->group()));
+        Surface out(composed ? width : page.w, composed ? height : page.h);
+        if ((!node.visible && depth) || node.auxiliary() || !node.opacity)
+            return tree && stage ? Surface(width, height) : std::move(out);
+        if (node.animation) {
+            if (auto at = page.exposed.find(id); at != page.exposed.end() && at->second)
+                out = render(at->second, depth + 1);
+        } else if (node.first) {
+            // LayerFirstChildIndex is the bottom. Resolve each clipping
+            // stack against its own base before adding it to the folder.
+            for (auto child = node.first; child;) {
+                const auto& base = page.nodes.at(child);
+                auto part = render(child, depth + 1);
+                child = base.next;
+                while (child && page.nodes.at(child).clipped) {
+                    const auto& layer = page.nodes.at(child);
+                    if (base.visible && base.opacity && layer.visible && layer.opacity)
+                        part.paint(render(child, depth + 1), layer.mode, true);
+                    child = layer.next;
+                }
+                if (base.visible && base.opacity && !base.auxiliary())
+                    out.paint(std::move(part), base.mode, false);
+            }
+        } else if (node.type == 1584) {
+            out.initial = {node.color[0], node.color[1], node.color[2], 255};
+        } else if (node.vector && node.stroke) {
+            try {
+                out.load(*vector_preview(page, id));
+            } catch (const Unsupported&) {
+                out.load(page, page.raster(node.raster), node.x, node.y);
+            }
+        } else if (node.embedded) {
+            page.output = std::make_shared<spiderui::Image>(page.w, page.h);
+            try {
+                page.stored(node, 256);
+                out.load(*page.output);
+            } catch (const Unsupported&) {
+                if (!node.raster)
+                    throw;
+                out.load(page, page.raster(node.raster, false, true), node.x, node.y);
+            }
+            page.output.reset();
+        } else if (node.raster && !node.folder) {
+            out.load(page, page.raster(node.raster, false, true), node.x, node.y);
+        }
+        StageSample pose;
+        if (tree && stage)
+            pose = tree->sample(stage, frame, int(page.w), int(page.h));
+        out.apply(page, node, composed ? pose : StageSample{});
+        if (tree && stage && !composed)
+            return std::move(out).projected(width, height, pose);
+        return out;
+    }
+};
+}  // namespace
+
+spiderui::Picture native_preview(ReaderState& source, Id owner, const TimelineStage* stage, double frame) {
+    supports(source.nodes.contains(owner));
+    return Preview(source, stage, frame).render(owner).image();
+}
+}  // namespace retas::studio::media::clip_detail

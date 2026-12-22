@@ -2,7 +2,9 @@
 #include "../../tools/vector/drawing_index.hpp"
 #include "../render/warp_gpu.hpp"
 #include "stroke_surface.hpp"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <numeric>
@@ -18,6 +20,15 @@ struct Packet {
     Clock::time_point received;
     bool release{};
 };
+// For equal steps this is the distance of the corner from the shortcut
+// joining its neighbours. Use the shorter step to avoid amplifying jitter.
+double turn_error(ContinuousViewPoint a, ContinuousViewPoint b, ContinuousViewPoint c) {
+    const double ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    const double u = std::hypot(ux, uy), v = std::hypot(vx, vy);
+    if (!(u > 0 && v > 0))
+        return 0;
+    return .5 * std::min(u, v) * std::hypot(ux / u - vx / v, uy / u - vy / v);
+}
 std::uint64_t mask_generation(const Document& doc) {
     return doc.region_selection.mask ? doc.region_selection.mask->mutation_generation() : 0;
 }
@@ -25,7 +36,7 @@ bool settled(const Document& d) {
     return !d.has_floating_selection() && !d.has_floating_transform() && !d.has_frame_move() &&
            !d.has_vanishing_point_move() && !d.has_text_preview();
 }
-} // namespace
+}  // namespace
 namespace {
 struct Origin {
     DrawingKey key{};
@@ -44,31 +55,37 @@ std::shared_ptr<const PreviewScene> prepare(const DocumentData& data, bool aa, s
     options.drawing_vector_antialias = aa;
     return std::make_shared<const PreviewScene>(data, nullptr, nullptr, options);
 }
-} // namespace
+}  // namespace
 namespace {
 struct DisplayJob {
     StrokeQueue::Update value;
     std::shared_ptr<const PreviewScene> scene;
     StrokeTiles::Damage changes;
     void absorb(DisplayJob& previous) {
-        if(!scene) {
-            if(value.complete || value.patch)return;
-            value.patch=std::move(previous.value.patch);
-            scene=std::move(previous.scene);
-            changes=std::move(previous.changes);
+        if (!scene) {
+            if (value.complete || value.patch)
+                return;
+            value.patch = std::move(previous.value.patch);
+            scene = std::move(previous.scene);
+            changes = std::move(previous.changes);
             return;
         }
-        for(auto& [tile,part]:previous.changes){
-            auto [it,added]=changes.try_emplace(tile,part);
-            if(added || !part.width || !part.height)continue;
-            auto& b=it->second;
-            if(b.width<=0 || b.height<=0){b=part;continue;}
-            auto x=std::min(b.x,part.x),y=std::min(b.y,part.y);
-            b={x,y,std::max(b.x+b.width,part.x+part.width)-x,std::max(b.y+b.height,part.y+part.height)-y};
+        for (auto& [tile, part] : previous.changes) {
+            auto [it, added] = changes.try_emplace(tile, part);
+            if (added || !part.width || !part.height)
+                continue;
+            auto& b = it->second;
+            if (b.width <= 0 || b.height <= 0) {
+                b = part;
+                continue;
+            }
+            auto x = std::min(b.x, part.x), y = std::min(b.y, part.y);
+            b = {x, y, std::max(b.x + b.width, part.x + part.width) - x,
+                 std::max(b.y + b.height, part.y + part.height) - y};
         }
     }
 };
-} // namespace
+}  // namespace
 struct StrokeQueue::Stream {
     // Inbox entries are never discarded while the stroke is live. Display
     // publications can supersede one another because each covers the stroke.
@@ -88,17 +105,50 @@ struct StrokeQueue::Stream {
     std::unique_ptr<Gesture> gesture;
     std::size_t received{}, inserted{};
     std::optional<Packet> prior_drag;
+    std::optional<ContinuousViewPoint> before_drag;
     double queue_max{}, work_max{};
+    void refine_turn(const Packet& a, const Packet& b, double error) {
+        // More straight knots can flatten a free spline. Only add support for
+        // a moving average, and never extrapolate beyond either real sample.
+        const int maximum = std::clamp(style.stabilization(), 1, 4);
+        const int parts = int(std::min(double(maximum), std::ceil(error / style.turn_tolerance)));
+        for (int i = 1; i < parts; ++i) {
+            const double t = double(i) / parts;
+            auto sample = a.sample;
+            sample.client.x = std::lerp(sample.client.x, b.sample.client.x, t);
+            sample.client.y = std::lerp(sample.client.y, b.sample.client.y, t);
+            sample.pressure = std::lerp(sample.pressure, b.sample.pressure, t);
+            auto axes = a.axes;
+            axes.tilt_x = std::lerp(axes.tilt_x, b.axes.tilt_x, t);
+            axes.tilt_y = std::lerp(axes.tilt_y, b.axes.tilt_y, t);
+            const double turn = std::remainder(b.axes.rotation - axes.rotation, 360.);
+            axes.rotation = std::fmod(axes.rotation + turn * t + 360., 360.);
+            if (axes.time_ns && b.axes.time_ns > axes.time_ns) {
+                const auto dt = b.axes.time_ns - axes.time_ns;
+                axes.time_ns += dt / parts * i + dt % parts * i / parts;
+            }
+            gesture->feed(sample, axes);
+            ++inserted;
+        }
+    }
     void drag(const Packet& p) {
-        if (p.axes.stationary) {
-            // A paint timer is not a gap in the tablet stream.
-            gesture->feed(p.sample,p.axes);
+        if (p.axes.stationary || p.sample.shift) {
+            // Neither a paint timer nor a constrained line continues a free drag.
+            gesture->feed(p.sample, p.axes);
             prior_drag.reset();
+            before_drag.reset();
             return;
         }
-        auto limit = style.midpoint_interval_ns;
-        if (limit && style.tablet && prior_drag && prior_drag->axes.time_ns &&
-            p.axes.time_ns > prior_drag->axes.time_ns && p.axes.time_ns - prior_drag->axes.time_ns > limit) {
+        const auto limit = style.midpoint_interval_ns;
+        const bool moving = prior_drag && prior_drag->sample.client != p.sample.client;
+        const bool check_turn =
+            moving && before_drag && style.tablet && style.turn_tolerance > 0 && style.stabilization() >= 0;
+        const auto error =
+            check_turn ? turn_error(*before_drag, prior_drag->sample.client, p.sample.client) * style.view_scale : 0.;
+        if (check_turn && error > style.turn_tolerance) {
+            refine_turn(*prior_drag, p, error);
+        } else if (limit && style.tablet && moving && prior_drag->axes.time_ns &&
+                   p.axes.time_ns > prior_drag->axes.time_ns && p.axes.time_ns - prior_drag->axes.time_ns > limit) {
             // CSP's drag-gap event takes position and clock midpoints.
             // The previous physical packet supplies its pressure and pose.
             auto mid = *prior_drag;
@@ -109,56 +159,69 @@ struct StrokeQueue::Stream {
             ++inserted;
         }
         gesture->feed(p.sample, p.axes);
+        if (moving)
+            before_drag = prior_drag->sample.client;
         prior_drag = p;
     }
-    std::optional<DisplayJob> queued; // worker presentation mutex
+    std::optional<DisplayJob> queued;  // worker presentation mutex
     StrokeTiles published;             // presentation thread only
     void signal() noexcept {
-        if(wake)try{wake();}catch(...){ /* the UI also polls */ }
+        if (wake)
+            try {
+                wake();
+            } catch (...) { /* the UI also polls */
+            }
     }
     void fail() noexcept {
         {
             std::lock_guard lock(outbox);
-            if(cancelled.exchange(true))return;
-            failure=std::current_exception();
+            if (cancelled.exchange(true))
+                return;
+            failure = std::current_exception();
         }
         stop_prepare.request_stop();
         signal();
     }
     void present(DisplayJob frame) noexcept {
         try {
-            if(cancelled.load())return;
-            const auto start=Clock::now();
-            auto& next=frame.value;
-            if(frame.scene) {
-                auto painted=published.paint(*frame.scene,frame.changes);
-                if(next.patch && painted) {
-                    painted->settled_spans=next.patch->settled_spans;
-                    painted->tip_spans=next.patch->tip_spans;
+            if (cancelled.load())
+                return;
+            const auto start = Clock::now();
+            auto& next = frame.value;
+            if (frame.scene) {
+                auto painted = published.paint(*frame.scene, frame.changes);
+                if (next.patch && painted) {
+                    painted->settled_spans = next.patch->settled_spans;
+                    painted->tip_spans = next.patch->tip_spans;
                 }
-                next.patch=std::move(painted);
+                next.patch = std::move(painted);
             }
-            next.display_ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+            next.display_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             {
                 std::lock_guard lock(outbox);
-                if(cancelled.load())return;
-                if(newest && !next.patch && !next.complete)next.patch=std::move(newest->patch);
-                newest=std::move(next);
+                if (cancelled.load())
+                    return;
+                if (newest && !next.patch && !next.complete)
+                    next.patch = std::move(newest->patch);
+                newest = std::move(next);
             }
             signal();
-        }catch(...){fail();}
+        } catch (...) {
+            fail();
+        }
     }
-    template<class Submit>
-    void consume(std::deque<Packet>& input,Submit&& submit) noexcept {
+    template <class Submit> void consume(std::deque<Packet>& input, Submit&& submit) noexcept {
         Update next;
         const auto start = Clock::now();
         try {
             for (const auto& p : input) {
                 if (cancelled.load())
                     return;
-                if (!gesture)
+                if (!gesture) {
                     gesture = std::make_unique<Gesture>(shadow, style, p.sample, p.axes, surface);
-                else if (p.release) {
+                    if (!p.sample.shift)
+                        before_drag = p.sample.client;
+                } else if (p.release) {
                     next.changed = gesture->finish(p.sample, &next.patch, p.axes);
                     next.complete = true;
                     gesture.reset();
@@ -169,8 +232,8 @@ struct StrokeQueue::Stream {
             if (!next.complete && !cancelled.load())
                 next.patch = gesture->preview();
             next.inserted = inserted;
-            queue_max = std::max(queue_max,
-                                 std::chrono::duration<double, std::milli>(start - input.front().received).count());
+            queue_max =
+                std::max(queue_max, std::chrono::duration<double, std::milli>(start - input.front().received).count());
             next.max_queue_ms = queue_max;
             next.time_ns = input.back().axes.time_ns;
             next.received = input.back().received;
@@ -181,14 +244,16 @@ struct StrokeQueue::Stream {
             if (cancelled.load())
                 return;
             DisplayJob job;
-            job.value=std::move(next);
-            if(surface->updates) {
-                job.changes=std::move(*surface->updates);
+            job.value = std::move(next);
+            if (surface->updates) {
+                job.changes = std::move(*surface->updates);
                 surface->updates.reset();
-                job.scene=surface->result;
+                job.scene = surface->result;
             }
             submit(std::move(job));
-        }catch(...){fail();}
+        } catch (...) {
+            fail();
+        }
     }
 };
 struct StrokeQueue::Worker {
@@ -242,14 +307,18 @@ struct StrokeQueue::Worker {
                 index_cv.wait(lock, [&] { return stop.stop_requested() || job || fill_job; });
                 if (stop.stop_requested())
                     return;
-                if(job)task.swap(job);
-                else fill.swap(fill_job);
+                if (job)
+                    task.swap(job);
+                else
+                    fill.swap(fill_job);
             }
-            if(fill) {
+            if (fill) {
                 StrokeSurface::Scene source;
-                if(!fill->cancelled.stop_requested())try {
-                    source=prepare(fill->data,true,fill->cancelled);
-                } catch(const std::exception&) { /* the operation can prepare its own view */ }
+                if (!fill->cancelled.stop_requested())
+                    try {
+                        source = prepare(fill->data, true, fill->cancelled);
+                    } catch (const std::exception&) { /* the operation can prepare its own view */
+                    }
                 fill->publish.set_value(std::move(source));
                 continue;
             }
@@ -267,25 +336,30 @@ struct StrokeQueue::Worker {
     std::mutex display_mutex;
     std::condition_variable display_cv;
     std::deque<std::shared_ptr<Stream>> displays;
-    void display(const std::shared_ptr<Stream>& stream,DisplayJob job) {
+    void display(const std::shared_ptr<Stream>& stream, DisplayJob job) {
         {
             std::lock_guard lock(display_mutex);
-            if(stream->cancelled)return;
-            if(stream->queued)job.absorb(*stream->queued);
-            else displays.push_back(stream);
-            stream->queued=std::move(job);
+            if (stream->cancelled)
+                return;
+            if (stream->queued)
+                job.absorb(*stream->queued);
+            else
+                displays.push_back(stream);
+            stream->queued = std::move(job);
         }
         display_cv.notify_one();
     }
     void display_loop(std::stop_token stop) {
-        while(!stop.stop_requested()) {
+        while (!stop.stop_requested()) {
             std::shared_ptr<Stream> stream;
             std::optional<DisplayJob> frame;
             {
                 std::unique_lock lock(display_mutex);
-                display_cv.wait(lock,[&]{return stop.stop_requested() || !displays.empty();});
-                if(stop.stop_requested())return;
-                stream=std::move(displays.front());displays.pop_front();
+                display_cv.wait(lock, [&] { return stop.stop_requested() || !displays.empty(); });
+                if (stop.stop_requested())
+                    return;
+                stream = std::move(displays.front());
+                displays.pop_front();
                 frame.swap(stream->queued);
             }
             stream->present(std::move(*frame));
@@ -295,7 +369,7 @@ struct StrokeQueue::Worker {
     std::jthread indexer;
     std::jthread thread;
     Worker()
-        : presentation([this](std::stop_token stop){display_loop(stop);}),
+        : presentation([this](std::stop_token stop) { display_loop(stop); }),
           indexer([this](std::stop_token stop) { index_loop(stop); }),
           thread([this](std::stop_token stop) { run(stop); }) {}
     ~Worker() {
@@ -327,16 +401,19 @@ struct StrokeQueue::Worker {
         cv.notify_one();
     }
     void run(std::stop_token stop) {
-        auto sampler=std::make_shared<WarpSampler>(true);
+        auto sampler = std::make_shared<WarpSampler>(true);
         for (;;) {
             std::shared_ptr<Stream> stream;
             std::deque<Packet> input;
             {
                 std::unique_lock lock(mutex);
                 cv.wait(lock, [&] { return stop.stop_requested() || request_device || !ready.empty(); });
-                if(stop.stop_requested())return;
-                if(std::exchange(request_device,false)) {
-                    lock.unlock();sampler->warm();continue;
+                if (stop.stop_requested())
+                    return;
+                if (std::exchange(request_device, false)) {
+                    lock.unlock();
+                    sampler->warm();
+                    continue;
                 }
                 stream = std::move(ready.front());
                 ready.pop_front();
@@ -357,11 +434,13 @@ struct StrokeQueue::Worker {
                     stream->surface->base = stream->prepared->base;
                     stream->prepared.reset();
                 }
-                if(stream->style.tool==Tool::Liquify && stream->style.process.gpu)sampler->warm();
-                stream->surface->sampler=sampler;
-                stream->consume(input,[&](DisplayJob job){
-                    job.value.gpu_batches=sampler->on_device();job.value.cpu_batches=sampler->on_cpu();
-                    display(stream,std::move(job));
+                if (stream->style.tool == Tool::Liquify && stream->style.process.gpu)
+                    sampler->warm();
+                stream->surface->sampler = sampler;
+                stream->consume(input, [&](DisplayJob job) {
+                    job.value.gpu_batches = sampler->on_device();
+                    job.value.cpu_batches = sampler->on_cpu();
+                    display(stream, std::move(job));
                 });
             }
         }
@@ -370,11 +449,17 @@ struct StrokeQueue::Worker {
 StrokeQueue::StrokeQueue() : worker_(std::make_shared<Worker>()) {
 }
 void StrokeQueue::warm_liquify() {
-    if(!worker_ || !WarpSampler::available())return;
-    {std::lock_guard lock(worker_->mutex);worker_->request_device=true;}
+    if (!worker_ || !WarpSampler::available())
+        return;
+    {
+        std::lock_guard lock(worker_->mutex);
+        worker_->request_device = true;
+    }
     worker_->cv.notify_one();
 }
-void StrokeQueue::shutdown(){worker_.reset();}
+void StrokeQueue::shutdown() {
+    worker_.reset();
+}
 StrokeQueue::~StrokeQueue() = default;
 std::shared_ptr<const drawing_edit::Index> StrokeQueue::spatial(Project& p) const {
     if (!p.active_id() || !worker_->next_surface || !p.current(worker_->target.key) ||
@@ -481,37 +566,37 @@ void StrokeQueue::prime(Project& project, bool aa) {
     }
     worker_->cv.notify_one();
 }
-void StrokeQueue::warm_fill(Project& p,Tool tool,const ProcessSettings& settings) {
-    if(!worker_ || !worker_->next_surface || worker_->target.antialias ||
-       (tool!=Tool::SelectRegion && tool!=Tool::FillRegion) || settings.centerline || !settings.all_layers ||
-       !p.editable() || !p.current(worker_->target.key) || worker_->prepared_owner.lock()!=p.active().document)return;
-    auto& reference=worker_->next_surface->reference;
-    if(reference.view || reference.pending.valid())return;
-    const auto& d=p.active().document->data;
-    if(!d.active_plane())return;
+void StrokeQueue::warm_fill(Project& p, Tool tool, const ProcessSettings& settings) {
+    if (!worker_ || !worker_->next_surface || worker_->target.antialias ||
+        (tool != Tool::SelectRegion && tool != Tool::FillRegion) || settings.centerline || !settings.all_layers ||
+        !p.editable() || !p.current(worker_->target.key) || worker_->prepared_owner.lock() != p.active().document)
+        return;
+    auto& reference = worker_->next_surface->reference;
+    if (reference.view || reference.pending.valid())
+        return;
+    const auto& d = p.active().document->data;
+    if (!d.active_plane())
+        return;
     worker_->stop_fill.request_stop();
-    worker_->stop_fill=std::stop_source{};
+    worker_->stop_fill = std::stop_source{};
     Worker::FillJob job;
-    job.cancelled=worker_->stop_fill.get_token();
-    job.data.dga=d.dga;
-    job.data.base=d.base;
-    job.data.layers=d.layers;
-    job.data.groups=d.groups;
-    job.data.current_layer=d.current_layer;
-    job.data.encoded_reference=d.encoded_reference;
-    job.data.unrestored_external_content=d.unrestored_external_content;
-    reference.pending=job.publish.get_future().share();
+    job.cancelled = worker_->stop_fill.get_token();
+    job.data.dga = d.dga;
+    job.data.base = d.base;
+    job.data.layers = d.layers;
+    job.data.groups = d.groups;
+    job.data.current_layer = d.current_layer;
+    job.data.encoded_reference = d.encoded_reference;
+    job.data.unrestored_external_content = d.unrestored_external_content;
+    reference.pending = job.publish.get_future().share();
     {
         std::lock_guard lock(worker_->mutex);
         worker_->fill_job.emplace(std::move(job));
     }
     worker_->index_cv.notify_one();
 }
-std::unique_ptr<StrokeQueue::Contact> StrokeQueue::begin(Project& project,
-                                                         const StrokeOptions& style,
-                                                         VectorBrushStrokeSample press,
-                                                         PenAxes axes,
-                                                         std::string label,
+std::unique_ptr<StrokeQueue::Contact> StrokeQueue::begin(Project& project, const StrokeOptions& style,
+                                                         VectorBrushStrokeSample press, PenAxes axes, std::string label,
                                                          std::function<void()> wake) {
     auto received = Clock::now();
     if (!project.editable())
@@ -535,24 +620,25 @@ std::unique_ptr<StrokeQueue::Contact> StrokeQueue::begin(Project& project,
     s->surface = std::make_shared<StrokeSurface>();
     // Snapshot the layer-specific future on the UI thread. The stamp worker
     // reads only the shared scene after its preparation has completed.
-    s->surface->defer_display=true;
-    if(style.input_path && (style.tool==Tool::FillRegion || style.tool==Tool::SelectRegion) &&
-       style.process.all_layers && !style.process.centerline)
-        s->surface->reference=s->prepared->reference;
+    s->surface->defer_display = true;
+    if (style.input_path && (style.tool == Tool::FillRegion || style.tool == Tool::SelectRegion) &&
+        style.process.all_layers && !style.process.centerline)
+        s->surface->reference = s->prepared->reference;
     s->surface->index = s->prepared->index;
     s->style = style;
-    s->style.cancellation=s->stop_prepare.get_token();
+    s->style.cancellation = s->stop_prepare.get_token();
     s->wake = std::move(wake);
     s->label = std::move(label);
     Drawing item;
     item.id = handle->key_.id;
     item.document = std::make_shared<Document>(original->data);
     auto& copy = *item.document;
-    copy.region_selection=style.clear_selection && style.implicit_full && !original->region_selection.active()?
-        full_selection(copy.data.base.width(),copy.data.base.height()):original->region_selection;
-    if(style.clear_selection && style.implicit_full && copy.data.active_plane()) {
-        auto i=std::size_t(copy.data.current_layer);
-        mark_art(copy.data,{{i,{std::size_t(copy.data.layers[i].current_plane)}}});
+    copy.region_selection = style.clear_selection && style.implicit_full && !original->region_selection.active()
+                                ? full_selection(copy.data.base.width(), copy.data.base.height())
+                                : original->region_selection;
+    if (style.clear_selection && style.implicit_full && copy.data.active_plane()) {
+        auto i = std::size_t(copy.data.current_layer);
+        mark_art(copy.data, {{i, {std::size_t(copy.data.layers[i].current_plane)}}});
     }
     if (copy.region_selection.mask)
         copy.region_selection.mask = std::make_shared<BinaryMask>(*copy.region_selection.mask);
@@ -598,11 +684,11 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
         // drawing packet one. Leave its cumulative result in the outbox for
         // one pump turn so a fresher frame can supersede it. Never wait or
         // keep deferring under sustained input.
-        if (!deferred_ && stream_->newest && !stream_->newest->complete && stream_->newest->packets<sent_) {
-            deferred_=true;
+        if (!deferred_ && stream_->newest && !stream_->newest->complete && stream_->newest->packets < sent_) {
+            deferred_ = true;
             return {};
         }
-        deferred_=false;
+        deferred_ = false;
         result.swap(stream_->newest);
     }
     if (!result)
@@ -620,15 +706,16 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
     if (!result->complete)
         return result;
     closed_ = true;
-    if (result->changed && stream_->style.tool==Tool::SelectRegion) {
+    if (result->changed && stream_->style.tool == Tool::SelectRegion) {
         // A selection has its own mask history. Swapping a duplicate art
         // snapshot here would lose the mask and incorrectly dirty the cel.
-        auto& next=stream_->shadow.active().document->region_selection;
-        auto effect=doc->select_region_with_effect(std::move(next),stream_->label);
-        if (auto worker=worker_.lock()) {
-            worker->peer={};
-            if (effect==Document::SelectionEffect::MaskOnly && worker->target==stream_->source &&
-                worker->prepared_owner.lock()==doc) worker->target.key=p.key(p.active_id());
+        auto& next = stream_->shadow.active().document->region_selection;
+        auto effect = doc->select_region_with_effect(std::move(next), stream_->label);
+        if (auto worker = worker_.lock()) {
+            worker->peer = {};
+            if (effect == Document::SelectionEffect::MaskOnly && worker->target == stream_->source &&
+                worker->prepared_owner.lock() == doc)
+                worker->target.key = p.key(p.active_id());
         }
         return result;
     }
@@ -638,8 +725,8 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
                                                                              : HistorySelection::RestoreSnapshot;
         // The background writer can advance the on-disk baseline without
         // changing the drawing. Keep it when the worker publishes its edit.
-        if(stream_->style.clear_selection && stream_->style.implicit_full)
-            restore_art_marks(ready,doc->data);
+        if (stream_->style.clear_selection && stream_->style.implicit_full)
+            restore_art_marks(ready, doc->data);
         ready.original = doc->data.original;
         ready.original_content = doc->data.original_content;
         std::swap(doc->data, ready);
@@ -659,10 +746,10 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
         auto ready = std::move(stream_->surface);
         // Retain a single previous surface for raster edits as well. Their
         // scene is equally reversible even though they have no vector index.
-        if ((ready->revised || (doc->data.active_plane() && (doc->data.active_plane()->raster ||
-             doc->data.active_plane()->ink))) &&
-            worker->next_surface && worker->target == stream_->source &&
-            worker->prepared_owner.lock() == doc && doc->can_undo() && !doc->vector_indication_active)
+        if ((ready->revised ||
+             (doc->data.active_plane() && (doc->data.active_plane()->raster || doc->data.active_plane()->ink))) &&
+            worker->next_surface && worker->target == stream_->source && worker->prepared_owner.lock() == doc &&
+            doc->can_undo() && !doc->vector_indication_active)
             worker->peer = {worker->next_surface, HistoryStep::Undo};
         ready->base = std::move(ready->result);
         ready->index.store(std::move(ready->revised));
@@ -678,4 +765,4 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
     }
     return result;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

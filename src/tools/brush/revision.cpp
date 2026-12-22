@@ -58,12 +58,8 @@ csp504::Spline interval(Samples samples, std::size_t i, Prev prev, Next next, Sh
     const auto right = sharp(j) ? j : next(j);
     const auto p = left == i || sharp(left) ? left : prev(left);
     const auto q = right == j || sharp(right) ? right : next(right);
-    csp504::Spline s{{point(samples[p]),
-                      point(samples[left]),
-                      point(samples[i]),
-                      point(samples[j]),
-                      point(samples[right]),
-                      point(samples[q])}};
+    csp504::Spline s{{point(samples[p]), point(samples[left]), point(samples[i]), point(samples[j]),
+                      point(samples[right]), point(samples[q])}};
     auto& v = s.neighbors;
     v[0] = csp504::limit_neighbor(v[2], v[1], v[0]);
     v[5] = csp504::limit_neighbor(v[3], v[4], v[5]);
@@ -155,10 +151,7 @@ class Simplifier {
     bool sharp(std::size_t i) const { return links[i].corner; }
     csp504::Spline candidate(std::size_t start) const {
         return interval(
-            source,
-            start,
-            [&](auto i) { return prev(i); },
-            [&](auto i) { return next(i); },
+            source, start, [&](auto i) { return prev(i); }, [&](auto i) { return next(i); },
             [&](auto i) { return sharp(i); });
     }
     // Even after several passes, validate the proposed segment against all
@@ -175,9 +168,8 @@ class Simplifier {
             const auto at = merged.nearest(point(source[i]));
             if (at.distance2 > radius2)
                 return false;
-            if (attributes &&
-                !pressure.fits(
-                    float(source[i].pressure), float(source[first].pressure), float(source[last].pressure), at.u))
+            if (attributes && !pressure.fits(float(source[i].pressure), float(source[first].pressure),
+                                             float(source[last].pressure), at.u))
                 return false;
             const Polyline original(spline(source, i, style.sharpen, .3 * strength(style, 1. / scale), scale));
             for (unsigned k = 1; k < original.count; ++k)
@@ -219,8 +211,8 @@ class Simplifier {
 
 public:
     Simplifier(Samples s, const Style& st, double zoom)
-        : source(s), style(st), links(s.size()), pressure(st.correction), scale(1 / zoom),
-          error(strength(st, zoom)), remaining(s.size()) {
+        : source(s), style(st), links(s.size()), pressure(st.correction), scale(1 / zoom), error(strength(st, zoom)),
+          remaining(s.size()) {
         for (std::size_t i = 0; i < s.size(); ++i) {
             const auto after = std::min(i + 1, s.size() - 1);
             links[i] = {i ? i - 1 : 0, after, false, movement(s[i], s[after])};
@@ -290,14 +282,8 @@ std::vector<std::size_t> candidates(Samples in, double s, bool by_speed) {
 }
 // Keep full pen attributes at pressure landmarks when reducing control
 // points. Splitting the quadratic leaves the fitted centerline unchanged.
-void add_quadratic(Path& out,
-                   Samples in,
-                   std::size_t begin,
-                   std::size_t end,
-                   V control,
-                   Sample finish,
-                   double threshold,
-                   double radius) {
+void add_quadratic(Path& out, Samples in, std::size_t begin, std::size_t end, V control, Sample finish,
+                   double threshold, double radius) {
     auto first = point(out.anchors.back());
     const V last = point(finish);
     const Polyline shape(csp504::Quadratic{first, control, last});
@@ -347,11 +333,8 @@ Path bezier(Samples in, const Style& style, double zoom, double diameter) {
         const bool last = k + 1 == chosen.size();
         bool cusp = last || in[i].pulses;
         if (!cusp && style.sharpen)
-            cusp = corner(point(in[chosen[k - 1]]),
-                          point(in[i]),
-                          point(in[chosen[k + 1]]),
-                          (3 * s + 1) * std::max(1. / zoom, 1.),
-                          1. / zoom);
+            cusp = corner(point(in[chosen[k - 1]]), point(in[i]), point(in[chosen[k + 1]]),
+                          (3 * s + 1) * std::max(1. / zoom, 1.), 1. / zoom);
         if (cusp) {
             const auto control = mix(point(out.anchors.back()), point(in[i]), .5);
             add_quadratic(out, in, begin, i, control, in[i], delta, 10 * s);
@@ -369,7 +352,7 @@ Path bezier(Samples in, const Style& style, double zoom, double diameter) {
     }
     return out;
 }
-} // namespace
+}  // namespace
 
 double strength(const Style& style, double zoom) {
     const double amount = .1 * double(style.correction) * style.correction;
@@ -406,4 +389,4 @@ std::optional<Path> apply(Samples input, const Style& style, double zoom, double
         return bezier(input, style, zoom, diameter);
     return Simplifier(input, style, zoom).run();
 }
-} // namespace retas::brush::revision
+}  // namespace retas::brush::revision

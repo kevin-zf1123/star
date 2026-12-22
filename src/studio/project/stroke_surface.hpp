@@ -12,9 +12,9 @@ namespace retas::studio {
 // then belongs to the stamp worker until it publishes its completed edit.
 class WarpSampler;
 struct StrokeTiles {
-    using Damage=std::map<TileCoord,Rect>;
-    std::map<TileCoord,std::shared_ptr<const TilePatch>> live;
-    std::optional<Patch> paint(const PreviewScene&,const Damage&);
+    using Damage = std::map<TileCoord, Rect>;
+    std::map<TileCoord, std::shared_ptr<const TilePatch>> live;
+    std::optional<Patch> paint(const PreviewScene&, const Damage&);
 };
 struct StrokeSurface {
     // Stamp-worker to presentation-worker hand-off. Only immutable scenes
@@ -24,16 +24,20 @@ struct StrokeSurface {
     std::weak_ptr<WarpSampler> sampler;
     std::shared_ptr<const PreviewScene> base;
     std::shared_ptr<const PreviewScene> result;
-    using Scene=std::shared_ptr<const PreviewScene>;
+    using Scene = std::shared_ptr<const PreviewScene>;
     // Optional fill reference for raw-pixel display. It is never presented
     // directly, and it is invalidated by any edit that cannot update it.
     struct Reference {
         Scene view;
         std::shared_future<Scene> pending;
         Scene load() const {
-            if(!pending.valid())return view;
-            try {return pending.get();}
-            catch(const std::future_error&) {return {};}
+            if (!pending.valid())
+                return view;
+            try {
+                return pending.get();
+            } catch (const std::future_error&) {
+                return {};
+            }
         }
     } reference;
     struct IndexSlot {
@@ -63,4 +67,4 @@ struct StrokeSurface {
     } index;
     std::shared_ptr<const drawing_edit::Index> revised;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

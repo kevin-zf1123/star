@@ -25,8 +25,8 @@ enum class CelPrintPlaneMode { Color, LayerPalette };
 // Hidden content owners participate; Frame retains owner/child visibility.
 // Nonempty Text requires the explicit platform font adapter. Source data,
 // caches and history are unchanged. This function owns no printer or window.
-std::optional<Raster> render_cel_text_print_image(const DocumentData&,
-    CelPrintTextFonts=CelPrintTextFonts::None,std::stop_token={});
+std::optional<Raster> render_cel_text_print_image(const DocumentData&, CelPrintTextFonts = CelPrintTextFonts::None,
+                                                  std::stop_token = {});
 // Explicit LAYP profile for canonical General rasters, ordinary Line/Vert,
 // Temp, Text/Indication, Frame and Adjust. Ordinary Line/Vert omit the final
 // transfer after full cache preparation; Temp retains its colored terminal.
@@ -37,14 +37,14 @@ std::optional<Raster> render_cel_text_print_image(const DocumentData&,
 // selection and active child modes other than4 skip safely.
 // Every native alpha read must fit its physical source tile, even at density0.
 // Keep the stop argument explicit so existing three-argument calls stay valid.
-std::optional<Raster> render_cel_text_print_image(const DocumentData&,
-    CelPrintTextFonts,CelPrintPlaneMode,std::stop_token);
+std::optional<Raster> render_cel_text_print_image(const DocumentData&, CelPrintTextFonts, CelPrintPlaneMode,
+                                                  std::stop_token);
 // Bounded safe NotPrint family membership (up to4096 entries). Source indices
 // and complete Adjust bindings remain intact; excluded content still receives
 // its existing graph/cache admission, but no output or LAYP selection access.
 // Excluded visible Text decodes payloads without fonts; nonempty Text also
 // checks owner numeric metadata. Frame exclusion
 // removes its postpass. Duplicates/unknown families have set membership only.
-std::optional<Raster> render_cel_text_print_image(const DocumentData&,
-    CelPrintTextFonts,CelPrintPlaneMode,std::span<const std::uint32_t>,std::stop_token);
-}
+std::optional<Raster> render_cel_text_print_image(const DocumentData&, CelPrintTextFonts, CelPrintPlaneMode,
+                                                  std::span<const std::uint32_t>, std::stop_token);
+}  // namespace retas

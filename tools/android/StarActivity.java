@@ -5,6 +5,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.FileObserver;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
 import android.util.Log;
@@ -25,6 +26,10 @@ import org.libsdl.app.SDLActivity;
 
 public final class StarActivity extends SDLActivity {
     private static final int EXPORT_PROJECT = 0x5354;
+    private static final int CSP_DIRECTORY = 0x5355;
+    private volatile byte[] cspSelection;
+    private boolean pickingMaterials;
+    private String cspLocale;
     private File selectedProject;
     private String copiedMessage;
     private String failedMessage;
@@ -92,6 +97,168 @@ public final class StarActivity extends SDLActivity {
         super.startActivityForResult(request, code);
     }
 
+    // SDL's Android file dialog does not handle directory selection. Keep
+    // the read grant scoped to the user's document tree, never a raw path.
+    public void chooseCspFolder(boolean materials, String locale) {
+        cspSelection = null;
+        runOnUiThread(() -> {
+            pickingMaterials = materials;
+            cspLocale = locale;
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                        CSP_DIRECTORY);
+            } catch (RuntimeException unavailable) {
+                cspSelection = new byte[]{'-'};
+            }
+        });
+    }
+
+    public byte[] pickedCspFolder() {
+        byte[] result = cspSelection;
+        if (result != null) cspSelection = null;
+        return result;
+    }
+
+    // Match a literal child by its display name. Document IDs are opaque
+    // and may not have any relationship to the provider's visible paths.
+    private String cspChild(Uri tree, String parent, String path) throws IOException {
+        String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, OpenableColumns.DISPLAY_NAME};
+        for (String part : path.split("/")) {
+            if (part.isEmpty() || part.equals(".") || part.equals("..") || part.indexOf('\\') >= 0)
+                throw new IOException("Invalid CSP path");
+            Uri uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+            String found = null;
+            try (Cursor c = getContentResolver().query(uri, columns, null, null, null)) {
+                if (c == null) return null;
+                while (c.moveToNext()) {
+                    if (!part.equals(c.getString(1))) continue;
+                    if (found != null) throw new IOException("Ambiguous CSP member");
+                    found = c.getString(0);
+                }
+            }
+            if (found == null) return null;
+            parent = found;
+        }
+        return parent;
+    }
+
+    private void copyCsp(Uri tree, String id, OutputStream out) throws IOException {
+        Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+        try (InputStream in = getContentResolver().openInputStream(file)) {
+            if (in == null) throw new IOException("CSP file unavailable");
+            int capacity = 128 * 1024 * 1024;
+            byte[] block = new byte[65536];
+            for (int n; (n = in.read(block)) >= 0;) {
+                if (n > capacity) throw new IOException("CSP file too large");
+                capacity -= n;
+                out.write(block, 0, n);
+            }
+        }
+    }
+
+    private String cspDatabase(Uri tree, String root) throws IOException {
+        final String name = "EditImageTool.todb";
+        for (String path : new String[]{name, "Tool/" + name, "CLIPStudioPaintVer1_5_0/Tool/" + name,
+                "CELSYS/CLIPStudioPaintVer1_5_0/Tool/" + name}) {
+            String file = cspChild(tree, root, path);
+            if (file != null) return file;
+        }
+        for (String folder : new String[]{"App/Settings/PAINT/Tool", "Settings/PAINT/Tool", "PAINT/Tool", "Tool", ""}) {
+            String tool = folder.isEmpty() ? root : cspChild(tree, root, folder);
+            if (tool == null) continue;
+            for (String lang : new String[]{cspLocale, "english", "japanese", "chinese_sc", "chinese_tc", "other"}) {
+                String file = cspChild(tree, tool, lang + "/" + name);
+                if (file != null) return file;
+            }
+        }
+        throw new IOException("Missing EditImageTool.todb");
+    }
+
+    private File connectCspTree(Uri tree) throws IOException {
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        File folder = new File(getFilesDir(), pickingMaterials ? "CSP/Material" : "CSP/Catalog");
+        Files.createDirectories(folder.toPath());
+        if (!pickingMaterials) {
+            String database = cspDatabase(tree, id);
+            AtomicFile local = new AtomicFile(new File(folder, "EditImageTool.todb"));
+            FileOutputStream out = local.startWrite();
+            try {
+                copyCsp(tree, database, out);
+                local.finishWrite(out);
+            } catch (IOException | RuntimeException error) {
+                local.failWrite(out);
+                throw error;
+            }
+        }
+        File materials = pickingMaterials ? folder : new File(folder, "Material");
+        String source = null;
+        for (String sub : new String[]{"CLIPStudioCommon/Material", "CLIPStudio/Common/Material", "Common/Material", "Material"}) {
+            source = cspChild(tree, id, sub);
+            if (source != null) break;
+        }
+        if (source == null && pickingMaterials) source = id;
+        String key = materials.getAbsolutePath();
+        var prefs = getSharedPreferences("csp-sources", MODE_PRIVATE);
+        String previous = prefs.getString(key, null);
+        String label = id;
+        if (id.startsWith("primary:")) {
+            label = id.substring("primary:".length());
+        } else {
+            try {
+                label = filename(DocumentsContract.buildDocumentUriUsingTree(tree, id));
+            } catch (IOException | RuntimeException ignored) {
+                // Some providers only expose the tree identifier.
+            }
+        }
+        prefs.edit().putString(pickingMaterials ? "materialTitle" : "toolTitle", label).apply();
+        if (source != null) {
+            Files.createDirectories(materials.toPath());
+            try {
+                getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException transientGrant) {
+                // Some cloud providers only allow a grant for this session.
+            }
+            prefs.edit().putString(key, tree.toString()).putString(key + "/id", source).apply();
+        } else {
+            prefs.edit().remove(key).remove(key + "/id").apply();
+        }
+        if (previous != null && !prefs.getAll().containsValue(previous)) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(previous),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ignored) {
+                // The old provider may only have supplied a transient grant.
+            }
+        }
+        return folder;
+    }
+
+    public byte[] cspFolderTitle(boolean materials) {
+        return getSharedPreferences("csp-sources", MODE_PRIVATE)
+                .getString(materials ? "materialTitle" : "toolTitle", "").getBytes(StandardCharsets.UTF_8);
+    }
+
+    // The importer owns the returned descriptor. A provider may supply a
+    // pipe. Read sequentially without allocating a second copy on the JVM.
+    public int openCspMaterial(String root, String relative) {
+        var prefs = getSharedPreferences("csp-sources", MODE_PRIVATE);
+        String access = prefs.getString(root, null);
+        String base = prefs.getString(root + "/id", null);
+        if (access == null || base == null) return -1;
+        try {
+            Uri tree = Uri.parse(access);
+            String file = cspChild(tree, base, relative);
+            if (file == null) return -1;
+            Uri member = DocumentsContract.buildDocumentUriUsingTree(tree, file);
+            try (var descriptor = getContentResolver().openFileDescriptor(member, "r")) {
+                return descriptor == null ? -1 : descriptor.detachFd();
+            }
+        } catch (IOException | RuntimeException error) {
+            return -1;
+        }
+    }
+
     private String filename(Uri uri) throws IOException {
         try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst() && !c.isNull(0)) {
@@ -147,6 +314,20 @@ public final class StarActivity extends SDLActivity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         Uri uri = data == null ? null : data.getData();
+        if (code == CSP_DIRECTORY) {
+            if (result != RESULT_OK || uri == null || !"content".equals(uri.getScheme())) {
+                cspSelection = new byte[0];
+            } else {
+                new Thread(() -> {
+                    try {
+                        cspSelection = connectCspTree(uri).getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+                    } catch (IOException | RuntimeException error) {
+                        cspSelection = new byte[]{'-'};
+                    }
+                }, "STAR CSP folder").start();
+            }
+            return;
+        }
         if (code == EXPORT_PROJECT && selectedProject != null) {
             File file = selectedProject;
             selectedProject = null;

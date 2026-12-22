@@ -5,14 +5,14 @@
 namespace retas {
 struct VectorRulerCommand {
     // Nonnegative: index in plane.lines.strokes. Negative: sampled circle.
-    std::int32_t stroke{-1},center_x{},center_y{},radius{};
-    VectorBounds gate; // Native outer Ruler gate, independent of span bounds.
+    std::int32_t stroke{-1}, center_x{}, center_y{}, radius{};
+    VectorBounds gate;  // Native outer Ruler gate, independent of span bounds.
 };
 struct VectorRulerPlaneGeometry {
     std::uint64_t color{};
     VectorLineGeometry lines;
-    std::map<std::int32_t,VectorBounds> model_bounds; // Persistent MC stroke gates.
-    std::vector<VectorRulerCommand> commands; // Forward Ruler member order.
+    std::map<std::int32_t, VectorBounds> model_bounds;  // Persistent MC stroke gates.
+    std::vector<VectorRulerCommand> commands;           // Forward Ruler member order.
     // Decoder bills retained wire/graph storage once on the first plane.
     // Transient callers can reserve other simultaneously live source bytes.
     std::uint64_t reserved_storage{};
@@ -35,7 +35,9 @@ std::vector<VectorRulerPlaneGeometry> decode_vector_ruler_geometries(const Layer
 // existing Line polygon/AA writer, including center-in-clip empty-route fill.
 // Modern numeric/resources checks precede output allocation; raw archives are
 // never changed. Host libm/default PC53 is not an original x87 pixel golden.
-bool can_render_vector_ruler_geometries(std::span<const VectorRulerPlaneGeometry>,const VectorRenderContext&);
-Raster render_vector_ruler_geometries(std::span<const VectorRulerPlaneGeometry>,const VectorRenderContext&,std::stop_token={});
-Pixel vector_ruler_geometries_pixel(std::span<const VectorRulerPlaneGeometry>,const VectorRenderContext&,int x,int y,std::stop_token={});
-}
+bool can_render_vector_ruler_geometries(std::span<const VectorRulerPlaneGeometry>, const VectorRenderContext&);
+Raster render_vector_ruler_geometries(std::span<const VectorRulerPlaneGeometry>, const VectorRenderContext&,
+                                      std::stop_token = {});
+Pixel vector_ruler_geometries_pixel(std::span<const VectorRulerPlaneGeometry>, const VectorRenderContext&, int x, int y,
+                                    std::stop_token = {});
+}  // namespace retas

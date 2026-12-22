@@ -36,10 +36,8 @@ public:
     // A proposal retains the exact base, even after another artist publishes.
     std::uint64_t submit(const std::string& principal, const Version& base, Bytes candidate);
     std::vector<Proposal> pending(const std::string& principal, const std::string& asset) const;
-    Version accept(const std::string& reviewer,
-                   std::uint64_t proposal,
-                   const Version& reviewed_head,
+    Version accept(const std::string& reviewer, std::uint64_t proposal, const Version& reviewed_head,
                    bool replace_diverged = false);
     void return_to_artist(const std::string& reviewer, std::uint64_t proposal);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

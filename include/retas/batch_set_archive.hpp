@@ -10,8 +10,8 @@ namespace retas {
 // are resolved by the field reader. The separate environment loader owns
 // explicit Documents fallback and MNG catalog side effects.
 struct NativeBatchSetDefaults {
-    std::optional<std::string> open_folder,layer_name,output_path;
-    std::optional<std::int32_t> number_kind,number;
+    std::optional<std::string> open_folder, layer_name, output_path;
+    std::optional<std::int32_t> number_kind, number;
 };
 // Global preference roots: leaves live below BatchSet/BatchListN/BatchItemN.
 // Native loads omit absent directories, share one scan budget across the tree,
@@ -19,10 +19,10 @@ struct NativeBatchSetDefaults {
 // factory kinds are admitted; OwnSetting0 resolves the corresponding global
 // Filter owner. Unknown kinds reject explicitly.
 BatchSet load_native_batch_set_preferences(const std::filesystem::path& preference_root,
-    const NativeBatchSetDefaults& defaults={},std::stop_token stop={});
+                                           const NativeBatchSetDefaults& defaults = {}, std::stop_token stop = {});
 // Explicit profiles retain raw ACP strings in BatchSet and defaults.
-BatchSet load_native_batch_set_preferences(const std::filesystem::path&,
-    const NativeBatchSetDefaults&,std::stop_token,NativePreferenceEncoding);
+BatchSet load_native_batch_set_preferences(const std::filesystem::path&, const NativeBatchSetDefaults&, std::stop_token,
+                                           NativePreferenceEncoding);
 struct NativeBatchSetEnvironment {
     // Explicit host equivalent of SHGetFolderPathA(CSIDL_PERSONAL, CURRENT).
     // Only consulted on the missing/nonexistent stored Path branch.
@@ -30,7 +30,7 @@ struct NativeBatchSetEnvironment {
     MngCatalogOptions catalog;
 };
 struct NativeBatchOutputCatalog {
-    std::size_t list{},item{}; // compacted returned collection indices
+    std::size_t list{}, item{};  // compacted returned collection indices
     bool used_documents{};
     MngOutputCatalog catalog;
 };
@@ -44,20 +44,22 @@ struct NativeBatchSetResolved {
 // Directory scans reject caller symlink/reparse ancestors before CF06 writes;
 // the protected macOS /tmp and /var aliases remain admitted.
 // CF06 side effects publish per child; exceptions retain prior file writes.
-NativeBatchSetResolved load_native_batch_set_environment(
-    const std::filesystem::path& preference_root,const NativeBatchSetEnvironment&,
-    const NativeBatchSetDefaults& defaults={},std::stop_token stop={});
-NativeBatchSetResolved load_native_batch_set_environment(const std::filesystem::path&,
-    const NativeBatchSetEnvironment&,const NativeBatchSetDefaults&,std::stop_token,NativePreferenceEncoding);
+NativeBatchSetResolved load_native_batch_set_environment(const std::filesystem::path& preference_root,
+                                                         const NativeBatchSetEnvironment&,
+                                                         const NativeBatchSetDefaults& defaults = {},
+                                                         std::stop_token stop = {});
+NativeBatchSetResolved load_native_batch_set_environment(const std::filesystem::path&, const NativeBatchSetEnvironment&,
+                                                         const NativeBatchSetDefaults&, std::stop_token,
+                                                         NativePreferenceEncoding);
 // Native per-leaf Close: items, then their list, then the root. Unshadowed
 // destination records and stale directories remain in place. Complete typed
 // validation precedes writes; a later I/O/Close failure retains prior leaves.
 // OpenFolder and all optional Output fields must be resolved before saving.
-void save_native_batch_set_preferences(const std::filesystem::path& preference_root,
-    const BatchSet&,std::stop_token stop={});
+void save_native_batch_set_preferences(const std::filesystem::path& preference_root, const BatchSet&,
+                                       std::stop_token stop = {});
 
-void save_native_batch_set_preferences(const std::filesystem::path&,const BatchSet&,
-    std::stop_token,NativePreferenceEncoding);
+void save_native_batch_set_preferences(const std::filesystem::path&, const BatchSet&, std::stop_token,
+                                       NativePreferenceEncoding);
 
 struct BatchSetFile {
     std::filesystem::path relative_path;
@@ -66,9 +68,9 @@ struct BatchSetFile {
 };
 struct BatchSetSourceEntry {
     std::filesystem::path relative_path;
-    std::uint64_t device{},inode{},size{},modified_seconds{},modified_nanoseconds{};
+    std::uint64_t device{}, inode{}, size{}, modified_seconds{}, modified_nanoseconds{};
     bool directory{};
-    std::uint64_t inode_high{}; // high word of the Windows 128-bit file ID; zero on POSIX
+    std::uint64_t inode_high{};  // high word of the Windows 128-bit file ID; zero on POSIX
 };
 struct BatchSetArchive {
     BatchSet set;
@@ -89,8 +91,7 @@ struct BatchSetArchive {
 // Typed text maps single-space to empty; canonical edits require
 // ASCII without NUL/CR (no codepage/DBCS claim). Input missing-path fields use
 // deterministic empty entries, not the native reused-previous-string quirk.
-BatchSetArchive load_batch_set_directory(const std::filesystem::path& root,
-    std::stop_token stop={});
+BatchSetArchive load_batch_set_directory(const std::filesystem::path& root, std::stop_token stop = {});
 // Pre-encode the entire candidate before publication. Preserves all loaded
 // orphan/stale files. An existing destination must be the captured source root
 // with unchanged filesystem generation; unrelated existing trees reject.
@@ -113,7 +114,6 @@ BatchSetArchive load_batch_set_directory(const std::filesystem::path& root,
 // Nullopt typed optional fields omit pending writes and retain unshadowed old
 // records; empty strings explicitly write native space. Orphan PFF bytes are
 // opaque preserved files, not parsed item records.
-void save_batch_set_directory(const std::filesystem::path& root,
-    const BatchSetArchive&,SavePolicy policy=SavePolicy::ExactRaw,
-    std::stop_token stop={});
-}
+void save_batch_set_directory(const std::filesystem::path& root, const BatchSetArchive&,
+                              SavePolicy policy = SavePolicy::ExactRaw, std::stop_token stop = {});
+}  // namespace retas

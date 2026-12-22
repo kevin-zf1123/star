@@ -1,16 +1,16 @@
 #include "../diagnostics.hpp"
 #include "app.hpp"
+#include "../media/preview_image.hpp"
+#include "../render/ipc.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace retas::studio {
 namespace {
 std::string memory(std::uint64_t bytes) {
     char text[96];
-    std::snprintf(text,
-                  sizeof(text),
-                  "%.2f MiB  ·  %llu B",
-                  double(bytes) / (1024 * 1024),
+    std::snprintf(text, sizeof(text), "%.2f MiB  ·  %llu B", double(bytes) / (1024 * 1024),
                   static_cast<unsigned long long>(bytes));
     return text;
 }
@@ -22,7 +22,7 @@ std::string activity(const App& app, PreviewUsage usage) {
 std::string volume(std::size_t n, std::uint64_t bytes) {
     return std::to_string(n) + tr("previews.drawings_2") + memory(bytes);
 }
-} // namespace
+}  // namespace
 void App::configure_cache() {
     paint_history.reset();
     auto policy = preferences_.cache_policy;
@@ -33,7 +33,8 @@ void App::configure_cache() {
         clear_exposures();
     auto next = std::make_shared<FrameStore>(policy, window->waker());
     next->register_project(project);
-    for (auto& [_, session] : parked) next->register_project(session.project);
+    for (auto& [_, session] : parked)
+        next->register_project(session.project);
     next->working_set(project, preferences_.keep_all_previews);
     renderer.cache(opts.cache_bytes ? nullptr : next);
     frames = std::move(next);
@@ -45,13 +46,12 @@ void App::configure_cache() {
 }
 PreviewUsage App::preview_usage() const {
     PreviewUsage result;
-    result.full_bytes=paint_history_bytes();
+    result.full_bytes = paint_history_bytes();
     for (const auto& [id, c] : cache) {
         result.full += bool(c.picture);
         result.full_bytes += c.bytes();
         result.thumbnails += bool(c.thumb);
-        result.thumbnail_bytes += c.thumb ? c.thumb->rgba.size() : 0;
-        result.thumbnail_bytes += c.hint ? c.hint->rgba.size() : 0;
+        result.thumbnail_bytes += c.thumbnail_bytes();
         result.errors += !c.error.empty();
     }
     if (frames)
@@ -66,12 +66,49 @@ std::string App::preview_progress() const {
                                std::to_string(project.drawings().size()));
 }
 
-ui::Picture App::preview_hint(DrawingId id) {
+namespace {
+ui::Picture from_thumb(Thumbnail& thumb) {
+    if (thumb.rgba.empty())
+        return {};
+    auto image = std::make_shared<ui::Image>(thumb.width, thumb.height);
+    image->color_space = 1;
+    std::ranges::copy(thumb.rgba, image->rgba.begin());
+    return image;
+}
+}  // namespace
+void Cached::set_thumbnail(Thumbnail& value) {
+    sizes.clear();
+    thumb = from_thumb(value);
+    detail = value.detail ? from_thumb(*value.detail) : nullptr;
+}
+std::size_t Cached::thumbnail_bytes() const {
+    std::size_t n = 0;
+    for (auto& img : {thumb, detail, hint})
+        if (img)
+            n += img->rgba.size();
+    for (auto& [_, img] : sizes)
+        if (img)
+            n += img->rgba.size();
+    return n;
+}
+ui::Picture App::preview_hint(DrawingId id, bool content, unsigned edge) {
     auto& c = cache[id];
     c.thumb_used = ++last_use;
     const auto key = project.key(id);
-    if (c.thumb && c.key == key)
-        return c.thumb;
+    if (c.thumb && c.key == key) {
+        auto& src = content && c.detail ? c.detail : c.thumb;
+        if (!edge || std::max(src->width, src->height) <= edge * 1.3f)
+            return src;
+        // Keep a short, bounded pyramid, so tiny cells never skip fine lines
+        // when a high-resolution thumbnail reaches the GPU.
+        edge = std::max(12u, (edge + 7) / 8 * 8);
+        const auto variant = std::pair{content, edge};
+        if (auto i = c.sizes.find(variant); i != c.sizes.end())
+            return i->second;
+        if (c.sizes.size() >= 6)
+            c.sizes.clear();
+        return c.sizes[variant] = media::fit_image(src, edge);
+    }
     if (c.hint_key == key)
         return c.hint;
     c.hint_key = key;
@@ -89,12 +126,18 @@ ui::Picture App::preview_hint(DrawingId id) {
 }
 void App::request(DrawingId id, bool urgent, bool thumbnail_only) {
     const auto k = project.key(id);
+    if (id == project.active_id() && !thumbnail_only)
+        edits.observe(project_serial, project.active());
+    if (recording && !thumbnail_only)
+        recording->observe(project.drawing(id), id == project.active_id());
     auto& entry = cache[id];
     if (frames && entry.key != k)
         frames->observe(k);
     if (urgent)
         entry.used = ++last_use;
     if (entry.key == k && (entry.picture || (!urgent && !entry.error.empty()) || (thumbnail_only && entry.thumb))) {
+        if (recording && !thumbnail_only)
+            recording->complete(k, entry.picture);
         prepared.insert(id);
         return;
     }
@@ -107,15 +150,17 @@ void App::request(DrawingId id, bool urgent, bool thumbnail_only) {
     }
     auto& doc = *project.drawing(id).document;
     const Rect region{0, 0, doc.data.base.width(), doc.data.base.height()};
-    // Film cells use up to 92 x 60 points, sampled at 2x for Retina.
-    const RenderKey render{k, region, false, preferences_.canvas_antialias, ThumbnailRequest{184, 120, thumbnail_only}};
+    const RenderKey render{k, region, false, preferences_.canvas_antialias,
+                           ThumbnailRequest{400, 320, thumbnail_only, false, false, false, true}};
     if (!thumbnail_only && frames && !opts.cache_bytes && entry.key == k) {
         Result restored;
         restored.key = render;
         if (frames->resident(restored)) {
             entry.pixels = std::move(restored.pixels);
-            entry.background = restored.background;
+            entry.background = paper_background(project, restored.background);
             entry.picture = picture(entry.pixels, region.width, region.height, entry.background);
+            if (recording)
+                recording->complete(k, entry.picture);
             entry.used = ++last_use;
             prepared.insert(id);
             if (scene().contains(Canvas))
@@ -127,31 +172,36 @@ void App::request(DrawingId id, bool urgent, bool thumbnail_only) {
     requested[id] = render;
 }
 void App::set_canvas_antialias(bool smooth) {
-    if (preferences_.canvas_antialias==smooth) return;
+    if (preferences_.canvas_antialias == smooth)
+        return;
     paint_history.reset();
-    preferences_.canvas_antialias=smooth;
-    options.live_antialias=smooth && preferences_.live_antialias;
+    preferences_.canvas_antialias = smooth;
+    options.live_antialias = smooth && preferences_.live_antialias;
     strokes.discard_prepared();
     // DrawingKey tracks ink only. A different display recipe must retire
     // queued thumbnails and resident pictures even if no drawing was edited.
-    auto invalidate=[](ProjectSession& project) {
+    auto invalidate = [](ProjectSession& project) {
         project.requested.clear();
         project.prepared.clear();
         project.preloaded_at.reset();
-        for(auto& [id,entry]:project.cache) {
-            entry.key={};
+        for (auto& [id, entry] : project.cache) {
+            entry.key = {};
             entry.updates.clear();
-            entry.updated_key={};
+            entry.updated_key = {};
             entry.thumb.reset();
+            entry.detail.reset();
+            entry.sizes.clear();
             entry.hint.reset();
         }
     };
     invalidate(*this);
-    for (auto& [_,other]:parked) invalidate(other);
+    for (auto& [_, other] : parked)
+        invalidate(other);
     composition.clear();
-    if (project.active_id()) request(project.active_id(),true);
+    if (project.active_id())
+        request(project.active_id(), true);
     scene().invalidate();
-    rebuild=true;
+    rebuild = true;
 }
 void App::keep_previews(bool all) {
     preferences_.keep_all_previews = all;
@@ -167,7 +217,7 @@ void App::trim_thumbnails() {
     if (!frames || opts.cache_bytes)
         return;
     std::uint64_t used = 0;
-    auto space = [](auto& c) { return (c.thumb ? c.thumb->rgba.size() : 0) + (c.hint ? c.hint->rgba.size() : 0); };
+    auto space = [](auto& c) { return c.thumbnail_bytes(); };
     std::vector<Cached*> items;
     auto collect = [&](ProjectSession& session) {
         for (auto& [id, c] : session.cache) {
@@ -189,6 +239,8 @@ void App::trim_thumbnails() {
             break;
         used -= space(*c);
         c->thumb.reset();
+        c->detail.reset();
+        c->sizes.clear();
         c->hint.reset();
         c->hint_key.reset();
     }
@@ -197,8 +249,7 @@ void App::prefetch_drawings() {
     if (!frames || opts.cache_bytes || !project.active_id() || !project.sheet() || !preferences_.film_cache ||
         background_paused || motion || gesture)
         return;
-    auto signature =
-        std::tuple{project.sheet()->content_revision(), project.mapping_revision(), bank, track, frame};
+    auto signature = std::tuple{project.sheet()->content_revision(), project.mapping_revision(), bank, track, frame};
     if (signature == preloaded_at)
         return;
     preloaded_at = signature;
@@ -220,21 +271,28 @@ void App::prefetch_drawings() {
         if (!id || !seen.insert(*id).second)
             continue;
         auto& base = project.drawing(*id).document->data.base;
-        keys.push_back(frames->token({project.key(*id), {0,0,base.width(),base.height()},false,preferences_.canvas_antialias}));
+        keys.push_back(frames->token(
+            {project.key(*id), {0, 0, base.width(), base.height()}, false, preferences_.canvas_antialias}));
     }
     frames->prefetch_film(keys);
 }
 void App::update_previews() {
     prefetch_drawings();
-    if (!rebuild && parked.empty() && requested.empty() && prepared.size() == project.drawings().size())
+    // A prepared cel can have only a thumbnail. A seek, a visibility change
+    // or a bank switch can make it necessary at full resolution again, even
+    // after the layout pass has consumed the UI rebuild flag.
+    const bool refresh_visible = std::exchange(visible_previews_dirty, false);
+    if (!refresh_visible && !rebuild && parked.empty() && requested.empty() &&
+        prepared.size() == project.drawings().size())
         return;
     // A blank exposure hides the artwork but does not unpin a manually
     // selected light table. Residency is independent of onion-skin visibility.
-    const auto plate=background_plate();
+    const auto plate = background_plate();
     auto visible = project.references();
-    if(plate)visible.push_back({*plate,100});
+    if (plate)
+        visible.push_back({*plate, 100});
     for (const auto& ref : other_exposures())
-        if (std::ranges::find(visible,ref.id,&Reference::id)==visible.end())
+        if (std::ranges::find(visible, ref.id, &Reference::id) == visible.end())
             visible.push_back(ref);
     if (onion || in_light_page())
         for (auto ref : reference_targets())
@@ -249,15 +307,19 @@ void App::update_previews() {
             visible.push_back({item.drawing, 0, false});
     if (subview && std::ranges::find(visible, *subview, &Reference::id) == visible.end())
         visible.push_back({*subview, 0, false});
+    if (stage_editor)
+        for (auto id : stage_editor->sources)
+            if (std::ranges::find(visible, id, &Reference::id) == visible.end())
+                visible.push_back({id, 0, false});
     if (alignment && alignment->four && !alignment->choosing)
         for (auto id : alignment->refs)
             if (std::ranges::find(visible, id, &Reference::id) == visible.end())
                 visible.push_back({id, 0, false});
-    for(auto& [view,pos]:documents)
-        if(view!=active_view && pos.serial==project_serial && pos.drawing && !pos.sheet &&
-           std::ranges::find(visible,pos.drawing,&Reference::id)==visible.end() &&
-           std::ranges::find(project.drawings(),pos.drawing,&Drawing::id)!=project.drawings().end())
-            visible.push_back({pos.drawing,0,false});
+    for (auto& [view, pos] : documents)
+        if (view != active_view && pos.serial == project_serial && pos.drawing && !pos.sheet &&
+            std::ranges::find(visible, pos.drawing, &Reference::id) == visible.end() &&
+            std::ranges::find(project.drawings(), pos.drawing, &Drawing::id) != project.drawings().end())
+            visible.push_back({pos.drawing, 0, false});
     auto pinned = [&](DrawingId id) {
         return id == project.active_id() || std::ranges::find(visible, id, &Reference::id) != visible.end();
     };
@@ -284,8 +346,8 @@ void App::update_previews() {
         auto& c = cache[key.id];
         c.updates.clear();
         c.key = key;
-        if (!diagnostic_image && key.id==project.active_id()) {
-            diagnostic_image=reply->error.empty();
+        if (!diagnostic_image && key.id == project.active_id()) {
+            diagnostic_image = reply->error.empty();
             diagnostics::note(diagnostic_image ? "drawing.ready" : "drawing.failed");
         }
         c.error = reply->error;
@@ -294,30 +356,31 @@ void App::update_previews() {
         c.hint.reset();
         c.hint_key.reset();
         c.thumb.reset();
+        c.detail.reset();
+        c.sizes.clear();
         c.background.reset();
         if (!c.error.empty()) {
             if (key.id == project.active_id())
                 message(tr(c.error));
         } else {
-            auto& thumb = reply->thumbnail;
-            auto image = std::make_shared<ui::Image>(thumb.width, thumb.height);
-            image->color_space = 1;
-            std::ranges::copy(thumb.rgba, image->rgba.begin());
+            c.set_thumbnail(reply->thumbnail);
             c.thumb_used = ++last_use;
-            c.thumb = std::move(image);
-            if (key.id==project.active_id()&&!home.recent.empty() &&
-                home.recent.front().path==project.source_path() && !home.recent.front().image) {
-                home.recent.front().image=c.thumb;
-                home.dirty=true;
+            if (key.id == project.active_id() && !home.recent.empty() &&
+                home.recent.front().path == project.source_path() && !home.recent.front().image) {
+                home.recent.front().image = c.thumb;
+                home.dirty = true;
             }
-            c.background = reply->background;
-            if (!reply->pixels.empty() && (pinned(key.id) || whole || target)) {
+            c.background = paper_background(project, reply->background);
+            if (!reply->pixels.empty() &&
+                (pinned(key.id) || whole || target || (recording && recording->pending(key)))) {
                 const auto r = reply->key.region;
                 c.pixels = std::move(reply->pixels);
                 c.picture = picture(c.pixels, r.width, r.height, c.background);
                 c.used = ++last_use;
             }
         }
+        if (recording && (!reply->key.thumbnail || !reply->key.thumbnail->only))
+            recording->complete(key, c.picture);
         if (!whole || c.picture || !c.error.empty())
             prepared.insert(key.id);
         else
@@ -326,8 +389,11 @@ void App::update_previews() {
             scene().invalidate(Canvas);
         if (candidate == key.id && scene().contains(563))
             scene().invalidate(563);
-        for(auto& [host,view]:passive_documents)
-            if (scene().contains(host) && documents.contains(view) && documents.at(view).drawing==key.id)
+        if (revisions.assignment && (revisions.assignment->owner == key.id || revisions.assignment->image == key.id) &&
+            scene().contains(Dlg))
+            scene().invalidate(Dlg);
+        for (auto& [host, view] : passive_documents)
+            if (scene().contains(host) && documents.contains(view) && documents.at(view).drawing == key.id)
                 scene().invalidate(host);
         redraw(TimeStart);
         redraw(20604);
@@ -335,9 +401,11 @@ void App::update_previews() {
         redraw(BrowserGrid);
         redraw(SubviewImage);
         redraw(NavigatorImage);
+        if (stage_editor && scene().contains(StageGate))
+            scene().invalidate(StageGate);
         if (alignment && scene().contains(15810))
             scene().invalidate(15810);
-        if (modal_settings && settings_page==7 && scene().contains(3780))
+        if (modal_settings && settings_page == 7 && scene().contains(3780))
             scene().invalidate(3780);
         if (modal_references && scene().contains(Dlg))
             scene().invalidate(Dlg);
@@ -419,24 +487,116 @@ void App::preview_panel(ui::Rect v) {
     if (opts.cache_bytes)
         label(738, Dlg, {142, 160, w - 164, 31}, tr("previews.requested_target") + memory(*opts.cache_bytes), 12);
     else
-        dropdown(738,
-                 Dlg,
-                 {142, 160, w - 164, 31},
+        dropdown(738, Dlg, {142, 160, w - 164, 31},
                  {tr("dialogs.current_light_table_neighbors"), tr("dialogs.entire_cut")},
-                 preferences_.keep_all_previews,
-                 [this](auto i) { keep_previews(i != 0); });
+                 preferences_.keep_all_previews, [this](auto i) { keep_previews(i != 0); });
     label(743, Dlg, {22, 206, w - 44, 21}, tr("previews.scrub") + memory(usage.sparse_bytes), 12);
-    label(740,
-          Dlg,
-          {22, 229, w - 44, 21},
-          tr("previews.excludes_project_data_undo_shared_memory_composites_and"),
-          12);
-    label(741,
-          Dlg,
-          {22, 252, w - 44, 21},
+    label(740, Dlg, {22, 229, w - 44, 21}, tr("previews.excludes_project_data_undo_shared_memory_composites_and"), 12);
+    label(741, Dlg, {22, 252, w - 44, 21},
           opts.cache_bytes ? tr("previews.pinned_images_may_exceed_the_target_thumbnails_are")
                            : tr("previews.applies_now_save_in_settings_artwork_and_undo"),
           12);
     button(742, Dlg, {w - 108, h - 49, 86, 32}, tr("dialogs.done"), close, true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio
+
+namespace retas::studio {
+ui::Picture App::layer_tile(std::size_t i) {
+    if (!project.active_id() || project.blank())
+        return {};
+    auto& state = layer_tiles;
+    auto key = project.key(project.active_id());
+    if (state.serial != project_serial || state.drawing != key || state.crop != appearance.crop_layers) {
+        state.ready.clear();
+        state.wanted.clear();
+        state.serial = project_serial;
+        state.drawing = key;
+        state.crop = appearance.crop_layers;
+    }
+    if (auto it = state.ready.find(i); it != state.ready.end())
+        return it->second;
+    state.wanted.insert(i);
+    return {};
+}
+void App::poll_layer_tiles() {
+    using namespace std::chrono_literals;
+    auto& tiles = layer_tiles;
+    if (tiles.pending.valid()) {
+        if (tiles.pending.wait_for(0ms) != std::future_status::ready)
+            return;
+        auto result = tiles.pending.get();
+        if (result.serial == project_serial && result.drawing == tiles.drawing && tiles.crop == result.crop &&
+            result.serial == tiles.serial && project.current(result.drawing)) {
+            tiles.ready[result.layer] = std::move(result.image);
+            tiles.wanted.erase(result.layer);
+            redraw(27201);
+        }
+    }
+    if (tiles.wanted.empty() || project_serial != tiles.serial || !project.active_id() || gesture || playing ||
+        motion || project.key(project.active_id()) != tiles.drawing || opening.valid() || dragging)
+        return;
+    const auto i = *tiles.wanted.begin();
+    tiles.wanted.erase(i);
+    const auto& data = project.active().document->data;
+    if (i >= data.layers.size())
+        return;
+    auto& layer = data.layers.at(i);
+    if (layer.opaque || !layer.common.width || !layer.common.height || layer.family == 0x40001000) {
+        tiles.ready.emplace(i, nullptr);
+        return;
+    }
+    DocumentData isolated;
+    isolated.base = data.base;
+    isolated.dga = data.dga;
+    isolated.layers.push_back(layer);
+    auto& single = isolated.layers.front();
+    single.common.flags[1] = single.common.flags[2] = 1;
+    single.common.opacity = 100;
+    single.appearance.group = 0;
+    single.appearance.blend = 0;
+    auto reply = LayerTiles::Tile{tiles.serial, tiles.drawing, i, tiles.crop, {}};
+    tiles.pending = std::async(
+        std::launch::async, [reply = std::move(reply), data = std::move(isolated), wake = window->waker()]() mutable {
+            try {
+                const int w = data.base.width(), h = data.base.height();
+                PreviewOptions opts;
+                opts.drawing_plane_inks = opts.drawing_vector_antialias = true;
+                PreviewScene scene(data, nullptr, {}, opts);
+                // Limit memory for large sheets by reducing strips of the isolated layer.
+                const int stride = std::max(1, std::max(w, h) / 512);
+                const int tw = (w + stride - 1) / stride, th = (h + stride - 1) / stride;
+                auto view = std::make_shared<ui::Image>(tw, th);
+                view->color_space = 1;
+                for (int y = 0; y < th;) {
+                    int n = std::min(th - y, std::max(1, 256 / stride));
+                    int rows = std::min(h - y * stride, n * stride);
+                    auto part = scene.render_layers({0, y * stride, w, rows});
+                    const auto& pixels = part.pixels();
+                    for (int j = 0; j < n; ++j)
+                        for (int x = 0; x < tw; ++x) {
+                            const auto end = std::min(w, (x + 1) * stride);
+                            std::uint64_t sums[3]{}, count = 0;
+                            for (int v = j * stride; v < std::min(rows, (j + 1) * stride); ++v)
+                                for (int u = x * stride; u < end; ++u) {
+                                    const auto& px = pixels[std::size_t(v) * w + u];
+                                    sums[0] += px.a ? px.r : 255;
+                                    sums[1] += px.a ? px.g : 255;
+                                    sums[2] += px.a ? px.b : 255;
+                                    ++count;
+                                }
+                            auto p = view->rgba.data() + 4 * (std::size_t(y + j) * tw + x);
+                            for (int k = 0; k < 3; ++k)
+                                p[k] = std::uint8_t(sums[k] / std::max<std::uint64_t>(1, count));
+                            p[3] = 255;
+                        }
+                    y += n;
+                }
+                reply.image = media::fit_image(view, 160, reply.crop);
+            } catch (const std::exception&) {
+            }
+            if (wake)
+                wake();
+            return reply;
+        });
+}
+}  // namespace retas::studio

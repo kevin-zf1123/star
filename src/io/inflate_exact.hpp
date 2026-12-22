@@ -8,10 +8,11 @@
 namespace retas::image_codec_detail {
 // Grow only as data arrives. zlib's uInt buffers and Windows' 32-bit uLong
 // totals cannot describe a complete large image in a single call.
-inline Bytes inflate_exact(std::span<const std::uint8_t> input, std::size_t expected,
-                           std::size_t offset, const char* message) {
+inline Bytes inflate_exact(std::span<const std::uint8_t> input, std::size_t expected, std::size_t offset,
+                           const char* message) {
     z_stream stream{};
-    if (inflateInit(&stream) != Z_OK) throw std::runtime_error("Cannot initialize zlib");
+    if (inflateInit(&stream) != Z_OK)
+        throw std::runtime_error("Cannot initialize zlib");
     struct Cleanup {
         z_stream& stream;
         ~Cleanup() { inflateEnd(&stream); }
@@ -29,7 +30,8 @@ inline Bytes inflate_exact(std::span<const std::uint8_t> input, std::size_t expe
         stream.avail_out = static_cast<uInt>(block.size());
         const int status = inflate(&stream, Z_NO_FLUSH);
         const auto produced = block.size() - stream.avail_out;
-        if (status == Z_MEM_ERROR) throw std::bad_alloc();
+        if (status == Z_MEM_ERROR)
+            throw std::bad_alloc();
         if ((status != Z_OK && status != Z_STREAM_END) || produced > expected - output.size())
             throw FormatError(offset, message);
         output.insert(output.end(), block.begin(), block.begin() + produced);
@@ -40,4 +42,4 @@ inline Bytes inflate_exact(std::span<const std::uint8_t> input, std::size_t expe
         }
     }
 }
-}
+}  // namespace retas::image_codec_detail

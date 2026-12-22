@@ -23,7 +23,8 @@ inline std::size_t area(const Header& h) {
     return std::size_t(h.width) * h.height;
 }
 inline std::size_t bytes(const Header& h) {
-    if (h.protocol != version || h.motion_check > MotionWithShadow || h.has_background || h.minimum_width > 1 || h.antialias > 1)
+    if (h.protocol != version || h.motion_check > MotionWithShadow || h.has_background || h.minimum_width > 1 ||
+        h.antialias > 1)
         throw std::invalid_argument("Invalid render protocol");
     const auto n = area(h);
     if (h.input_size > capacity::bytes - sizeof(Header) ||
@@ -32,12 +33,9 @@ inline std::size_t bytes(const Header& h) {
     return sizeof(Header) + h.input_size + n * sizeof(PreviewPixel);
 }
 void process(std::span<std::uint8_t>);
-std::array<int,2> reduced_size(int width,int height,ThumbnailRequest);
-Thumbnail reduce(std::span<const std::uint8_t> mapped_pixels,
-                 int width,
-                 int height,
-                 std::optional<PreviewPixel> background,
-                 ThumbnailRequest);
+std::array<int, 2> reduced_size(int width, int height, ThumbnailRequest);
+Thumbnail reduce(std::span<const std::uint8_t> mapped_pixels, int width, int height,
+                 std::optional<PreviewPixel> background, ThumbnailRequest);
 class Child {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -49,4 +47,4 @@ public:
     Result render(const RenderKey&, const DocumentData&, unsigned threads);
 };
 int serve();
-} // namespace retas::studio::ipc
+}  // namespace retas::studio::ipc

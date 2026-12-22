@@ -20,7 +20,7 @@ struct ShadowSync {
         bool changed{};
     };
     std::deque<Update> pending;
-    std::map<DrawingId,std::filesystem::path> saves;
+    std::map<DrawingId, std::filesystem::path> saves;
     std::optional<Update> active;
     std::uint64_t generation{};
     std::future<Result> job;
@@ -29,4 +29,4 @@ struct ShadowSync {
     bool contains(DrawingId) const;
     void enqueue(Update);
 };
-} // namespace retas::studio
+}  // namespace retas::studio

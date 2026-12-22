@@ -220,7 +220,7 @@ std::string score_text(const ScoreNumber& n) {
         out.push_back(char(n[i]));
     return out;
 }
-} // namespace
+}  // namespace
 const std::vector<ScoreLayer>& layers(const ScoreData& s, ScoreBank b) {
     return b == ScoreBank::Primary ? s.primary_layers : s.derived_layers;
 }
@@ -242,10 +242,7 @@ Exposure exposure(const ScoreCell& cell, NativePreferenceEncoding encoding) {
         bad("combined SXF marker cannot be represented");
     }
 }
-std::optional<std::string> held_label(const ScoreData& data,
-                                      ScoreBank bank,
-                                      std::size_t track,
-                                      std::size_t frame,
+std::optional<std::string> held_label(const ScoreData& data, ScoreBank bank, std::size_t track, std::size_t frame,
                                       NativePreferenceEncoding encoding) {
     const auto& cells = layers(data, bank).at(track).cells;
     for (;;) {
@@ -261,21 +258,12 @@ std::optional<std::string> held_label(const ScoreData& data,
         --frame;
     }
 }
-bool set_exposure(ScoreDocument& doc,
-                  ScoreBank b,
-                  std::size_t track,
-                  std::size_t f,
-                  const Exposure& value,
+bool set_exposure(ScoreDocument& doc, ScoreBank b, std::size_t track, std::size_t f, const Exposure& value,
                   NativePreferenceEncoding encoding) {
     return write_exposures(doc, b, track, f, {{value}}, encoding);
 }
-ExposureBlock read_exposures(const ScoreData& data,
-                             ScoreBank bank,
-                             std::size_t track,
-                             std::size_t frame,
-                             std::size_t tracks,
-                             std::size_t frames,
-                             NativePreferenceEncoding encoding) {
+ExposureBlock read_exposures(const ScoreData& data, ScoreBank bank, std::size_t track, std::size_t frame,
+                             std::size_t tracks, std::size_t frames, NativePreferenceEncoding encoding) {
     const auto& rows = layers(data, bank);
     if (track >= rows.size() || !tracks || tracks > rows.size() - track || !frames)
         throw std::out_of_range("Invalid exposure range");
@@ -291,12 +279,8 @@ ExposureBlock read_exposures(const ScoreData& data,
     }
     return result;
 }
-bool write_exposures(ScoreDocument& sheet,
-                     ScoreBank bank,
-                     std::size_t track,
-                     std::size_t frame,
-                     const ExposureBlock& block,
-                     NativePreferenceEncoding encoding) {
+bool write_exposures(ScoreDocument& sheet, ScoreBank bank, std::size_t track, std::size_t frame,
+                     const ExposureBlock& block, NativePreferenceEncoding encoding) {
     const auto& rows = layers(sheet.data(), bank);
     std::vector<std::vector<ScoreCell>> prepared;
     if (track >= rows.size() || block.size() > rows.size() - track)
@@ -331,9 +315,8 @@ std::optional<unsigned> numeric_label(std::string_view text) {
         return {};
     return n;
 }
-} // namespace
-bool move_exposure(
-    ScoreDocument& sheet, ScoreBank bank, std::size_t track, std::size_t source, std::size_t target) {
+}  // namespace
+bool move_exposure(ScoreDocument& sheet, ScoreBank bank, std::size_t track, std::size_t source, std::size_t target) {
     if (source == target)
         return false;
     return sheet.transact("Move exposure start", [&](ScoreData& data) {
@@ -355,8 +338,8 @@ bool move_exposure(
         cells[first].label = {};
     });
 }
-bool insert_exposure(
-    ScoreDocument& sheet, ScoreBank bank, std::size_t track, std::size_t at, NativePreferenceEncoding encoding) {
+bool insert_exposure(ScoreDocument& sheet, ScoreBank bank, std::size_t track, std::size_t at,
+                     NativePreferenceEncoding encoding) {
     return sheet.transact("Insert numbered exposure", [&](ScoreData& data) {
         auto& cells = editable(data, bank).at(track).cells;
         const auto previous = at ? held_label(data, bank, track, at - 1, encoding) : std::optional<std::string>{};
@@ -414,13 +397,10 @@ bool apply_xdts(ScoreDocument& doc, ScoreBank bank, const XdtsSource& source, Na
         bad("missing explicit exposure field for a bank import");
     if (parsed.duration != std::size_t(doc.data().general.frame_count))
         bad("duration differs from the open sheet");
-    return doc.import_bank(
-        bank, source, "Import XDTS", [&](ScoreData& data) { populate(parsed, editable(data, bank), encoding); });
+    return doc.import_bank(bank, source, "Import XDTS",
+                           [&](ScoreData& data) { populate(parsed, editable(data, bank), encoding); });
 }
-Bytes export_xdts(const ScoreDocument& doc,
-                  ScoreBank bank,
-                  NativePreferenceEncoding encoding,
-                  const XdtsSource* source,
+Bytes export_xdts(const ScoreDocument& doc, ScoreBank bank, NativePreferenceEncoding encoding, const XdtsSource* source,
                   std::string_view name) {
     const auto& native = layers(doc.data(), bank);
     Parsed p;
@@ -475,9 +455,8 @@ Bytes export_xdts(const ScoreDocument& doc,
             else
                 (*old)["values"] = Json::array({symbol(cell)});
         }
-        std::sort(frames.begin(), frames.end(), [](const Json& a, const Json& b) {
-            return index(a, "frame") < index(b, "frame");
-        });
+        std::sort(frames.begin(), frames.end(),
+                  [](const Json& a, const Json& b) { return index(a, "frame") < index(b, "frame"); });
     }
     auto json = p.root.dump();
     Bytes out(signature.begin(), signature.end());
@@ -486,4 +465,4 @@ Bytes export_xdts(const ScoreDocument& doc,
     out.push_back(10);
     return out;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

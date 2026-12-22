@@ -21,4 +21,4 @@ struct PressureCapture {
     Graph fit() const;
 };
 Graph adjust_pressure(Graph curve, bool softer);
-} // namespace retas::brush
+}  // namespace retas::brush

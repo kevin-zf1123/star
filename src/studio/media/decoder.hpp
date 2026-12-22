@@ -18,4 +18,4 @@ public:
 };
 std::unique_ptr<Decoder> open(const std::filesystem::path&);
 MediaInfo inspect(const std::filesystem::path&);
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

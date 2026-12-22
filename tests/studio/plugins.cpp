@@ -20,35 +20,32 @@ int main(int argc, char** argv) {
         bool invalidate{};
         std::uint64_t layer_id = 51;
         bool retarget{};
-        Plugins plugins({[&](retas_context_v1& c) {
-                             const auto target = p.key(p.active_id());
-                             c = {sizeof(c), 1, target.id, target.generation, layer_id, 27, 128, 90};
-                             if (retarget)
-                                 ++layer_id;
-                             if (invalidate)
-                                 p.step(1);
-                             return RETAS_OK;
-                         },
-                         [&](unsigned op) {
-                             require(op == RETAS_NEXT, "unexpected command");
-                             refused([&] { manager->scan(argv[1]); }, "reentrant plugin scan");
-                             p.step(1);
-                             return RETAS_OK;
-                         },
-                         [&](const retas_context_v1& c,
-                             std::span<const retas_sample_v1> input,
-                             std::uint64_t color,
-                             double width) {
-                             std::vector<VectorBrushStrokeSample> samples;
-                             for (auto& s : input)
-                                 samples.push_back({{s.x, s.y}, s.pressure});
-                             StylosPenSettings pen;
-                             pen.width_px = int(width);
-                             require(width == 6 && input.front().x == input.back().x, "control state");
-                             return p.stroke({c.drawing, c.generation}, pen, color, samples) ? RETAS_OK
-                                                                                             : RETAS_FAILED;
-                         }},
-                        argv[2]);
+        Plugins plugins(
+            {[&](retas_context_v1& c) {
+                 const auto target = p.key(p.active_id());
+                 c = {sizeof(c), 1, target.id, target.generation, layer_id, 27, 128, 90};
+                 if (retarget)
+                     ++layer_id;
+                 if (invalidate)
+                     p.step(1);
+                 return RETAS_OK;
+             },
+             [&](unsigned op) {
+                 require(op == RETAS_NEXT, "unexpected command");
+                 refused([&] { manager->scan(argv[1]); }, "reentrant plugin scan");
+                 p.step(1);
+                 return RETAS_OK;
+             },
+             [&](const retas_context_v1& c, std::span<const retas_sample_v1> input, std::uint64_t color, double width) {
+                 std::vector<VectorBrushStrokeSample> samples;
+                 for (auto& s : input)
+                     samples.push_back({{s.x, s.y}, s.pressure});
+                 StylosPenSettings pen;
+                 pen.width_px = int(width);
+                 require(width == 6 && input.front().x == input.back().x, "control state");
+                 return p.stroke({c.drawing, c.generation}, pen, color, samples) ? RETAS_OK : RETAS_FAILED;
+             }},
+            argv[2]);
         manager = &plugins;
         plugins.scan(argv[1]);
         const std::string id = "studio.sample.guides";
@@ -81,8 +78,7 @@ int main(int argc, char** argv) {
         fs::copy_file(library, bad.path / "example");
         write_file_atomic(
             bad.path / "bad.retas-plugin.json",
-            ascii(
-                R"({"id":"bad","abi":1,"title":"x","library":"example","capabilities":["draw"],"capabilities":[]})"));
+            ascii(R"({"id":"bad","abi":1,"title":"x","library":"example","capabilities":["draw"],"capabilities":[]})"));
         refused([&] { plugins.scan(bad.path); }, "conflicting capability declarations");
         require(plugins.controls().size() == 4, "failed scan removed active controls");
         plugins.disable(id);
@@ -109,8 +105,7 @@ int main(int argc, char** argv) {
             absent.scan(argv[1]);
             refused([&] { absent.enable(id, 7); }, "missing host silently fell back to the editor process");
         }
-        std::cout
-            << "Runtime extension, control insertion, permissions, unload, stale target and pen checks passed\n";
+        std::cout << "Runtime extension, control insertion, permissions, unload, stale target and pen checks passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

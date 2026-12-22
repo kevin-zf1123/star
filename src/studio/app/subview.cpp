@@ -1,4 +1,6 @@
 #include "app.hpp"
+#include "display_source.hpp"
+#include "subview_navigation.hpp"
 #include "retas/native_preference_host.hpp"
 #include <algorithm>
 #include <cmath>
@@ -10,6 +12,13 @@ using ui::Kind;
 using ui::Widget;
 using Box = ui::Rect;
 using Source = SubviewMode;
+namespace nav = subview_navigation;
+struct ViewDrag {
+    Tool tool{};
+    ui::Point start{};
+    PagePose pose;
+    bool down{}, out{}, moved{};
+};
 Box image_area(Box r, const PanelView& v, const ui::Picture& pic) {
     auto b = fit(r.inset(3), pic->width, pic->height);
     b.x += v.pan.x + float((1. - v.zoom) * b.w * .5);
@@ -18,15 +27,116 @@ Box image_area(Box r, const PanelView& v, const ui::Picture& pic) {
     b.h *= v.zoom;
     return b;
 }
-} // namespace
+void transparency_grid(ui::Painter& p, Box bounds, const ui::Affine& transform, Box viewport) {
+    if (bounds.empty())
+        return;
+    // The original RGBA stays available for sampling, even when dark line
+    // art is isolated on a dark workspace.
+    // Project the viewport back into the paper. A 64x zoom should still
+    // submit only the visible tiles, even on a rotated or mirrored page.
+    const ui::Point corners[] = {{viewport.x, viewport.y},
+                                 {viewport.x + viewport.w, viewport.y},
+                                 {viewport.x, viewport.y + viewport.h},
+                                 {viewport.x + viewport.w, viewport.y + viewport.h}};
+    auto low = transform.unmap(corners[0]), high = low;
+    for (auto corner : corners) {
+        auto local = transform.unmap(corner);
+        low.x = std::min(low.x, local.x);
+        low.y = std::min(low.y, local.y);
+        high.x = std::max(high.x, local.x);
+        high.y = std::max(high.y, local.y);
+    }
+    Box visible = bounds.clipped({low.x, low.y, high.x - low.x, high.y - low.y});
+    if (visible.empty())
+        return;
+    constexpr int side = 64;
+    const auto columns = std::max(1, int(std::round(bounds.w / 10)));
+    const auto rows = std::max(1, int(std::round(bounds.h / 10)));
+    const auto dx = bounds.w / columns, dy = bounds.h / rows;
+    auto pattern = [](int w, int h) {
+        // One texture for full tiles and three for the variable edge tiles.
+        static thread_local std::array<ui::Picture, 4> cache;
+        auto& result = cache[(w < side) + 2 * (h < side)];
+        if (result && int(result->width) == w && int(result->height) == h)
+            return result;
+        auto image = std::make_shared<ui::Image>(w, h);
+        auto* dest = image->rgba.data();
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const auto shade = ((x + y) & 1) ? 213 : 242;
+                *dest++ = shade;
+                *dest++ = shade;
+                *dest++ = shade;
+                *dest++ = 255;
+            }
+        result = std::move(image);
+        return result;
+    };
+    auto clipped = p.clipped(viewport);
+    const auto x0 = std::max(0, int((visible.x - bounds.x) / dx) / side * side);
+    const auto y0 = std::max(0, int((visible.y - bounds.y) / dy) / side * side);
+    for (int y = y0; y < rows && bounds.y + y * dy < visible.y + visible.h; y += side)
+        for (int x = x0; x < columns && bounds.x + x * dx < visible.x + visible.w; x += side) {
+            const auto w = std::min(side, columns - x), h = std::min(side, rows - y);
+            Box tile{bounds.x + x * dx, bounds.y + y * dy, w * dx, h * dy};
+            if (!transform.bounds(tile).clipped(viewport).empty())
+                clipped.transformed_image(tile, pattern(w, h), transform, {1, 1, 1, 1}, ui::Sampling::Nearest);
+        }
+}
+}  // namespace
+bool App::subview_shortcut(std::string_view command) {
+    if (!window || !view_pointer || scene().modal() || scene().popup() || home.visible || gesture || dragging)
+        return false;
+    const auto hit = scene().hit(*view_pointer, pointer_surface);
+    if (!hit || (scene().captured() && hit != scene().captured()))
+        return false;
+    const auto r = scene().bounds(hit);
+    const auto actual = [&](const ui::Picture& pic) {
+        if (!pic)
+            return 1.;
+        const auto area = fit(r.inset(3), pic->width, pic->height);
+        return area.w > 0 ? double(pic->width) / area.w : 1.;
+    };
+    for (auto& [view, v] : panels.layout.panels) {
+        if (v.kind != Panel::Subview)
+            continue;
+        bool handled = false;
+        if (v.subview_mode == Source::Sheet) {
+            auto at = page_images.canvases.find(view);
+            if (at == page_images.canvases.end() || at->second != hit || !xview.readers.contains(view))
+                continue;
+            auto& reader = xview.readers.at(view);
+            auto page = page_images.cache.find(reader.page);
+            handled = nav::shortcut(reader.pose, command, r, *view_pointer,
+                                    page == page_images.cache.end() ? 1. : actual(page->second.image));
+        } else if (panels.control(view, SubviewImage) == hit) {
+            auto which = subview.value_or(0);
+            if (!which && v.subview_mode == Source::Drawing) {
+                auto refs = project.references();
+                which =
+                    refs.empty() ? adjacent(-1).value_or(adjacent(1).value_or(project.active_id())) : refs.front().id;
+            }
+            const auto scale = command == "VIEW_DEFAULT" ? actual(subview_source(view, which)) : 1.;
+            handled = nav::shortcut(v, command, r, *view_pointer, scale);
+        }
+        if (handled) {
+            panels.changed = true;
+            scene().invalidate(hit);
+            return true;
+        }
+    }
+    return false;
+}
 ui::Picture App::subview_source(Id view, DrawingId which) {
     auto& v = panels.layout.panels.at(view);
     if (v.subview_mode == Source::Video) {
         auto& tracks = project.media().tracks();
-        if (v.subview_index >= tracks.size() || !media_ready() || !video_frame ||
-            video_frame->serial != project_serial)
+        if (v.subview_index >= tracks.size() || !video_frame || !matches_video(video_frame, video_frame->frame))
             return {};
-        auto it = video_frame->pictures.find(tracks[v.subview_index].id);
+        const auto& item = tracks[v.subview_index];
+        if (!item.at(motion ? visible_motion_frame.value_or(motion_frame) : frame, project.frame_rate()))
+            return {};
+        auto it = video_frame->pictures.find(item.id);
         return it == video_frame->pictures.end() ? nullptr : it->second;
     }
     if (v.subview_mode == Source::Picture)
@@ -39,6 +149,7 @@ ui::Picture App::subview_source(Id view, DrawingId which) {
 void App::subview_sheet(Id view, Box b) {
     Widget w{SubviewImage, PanelScroll, Kind::Canvas, b};
     w.accepts_trackpad = true;
+    w.context_menu = true;
     w.tip = tr("reference.sheet_tip");
     w.paint = [this, view](auto& p, Box r) {
         auto c = sheet_colors();
@@ -65,11 +176,8 @@ void App::subview_sheet(Id view, Box b) {
         p.text({r.x, r.y, 36, 23}, tr("xsheet.frames"), c.secondary, 10, Align::Center);
         for (std::size_t i = 0; i < count; ++i) {
             auto& t = tracks[start + i];
-            p.text({r.x + 36 + width * i, r.y, width, 23},
-                   decode_native_preference_text(t.name, project.encoding()),
-                   c.ink,
-                   12,
-                   Align::Center);
+            p.text({r.x + 36 + width * i, r.y, width, 23}, decode_native_preference_text(t.name, project.encoding()),
+                   c.ink, 12, Align::Center);
         }
         for (std::size_t j = 0; j < rows; ++j) {
             auto f = first + j;
@@ -88,6 +196,8 @@ void App::subview_sheet(Id view, Box b) {
                     p.box({box.x + width / 2, y + 5, 1, 12}, c.secondary);
                 if (bank == ScoreBank::Derived)
                     paint_completion(p, box, start + i, f, cell.marker == 1);
+                if ((cell.marker & 15) == 1 && (!project.film_versions().empty() || !project.track_roles().empty()))
+                    paint_version_marks(p, box, project, project.resolve(bank, start + i, f).value_or(0));
             }
         }
     };
@@ -102,10 +212,43 @@ void App::subview_sheet(Id view, Box b) {
         if (e.type == ui::Input::Action)
             return;
         const auto& info = project.sheet()->data().general;
+        if (e.type == ui::Input::Context) {
+            const auto box = s.bounds(id);
+            const auto x = e.position.x - box.x - 36, y = e.position.y - box.y - 24;
+            if (x < 0 || box.w <= 36 || !v.visible_tracks || y >= 22 * v.shown || motion || playing)
+                return;
+            const auto col = std::size_t(x / (box.w - 36) * v.visible_tracks);
+            if (y < 0) {
+                if (col < v.visible_tracks && v.track_page + col < std::size_t(info.layer_count))
+                    assign_track_role(project.film_track(bank, v.track_page + col));
+                return;
+            }
+            Placement at{bank, v.track_page + col, v.page + std::size_t(y / 22)};
+            if (col >= v.visible_tracks || at.track >= std::size_t(info.layer_count) ||
+                at.frame >= std::size_t(info.frame_count))
+                return;
+            auto owner = project.resolve(at.bank, at.track, at.frame);
+            if (!owner)
+                return;
+            s.context_menu(id, e.position,
+                           {{tr("versions.addSupervisor"), "supervisor"},
+                            {tr("versions.addChief"), "chief"},
+                            {tr("versions.title"), "versions"}},
+                           [this, at, owner, serial = project_serial](std::string_view action) {
+                               if (project_serial != serial || !project.sheet() ||
+                                   project.resolve(at.bank, at.track, at.frame) != owner)
+                                   return;
+                               if (action == "versions")
+                                   show_versions(*owner);
+                               else if (action == "supervisor" || action == "chief")
+                                   assign_version_at(at, action == "chief" ? FilmStage::Chief : FilmStage::Supervisor);
+                           });
+            return;
+        }
         double dx{}, dy{};
         if (e.type == ui::Input::Wheel || e.type == ui::Input::Pan) {
             double scale = e.type == ui::Input::Wheel ? 22 : 1;
-            dx = e.wheel.x * scale;
+            dx = (e.type == ui::Input::Wheel ? -e.wheel.x : e.wheel.x) * scale;
             dy = e.wheel.y * scale;
         } else if (e.type == ui::Input::Move && s.captured() == id) {
             dx = e.position.x - previous.x;
@@ -148,15 +291,14 @@ void App::subview_panel(Box b, bool navigator) {
                 }
                 if (v.subview_mode != Source(i)) {
                     v.subview_mode = Source(i);
-                    v.pan = {};
-                    v.zoom = 1;
+                    nav::fit_view(v);
                     v.manual_page = false;
                     panels.changed = rebuild = true;
                 }
             };
-            sources.push_back({20800+i,tr(titles[i]),choose,span<54?std::optional(marks[i]):std::nullopt});
+            sources.push_back({20800 + i, tr(titles[i]), choose, span < 54 ? std::optional(marks[i]) : std::nullopt});
         }
-        switch_row(20800,PanelScroll,{3,0,4*span-2,30},std::move(sources),std::size_t(v.subview_mode));
+        switch_row(20800, PanelScroll, {3, 0, 4 * span - 2, 30}, std::move(sources), std::size_t(v.subview_mode));
         icon(20804, PanelScroll, {b.w - 30, 1, 27, 27}, Glyph::More, tr("reference.manage"), [this, view] {
             auto id = panels.control(view, 20804).value();
             auto area = scene().bounds(id);
@@ -164,30 +306,28 @@ void App::subview_panel(Box b, bool navigator) {
         });
     }
     if (!navigator && v.subview_mode == Source::Sheet && !project.sheet_images().empty() && controls) {
-        if(!project.sheet()) {
-            sheet_image_view(view,PanelScroll,{5,region.y,b.w-10,b.h-region.y-3});
+        const auto create = [this] { cut_page(CutPage::Timeline); };
+        const bool ready = project.can_add_timeline() && !motion && !writing() && !cut.job.valid();
+        if (!project.sheet()) {
+            button(TimelineCreate, PanelScroll, {5, y, b.w - 10, 25}, "+ " + tr("timing.newPage"), create, false,
+                   ready);
+            sheet_image_view(view, PanelScroll, {5, region.y + 29, b.w - 10, b.h - region.y - 32});
             return;
         }
         auto& reader = xview.readers[view];
-        const auto w = (b.w - 13) * .5f;
+        const auto w = (b.w - 41) * .5f;
+        icon(TimelineCreate, PanelScroll, {b.w - 30, y, 25, 25}, Glyph::Add, tr("timing.newPage"), create, false, ready,
+             15);
         auto choose_page = [this, view](bool page) {
             xview.readers[view].original = page;
             rebuild = true;
         };
         button(
-            SubviewGrid,
-            PanelScroll,
-            {5, y, w, 25},
-            tr("sheet_pages.grid"),
-            [choose_page] { choose_page(false); },
+            SubviewGrid, PanelScroll, {5, y, w, 25}, tr("sheet_pages.grid"), [choose_page] { choose_page(false); },
             !reader.original);
         button(
-            SubviewOriginal,
-            PanelScroll,
-            {8 + w, y, w, 25},
-            tr("sheet_pages.original"),
-            [choose_page] { choose_page(true); },
-            reader.original);
+            SubviewOriginal, PanelScroll, {8 + w, y, w, 25}, tr("sheet_pages.original"),
+            [choose_page] { choose_page(true); }, reader.original);
         region.y += 29;
         region.h = std::max(1.f, region.h - 29);
         if (reader.original) {
@@ -218,16 +358,14 @@ void App::subview_panel(Box b, bool navigator) {
     if (!navigator && v.subview_mode == Source::Picture) {
         if (picture_browser(view, b, controls, notice))
             return;
-        if(controls && region.h>=60 && layer_bar(view,{5,region.y,region.w,29})) {
-            region.y+=33;
-            region.h-=33;
-        }
+        if (controls && region.h >= 60)
+            layer_bar(view, region);
     } else if (v.subview_mode == Source::Video) {
         for (std::size_t i = 0; i < movies.size(); ++i)
             if (movies[i].info.video()) {
                 if (i == v.subview_index)
                     selected = names.size();
-                names.push_back(movies[i].name);
+                names.push_back("V" + std::to_string(names.size() + 1) + " · " + movies[i].name);
                 indices.push_back(i);
             }
         if (!names.empty()) {
@@ -257,15 +395,18 @@ void App::subview_panel(Box b, bool navigator) {
                        notice.empty() ? tr(v.subview_mode == Source::Picture ? "reference.loading"
                                                                              : "palettes.waiting_for_drawing")
                                       : notice,
-                       c.secondary,
-                       12,
-                       Align::Center);
+                       c.secondary, 12, Align::Center);
                 return;
             }
             auto area = image_area(r, v, pic);
             if (area.empty())
                 return;
-            p.image(area, pic, 1, area.w / pic->width >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear);
+            const auto transform = nav::transform(v, area);
+            if (!navigator && v.subview_mode == Source::Picture)
+                transparency_grid(p, area, transform, r);
+            p.transformed_image(area, pic, transform, {1, 1, 1, 1},
+                                area.w / pic->width >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear,
+                                !navigator && v.subview_mode == Source::Picture ? gallery_source : 0);
             if (v.subview_mode == Source::Picture && !notice.empty()) {
                 Box label{r.x + 4, r.y + 4, std::min(147.f, r.w - 8), 20};
                 p.box(label, c.elevated, 5);
@@ -273,22 +414,22 @@ void App::subview_panel(Box b, bool navigator) {
             }
             if (navigator && !paper.empty() && scene().contains(Canvas)) {
                 auto box = scene().bounds(Canvas);
-                std::array<ui::Point, 4> points{{{box.x, box.y},
-                                                 {box.x + box.w, box.y},
-                                                 {box.x + box.w, box.y + box.h},
-                                                 {box.x, box.y + box.h}}};
+                std::array<ui::Point, 4> points{
+                    {{box.x, box.y}, {box.x + box.w, box.y}, {box.x + box.w, box.y + box.h}, {box.x, box.y + box.h}}};
                 auto clipped = p.clipped(area);
                 for (auto& q : points) {
                     auto raw = paper_transform.unmap(q);
-                    q = {area.x + area.w * (raw.x - paper.x) / paper.w,
-                         area.y + area.h * (raw.y - paper.y) / paper.h};
+                    q = {area.x + area.w * (raw.x - paper.x) / paper.w, area.y + area.h * (raw.y - paper.y) / paper.h};
                 }
                 for (int i = 0; i < 4; ++i)
                     clipped.line(points[i], points[(i + 1) % 4], ui::Color::rgb(0xdb635b), 1.5f);
             }
         };
-        picture.on_event = [this, view, which, navigator](auto& s, Id id, const ui::Event& e) {
-            if (!s.contains(id) || !panels.layout.panels.contains(view)) return;
+        picture.on_event = [this, view, which, navigator, contact = std::make_shared<ViewDrag>()](auto& s, Id id,
+                                                                                                  const ui::Event& e) {
+            auto& drag = *contact;
+            if (!s.contains(id) || !panels.layout.panels.contains(view))
+                return;
             auto& v = panels.layout.panels.at(view);
             auto r = s.bounds(id);
             using enum ui::Input;
@@ -300,25 +441,106 @@ void App::subview_panel(Box b, bool navigator) {
                 double factor = e.type == Magnify ? e.wheel.y : std::exp(e.wheel.y * .1);
                 if (navigator)
                     zoom_at({paper.x + paper.w / 2 - pan.x, paper.y + paper.h / 2 - pan.y}, factor);
-                else if (std::isfinite(factor) && factor > 0) {
-                    auto next = std::clamp(v.zoom * factor, .1, 64.);
-                    v.pan.x -= float((e.position.x - r.x - r.w * .5f - v.pan.x) * (next / v.zoom - 1));
-                    v.pan.y -= float((e.position.y - r.y - r.h * .5f - v.pan.y) * (next / v.zoom - 1));
-                    v.zoom = next;
+                else if (e.type == Wheel || preferences_.trackpad_zoom) {
+                    nav::adjust(v, r, e.position, e.position, factor, 0);
                     s.invalidate(id);
                     panels.changed = true;
                 }
                 return;
             }
-            if (e.type == Pan && !navigator) {
+            if (e.type == Rotate && !navigator && preferences_.trackpad_rotate) {
+                nav::adjust(v, r, e.position, e.position, 1, e.rotation);
+                s.invalidate(id);
+                panels.changed = true;
+                return;
+            }
+            if (e.type == SmartMagnify && !navigator && preferences_.trackpad_zoom) {
+                nav::fit_view(v);
+                s.invalidate(id);
+                panels.changed = true;
+                return;
+            }
+            if (e.type == Pan && !navigator && preferences_.trackpad_pan) {
                 v.pan.x += e.wheel.x;
                 v.pan.y += e.wheel.y;
                 panels.changed = true;
                 s.invalidate(id);
                 return;
             }
+            if (e.type == Cancel) {
+                close_deck();
+                drag = {};
+                return;
+            }
             if (e.type != Down && e.type != Up && !(e.type == Move && s.captured() == id))
                 return;
+            if (!navigator && e.type == Down) {
+                auto mask = contact_modifiers(e.modifiers);
+                auto rule = modifier_rule(mask);
+                const auto action = rule ? rule->action : Native;
+                auto tool = rule ? native_tool(action).value_or(keys.target(options.tool)) : keys.target(options.tool);
+                if (action == DragRotate)
+                    tool = Tool::Rotate;
+                if (action == DragZoom)
+                    tool = Tool::Zoom;
+                if (e.button == 2 || (space_modifier() && action != DragRotate && action != DragZoom))
+                    tool = Tool::Hand;
+                drag = {tool,
+                        e.position,
+                        {v.zoom, v.pan, v.rotation, v.mirror_x, v.mirror_y},
+                        true,
+                        bool(mask & keys.zoom_out_mask) && action != DragZoom};
+                if (tool == Tool::Rotate && e.clicks >= 2) {
+                    nav::adjust(v, r, nav::mid(r), nav::mid(r), 1, -v.rotation);
+                    drag.down = false;
+                    s.invalidate(id);
+                    panels.changed = true;
+                    return;
+                }
+            }
+            if (!navigator && !drag.down)
+                return;
+            if (!navigator && v.subview_mode == Source::Picture && drag.tool != Tool::Hand &&
+                drag.tool != Tool::Rotate && drag.tool != Tool::Zoom && (e.type == Move || e.type == Up) &&
+                !r.contains(e.position)) {
+                auto item = browser_images.detail.find(view);
+                if (item != browser_images.detail.end()) {
+                    auto& browser = browsers[view];
+                    auto shown = browser.layer > 0 || browser.scrub ? browser_source(view) : ui::Picture{};
+                    if (drag_reference(e, e.type == Up, shown ? 0 : item->second.drawing, &item->second, shown, {},
+                                       browser.directory_lease)) {
+                        v.pan = drag.pose.pan;
+                        if (e.type == Up)
+                            drag.down = false;
+                        s.invalidate(id);
+                        return;
+                    }
+                }
+            } else if (!navigator && e.type == Move)
+                close_deck();
+            if (e.type == Up)
+                drag.down = false;
+            if (!navigator && (drag.tool == Tool::Zoom || drag.tool == Tool::Rotate)) {
+                auto pose = drag.pose;
+                const auto dx = e.position.x - drag.start.x, dy = e.position.y - drag.start.y;
+                drag.moved |= std::hypot(dx, dy) >= 2;
+                if (drag.tool == Tool::Zoom) {
+                    const auto factor =
+                        e.type == Up && !drag.moved ? (drag.out ? .8 : 1.25) : std::exp((dx - dy) * .009);
+                    nav::adjust(pose, r, drag.start, drag.start, factor, 0);
+                } else {
+                    auto c = nav::mid(r);
+                    const double diff = std::atan2(e.position.y - c.y, e.position.x - c.x) -
+                                        std::atan2(drag.start.y - c.y, drag.start.x - c.x);
+                    nav::adjust(pose, r, c, c, 1, diff * 180. / std::numbers::pi);
+                }
+                v.pan = pose.pan;
+                v.zoom = pose.zoom;
+                v.rotation = pose.rotation;
+                s.invalidate(id);
+                panels.changed = true;
+                return;
+            }
             if (navigator) {
                 if (paper.empty() || e.type == Up)
                     return;
@@ -330,15 +552,16 @@ void App::subview_panel(Box b, bool navigator) {
                        -paper_transform.x.y * x - paper_transform.y.y * y};
                 s.invalidate(Canvas);
                 redraw(NavigatorImage);
-            } else if (v.pick_color && !space_modifier() && e.button != 2) {
+            } else if (v.pick_color && drag.tool != Tool::Hand && !space_modifier() && e.button != 2) {
                 auto pic = subview_source(view, which);
                 if (!pic)
                     return;
                 auto box = image_area(r, v, pic);
-                if (!box.contains(e.position))
+                const auto sample_at = nav::transform(v, box).unmap(e.position);
+                if (!box.contains(sample_at))
                     return;
-                auto x = std::min(pic->width - 1, unsigned((e.position.x - box.x) * pic->width / box.w));
-                auto y = std::min(pic->height - 1, unsigned((e.position.y - box.y) * pic->height / box.h));
+                auto x = std::min(pic->width - 1, unsigned((sample_at.x - box.x) * pic->width / box.w));
+                auto y = std::min(pic->height - 1, unsigned((sample_at.y - box.y) * pic->height / box.h));
                 auto* sample = pic->rgba.data() + 4 * (std::size_t(y) * pic->width + x);
                 if (!sample[3]) {
                     if (e.type == Up) {
@@ -380,10 +603,7 @@ void App::subview_panel(Box b, bool navigator) {
     float bottom = b.h - 31;
     if (v.subview_mode == Source::Sheet) {
         button(
-            841,
-            PanelScroll,
-            {5, bottom, b.w - 10, 27},
-            tr("reference.follow"),
+            841, PanelScroll, {5, bottom, b.w - 10, 27}, tr("reference.follow"),
             [this, view] {
                 auto& panel = panels.layout.panels.at(view);
                 panel.manual_page = false;
@@ -415,25 +635,11 @@ void App::subview_panel(Box b, bool navigator) {
     bool nav = b.w >= 221;
     if (nav) {
         icon(
-            840,
-            PanelScroll,
-            {3, bottom, 24, 28},
-            Glyph::Back,
-            tr("palettes.previous_reference"),
-            [step] { step(-1); },
-            false,
-            true,
-            15);
+            840, PanelScroll, {3, bottom, 24, 28}, Glyph::Back, tr("palettes.previous_reference"), [step] { step(-1); },
+            false, true, 15);
         icon(
-            841,
-            PanelScroll,
-            {28, bottom, 24, 28},
-            Glyph::Forward,
-            tr("palettes.next_reference"),
-            [step] { step(1); },
-            false,
-            true,
-            15);
+            841, PanelScroll, {28, bottom, 24, 28}, Glyph::Forward, tr("palettes.next_reference"), [step] { step(1); },
+            false, true, 15);
     }
     const float left = nav ? 54.f : 3.f;
     auto title = Box{left, bottom, std::max(1.f, b.w - left - 101), 28};
@@ -443,23 +649,12 @@ void App::subview_panel(Box b, bool navigator) {
         else
             dropdown(842, PanelScroll, title, names, selected, choose);
         icon(
-            843,
-            PanelScroll,
-            {b.w - 99, bottom, 27, 28},
-            Glyph::Folder,
-            tr("reference.open"),
-            [this, view] { open_media(); },
-            false,
-            true,
-            16);
+            843, PanelScroll, {b.w - 99, bottom, 27, 28}, Glyph::Folder, tr("reference.open"),
+            [this, view] { open_media(); }, false, true, 16);
     } else {
         label(842, PanelScroll, title, name, 11, Align::Center);
         icon(
-            843,
-            PanelScroll,
-            {b.w - 99, bottom, 27, 28},
-            Glyph::Pin,
-            tr("palettes.pin_or_follow_reference"),
+            843, PanelScroll, {b.w - 99, bottom, 27, 28}, Glyph::Pin, tr("palettes.pin_or_follow_reference"),
             [this, which] {
                 if (subview)
                     subview.reset();
@@ -467,29 +662,23 @@ void App::subview_panel(Box b, bool navigator) {
                     subview = which;
                 rebuild = true;
             },
-            bool(subview),
-            true,
-            16);
+            bool(subview), true, 16);
     }
-    glass_toggle(845,PanelScroll,{b.w-71,bottom,40,28},tr("reference.pick"),v.pick_color,[this,view] {
-        auto& panel=panels.layout.panels.at(view);
-        panel.pick_color=!panel.pick_color;
-        rebuild=panels.changed=true;
-    },true,tr("reference.pick"),view,Glyph::Dropper);
-    icon(
-        844,
-        PanelScroll,
-        {b.w - 30, bottom, 27, 28},
-        Glyph::Fit,
-        tr("palettes.fit_sub_view"),
+    glass_toggle(
+        845, PanelScroll, {b.w - 71, bottom, 40, 28}, tr("reference.pick"), v.pick_color,
         [this, view] {
-            auto& v = panels.layout.panels.at(view);
-            v.zoom = 1;
-            v.pan = {};
+            auto& panel = panels.layout.panels.at(view);
+            panel.pick_color = !panel.pick_color;
             rebuild = panels.changed = true;
         },
-        false,
-        true,
-        16);
+        true, tr("reference.pick"), view, Glyph::Dropper);
+    icon(
+        844, PanelScroll, {b.w - 30, bottom, 27, 28}, Glyph::Fit, tr("palettes.fit_sub_view"),
+        [this, view] {
+            auto& v = panels.layout.panels.at(view);
+            nav::fit_view(v);
+            rebuild = panels.changed = true;
+        },
+        false, true, 16);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

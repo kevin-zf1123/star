@@ -7,34 +7,20 @@
 namespace retas::studio {
 Glyph symbol(Tool t) {
     using enum Glyph;
-    constexpr Glyph list[] = {Pen,       Eraser, Brush,  Pencil,    Bucket,     Pan,    Push,     Width,
-                              Inspect,   Zoom,   Rotate, Dropper,   Join,       Smooth, Line,     Curve,
-                              Rectangle, Lasso,  Move,   LightMove, SelectLine, Shape,  Polyline, Brush, Wand, Trace, Object, Dust, Transform, Text,
-                              Brush, Push, Bucket, Palette, Lasso, Ruler, Duplicate, Grid, Shape, Grid, Line, Curve, Layers};
-    static_assert(std::size(list)==unsigned(Tool::Last)+1);
+    constexpr Glyph list[] = {Pen,       Eraser,     Brush,   Pencil,   Bucket, Pan,     Push,  Width,     Inspect,
+                              Zoom,      Rotate,     Dropper, Join,     Smooth, Line,    Curve, Rectangle, Move,
+                              LightMove, SelectLine, Shape,   Polyline, Brush,  Wand,    Trace, Object,    Dust,
+                              Transform, Text,       Brush,   Push,     Bucket, Palette, Lasso, Ruler,     Duplicate,
+                              Grid,      Shape,      Grid,    Line,     Curve,  Layers};
+    static_assert(std::size(list) == unsigned(Tool::Last) + 1);
     return list[unsigned(t)];
 }
 Glyph symbol(Panel t) {
     using enum Glyph;
-    constexpr Glyph list[] = {Keyboard,
-                              Pen,
-                              Palette,
-                              Sliders,
-                              Swatches,
-                              History,
-                              Screen,
-                              Sliders,
-                              Navigator,
-                              File,
-                              Sheet,
-                              Layers,
-                              Film,
-                              Timeline,
-                              Light,
-                              History,
-                              Check,
-                              Screen, Swatches, Sliders, Brush, Link};
-    static_assert(std::size(list)==unsigned(Panel::Versions)+1);
+    constexpr Glyph list[] = {Keyboard,  Pen,    Palette,  Sliders, Swatches, History,  Screen, Sliders,
+                              Navigator, File,   Sheet,    Layers,  Film,     Timeline, Light,  History,
+                              Check,     Screen, Swatches, Sliders, Brush,    Link,     Wrench};
+    static_assert(std::size(list) == unsigned(Panel::ToolDetail) + 1);
     return list[unsigned(t)];
 }
 namespace {
@@ -43,10 +29,10 @@ struct Ink {
     unsigned side;
     float scale;
     std::shared_ptr<ui::Image> image;
-    explicit Ink(unsigned pixels) : side(pixels), scale(pixels/24.f), image(std::make_shared<ui::Image>(side,side)) {
+    explicit Ink(unsigned pixels) : side(pixels), scale(pixels / 24.f), image(std::make_shared<ui::Image>(side, side)) {
         // White RGB outside the glyph prevents dark halos under linear sampling.
-        for (std::size_t i=0;i<image->rgba.size();i+=4)
-            image->rgba[i]=image->rgba[i+1]=image->rgba[i+2]=255;
+        for (std::size_t i = 0; i < image->rgba.size(); i += 4)
+            image->rgba[i] = image->rgba[i + 1] = image->rgba[i + 2] = 255;
     }
     void edge(Point a, Point b, float width = 1.75f) {
         const auto dx = b.x - a.x, dy = b.y - a.y;
@@ -80,8 +66,8 @@ struct Ink {
         };
         // Subdivide circular paths in device space rather than retaining a
         // fixed polygon when the user enlarges the orb on a Retina screen.
-        const auto arc_length=std::abs(to-from)*std::numbers::pi_v<float>/180*radius*scale;
-        const int n=std::max(1,int(std::ceil(arc_length)));
+        const auto arc_length = std::abs(to - from) * std::numbers::pi_v<float> / 180 * radius * scale;
+        const int n = std::max(1, int(std::ceil(arc_length)));
         auto p = at(from);
         for (int i = 1; i <= n; ++i) {
             auto q = at(std::lerp(from, to, float(i) / n));
@@ -103,97 +89,110 @@ struct Ink {
         using enum Glyph;
         switch (g) {
         case Wand:
-            line({{4,19},{15,8},{17,10},{6,21},{4,19}});
-            edge({12,11},{14,13});
-            for (auto pt : {Point{8,5},Point{18,4},Point{20,16}}) {
-                edge({pt.x-2,pt.y},{pt.x+2,pt.y},1.3f);
-                edge({pt.x,pt.y-2},{pt.x,pt.y+2},1.3f);
+            line({{4, 19}, {15, 8}, {17, 10}, {6, 21}, {4, 19}});
+            edge({12, 11}, {14, 13});
+            for (auto pt : {Point{8, 5}, Point{18, 4}, Point{20, 16}}) {
+                edge({pt.x - 2, pt.y}, {pt.x + 2, pt.y}, 1.3f);
+                edge({pt.x, pt.y - 2}, {pt.x, pt.y + 2}, 1.3f);
             }
             break;
         case Trace:
-            arc(9,14,6);
-            line({{9,15},{11,10},{18,3},{21,6},{14,13},{9,15}});
-            arc(11,13,10,0,35);
-            arc(11,13,10,-142,-97);
+            arc(9, 14, 6);
+            line({{9, 15}, {11, 10}, {18, 3}, {21, 6}, {14, 13}, {9, 15}});
+            arc(11, 13, 10, 0, 35);
+            arc(11, 13, 10, -142, -97);
             break;
         case Object:
-            line({{5,3},{5,19},{10,15},{14,22},{17,20},{13,13},{20,12},{5,3}});
+            line({{5, 3}, {5, 19}, {10, 15}, {14, 22}, {17, 20}, {13, 13}, {20, 12}, {5, 3}});
             break;
         case Dust:
-            line({{3,18},{8,10},{14,15},{10,21},{6,21},{3,18}});
-            line({{10,11},{16,4},{20,6},{13,14}});
-            dot(4,8,1.7f);dot(17,18,2);dot(21,15,2);
+            line({{3, 18}, {8, 10}, {14, 15}, {10, 21}, {6, 21}, {3, 18}});
+            line({{10, 11}, {16, 4}, {20, 6}, {13, 14}});
+            dot(4, 8, 1.7f);
+            dot(17, 18, 2);
+            dot(21, 15, 2);
             break;
         case Transform:
-            rect(5,5,14,14,.1f);
-            for (auto x:{5,19})for(auto y:{5,19})rect(x-2,y-2,4,4,.5f);
+            rect(5, 5, 14, 14, .1f);
+            for (auto x : {5, 19})
+                for (auto y : {5, 19})
+                    rect(x - 2, y - 2, 4, 4, .5f);
             break;
-        case LayerLock:case AlphaLock:
-            rect(4,10,15,11,2);
-            arc(11.5,9,4.5,180,360);
-            dot(11.5,15,3);edge({11.5,16},{11.5,18},1.4f);
-            if(g==AlphaLock){rect(17,3,5,5,.6f);dot(19.5,5.5,1.6f);}
+        case LayerLock:
+        case AlphaLock:
+            rect(4, 10, 15, 11, 2);
+            arc(11.5, 9, 4.5, 180, 360);
+            dot(11.5, 15, 3);
+            edge({11.5, 16}, {11.5, 18}, 1.4f);
+            if (g == AlphaLock) {
+                rect(17, 3, 5, 5, .6f);
+                dot(19.5, 5.5, 1.6f);
+            }
             break;
         case ReferenceLayer:
-            arc(12,8,4);line({{5,21},{12,7},{19,21}});line({{3,14},{12,17},{21,14}});
+            arc(12, 8, 4);
+            line({{5, 21}, {12, 7}, {19, 21}});
+            line({{3, 14}, {12, 17}, {21, 14}});
             break;
         case DraftLayer:
-            line({{3,21},{6,15},{18,3},{21,6},{9,18},{3,21}});edge({6,15},{9,18});
-            line({{12,20},{15,18},{18,20},{21,18}});
+            line({{3, 21}, {6, 15}, {18, 3}, {21, 6}, {9, 18}, {3, 21}});
+            edge({6, 15}, {9, 18});
+            line({{12, 20}, {15, 18}, {18, 20}, {21, 18}});
             break;
-        case Mask:case MaskBake:case MaskInvert:
-            rect(2.5,4,19,16,2);arc(12,12,4.5);
-            if(g==MaskBake)line({{9,12},{11,14},{15,10}},1.3f);
-            if(g==MaskInvert)edge({10.5,9},{10.5,15},2.7f);
+        case Mask:
+        case MaskBake:
+        case MaskInvert:
+            rect(2.5, 4, 19, 16, 2);
+            arc(12, 12, 4.5);
+            if (g == MaskBake)
+                line({{9, 12}, {11, 14}, {15, 10}}, 1.3f);
+            if (g == MaskInvert)
+                edge({10.5, 9}, {10.5, 15}, 2.7f);
             break;
         case Tint:
-            rect(3,3,13,13,1.5);rect(9,9,12,12,1.5);
-            edge({5,5},{14,5},3);edge({5,6},{5,13},3);
+            rect(3, 3, 13, 13, 1.5);
+            rect(9, 9, 12, 12, 1.5);
+            edge({5, 5}, {14, 5}, 3);
+            edge({5, 6}, {5, 13}, 3);
             break;
-        case Merge:case Transfer:
-            rect(3,15,18,6,1);
-            if(g==Transfer)rect(3,3,18,5,1);
-            else line({{3,5},{3,3},{21,3},{21,5}});
-            line({{12,6},{12,13}});line({{8,10},{12,13},{16,10}});
+        case Merge:
+        case Transfer:
+            rect(3, 15, 18, 6, 1);
+            if (g == Transfer)
+                rect(3, 3, 18, 5, 1);
+            else
+                line({{3, 5}, {3, 3}, {21, 3}, {21, 5}});
+            line({{12, 6}, {12, 13}});
+            line({{8, 10}, {12, 13}, {16, 10}});
             break;
         case Text:
-            line({{4,8},{4,4},{20,4},{20,8}});
-            edge({12,5},{12,20},2.3f);
-            edge({8,20},{16,20});
+            line({{4, 8}, {4, 4}, {20, 4}, {20, 8}});
+            edge({12, 5}, {12, 20}, 2.3f);
+            edge({8, 20}, {16, 20});
             break;
         case Link:
-            line({{10,8},{14,4},{18,4},{21,7},{21,10},{16,15},{12,15}});
-            line({{14,16},{10,20},{6,20},{3,17},{3,14},{8,9},{12,9}});
-            edge({9,15},{15,9},2);
+            line({{10, 8}, {14, 4}, {18, 4}, {21, 7}, {21, 10}, {16, 15}, {12, 15}});
+            line({{14, 16}, {10, 20}, {6, 20}, {3, 17}, {3, 14}, {8, 9}, {12, 9}});
+            edge({9, 15}, {15, 9}, 2);
             break;
         case Photo:
-            rect(2,4,20,16,3);
-            dot(8,9,1.9f);
-            line({{3,17},{9,12},{12,15},{16,10},{21,16}});
+            rect(2, 4, 20, 16, 3);
+            dot(8, 9, 1.9f);
+            line({{3, 17}, {9, 12}, {12, 15}, {16, 10}, {21, 16}});
             break;
         case Movie:
             rect(2, 5, 20, 15, 3);
             line({{10, 9}, {15, 12.5f}, {10, 16}, {10, 9}});
             break;
         case Sound:
-            for (int i=0; i<5; ++i) {
-                const float x=4.f+i*4, h=i==2?9.f:i==1?6.f:i==3?5.f:2.f;
-                edge({x,12-h},{x,12+h},2);
+            for (int i = 0; i < 5; ++i) {
+                const float x = 4.f + i * 4, h = i == 2 ? 9.f : i == 1 ? 6.f : i == 3 ? 5.f : 2.f;
+                edge({x, 12 - h}, {x, 12 + h}, 2);
             }
             break;
         case File:
         case New:
-            line({{14, 3},
-                  {6, 3},
-                  {5, 4},
-                  {5, 20},
-                  {6, 21},
-                  {18, 21},
-                  {19, 20},
-                  {19, 8},
-                  {14, 3},
-                  {14, 8},
-                  {19, 8}});
+            line({{14, 3}, {6, 3}, {5, 4}, {5, 20}, {6, 21}, {18, 21}, {19, 20}, {19, 8}, {14, 3}, {14, 8}, {19, 8}});
             line({{9, 14}, {15, 14}});
             if (g == New)
                 edge({12, 11}, {12, 17});
@@ -256,13 +255,31 @@ struct Ink {
             line({{10, 20}, {5, 20}, {4, 19}, {4, 15}});
             arc(4, 12, 3, -90, 90);
             break;
+        case Wrench:
+            line({{5, 3},
+                  {10, 8},
+                  {8, 10},
+                  {3, 5},
+                  {2, 9},
+                  {5, 13},
+                  {9, 13},
+                  {17, 21},
+                  {20, 21},
+                  {22, 19},
+                  {22, 17},
+                  {14, 9},
+                  {14, 6},
+                  {10, 2},
+                  {5, 3}},
+                 1.55f);
+            dot(18.5f, 18, 1.5f);
+            break;
         case Settings:
             arc(12, 12, 3.3f);
             arc(12, 12, 8);
             for (int i = 0; i < 8; ++i) {
                 float a = i * std::numbers::pi_v<float> / 4;
-                edge({12 + 8 * std::cos(a), 12 + 8 * std::sin(a)},
-                     {12 + 10 * std::cos(a), 12 + 10 * std::sin(a)},
+                edge({12 + 8 * std::cos(a), 12 + 8 * std::sin(a)}, {12 + 10 * std::cos(a), 12 + 10 * std::sin(a)},
                      2.6f);
             }
             break;
@@ -493,21 +510,22 @@ struct Ink {
             break;
         case Remove:
         case RemoveAll:
-            line({{6,7},{7,20},{17,20},{18,7}});
-            edge({4,6},{20,6});
-            line({{9,5},{9,3},{15,3},{15,5}});
-            if(g==RemoveAll){
-                line({{4,9},{5,22},{15,22}},1.4f);
-                line({{9,11},{15,16}},1.6f);line({{15,11},{9,16}},1.6f);
-            }else{
-                edge({10,10},{10,17},1.5f);
-                edge({14,10},{14,17},1.5f);
+            line({{6, 7}, {7, 20}, {17, 20}, {18, 7}});
+            edge({4, 6}, {20, 6});
+            line({{9, 5}, {9, 3}, {15, 3}, {15, 5}});
+            if (g == RemoveAll) {
+                line({{4, 9}, {5, 22}, {15, 22}}, 1.4f);
+                line({{9, 11}, {15, 16}}, 1.6f);
+                line({{15, 11}, {9, 16}}, 1.6f);
+            } else {
+                edge({10, 10}, {10, 17}, 1.5f);
+                edge({14, 10}, {14, 17}, 1.5f);
             }
             break;
         case Reset:
-            arc(12,12,8,213,505);
-            line({{5,3},{5,8},{10,8}});
-            rect(9,9,6,6,1);
+            arc(12, 12, 8, 213, 505);
+            line({{5, 3}, {5, 8}, {10, 8}});
+            rect(9, 9, 6, 6, 1);
             break;
         case Close:
             edge({6, 6}, {18, 18}, 2);
@@ -603,29 +621,30 @@ struct Ink {
         return image;
     }
 };
-} // namespace
+}  // namespace
 void glyph(ui::Painter& p, ui::Rect b, Glyph g, ui::Color c, float size) {
-    const auto s=std::min({b.w,b.h,size});
-    const float pixels=std::round(s*p.scale());
-    if (!(pixels>=1 && pixels<=float(INT_MAX)/2))return;
-    const auto side=unsigned(pixels);
+    const auto s = std::min({b.w, b.h, size});
+    const float pixels = std::round(s * p.scale());
+    if (!(pixels >= 1 && pixels <= float(INT_MAX) / 2))
+        return;
+    const auto side = unsigned(pixels);
     struct Images {
         ui::Picture current;
-        std::map<unsigned,std::weak_ptr<const ui::Image>> sizes;
+        std::map<unsigned, std::weak_ptr<const ui::Image>> sizes;
     };
-    static thread_local std::map<Glyph,Images> icons;
-    auto& active=icons[g];
-    auto& versions=active.sizes;
-    auto img=versions[side].lock();
+    static thread_local std::map<Glyph, Images> icons;
+    auto& active = icons[g];
+    auto& versions = active.sizes;
+    auto img = versions[side].lock();
     if (!img) {
-        std::erase_if(versions,[](const auto& entry){return entry.second.expired();});
-        img=Ink(side).make(g);
-        versions[side]=img;
+        std::erase_if(versions, [](const auto& entry) { return entry.second.expired(); });
+        img = Ink(side).make(g);
+        versions[side] = img;
     }
-    active.current=img;
-    const auto dpi=p.scale();
-    const auto x=std::round((b.x+b.w*.5f)*dpi-pixels*.5f)/dpi;
-    const auto y=std::round((b.y+b.h*.5f)*dpi-pixels*.5f)/dpi;
-    p.transformed_image({x,y,pixels/dpi,pixels/dpi},img,{},c);
+    active.current = img;
+    const auto dpi = p.scale();
+    const auto x = std::round((b.x + b.w * .5f) * dpi - pixels * .5f) / dpi;
+    const auto y = std::round((b.y + b.h * .5f) * dpi - pixels * .5f) / dpi;
+    p.transformed_image({x, y, pixels / dpi, pixels / dpi}, img, {}, c);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

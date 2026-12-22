@@ -14,7 +14,9 @@ constexpr std::string_view cpf_signature = "PaintManColorPaletteFile";
 
 static_assert(cpf_signature.size() == 24);
 
-Pixel white() { return {0xffff, 0xffff, 0xffff, 0xffff}; }
+Pixel white() {
+    return {0xffff, 0xffff, 0xffff, 0xffff};
+}
 
 void ensure_supported_size(std::span<const std::uint8_t> bytes) {
     if (bytes.size() > palette_max_file_bytes)
@@ -23,14 +25,15 @@ void ensure_supported_size(std::span<const std::uint8_t> bytes) {
 
 PaletteFile decode_scs(std::span<const std::uint8_t> bytes) {
     Reader reader(bytes, Endian::Big);
-    if (reader.u32() != scs_magic) throw FormatError(0, "Invalid SCS palette magic");
+    if (reader.u32() != scs_magic)
+        throw FormatError(0, "Invalid SCS palette magic");
     const auto version = reader.u16();
-    if ((version >> 8U) > 1U) throw FormatError(4, "Unsupported SCS palette version");
+    if ((version >> 8U) > 1U)
+        throw FormatError(4, "Unsupported SCS palette version");
 
     auto count_section = reader.section();
     const auto count = count_section.u16();
-    bool unknown = version != scs_version || count_section.remaining() != 0 ||
-                   count > palette_entry_count;
+    bool unknown = version != scs_version || count_section.remaining() != 0 || count > palette_entry_count;
 
     auto colors = reader.section();
     auto palette = default_palette();
@@ -46,8 +49,7 @@ PaletteFile decode_scs(std::span<const std::uint8_t> bytes) {
         }
     }
     unknown = unknown || colors.remaining() != 0 || reader.remaining() != 0;
-    PaletteFile result{palette, PaletteFormat::Scs, Bytes(bytes.begin(), bytes.end()),
-                       palette.entries, unknown};
+    PaletteFile result{palette, PaletteFormat::Scs, Bytes(bytes.begin(), bytes.end()), palette.entries, unknown};
     return result;
 }
 
@@ -69,8 +71,7 @@ PaletteFile decode_cpf(std::span<const std::uint8_t> bytes) {
         }
     }
     const bool unknown = count > palette_entry_count || reader.remaining() != 0;
-    PaletteFile result{palette, PaletteFormat::Cpf, Bytes(bytes.begin(), bytes.end()),
-                       palette.entries, unknown};
+    PaletteFile result{palette, PaletteFormat::Cpf, Bytes(bytes.begin(), bytes.end()), palette.entries, unknown};
     return result;
 }
 
@@ -105,17 +106,22 @@ Bytes encode_cpf(const Palette80& palette) {
 }
 
 void reject_loss(PaletteExportLoss loss) {
-    if (loss == PaletteExportLoss::None) return;
+    if (loss == PaletteExportLoss::None)
+        return;
     std::string message = "Safe palette export would discard ";
     bool separator = false;
     auto add = [&](std::string_view value) {
-        if (separator) message += ", ";
+        if (separator)
+            message += ", ";
         message += value;
         separator = true;
     };
-    if (has_loss(loss, PaletteExportLoss::RgbPrecision)) add("16-bit RGB precision");
-    if (has_loss(loss, PaletteExportLoss::Alpha)) add("alpha");
-    if (has_loss(loss, PaletteExportLoss::UnknownData)) add("unknown source data");
+    if (has_loss(loss, PaletteExportLoss::RgbPrecision))
+        add("16-bit RGB precision");
+    if (has_loss(loss, PaletteExportLoss::Alpha))
+        add("alpha");
+    if (has_loss(loss, PaletteExportLoss::UnknownData))
+        add("unknown source data");
     throw std::domain_error(message);
 }
 
@@ -123,7 +129,7 @@ Bytes canonical(const Palette80& palette, PaletteFormat format) {
     return format == PaletteFormat::Scs ? encode_scs(palette) : encode_cpf(palette);
 }
 
-} // namespace
+}  // namespace
 
 Palette80 default_palette() {
     Palette80 palette;
@@ -142,9 +148,12 @@ PaletteFormat palette_format_from_extension(std::string_view extension) {
     std::string normalized(extension);
     std::transform(normalized.begin(), normalized.end(), normalized.begin(),
                    [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
-    if (!normalized.empty() && normalized.front() != '.') normalized.insert(normalized.begin(), '.');
-    if (normalized == ".scs") return PaletteFormat::Scs;
-    if (normalized == ".cpf") return PaletteFormat::Cpf;
+    if (!normalized.empty() && normalized.front() != '.')
+        normalized.insert(normalized.begin(), '.');
+    if (normalized == ".scs")
+        return PaletteFormat::Scs;
+    if (normalized == ".cpf")
+        return PaletteFormat::Cpf;
     throw std::invalid_argument("Unsupported palette extension");
 }
 
@@ -154,19 +163,22 @@ PaletteFile decode_palette(std::span<const std::uint8_t> bytes, PaletteFormat fo
 }
 
 PaletteExportLoss palette_export_loss(const Palette80& palette, PaletteFormat format) {
-    if (format == PaletteFormat::Scs) return PaletteExportLoss::None;
+    if (format == PaletteFormat::Scs)
+        return PaletteExportLoss::None;
     PaletteExportLoss loss = PaletteExportLoss::None;
     for (const auto color : palette.entries) {
         if (color.r % 257U || color.g % 257U || color.b % 257U)
             loss |= PaletteExportLoss::RgbPrecision;
-        if (color.a != 0xffff) loss |= PaletteExportLoss::Alpha;
+        if (color.a != 0xffff)
+            loss |= PaletteExportLoss::Alpha;
     }
     return loss;
 }
 
 PaletteExportLoss palette_export_loss(const PaletteFile& palette, PaletteFormat format) {
     auto loss = palette_export_loss(palette.palette, format);
-    if (palette.has_unknown_data) loss |= PaletteExportLoss::UnknownData;
+    if (palette.has_unknown_data)
+        loss |= PaletteExportLoss::UnknownData;
     return loss;
 }
 
@@ -193,4 +205,4 @@ Bytes encode_palette(const PaletteFile& palette, PaletteFormat format, PaletteSa
     return canonical(palette.palette, format);
 }
 
-} // namespace retas
+}  // namespace retas

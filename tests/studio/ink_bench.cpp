@@ -10,16 +10,18 @@ namespace {
 double ms(Clock::duration d) {
     return std::chrono::duration<double, std::milli>(d).count();
 }
-std::optional<std::pair<std::size_t,std::size_t>> drawing_line(const Drawing& item) {
-    if(item.reference_only || !item.document || !item.document->data.dga)return {};
-    const auto& d=item.document->data;
-    for(std::size_t i=0;i<d.layers.size();++i) {
-        const auto& layer=d.layers[i];
-        if(!layer.common.flags[1] || layer.common.flags[0])continue;
-        for(std::size_t j=0;j<layer.planes.size();++j) {
-            const auto& plane=layer.planes[j];
-            if(plane.family==0x21210001u && plane.common.flags[1] && !plane.common.flags[0])
-                return std::pair{i,j};
+std::optional<std::pair<std::size_t, std::size_t>> drawing_line(const Drawing& item) {
+    if (item.reference_only || !item.document || !item.document->data.dga)
+        return {};
+    const auto& d = item.document->data;
+    for (std::size_t i = 0; i < d.layers.size(); ++i) {
+        const auto& layer = d.layers[i];
+        if (!layer.common.flags[1] || layer.common.flags[0])
+            continue;
+        for (std::size_t j = 0; j < layer.planes.size(); ++j) {
+            const auto& plane = layer.planes[j];
+            if (plane.family == 0x21210001u && plane.common.flags[1] && !plane.common.flags[0])
+                return std::pair{i, j};
         }
     }
     return {};
@@ -27,20 +29,23 @@ std::optional<std::pair<std::size_t,std::size_t>> drawing_line(const Drawing& it
 void find_start_exposure(App& app) {
     // A production sheet can open on a hold without an earlier exposure.
     // Only the replay chooses a drawable cell, never the normal project loader.
-    if(app.project.editable() && drawing_line(app.project.active()))return;
-    if(auto sheet=app.project.sheet()){
-        const auto other=app.bank==ScoreBank::Derived?ScoreBank::Primary:ScoreBank::Derived;
-        for(auto bank:{app.bank,other}){
-            const auto& rows=layers(sheet->data(),bank);
-            for(std::size_t i=0;i<rows.size();++i) {
-                auto track=(app.track+i)%rows.size();
-                const auto& cells=rows[track].cells;
-                for(std::size_t f=0;f<cells.size();++f){
-                    if(!(cells[f].marker&1))continue;
-                    auto id=app.project.resolve(bank,track,f);
-                    if(!id || !drawing_line(app.project.drawing(*id)))continue;
-                    app.bank=bank;
-                    app.track=track;
+    if (app.project.editable() && drawing_line(app.project.active()))
+        return;
+    if (auto sheet = app.project.sheet()) {
+        const auto other = app.bank == ScoreBank::Derived ? ScoreBank::Primary : ScoreBank::Derived;
+        for (auto bank : {app.bank, other}) {
+            const auto& rows = layers(sheet->data(), bank);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                auto track = (app.track + i) % rows.size();
+                const auto& cells = rows[track].cells;
+                for (std::size_t f = 0; f < cells.size(); ++f) {
+                    if (!(cells[f].marker & 1))
+                        continue;
+                    auto id = app.project.resolve(bank, track, f);
+                    if (!id || !drawing_line(app.project.drawing(*id)))
+                        continue;
+                    app.bank = bank;
+                    app.track = track;
                     app.seek(f);
                     return;
                 }
@@ -50,16 +55,17 @@ void find_start_exposure(App& app) {
     throw std::logic_error("An exposed, unlocked DGA drawing line is required");
 }
 void select_pen(App& app) {
-    auto target=drawing_line(app.project.active());
-    if(!target)throw std::logic_error("No editable drawing line in this exposure");
-    app.project.select_plane(target->first,target->second);
+    auto target = drawing_line(app.project.active());
+    if (!target)
+        throw std::logic_error("No editable drawing line in this exposure");
+    app.project.select_plane(target->first, target->second);
     app.mode_change(Mode::Stylos);
     app.select_tool(Tool::Pen);
 }
 struct InkRunner {
     App& app;
-    Clock::time_point start, dispatch_end, idle_end, color_start,gpu,last;
-    std::size_t draws{},images{};
+    Clock::time_point start, dispatch_end, idle_end, color_start, gpu, last;
+    std::size_t draws{}, images{};
     int step{}, round{};
     bool active{}, ready{}, waiting{};
     static constexpr int frames = 60;
@@ -97,8 +103,7 @@ struct InkRunner {
             }
             waiting = false;
             active = true;
-            if (step == frames + 1 &&
-                (!app.project.active().document->can_undo() || app.options.tool != Tool::Eraser))
+            if (step == frames + 1 && (!app.project.active().document->can_undo() || app.options.tool != Tool::Eraser))
                 throw std::logic_error("Missed stroke or immediate switch: " + app.status);
             idle_end = Clock::now();
             if (!app.scene().dirty())
@@ -138,9 +143,9 @@ struct InkRunner {
         active = false;
         std::cout << round << ',' << step << ',' << (step ? ms(end - last) : 0) << ',' << ms(dispatch_end - start)
                   << ',' << ms(idle_end - dispatch_end) << ',' << ms(gpu - idle_end) << ',' << ms(end - gpu) << ','
-                  << app.patch_rect.width << ',' << app.patch_rect.height << ',' << app.stamp_ms << ','
-                  << app.inbox_ms << ',' << app.fixed_spans << ',' << app.moving_spans << ',' << app.stamp_tiles
-                  << ',' << ms(gpu-color_start) << ',' << draws << ',' << images << '\n';
+                  << app.patch_rect.width << ',' << app.patch_rect.height << ',' << app.stamp_ms << ',' << app.inbox_ms
+                  << ',' << app.fixed_spans << ',' << app.moving_spans << ',' << app.stamp_tiles << ','
+                  << ms(gpu - color_start) << ',' << draws << ',' << images << '\n';
         last = end;
         if (++step <= frames + 1)
             return;
@@ -160,64 +165,71 @@ struct InkRunner {
 // down the requested pen trace. The application only edits a private copy.
 struct StreamRunner {
     App& app;
-    static constexpr auto period=std::chrono::milliseconds(4);
-    static constexpr std::size_t strokes=500;
-    bool initialized{},started{};
+    static constexpr auto period = std::chrono::milliseconds(4);
+    static constexpr std::size_t strokes = 500;
+    bool initialized{}, started{};
     Clock::time_point origin{};
-    std::size_t sent{},snapshot{},displayed{},frames{};
-    double queue{},work{},age{};
+    std::size_t sent{}, snapshot{}, displayed{}, frames{};
+    double queue{}, work{}, age{};
     void idle() {
         app.idle();
-        if(!started) {
+        if (!started) {
             if (app.rebuild || app.paper.empty() || !app.requested.empty() ||
-                !app.cache.contains(app.project.active_id()))return;
-            if(!initialized) {
+                !app.cache.contains(app.project.active_id()))
+                return;
+            if (!initialized) {
                 select_pen(app);
-                initialized=true;
+                initialized = true;
                 return;
             }
-            started=true;
-            origin=Clock::now();
+            started = true;
+            origin = Clock::now();
         }
-        if (sent==strokes+1) return;
-        const auto now=Clock::now();
-        while(sent<=strokes && now>=origin+period*int(sent)){
-            const auto t=double(sent)/strokes;
-            const auto type=sent==0?ui::Input::Down:sent==strokes?ui::Input::Up:ui::Input::Move;
-            ui::Event e{type,ui::Device::Pen,10};
-            e.pressure=.62+.31*std::sin(10*std::numbers::pi*t);
-            e.time_ns=1'000'000'000ull+sent*4'000'000ull;
-            e.position={float(app.paper.x+app.paper.w*(.12+.76*t)),
-                        float(app.paper.y+app.paper.h*(.5+.27*std::sin(10*std::numbers::pi*t)))};
-            e.button=1;e.buttons=type==ui::Input::Up?0:1;
+        if (sent == strokes + 1)
+            return;
+        const auto now = Clock::now();
+        while (sent <= strokes && now >= origin + period * int(sent)) {
+            const auto t = double(sent) / strokes;
+            const auto type = sent == 0 ? ui::Input::Down : sent == strokes ? ui::Input::Up : ui::Input::Move;
+            ui::Event e{type, ui::Device::Pen, 10};
+            e.pressure = .62 + .31 * std::sin(10 * std::numbers::pi * t);
+            e.time_ns = 1'000'000'000ull + sent * 4'000'000ull;
+            e.position = {float(app.paper.x + app.paper.w * (.12 + .76 * t)),
+                          float(app.paper.y + app.paper.h * (.5 + .27 * std::sin(10 * std::numbers::pi * t)))};
+            e.button = 1;
+            e.buttons = type == ui::Input::Up ? 0 : 1;
             app.scene().dispatch(e);
             ++sent;
         }
-        if(!app.gesture)throw std::logic_error("Missed scheduled input: "+app.status);
-        if(sent==strokes+1)
-            app.deferred.emplace_back([this]{app.select_tool(Tool::Eraser);});
+        if (!app.gesture)
+            throw std::logic_error("Missed scheduled input: " + app.status);
+        if (sent == strokes + 1)
+            app.deferred.emplace_back([this] { app.select_tool(Tool::Eraser); });
     }
     void prepare(ui::Frame& frame) {
         app.prepare_frame(frame);
-        snapshot=app.computed_packets;
-        if(!snapshot)return;
-        age=ms(Clock::now()-(origin+period*int(snapshot-1)));
-        queue=app.inbox_ms;work=app.stamp_ms;
+        snapshot = app.computed_packets;
+        if (!snapshot)
+            return;
+        age = ms(Clock::now() - (origin + period * int(snapshot - 1)));
+        queue = app.inbox_ms;
+        work = app.stamp_ms;
     }
     void presented(ui::Window& w) {
-        if(!started||!snapshot||displayed==snapshot)return;
-        displayed=snapshot;
-        auto elapsed=ms(Clock::now()-origin);
-        std::cout<<++frames<<','<<snapshot<<','<<elapsed<<','<<age<<','<<elapsed-4*(snapshot-1)
-                 <<','<<w.drawable_wait_ms()<<','<<queue<<','<<work<<'\n';
-        if(displayed==strokes+1){
-            if(!app.project.active().document->can_undo()||app.options.tool!=Tool::Eraser)
+        if (!started || !snapshot || displayed == snapshot)
+            return;
+        displayed = snapshot;
+        auto elapsed = ms(Clock::now() - origin);
+        std::cout << ++frames << ',' << snapshot << ',' << elapsed << ',' << age << ',' << elapsed - 4 * (snapshot - 1)
+                  << ',' << w.drawable_wait_ms() << ',' << queue << ',' << work << '\n';
+        if (displayed == strokes + 1) {
+            if (!app.project.active().document->can_undo() || app.options.tool != Tool::Eraser)
                 throw std::logic_error("Stroke history or immediate tool switch was lost");
             w.close();
         }
     }
 };
-} // namespace
+}  // namespace
 int benchmark_ink(Options opt, bool stream) {
     opt.settings.clear();
     opt.capture.clear();
@@ -227,7 +239,7 @@ int benchmark_ink(Options opt, bool stream) {
     ui::WindowOptions options;
     options.low_latency = true;
 #ifdef RETAS_IPAD
-    options.suppress_metal_hud=true;
+    options.suppress_metal_hud = true;
 #endif
     options.width = app.opts.width;
     options.height = app.opts.height;
@@ -235,8 +247,8 @@ int benchmark_ink(Options opt, bool stream) {
 #ifndef RETAS_IPAD
     options.hidden = !stream;
 #endif
-    if(stream)
-        std::cout<<"frame,packets,elapsed_ms,age_encode_ms,age_present_ms,drawable_ms,delivery_ms,work_ms\n";
+    if (stream)
+        std::cout << "frame,packets,elapsed_ms,age_encode_ms,age_present_ms,drawable_ms,delivery_ms,work_ms\n";
     else
         std::cout << "trace,frame,interval_ms,dispatch_ms,edit_ms,scene_ms,submit_ms,width,height,worker_ms,to_ui_ms,"
                      "fixed,moving,tiles,color_ms,draws,images\n";
@@ -251,19 +263,20 @@ int benchmark_ink(Options opt, bool stream) {
     cb.layout = [&](auto&) { app.rebuild = true; };
     cb.idle = [&](auto&) { runner.idle(); };
     cb.prepare_frame = [&](auto&, auto& f) {
-        runner.draws=f.draws.size();
-        runner.images=0;
-        for(auto& draw:f.draws)runner.images+=bool(draw.image);
-        runner.color_start=Clock::now();
+        runner.draws = f.draws.size();
+        runner.images = 0;
+        for (auto& draw : f.draws)
+            runner.images += bool(draw.image);
+        runner.color_start = Clock::now();
         app.prepare_frame(f);
         runner.gpu = Clock::now();
     };
     cb.presented = [&](auto& w, const auto&) { runner.presented(w); };
-    if(stream){
-        cb.idle=[&](auto&){live.idle();};
-        cb.prepare_frame=[&](auto&,auto& f){live.prepare(f);};
-        cb.presented=[&](auto& w,const auto&){live.presented(w);};
+    if (stream) {
+        cb.idle = [&](auto&) { live.idle(); };
+        cb.prepare_frame = [&](auto&, auto& f) { live.prepare(f); };
+        cb.presented = [&](auto& w, const auto&) { live.presented(w); };
     }
     return ui::run(options, std::move(cb));
 }
-} // namespace retas::studio
+}  // namespace retas::studio

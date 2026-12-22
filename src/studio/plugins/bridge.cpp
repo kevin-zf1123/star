@@ -62,15 +62,8 @@ retas_context_v1 read_context(const Json& value) {
             value.at("height").get<int32_t>()};
 }
 Json control(const Control& c) {
-    return {{"id", c.id},
-            {"kind", c.kind},
-            {"slot", c.slot},
-            {"label", c.label},
-            {"tip", c.tip},
-            {"min", c.minimum},
-            {"max", c.maximum},
-            {"value", c.value},
-            {"items", c.items}};
+    return {{"id", c.id},       {"kind", c.kind},   {"slot", c.slot},   {"label", c.label}, {"tip", c.tip},
+            {"min", c.minimum}, {"max", c.maximum}, {"value", c.value}, {"items", c.items}};
 }
 void register_control(const retas_host_v1& host, const Json& value) {
     const auto label = value.at("label").get<std::string>(), tip = value.at("tip").get<std::string>();
@@ -120,13 +113,8 @@ Json dispatch(const retas_host_v1& host, const Json& message) {
             throw std::invalid_argument("Invalid extension point");
         points.push_back({point.at(0).get<double>(), point.at(1).get<double>(), point.at(2).get<double>()});
     }
-    return {{"status",
-             host.pen(host.user,
-                      &c,
-                      points.data(),
-                      std::uint32_t(points.size()),
-                      message.at("color").get<std::uint64_t>(),
-                      message.at("width").get<double>())}};
+    return {{"status", host.pen(host.user, &c, points.data(), std::uint32_t(points.size()),
+                                message.at("color").get<std::uint64_t>(), message.at("width").get<double>())}};
 }
 PluginActions callbacks(Endpoint channel) {
     return {[channel](retas_context_v1& c) {
@@ -139,33 +127,29 @@ PluginActions callbacks(Endpoint channel) {
             [channel](unsigned op) {
                 return roundtrip(channel, Json{{"op", "command"}, {"command", op}}).at("status").get<int>();
             },
-            [channel](const retas_context_v1& c,
-                      std::span<const retas_sample_v1> samples,
-                      std::uint64_t color,
+            [channel](const retas_context_v1& c, std::span<const retas_sample_v1> samples, std::uint64_t color,
                       double width) {
                 Json points = Json::array();
                 for (auto& p : samples)
                     points.push_back(Json::array({p.x, p.y, p.pressure}));
-                return roundtrip(channel,
-                                 Json{{"op", "pen"},
-                                      {"context", context(c)},
-                                      {"samples", std::move(points)},
-                                      {"color", color},
-                                      {"width", width}})
+                return roundtrip(channel, Json{{"op", "pen"},
+                                               {"context", context(c)},
+                                               {"samples", std::move(points)},
+                                               {"color", color},
+                                               {"width", width}})
                     .at("status")
                     .get<int>();
             }};
 }
-} // namespace
+}  // namespace
 Remote::Remote(const fs::path& program, const PluginInfo& info, const retas_host_v1& host)
     : child_(program, Role::Plugin), pipe_(child_.endpoint()), host_(host) {
     try {
-        auto reply = roundtrip(pipe_,
-                               Json{{"op", "load"},
-                                    {"abi", RETAS_ABI_V1},
-                                    {"id", info.id},
-                                    {"library", utf8(info.library)},
-                                    {"capabilities", info.capabilities}});
+        auto reply = roundtrip(pipe_, Json{{"op", "load"},
+                                           {"abi", RETAS_ABI_V1},
+                                           {"id", info.id},
+                                           {"library", utf8(info.library)},
+                                           {"capabilities", info.capabilities}});
         if (reply.contains("error"))
             throw std::runtime_error(reply.at("error").get<std::string>());
         if (reply.at("abi") != RETAS_ABI_V1 || !reply.at("controls").is_array())
@@ -207,8 +191,8 @@ int serve() {
 #ifdef _WIN32
     // Keep plugin output (printf, iostreams) off the private control pipe.
     HANDLE reply{};
-    if (!DuplicateHandle(
-            GetCurrentProcess(), pipe.output, GetCurrentProcess(), &reply, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    if (!DuplicateHandle(GetCurrentProcess(), pipe.output, GetCurrentProcess(), &reply, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
         transport::fail("Duplicate plugin response pipe");
     transport::Handle owned(reply);
     pipe.output = reply;
@@ -253,4 +237,4 @@ int serve() {
         return 1;
     }
 }
-} // namespace retas::studio::extension
+}  // namespace retas::studio::extension

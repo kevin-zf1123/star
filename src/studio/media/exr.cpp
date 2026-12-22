@@ -44,14 +44,13 @@ std::uint8_t encode(float value) {
     const float srgb = v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - .055f;
     return std::uint8_t(std::lround(srgb * 255));
 }
-} // namespace
+}  // namespace
 spiderui::Picture exr_image(const fs::path& path) {
     try {
         Stream input(path);
         exr::RgbaInputFile source(input);
         const auto window = source.dataWindow();
-        const auto w = std::int64_t(window.max.x) - window.min.x + 1,
-                   h = std::int64_t(window.max.y) - window.min.y + 1;
+        const auto w = std::int64_t(window.max.x) - window.min.x + 1, h = std::int64_t(window.max.y) - window.min.y + 1;
         std::vector<exr::Rgba> raster;
         check(w > 0 && h > 0 && w <= INT_MAX && h <= INT_MAX && std::uint64_t(w) * h <= raster.max_size());
         raster.resize(std::size_t(w) * h);
@@ -80,4 +79,4 @@ spiderui::Picture exr_image(const fs::path& path) {
         throw std::runtime_error("reference.invalid");
     }
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

@@ -1,3 +1,58 @@
+STAR 0.5.54
+
+Drawing and review
+- Set pixels or millimeters for each brush-like tool, including Liquify. Choose an exponential size multiplier and allow tilt to increase brush diameter.
+- Switch drawing planes by point, stroke or region. Match the original color of a light-table reference and choose the target layers.
+- Set up trace colors for a new vector layer, reuse a previous setup and edit the swatch palette. Use the color wheel for drawing and interface colors.
+- Use a modifier for selection output and smooth connected vector ends with a weighted cubic fit.
+- Resize the boundary of one drawing or every cel. Hold Space to pan during the adjustment. Batch-show or hide matching or other planes.
+- Record drawing steps, resume a recording and choose whether to keep undone steps. Export mixed canvas sizes in one centered movie.
+
+Timing, camera and CLIP
+- Filter the timeline by folder, production role or track. Group and collapse rows, lock reference clips and scrub a layered CLIP in the sub view.
+- Animate tracks and independent camera folders with hold, linear or Bézier keys. Edit the value graph and preview the camera framing. Undo camera edits in drawing history.
+- Export motion previews from the authored Xsheet or current timeline display. Cache exposures by the evaluated pose of each track.
+- Preserve paper and drawing time, split Stylos trace planes into separate CSP layers and edit animation frames and margins.
+- Remember relinked media on each mobile device. Retry a failed save, keep a backup, choose another file or confirm replacement of the original.
+- Reduce CLIP recovery time by storing editable content without repainting cel thumbnails. Reuse display transforms and prepare incoming reference segments ahead of playback.
+
+Workspace and files
+- Enter cut length in seconds and frames. Create a project directory or archive. Browse local folders from Home and rename files in the export preview.
+- Use natural sorting, date order, manual arrangement, filters and automatic cel-number matching in the gallery. Organize nested folders, change the library location or browse in place.
+- Drag images and cels into gaps on the light table. Preview turning pages and back paint. Resize thumbnails or fit their painted area.
+- Follow the system theme, position and blur the workspace background and set glass tint and opacity separately for light and dark themes.
+- Lock the canvas direction on mobile. Swipe down with four fingers to enter compact mode and tap the return orb to leave. Keep parent menus open beside submenus.
+- Choose which non-drawing edits to undo. Preserve the canvas position in focus mode and route view gestures to the sub view under the pointer.
+
+Distribution
+- Trim unused code and debug symbols from runtime packages. Use --package --with-sources for a source-inclusive development archive.
+
+STAR 0.5.53
+
+Timing and files
+- Move or rename open drawings and folders while keeping edits, undo history and exposure links.
+- Open ZIP cuts with registered artwork such as BG/.bg.jpg and Layout/.lo.jpg.
+- Assign corrections to individual cels and link entire tracks by exposure or cel number.
+- Show keys and inbetweens together, with per-track settings shared by the canvas and motion check. Keep finished exports on the original sheet.
+
+Workspace and input
+- Toggle the light table with one command, open its flipper in the standard workspace and clear or restore all registrations in a project.
+- Follow the scroll direction that macOS delivers for mouse wheels and trackpad gestures.
+
+STAR 0.5.52
+
+Drawing and file exchange
+- Read and write CSP vector strokes in CLIP files, including pressure curves, speed, tip direction and barrel rotation.
+- Preserve the original paper, supported media and timelines when saving an open CLIP.
+- Keep translucent raster colors and layer opacity intact when updating older CLIP drawings.
+- Paint and erase on 8× raster drawing and correction planes with CSP brushes.
+- Create single drawings with physical paper sizes, custom presets, layer templates, expression colour and RGB profiles.
+
+Workspace and input
+- Expand CLIP, PSD and PSB layers and folders in the sub view and render CLIP artwork at the original resolution.
+- Open the cel flipper from Panels, resize it from the lower-right corner and keep compact flipper sizes consistent.
+- Resume pinching when a finger is replaced, use Android input history and receive Sidecar touches and Pencil double-taps.
+
 STAR 0.5.51
 
 Drawing and preview

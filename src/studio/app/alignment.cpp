@@ -14,23 +14,29 @@ using ui::Id;
 using ui::Kind;
 using ui::Widget;
 bool fraction(std::string_view text, unsigned& numerator, unsigned& denominator) {
-    if(text.size()>48)return false;
-    auto split=text.find('/');
-    if(split==text.npos)return false;
-    auto number=[](std::string_view part, unsigned& value) {
-        while(!part.empty() && part.front()==' ')part.remove_prefix(1);
-        while(!part.empty() && part.back()==' ')part.remove_suffix(1);
-        if(part.empty())return false;
-        auto [end,error]=std::from_chars(part.data(),part.data()+part.size(),value);
-        return error==std::errc{} && end==part.data()+part.size();
+    if (text.size() > 48)
+        return false;
+    auto split = text.find('/');
+    if (split == text.npos)
+        return false;
+    auto number = [](std::string_view part, unsigned& value) {
+        while (!part.empty() && part.front() == ' ')
+            part.remove_prefix(1);
+        while (!part.empty() && part.back() == ' ')
+            part.remove_suffix(1);
+        if (part.empty())
+            return false;
+        auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        return error == std::errc{} && end == part.data() + part.size();
     };
-    return number(text.substr(0,split),numerator) && number(text.substr(split+1),denominator) &&
-           denominator && denominator<=10000 && numerator<=denominator;
+    return number(text.substr(0, split), numerator) && number(text.substr(split + 1), denominator) && denominator &&
+           denominator <= 10000 && numerator <= denominator;
 }
 double ratio(const App::Alignment& a) {
-    unsigned n{},d{};
-    if(!fraction(a.numerator+"/"+a.denominator,n,d))throw std::invalid_argument(tr("align.invalidRatio"));
-    return double(n)/d;
+    unsigned n{}, d{};
+    if (!fraction(a.numerator + "/" + a.denominator, n, d))
+        throw std::invalid_argument(tr("align.invalidRatio"));
+    return double(n) / d;
 }
 struct View {
     Box rect;
@@ -47,16 +53,16 @@ View view(const App& app, Box r) {
     auto& end = app.project.drawing(a.refs[1]).document->data.base;
     const auto w = std::max(start.width(), end.width()), h = std::max(start.height(), end.height());
     auto scale = std::min(r.w / w, r.h / h) * a.zoom;
-    return {
-        {r.x + (r.w - scale * w) * .5f + a.pan.x, r.y + (r.h - scale * h) * .5f + a.pan.y, w * scale, h * scale},
-        scale};
+    return {{r.x + (r.w - scale * w) * .5f + a.pan.x, r.y + (r.h - scale * h) * .5f + a.pan.y, w * scale, h * scale},
+            scale};
 }
-} // namespace
+}  // namespace
 std::optional<std::string> InbetweenRatios::canonical(std::string_view value) {
-    unsigned n{},d{};
-    if(!fraction(value,n,d))return {};
-    const auto common=std::gcd(n,d);
-    return std::to_string(n/common)+"/"+std::to_string(d/common);
+    unsigned n{}, d{};
+    if (!fraction(value, n, d))
+        return {};
+    const auto common = std::gcd(n, d);
+    return std::to_string(n / common) + "/" + std::to_string(d / common);
 }
 std::array<DrawingId, 2> App::alignment_pair() const {
     std::array<DrawingId, 2> pair{};
@@ -68,7 +74,7 @@ std::array<DrawingId, 2> App::alignment_pair() const {
             return;
         pair[n++] = id;
     };
-    if (checked_owner==project.active_id() && !checked_lights.empty())
+    if (checked_owner == project.active_id() && !checked_lights.empty())
         for (const auto& ref : reference_group())
             add(ref.id);
     for (auto ref : project.references())
@@ -95,8 +101,8 @@ void App::start_alignment() {
     a.four = preferences_.four_point;
     auto refs = project.references();
     auto chosen = reference_group();
-    const bool exactly_two = checked_owner == a.target && checked_lights.size()==2 &&
-                             chosen.size()==2 && chosen.front().id != chosen.back().id;
+    const bool exactly_two = checked_owner == a.target && checked_lights.size() == 2 && chosen.size() == 2 &&
+                             chosen.front().id != chosen.back().id;
     a.choosing = !exactly_two && std::ranges::count_if(refs, [&](auto r) { return r.id != a.target; }) > 2;
     if (!a.choosing)
         prepare_alignment();
@@ -112,17 +118,18 @@ void App::prepare_alignment() {
     a.notice.clear();
     a.drag.reset();
     for (unsigned i = 0; i < 2; ++i) {
-        a.previous[i]=project.reference_info(a.refs[i]).value_or(Reference{}).pose;
+        a.previous[i] = project.reference_info(a.refs[i]).value_or(Reference{}).pose;
         if (a.four)
             request(a.refs[i], true);
     }
-    if(preferences_.direct_half) {
-        a.numerator="1";
-        a.denominator="2";
+    if (preferences_.direct_half) {
+        a.numerator = "1";
+        a.denominator = "2";
     }
     if (!a.four) {
         alignment_preview();
-        if(preferences_.direct_half && a.notice.empty())commit_alignment();
+        if (preferences_.direct_half && a.notice.empty())
+            commit_alignment();
     }
     rebuild = true;
 }
@@ -136,11 +143,11 @@ void App::alignment_preview() {
         else {
             const auto& target = project.active().document->data.base;
             auto centered = a.previous;
-            std::array<ContinuousViewPoint,2> pivots;
+            std::array<ContinuousViewPoint, 2> pivots;
             for (unsigned i = 0; i < 2; ++i) {
                 const auto& base = project.drawing(a.refs[i]).document->data.base;
-                const auto ref=project.reference_info(a.refs[i]).value_or(Reference{});
-                pivots[i]=ref.warp.map({base.width()*.5,base.height()*.5});
+                const auto ref = project.reference_info(a.refs[i]).value_or(Reference{});
+                pivots[i] = ref.warp.map({base.width() * .5, base.height() * .5});
                 auto mid = centered[i].map(pivots[i]);
                 centered[i].x = (mid.x - target.width() * .5) / target.dpi;
                 centered[i].y = (mid.y - target.height() * .5) / target.dpi;
@@ -153,8 +160,8 @@ void App::alignment_preview() {
                 auto& p = a.poses[i];
                 p.a *= target.dpi / base.dpi;
                 p.b *= target.dpi / base.dpi;
-                p.x = target.width()*.5+p.x*target.dpi-p.a*pivots[i].x+p.b*pivots[i].y;
-                p.y = target.height()*.5+p.y*target.dpi-p.b*pivots[i].x-p.a*pivots[i].y;
+                p.x = target.width() * .5 + p.x * target.dpi - p.a * pivots[i].x + p.b * pivots[i].y;
+                p.y = target.height() * .5 + p.y * target.dpi - p.b * pivots[i].x - p.a * pivots[i].y;
                 (void)p.inverse();
             }
         }
@@ -186,11 +193,11 @@ void App::commit_alignment() {
         if (std::ranges::find(registered, id, &Reference::id) == registered.end())
             missing.push_back(id);
     if (!missing.empty())
-        project.reference(missing,ReferenceScope::Drawing);
-    std::array<Reference,2> changes;
+        project.reference(missing, ReferenceScope::Drawing);
+    std::array<Reference, 2> changes;
     for (int i = 0; i < 2; ++i) {
-        changes[i]=project.reference_info(a.refs[i]).value();
-        changes[i].pose=a.poses[i];
+        changes[i] = project.reference_info(a.refs[i]).value();
+        changes[i].pose = a.poses[i];
     }
     project.configure_references(changes);
     composition.clear();
@@ -202,9 +209,11 @@ void App::commit_alignment() {
 void App::reference_linear(DrawingId id, double scale, double degrees) {
     if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(degrees) || !project.active_id())
         throw std::invalid_argument(tr("align.bad_pose"));
-    auto ref=project.reference_info(id,selected_light);
-    if(!ref)ref=project.reference_info(id);
-    if(ref)transform_lights(*ref,scale,degrees);
+    auto ref = project.reference_info(id, selected_light);
+    if (!ref)
+        ref = project.reference_info(id);
+    if (ref)
+        transform_lights(*ref, scale, degrees);
 }
 void App::alignment_choices(Box screen) {
     auto& a = *alignment;
@@ -246,10 +255,7 @@ void App::alignment_choices(Box screen) {
     }
     button(15824, Dlg, {18, h - 53, 104, 34}, tr("dialogs.cancel"), cancel);
     button(
-        15812,
-        Dlg,
-        {w - 172, h - 53, 154, 34},
-        tr(a.four ? "align.pick_four" : "align.start"),
+        15812, Dlg, {w - 172, h - 53, 154, 34}, tr(a.four ? "align.pick_four" : "align.start"),
         [this] {
             auto& a = *alignment;
             if (!a.chosen[0] || !a.chosen[1] || a.chosen[0] == a.chosen[1])
@@ -257,121 +263,154 @@ void App::alignment_choices(Box screen) {
             a.refs = a.chosen;
             prepare_alignment();
         },
-        true,
-        a.chosen[0] && a.chosen[1]);
+        true, a.chosen[0] && a.chosen[1]);
 }
 void App::alignment_settings(Box box) {
-    constexpr Id body=28840;
-    const auto w=box.w-54;
-    put({body,Dlg,Kind::Group,{22,57,box.w-31,box.h-126}});
-    const float label_width=std::min(178.f,w*.46f);
-    auto field=[&](float y,const char* key) {
-        label(dynamic_id++,body,{0,y,label_width-6,32},tr(key),13);
-        return Box{label_width,y,w-label_width,32};
+    constexpr Id body = 28840;
+    const auto w = box.w - 54;
+    put({body, Dlg, Kind::Group, {22, 57, box.w - 31, box.h - 126}});
+    const float label_width = std::min(178.f, w * .46f);
+    auto field = [&](float y, const char* key) {
+        label(dynamic_id++, body, {0, y, label_width - 6, 32}, tr(key), 13);
+        return Box{label_width, y, w - label_width, 32};
     };
-    dropdown(3688,body,field(0,"align.pick_four"),{tr("dialogs.off"),tr("dialogs.on")},preferences_.four_point,
-             [this](auto n){preferences_.four_point=n!=0;rebuild=true;});
-    dropdown(3681,body,field(38,"align.fast"),{tr("align.guides"),tr("align.live")},preferences_.drag_align,
-             [this](auto n){preferences_.drag_align=n!=0;});
-    dropdown(3682,body,field(76,"align.skip"),{tr("dialogs.off"),tr("dialogs.on")},preferences_.skip_align_preview,
-             [this](auto n){preferences_.skip_align_preview=n!=0;});
-    scene().set_enabled(3681,preferences_.four_point);
-    scene().set_enabled(3682,preferences_.four_point && !preferences_.direct_half);
-    label(3683,body,{0,112,w-68,34},tr("align.halfNow"),13);
-    glass_toggle(3689,body,{w-61,112,60,34},"",preferences_.direct_half,
-                 [this]{preferences_.direct_half=!preferences_.direct_half;rebuild=true;},true,tr("align.halfNow"));
-    auto& values=preferences_.inbetween.values;
-    ratio_index=std::min(ratio_index,values.size()-1);
-    auto select=[this](std::size_t index) {
-        ratio_index=index;
+    dropdown(3688, body, field(0, "align.pick_four"), {tr("dialogs.off"), tr("dialogs.on")}, preferences_.four_point,
+             [this](auto n) {
+                 preferences_.four_point = n != 0;
+                 rebuild = true;
+             });
+    dropdown(3681, body, field(38, "align.fast"), {tr("align.guides"), tr("align.live")}, preferences_.drag_align,
+             [this](auto n) { preferences_.drag_align = n != 0; });
+    dropdown(3682, body, field(76, "align.skip"), {tr("dialogs.off"), tr("dialogs.on")},
+             preferences_.skip_align_preview, [this](auto n) { preferences_.skip_align_preview = n != 0; });
+    scene().set_enabled(3681, preferences_.four_point);
+    scene().set_enabled(3682, preferences_.four_point && !preferences_.direct_half);
+    label(3683, body, {0, 112, w - 68, 34}, tr("align.halfNow"), 13);
+    glass_toggle(
+        3689, body, {w - 61, 112, 60, 34}, "", preferences_.direct_half,
+        [this] {
+            preferences_.direct_half = !preferences_.direct_half;
+            rebuild = true;
+        },
+        true, tr("align.halfNow"));
+    auto& values = preferences_.inbetween.values;
+    ratio_index = std::min(ratio_index, values.size() - 1);
+    auto select = [this](std::size_t index) {
+        ratio_index = index;
         ratio_edit.clear();
         ratio_message.clear();
-        rebuild=true;
+        rebuild = true;
     };
-    dropdown(28841,body,field(154,"align.presets"),values,ratio_index,select);
-    const float pitch=std::min(40.f,(w-83)/6);
-    const float width=w-6*pitch;
-    Widget input{28842,body,Kind::TextField,{0,195,width-4,34},0,
-                 ratio_edit.empty()?values[ratio_index]:ratio_edit};
-    input.accessible_name=tr("align.presets");
-    input.on_event=[this](auto& s,Id id,const auto& e) {
-        if(e.type==ui::Input::Change)ratio_edit=s.get(id).text;
+    dropdown(28841, body, field(154, "align.presets"), values, ratio_index, select);
+    const float pitch = std::min(40.f, (w - 83) / 6);
+    const float width = w - 6 * pitch;
+    Widget input{28842,
+                 body,
+                 Kind::TextField,
+                 {0, 195, width - 4, 34},
+                 0,
+                 ratio_edit.empty() ? values[ratio_index] : ratio_edit};
+    input.accessible_name = tr("align.presets");
+    input.on_event = [this](auto& s, Id id, const auto& e) {
+        if (e.type == ui::Input::Change)
+            ratio_edit = s.get(id).text;
     };
     put(std::move(input));
-    auto slot=[=](unsigned n){return Box{width+n*pitch,195,pitch-3,34};};
-    auto store=[this,select](bool replace) {
-        auto& list=preferences_.inbetween.values;
-        auto parsed=InbetweenRatios::canonical(scene().get(28842).text);
-        if(!parsed) {ratio_message="align.invalidRatio";rebuild=true;return;}
-        auto it=std::ranges::find(list,*parsed);
-        if(it!=list.end()) {
-            select(std::size_t(it-list.begin()));
-            ratio_message="align.duplicate";
-        } else if(replace) {
-            list.at(ratio_index)=*parsed;
+    auto slot = [=](unsigned n) { return Box{width + n * pitch, 195, pitch - 3, 34}; };
+    auto store = [this, select](bool replace) {
+        auto& list = preferences_.inbetween.values;
+        auto parsed = InbetweenRatios::canonical(scene().get(28842).text);
+        if (!parsed) {
+            ratio_message = "align.invalidRatio";
+            rebuild = true;
+            return;
+        }
+        auto it = std::ranges::find(list, *parsed);
+        if (it != list.end()) {
+            select(std::size_t(it - list.begin()));
+            ratio_message = "align.duplicate";
+        } else if (replace) {
+            list.at(ratio_index) = *parsed;
             select(ratio_index);
-        } else if(list.size()<InbetweenRatios::limit) {
+        } else if (list.size() < InbetweenRatios::limit) {
             list.push_back(*parsed);
-            select(list.size()-1);
+            select(list.size() - 1);
         }
     };
-    icon(28843,body,slot(0),Glyph::Add,tr("align.addRatio"),[store]{store(false);},false,
-         values.size()<InbetweenRatios::limit);
-    icon(28844,body,slot(1),Glyph::Check,tr("align.updateRatio"),[store]{store(true);});
-    auto move=[this,select](int step) {
-        auto& list=preferences_.inbetween.values;
-        const auto next=std::size_t(std::ptrdiff_t(ratio_index)+step);
-        if(next>=list.size())return;
-        std::swap(list[next],list[ratio_index]);
+    icon(
+        28843, body, slot(0), Glyph::Add, tr("align.addRatio"), [store] { store(false); }, false,
+        values.size() < InbetweenRatios::limit);
+    icon(28844, body, slot(1), Glyph::Check, tr("align.updateRatio"), [store] { store(true); });
+    auto move = [this, select](int step) {
+        auto& list = preferences_.inbetween.values;
+        const auto next = std::size_t(std::ptrdiff_t(ratio_index) + step);
+        if (next >= list.size())
+            return;
+        std::swap(list[next], list[ratio_index]);
         select(next);
     };
-    icon(28845,body,slot(2),Glyph::Up,tr("align.earlier"),[move]{move(-1);},false,ratio_index>0);
-    icon(28846,body,slot(3),Glyph::Down,tr("align.later"),[move]{move(1);},false,ratio_index+1<values.size());
-    icon(28847,body,slot(4),Glyph::Remove,tr("align.deleteRatio"),[this,select] {
-        auto& list=preferences_.inbetween.values;
-        if(list.size()>1)list.erase(list.begin()+ratio_index);
-        select(std::min(ratio_index,list.size()-1));
-    },false,values.size()>1);
-    icon(28848,body,slot(5),Glyph::Reset,tr("align.defaults"),[this,select] {
-        preferences_.inbetween={};select(0);
+    icon(28845, body, slot(2), Glyph::Up, tr("align.earlier"), [move] { move(-1); }, false, ratio_index > 0);
+    icon(
+        28846, body, slot(3), Glyph::Down, tr("align.later"), [move] { move(1); }, false,
+        ratio_index + 1 < values.size());
+    icon(
+        28847, body, slot(4), Glyph::Remove, tr("align.deleteRatio"),
+        [this, select] {
+            auto& list = preferences_.inbetween.values;
+            if (list.size() > 1)
+                list.erase(list.begin() + ratio_index);
+            select(std::min(ratio_index, list.size() - 1));
+        },
+        false, values.size() > 1);
+    icon(28848, body, slot(5), Glyph::Reset, tr("align.defaults"), [this, select] {
+        preferences_.inbetween = {};
+        select(0);
     });
-    label(28849,body,{0,232,w,28},tr(ratio_message.empty()?"align.quickNote":ratio_message),12);
-    dropdown(3687,body,field(264,"onion.limit"),{"3","4","5"},preferences_.extra_onions-3,
-             [this](auto n){preferences_.extra_onions=unsigned(n)+3;});
-    label(28850,body,{0,304,w,27},tr(preferences_.four_point?"align.note":"align.manual_note"),12);
-    button(3684,body,{0,339,w,32},tr("light.title"),[this]{exit_environment([this]{show_panel(Panel::LightTable);});});
-    button(3685,body,{0,379,(w-6)/2,32},tr("align.start"),[this]{exit_environment([this]{start_alignment();});},
-           false,bool(alignment_pair()[1]));
-    button(3686,body,{(w+6)/2,379,(w-6)/2,32},tr("tasks.title"),[this]{exit_environment([this]{show_panel(Panel::Tasks);});});
-    scene().set_vertical_scroll(body,420,registration_scroll,38);
+    label(28849, body, {0, 232, w, 28}, tr(ratio_message.empty() ? "align.quickNote" : ratio_message), 12);
+    dropdown(3687, body, field(264, "onion.limit"), {"3", "4", "5"}, preferences_.extra_onions - 3,
+             [this](auto n) { preferences_.extra_onions = unsigned(n) + 3; });
+    label(28850, body, {0, 304, w, 27}, tr(preferences_.four_point ? "align.note" : "align.manual_note"), 12);
+    button(3684, body, {0, 339, w, 32}, tr("light.title"),
+           [this] { exit_environment([this] { show_panel(Panel::LightTable); }); });
+    button(
+        3685, body, {0, 379, (w - 6) / 2, 32}, tr("align.start"),
+        [this] { exit_environment([this] { start_alignment(); }); }, false, bool(alignment_pair()[1]));
+    button(3686, body, {(w + 6) / 2, 379, (w - 6) / 2, 32}, tr("tasks.title"),
+           [this] { exit_environment([this] { show_panel(Panel::Tasks); }); });
+    scene().set_vertical_scroll(body, 420, registration_scroll, 38);
 }
-void App::alignment_ratios(Box row,bool quick) {
-    const auto& a=*alignment;
-    const auto& list=preferences_.inbetween.values;
-    const auto selected=InbetweenRatios::canonical(a.numerator+"/"+a.denominator);
-    auto choose=[this](std::size_t index,bool apply) {
-        auto& active=*alignment;
-        const auto& value=preferences_.inbetween.values.at(index);
-        auto slash=value.find('/');
-        active.numerator=value.substr(0,slash);
-        active.denominator=value.substr(slash+1);
+void App::alignment_ratios(Box row, bool quick) {
+    const auto& a = *alignment;
+    const auto& list = preferences_.inbetween.values;
+    const auto selected = InbetweenRatios::canonical(a.numerator + "/" + a.denominator);
+    auto choose = [this](std::size_t index, bool apply) {
+        auto& active = *alignment;
+        const auto& value = preferences_.inbetween.values.at(index);
+        auto slash = value.find('/');
+        active.numerator = value.substr(0, slash);
+        active.denominator = value.substr(slash + 1);
         alignment_preview();
-        if(apply)commit_alignment();
-        rebuild=true;
+        if (apply)
+            commit_alignment();
+        rebuild = true;
     };
-    const auto count=quick?std::min<std::size_t>(3,list.size()):0;
-    const float width=std::min(row.w/(count+1),103.f);
-    for(std::size_t i=0;i<count;++i) {
-        button(15815+i,Dlg,{row.x,row.y,width-4,row.h},list[i],[choose,i,four=a.four]{choose(i,!four);},
-               selected==list[i]);
-        row.x+=width;row.w-=width;
+    const auto count = quick ? std::min<std::size_t>(3, list.size()) : 0;
+    const float width = std::min(row.w / (count + 1), 103.f);
+    for (std::size_t i = 0; i < count; ++i) {
+        button(
+            15815 + i, Dlg, {row.x, row.y, width - 4, row.h}, list[i], [choose, i, four = a.four] { choose(i, !four); },
+            selected == list[i]);
+        row.x += width;
+        row.w -= width;
     }
     std::vector<std::string> choices{tr("align.custom")};
-    choices.insert(choices.end(),list.begin(),list.end());
-    const auto it=std::ranges::find(choices,selected.value_or(""));
-    const auto index=it==choices.end()?0:std::size_t(it-choices.begin());
-    dropdown(15827,Dlg,row,std::move(choices),index,
-             [choose](std::size_t n){if(n)choose(n-1,false);});
+    choices.insert(choices.end(), list.begin(), list.end());
+    const auto it = std::ranges::find(choices, selected.value_or(""));
+    const auto index = it == choices.end() ? 0 : std::size_t(it - choices.begin());
+    dropdown(15827, Dlg, row, std::move(choices), index, [choose](std::size_t n) {
+        if (n)
+            choose(n - 1, false);
+    });
 }
 void App::current_alignment(Box screen) {
     auto& a = *alignment;
@@ -397,11 +436,15 @@ void App::current_alignment(Box screen) {
         label(15802 + i, Dlg, {x, 48, half, 27}, tr(i ? "align.last" : "align.first") + "  ·  " + name, 13);
     }
     label(15811, Dlg, {18, 80, w - 36, 35}, a.notice.empty() ? tr("align.manual_note") : a.notice, 12);
-    alignment_ratios({18,124,w-36,34},true);
-    const auto pitch=std::min(88.f,(w-123)/2);
+    alignment_ratios({18, 124, w - 36, 34}, true);
+    const auto pitch = std::min(88.f, (w - 123) / 2);
     for (unsigned i = 0; i < 2; ++i) {
-        Widget entry{
-            15820 + Id(i), Dlg, Kind::TextField, {18 + i * pitch, 178, pitch-19, 32}, 0, i ? a.denominator : a.numerator};
+        Widget entry{15820 + Id(i),
+                     Dlg,
+                     Kind::TextField,
+                     {18 + i * pitch, 178, pitch - 19, 32},
+                     0,
+                     i ? a.denominator : a.numerator};
         entry.accessible_name = tr(i ? "align.denominator" : "align.numerator");
         entry.on_event = [this, i](auto& s, Id id, const auto& e) {
             if (e.type == ui::Input::Change) {
@@ -411,19 +454,14 @@ void App::current_alignment(Box screen) {
         };
         put(entry);
     }
-    label(15822, Dlg, {pitch-1,178,19,32}, "/", 14, ui::Align::Center);
-    button(15823, Dlg, {18+2*pitch,178,w-36-2*pitch,32}, tr("align.exchange"), [this] {
+    label(15822, Dlg, {pitch - 1, 178, 19, 32}, "/", 14, ui::Align::Center);
+    button(15823, Dlg, {18 + 2 * pitch, 178, w - 36 - 2 * pitch, 32}, tr("align.exchange"), [this] {
         std::swap(alignment->refs[0], alignment->refs[1]);
         prepare_alignment();
     });
     button(15824, Dlg, {w - 245, h - 47, 103, 32}, tr("dialogs.cancel"), cancel);
     button(
-        15812,
-        Dlg,
-        {w - 134, h - 47, 116, 32},
-        tr("xsheet.apply"),
-        [this] { commit_alignment(); },
-        true,
+        15812, Dlg, {w - 134, h - 47, 116, 32}, tr("xsheet.apply"), [this] { commit_alignment(); }, true,
         a.notice.empty());
 }
 void App::alignment_dialog(Box screen) {
@@ -474,17 +512,12 @@ void App::alignment_dialog(Box screen) {
         const auto ww = std::min(116.f, (w - 84.f) / 4);
         for (unsigned i = 0; i < 2; ++i)
             button(
-                15825 + i,
-                Dlg,
-                {w - 53 - (2 - i) * (ww + 5), 9, ww, 30},
-                tr(i ? "align.last" : "align.first"),
+                15825 + i, Dlg, {w - 53 - (2 - i) * (ww + 5), 9, ww, 30}, tr(i ? "align.last" : "align.first"),
                 [this, i] {
                     alignment->selected = i;
                     rebuild = true;
                 },
-                a.selected == i,
-                true,
-                tr("align.reference"));
+                a.selected == i, true, tr("align.reference"));
     }
     auto width = (w - 42) / 2;
     for (int index = 0; index < 2; ++index) {
@@ -522,20 +555,20 @@ void App::alignment_dialog(Box screen) {
                 continue;
             }
             auto picture = it->second.picture;
-            auto pose=a.count==4 ? (a.drag && !preferences_.drag_align ? a.drag->frozen[i] : a.poses[i])
-                                 : a.previous[i];
-            const auto row=project.reference_info(a.refs[i]).value_or(Reference{});
-            const double w=picture->width,h=picture->height;
-            const auto src=Homography::translate(row.flip_x?w:0,row.flip_y?h:0) *
-                           Homography::scale(row.flip_x?-w:w,row.flip_y?-h:h);
-            const auto dest=Homography::translate(v.rect.x,v.rect.y)*Homography::scale(v.scale,v.scale);
-            clipped.projected_image(picture,(dest*pose.matrix()*row.warp*src).m,
-                                    (i && a.count==4)?.5f:1.f);
+            auto pose =
+                a.count == 4 ? (a.drag && !preferences_.drag_align ? a.drag->frozen[i] : a.poses[i]) : a.previous[i];
+            const auto row = project.reference_info(a.refs[i]).value_or(Reference{});
+            const double w = picture->width, h = picture->height;
+            const auto src = Homography::translate(row.flip_x ? w : 0, row.flip_y ? h : 0) *
+                             Homography::scale(row.flip_x ? -w : w, row.flip_y ? -h : h);
+            const auto dest = Homography::translate(v.rect.x, v.rect.y) * Homography::scale(v.scale, v.scale);
+            clipped.projected_image(picture, (dest * pose.matrix() * row.warp * src).m,
+                                    (i && a.count == 4) ? .5f : 1.f);
         }
         auto mark = [&](ContinuousViewPoint q, const ReferencePose& pose, float radius, Color color) {
             auto at = v.transform(pose).map({float(q.x), float(q.y)});
-            clipped.box(
-                {at.x - radius, at.y - radius, radius * 2, radius * 2}, color, radius, Color::rgb(0xffffff), 1.5f);
+            clipped.box({at.x - radius, at.y - radius, radius * 2, radius * 2}, color, radius, Color::rgb(0xffffff),
+                        1.5f);
         };
         auto layer = a.count == 4 ? a.selected : unsigned(a.count / 2);
         if (a.drag) {
@@ -623,9 +656,10 @@ void App::alignment_dialog(Box screen) {
         auto xy = vi.transform(a.previous[a.count / 2]).unmap(e.position);
         // Landmark coordinates live in the already-warped reference plane.
         // Sampling validity instead belongs to the unprojected image.
-        const auto ref=project.reference_info(source).value_or(Reference{});
-        auto raw=ref.warp.inverse().project({xy.x,xy.y});
-        if (!raw || raw->x<0 || raw->y<0 || raw->x>=it->second.picture->width || raw->y>=it->second.picture->height)
+        const auto ref = project.reference_info(source).value_or(Reference{});
+        auto raw = ref.warp.inverse().project({xy.x, xy.y});
+        if (!raw || raw->x < 0 || raw->y < 0 || raw->x >= it->second.picture->width ||
+            raw->y >= it->second.picture->height)
             return;
         if (a.count % 2 && a.points[a.count - 1].x == xy.x && a.points[a.count - 1].y == xy.y) {
             a.notice = tr("align.distinct");
@@ -648,54 +682,49 @@ void App::alignment_dialog(Box screen) {
         hint += "   " + std::to_string(a.count + 1) + " / 4";
     label(15811, Dlg, {18, h - 111, w - 36, 30}, hint, 13);
     const float y = h - 76;
-    const auto back_width=std::min(116.f,w*.23f);
-    const auto available=w-40-back_width;
-    const auto pitch=std::min(71.f,(available-80)*.5f);
-    const float left=w-22-back_width-2*pitch;
-    if(preferences_.direct_half) {
-        label(15827,Dlg,{17,y,available,33},tr("align.presets")+"   1/2",14);
+    const auto back_width = std::min(116.f, w * .23f);
+    const auto available = w - 40 - back_width;
+    const auto pitch = std::min(71.f, (available - 80) * .5f);
+    const float left = w - 22 - back_width - 2 * pitch;
+    if (preferences_.direct_half) {
+        label(15827, Dlg, {17, y, available, 33}, tr("align.presets") + "   1/2", 14);
     } else {
-        alignment_ratios({17,y,left-22,33},left>250);
-    for (int i = 0; i < 2; ++i) {
-        Widget field{
-            15820 + Id(i), Dlg, Kind::TextField, {left+pitch*i,y,pitch-14,33}, 0, i ? a.denominator : a.numerator};
-        field.accessible_name = tr(i ? "align.denominator" : "align.numerator");
-        field.on_event = [this, i](auto& s, Id id, const auto& e) {
-            if (e.type == ui::Input::Change) {
-                (i ? alignment->denominator : alignment->numerator) = s.get(id).text;
-                alignment_preview();
-            }
-        };
-        put(field);
-    }
-    label(15822,Dlg,{left+pitch-14,y,14,32},"/",14,ui::Align::Center);
+        alignment_ratios({17, y, left - 22, 33}, left > 250);
+        for (int i = 0; i < 2; ++i) {
+            Widget field{15820 + Id(i),
+                         Dlg,
+                         Kind::TextField,
+                         {left + pitch * i, y, pitch - 14, 33},
+                         0,
+                         i ? a.denominator : a.numerator};
+            field.accessible_name = tr(i ? "align.denominator" : "align.numerator");
+            field.on_event = [this, i](auto& s, Id id, const auto& e) {
+                if (e.type == ui::Input::Change) {
+                    (i ? alignment->denominator : alignment->numerator) = s.get(id).text;
+                    alignment_preview();
+                }
+            };
+            put(field);
+        }
+        label(15822, Dlg, {left + pitch - 14, y, 14, 32}, "/", 14, ui::Align::Center);
     }
     button(
-        15813,
-        Dlg,
-        {w-18-back_width,y,back_width,33},
-        tr("align.back"),
+        15813, Dlg, {w - 18 - back_width, y, back_width, 33}, tr("align.back"),
         [this] {
             if (alignment->count)
                 --alignment->count;
             alignment->notice.clear();
             rebuild = true;
         },
-        false,
-        a.count > 0);
-    const auto cell=std::min(121.f,(w-34)/3);
-    button(15814, Dlg, {17, h - 39, cell-4, 30}, tr("align.reset"), [this, close] {
+        false, a.count > 0);
+    const auto cell = std::min(121.f, (w - 34) / 3);
+    button(15814, Dlg, {17, h - 39, cell - 4, 30}, tr("align.reset"), [this, close] {
         dispatch_shortcut("STUDIO_RESET_ALIGNMENT");
         close();
     });
-    button(15816 + 8, Dlg, {w-17-2*cell,h-39,cell-4,30}, tr("dialogs.cancel"), close);
+    button(15816 + 8, Dlg, {w - 17 - 2 * cell, h - 39, cell - 4, 30}, tr("dialogs.cancel"), close);
     button(
-        15812,
-        Dlg,
-        {w-17-cell,h-39,cell,30},
-        tr("xsheet.apply"),
-        [this] { commit_alignment(); },
-        true,
+        15812, Dlg, {w - 17 - cell, h - 39, cell, 30}, tr("xsheet.apply"), [this] { commit_alignment(); }, true,
         a.count == 4 && a.notice.empty());
 }
-} // namespace retas::studio
+}  // namespace retas::studio

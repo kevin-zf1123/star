@@ -59,15 +59,14 @@ class AppleMp4 final : public MovieWriter {
         const auto n = block.size() / channels;
         const auto bytes = block.size_bytes();
         Owned<CMBlockBufferRef> data;
-        check(CMBlockBufferCreateWithMemoryBlock(
-                  kCFAllocatorDefault, nullptr, bytes, kCFAllocatorDefault, nullptr, 0, bytes, 0, &data.ref) ==
-              noErr);
+        check(CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, nullptr, bytes, kCFAllocatorDefault, nullptr, 0,
+                                                 bytes, 0, &data.ref) == noErr);
         check(CMBlockBufferReplaceDataBytes(block.data(), data.ref, 0, bytes) == noErr);
         const std::size_t stride = sizeof(float) * channels;
         const CMSampleTimingInfo clock{CMTimeMake(1, rate), CMTimeMake(samples, rate), kCMTimeInvalid};
         Owned<CMSampleBufferRef> sample;
-        check(CMSampleBufferCreateReady(
-                  kCFAllocatorDefault, data.ref, pcm.ref, n, 1, &clock, 1, &stride, &sample.ref) == noErr);
+        check(CMSampleBufferCreateReady(kCFAllocatorDefault, data.ref, pcm.ref, n, 1, &clock, 1, &stride,
+                                        &sample.ref) == noErr);
         check([audio appendSampleBuffer:sample.ref]);
         samples += n;
     }
@@ -111,8 +110,8 @@ public:
                 format.mBytesPerFrame = format.mBytesPerPacket = sizeof(float) * channels;
                 format.mChannelsPerFrame = channels;
                 format.mBitsPerChannel = 8 * sizeof(float);
-                check(CMAudioFormatDescriptionCreate(
-                          kCFAllocatorDefault, &format, 0, nullptr, 0, nullptr, nullptr, &pcm.ref) == noErr);
+                check(CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &format, 0, nullptr, 0, nullptr, nullptr,
+                                                     &pcm.ref) == noErr);
                 auto settings = @{
                     AVFormatIDKey : @(kAudioFormatMPEG4AAC),
                     AVSampleRateKey : @(rate),
@@ -169,8 +168,8 @@ public:
                 check(CVPixelBufferLockBaseAddress(last.ref, 0) == kCVReturnSuccess);
                 const auto rows = vImagePixelCount(spec.height), cols = vImagePixelCount(spec.width);
                 vImage_Buffer source{const_cast<std::uint8_t*>(rgba.data()), rows, cols, cols * 4};
-                vImage_Buffer dest{
-                    CVPixelBufferGetBaseAddress(last.ref), rows, cols, CVPixelBufferGetBytesPerRow(last.ref)};
+                vImage_Buffer dest{CVPixelBufferGetBaseAddress(last.ref), rows, cols,
+                                   CVPixelBufferGetBytesPerRow(last.ref)};
                 const std::uint8_t order[]{2, 1, 0, 3};
                 auto status = vImagePermuteChannels_ARGB8888(&source, &dest, order, kvImageNoFlags);
                 CVPixelBufferUnlockBaseAddress(last.ref, 0);
@@ -198,8 +197,8 @@ public:
         }
     }
 };
-} // namespace
+}  // namespace
 std::unique_ptr<MovieWriter> native_mp4(const std::filesystem::path& file, MovieSpec spec, std::stop_token stop) {
     return std::make_unique<AppleMp4>(file, spec, stop);
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

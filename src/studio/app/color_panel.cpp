@@ -14,7 +14,7 @@ std::string safe_name(const ICC& bytes) {
         return "ICC";
     }
 }
-} // namespace
+}  // namespace
 void App::apply_color_profile(ColorProfile next) {
     validate_profile(next);
     DisplayColors change;
@@ -60,20 +60,22 @@ bool App::canvas_surface(ui::Id id) const {
     return window && window->scene().contains(Canvas) && window->scene().surface_of(Canvas) == id;
 }
 void App::prepare_frame(ui::Frame& frame, ui::Id surface, bool monitor_changed) {
+    if (!surface)
+        reveal_workspace(frame);
     if (canvas_surface(surface)) {
-        presenting=Clock::now();
+        presenting = Clock::now();
         submitted_ink.reset();
         if (trace_completed || pen_rate.active) {
-            const auto& current=trace_completed ? *trace_completed : pen_rate;
-            const auto area=scene().bounds(Canvas);
-            const bool included=std::ranges::any_of(frame.damage,[&](auto damage) {
-                return !area.clipped(damage).empty();
-            });
+            const auto& current = trace_completed ? *trace_completed : pen_rate;
+            const auto area = scene().bounds(Canvas);
+            const bool included =
+                std::ranges::any_of(frame.damage, [&](auto damage) { return !area.clipped(damage).empty(); });
             if (included)
-                submitted_ink=PenPresentation{current.press_time,current.ink_received,bool(trace_completed)};
+                submitted_ink = PenPresentation{current.press_time, current.ink_received, bool(trace_completed)};
         }
     }
-    if (monitor_changed) surface_colors.erase(surface);
+    if (monitor_changed)
+        surface_colors.erase(surface);
     auto [it, created] = surface_colors.try_emplace(surface);
     auto& output = it->second;
     auto& active = surface ? output.colors : display;
@@ -99,27 +101,32 @@ void App::prepare_frame(ui::Frame& frame, ui::Id surface, bool monitor_changed) 
         // controlling the tool panels. Convert each source once to this screen.
         if (parked.empty()) {
             output.passive.clear();
-            active.present(frame);
+            active.present(frame, {}, motion);
             return;
         }
         if (std::ranges::any_of(frame.damage, [&](auto r) { return r.clipped(frame.viewport) == frame.viewport; })) {
             std::erase_if(output.passive, [&](const auto& slot) {
-                return !std::ranges::any_of(frame.draws, [&](const auto& d) {
-                    return d.image && d.color_space == slot.first;
-                });
+                return !std::ranges::any_of(frame.draws,
+                                            [&](const auto& d) { return d.image && d.color_space == slot.first; });
             });
         }
-        active.present(frame, [&](std::uint64_t serial) -> DisplayColors& {
-            auto other = parked.find(serial);
-            if (other == parked.end()) return active;
-            auto [slot, inserted] = output.passive.try_emplace(serial);
-            if (inserted) {
-                const auto& monitor = surface ? output.monitor : screen_profile;
-                if (active.managed()) slot->second.reset(other->second.profile, monitor);
-                else slot->second.reset(other->second.profile);
-            }
-            return slot->second;
-        });
+        active.present(
+            frame,
+            [&](std::uint64_t serial) -> DisplayColors& {
+                auto other = parked.find(serial);
+                if (other == parked.end())
+                    return active;
+                auto [slot, inserted] = output.passive.try_emplace(serial);
+                if (inserted) {
+                    const auto& monitor = surface ? output.monitor : screen_profile;
+                    if (active.managed())
+                        slot->second.reset(other->second.profile, monitor);
+                    else
+                        slot->second.reset(other->second.profile);
+                }
+                return slot->second;
+            },
+            motion);
     } catch (const std::exception& e) {
         active = {};
         output.passive.clear();
@@ -171,11 +178,14 @@ void ProjectSession::save_color_settings(const ColorProfile& value) {
     auto dest = project.metadata().path();
     if (dest.empty()) {
         dest = project.sheet_path();
-        if (dest.empty() && project.active_id()) dest = project.active().document->path;
-        if (dest.empty()) throw std::invalid_argument("icc.save_first");
+        if (dest.empty() && project.active_id())
+            dest = project.active().document->path;
+        if (dest.empty())
+            throw std::invalid_argument("icc.save_first");
         dest += ".retas.msgpack";
     }
-    if (writing() || cut.job.valid()) throw std::invalid_argument("cut.writing");
+    if (writing() || cut.job.valid())
+        throw std::invalid_argument("cut.writing");
     project.save_profile(dest, value);
 }
 void App::color_panel(Box screen) {
@@ -189,7 +199,10 @@ void App::color_panel(Box screen) {
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     modal.radius = 16;
     auto finish = [this, cancel](SettingsChoice choice) {
-        if (choice == SettingsChoice::Discard) { cancel(); return; }
+        if (choice == SettingsChoice::Discard) {
+            cancel();
+            return;
+        }
         if (choice == SettingsChoice::Save) {
             try {
                 save_color_settings(profile);
@@ -203,16 +216,17 @@ void App::color_panel(Box screen) {
                 temporary_settings.erase(SettingsArea::Color);
             message(tr("icc.saved") + utf8(project.metadata().path().filename()));
         } else if (profile != previous_profile) {
-            if (!temporary_color) temporary_color = previous_profile;
+            if (!temporary_color)
+                temporary_color = previous_profile;
             temporary_settings.insert(SettingsArea::Color);
             message(tr("settings.session_hint"));
         }
         modal_color = false;
         rebuild = true;
     };
-    settings_modal(std::move(modal), 13002, [this, finish] {
-        request_settings_exit(SettingsArea::Color, profile != previous_profile, finish);
-    }, {w-47, 12, 30, 30});
+    settings_modal(std::move(modal), 13002,
+                   [this, finish] { request_settings_exit(SettingsArea::Color, profile != previous_profile, finish); },
+                   {w - 47, 12, 30, 30});
     label(13001, Dlg, {19, 9, w - 71, 36}, tr("icc.settings"), 18);
     const auto width = w - 49;
     constexpr Id body = 13003;
@@ -235,12 +249,8 @@ void App::color_panel(Box screen) {
         std::size_t selected = 0;
         std::vector<StockProfile> named;
 #ifdef __APPLE__
-        for (auto value : {StockProfile::SRGB,
-                           StockProfile::DisplayP3,
-                           StockProfile::AdobeRGB,
-                           StockProfile::Rec709,
-                           StockProfile::Rec2020,
-                           StockProfile::GenericCMYK}) {
+        for (auto value : {StockProfile::SRGB, StockProfile::DisplayP3, StockProfile::AdobeRGB, StockProfile::Rec709,
+                           StockProfile::Rec2020, StockProfile::GenericCMYK}) {
             if (!proof && value == StockProfile::GenericCMYK)
                 continue;
             ICC stock;
@@ -248,7 +258,7 @@ void App::color_panel(Box screen) {
                 stock = stock_profile(value);
             } catch (const std::runtime_error&) {
                 continue;
-            } // Availability varies with the OS.
+            }  // Availability varies with the OS.
             if (icc == stock)
                 selected = items.size();
             items.push_back(safe_name(stock));
@@ -259,11 +269,7 @@ void App::color_panel(Box screen) {
             selected = items.size();
             items.push_back(safe_name(icc));
         }
-        dropdown(id + 1,
-                 body,
-                 {125, y, width - 237, 31},
-                 std::move(items),
-                 selected,
+        dropdown(id + 1, body, {125, y, width - 237, 31}, std::move(items), selected,
                  [this, proof, named, update](auto n) {
                      if (n > named.size())
                          return;
@@ -279,21 +285,15 @@ void App::color_panel(Box screen) {
     control(false, 30);
     control(true, 70);
     label(13015, body, {3, 110, 121, 31}, tr("icc.render"));
-    dropdown(13016,
-             body,
-             {125, 110, width - 125, 31},
+    dropdown(13016, body, {125, 110, width - 125, 31},
              {tr("icc.relative"), tr("icc.perceptual"), tr("icc.saturation"), tr("icc.absolute")},
-             unsigned(profile.intent),
-             [this, update](auto i) {
+             unsigned(profile.intent), [this, update](auto i) {
                  auto c = profile;
                  c.intent = RenderingIntent(i);
                  update(std::move(c));
              });
     button(
-        13017,
-        body,
-        {0, 151, width / 2 - 4, 31},
-        tr("icc.bpc"),
+        13017, body, {0, 151, width / 2 - 4, 31}, tr("icc.bpc"),
         [this, update] {
             auto c = profile;
             c.compensate_black = !c.compensate_black;
@@ -301,17 +301,13 @@ void App::color_panel(Box screen) {
         },
         profile.compensate_black);
     button(
-        13018,
-        body,
-        {width / 2 + 3, 151, width / 2 - 3, 31},
-        tr("icc.preview"),
+        13018, body, {width / 2 + 3, 151, width / 2 - 3, 31}, tr("icc.preview"),
         [this, update] {
             auto c = profile;
             c.preview = !c.preview;
             update(std::move(c));
         },
-        profile.preview,
-        !profile.proof.empty());
+        profile.preview, !profile.proof.empty());
     if (!profile.proof.empty() && cache.contains(project.active_id()) && cache.at(project.active_id()).thumb) {
         auto thumb = cache.at(project.active_id()).thumb;
         if (!proof_before || !proof_after) {
@@ -338,28 +334,15 @@ void App::color_panel(Box screen) {
                 painter.image({r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h}, src);
             };
             put(pic);
-            label(13021 + i,
-                  body,
-                  {i * width / 2, 306, width / 2 - 3, 20},
-                  tr(i ? "icc.simulate" : "icc.original"),
-                  12,
+            label(13021 + i, body, {i * width / 2, 306, width / 2 - 3, 20}, tr(i ? "icc.simulate" : "icc.original"), 12,
                   ui::Align::Center);
         }
     } else {
         label(13023, body, {0, 209, width, 27}, tr("icc.compare"), 12, ui::Align::Center);
         Widget colors{13024, body, Kind::Canvas, {8, 251, width - 16, 48}};
         colors.paint = [](auto& p, auto r) {
-            constexpr unsigned values[] = {0xff3311,
-                                           0xff9124,
-                                           0xfce431,
-                                           0x2fd85a,
-                                           0x2be7ee,
-                                           0x275dde,
-                                           0xc048cc,
-                                           0x704433,
-                                           0x101010,
-                                           0x808080,
-                                           0xf0f0f0};
+            constexpr unsigned values[] = {0xff3311, 0xff9124, 0xfce431, 0x2fd85a, 0x2be7ee, 0x275dde,
+                                           0xc048cc, 0x704433, 0x101010, 0x808080, 0xf0f0f0};
             const auto step = r.w / std::size(values);
             for (std::size_t i = 0; i < std::size(values); ++i)
                 p.box({r.x + i * step, r.y, step - 1, r.h}, ui::Color::rgb(values[i]), 2, {}, 0, 1);
@@ -370,16 +353,8 @@ void App::color_panel(Box screen) {
     label(13026, body, {2, 355, width, 22}, tr("icc.metadata"), 12);
     label(13027, body, {2, 380, width, 22}, profile_notice, 12);
     scene().set_vertical_scroll(body, 406, 0);
-    button(13028, Dlg, {w - 409, h - 49, 90, 32}, tr("settings.close"), [this]{dismiss_settings();});
-    button(13029, Dlg, {w - 310, h - 49, 148, 32}, tr("icc.session"), [finish] {
-        finish(SettingsChoice::Session);
-    });
-    button(
-        13030,
-        Dlg,
-        {w - 153, h - 49, 135, 32},
-        tr("icc.file"),
-        [finish] { finish(SettingsChoice::Save); },
-        true);
+    button(13028, Dlg, {w - 409, h - 49, 90, 32}, tr("settings.close"), [this] { dismiss_settings(); });
+    button(13029, Dlg, {w - 310, h - 49, 148, 32}, tr("icc.session"), [finish] { finish(SettingsChoice::Session); });
+    button(13030, Dlg, {w - 153, h - 49, 135, 32}, tr("icc.file"), [finish] { finish(SettingsChoice::Save); }, true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

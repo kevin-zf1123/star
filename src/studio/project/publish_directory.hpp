@@ -20,7 +20,7 @@
 namespace retas::studio::cut_io {
 // A checked destination must stay unoccupied through the rename, even for
 // directories. Plain filesystem::rename can silently replace an empty one.
-inline void move_new(const fs::path& source,const fs::path& target) {
+inline void move_new(const fs::path& source, const fs::path& target) {
 #ifdef __APPLE__
     if (renamex_np(source.c_str(), target.c_str(), RENAME_EXCL))
         throw std::system_error(errno, std::generic_category(), "Cannot publish cut");
@@ -58,10 +58,10 @@ public:
         }
     }
     const fs::path& root() const { return root_; }
-    void retain() noexcept {root_.clear();}
+    void retain() noexcept { root_.clear(); }
     void commit(const fs::path& target) {
-        move_new(root_,target);
+        move_new(root_, target);
         root_.clear();
     }
 };
-} // namespace retas::studio::cut_io
+}  // namespace retas::studio::cut_io

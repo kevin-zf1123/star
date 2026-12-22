@@ -3,6 +3,7 @@
 #include "retas/mn6_archive.hpp"
 #include "../../src/studio/project/files.hpp"
 #include "retas/cel_folder.hpp"
+#include "retas/tga.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "support.hpp"
 #include <algorithm>
@@ -50,25 +51,9 @@ void write_zip(const fs::path& file, const std::vector<Member>& members) {
             zip_fileinfo info{};
             if (item.name.ends_with('/'))
                 info.external_fa = 0x10;
-            require(zipOpenNewFileInZip4_64(writer,
-                                            item.name.c_str(),
-                                            &info,
-                                            nullptr,
-                                            0,
-                                            item.extra.data(),
-                                            unsigned(item.extra.size()),
-                                            nullptr,
-                                            0,
-                                            0,
-                                            0,
-                                            -MAX_WBITS,
-                                            DEF_MEM_LEVEL,
-                                            Z_DEFAULT_STRATEGY,
-                                            nullptr,
-                                            0,
-                                            0,
-                                            item.flags,
-                                            0) == ZIP_OK,
+            require(zipOpenNewFileInZip4_64(writer, item.name.c_str(), &info, nullptr, 0, item.extra.data(),
+                                            unsigned(item.extra.size()), nullptr, 0, 0, 0, -MAX_WBITS, DEF_MEM_LEVEL,
+                                            Z_DEFAULT_STRATEGY, nullptr, 0, 0, item.flags, 0) == ZIP_OK,
                     "create member");
             if (!item.data.empty())
                 require(zipWriteInFileInZip(writer, item.data.data(), unsigned(item.data.size())) == ZIP_OK,
@@ -107,11 +92,14 @@ void name_rules(const fs::path& tmp, const Bytes& sheet) {
     expect_failure({"other/cut.sxf", sheet}, "star.missing");
     expect_failure({"take/second.sxf", sheet}, "star.missing");
     expect_failure({"take/con.txt", metadata}, "star.name");
+    expect_failure({"take/.hidden/file.png", metadata}, "star.name");
+    expect_failure({"take/.bg.jpg/inside.txt", metadata}, "star.name");
+    expect_failure({"take/..bad.jpg", metadata}, "star.name");
+    expect_failure({"take/.etc", metadata}, "star.name");
     const std::string label = "take/図.txt";
-    write_zip(file,
-              {timing,
-               {label, metadata, extra_for(label, "take/wrong.txt"), utf8_flag},
-               {"take/kept.txt", metadata, extra_for("different", "take/stale.txt")}});
+    write_zip(file, {timing,
+                     {label, metadata, extra_for(label, "take/wrong.txt"), utf8_flag},
+                     {"take/kept.txt", metadata, extra_for("different", "take/stale.txt")}});
     auto base = Project::open(file);
     require(read_file(base.root() / fs::path(u8"図.txt")) == metadata &&
                 read_file(base.root() / "kept.txt") == metadata,
@@ -120,94 +108,185 @@ void name_rules(const fs::path& tmp, const Bytes& sheet) {
     OpenOptions options;
     options.encoding = {936};
     auto explicit_encoding = Project::open(file, options);
-    require(read_file(explicit_encoding.root() / fs::path(u8"最后.mn6")) == metadata,
-            "explicit legacy path encoding");
+    require(read_file(explicit_encoding.root() / fs::path(u8"最后.mn6")) == metadata, "explicit legacy path encoding");
 }
 Bytes chinese_header() {
-    std::array<Bytes,9> categories{};
-    categories[0] = {0xb9, 0xb9, 0xcd, 0xbc}; // 构图 in GBK, independent of the output encoder
-    return encode_mn6_archive(make_mn6_archive(1,categories));
+    std::array<Bytes, 9> categories{};
+    categories[0] = {0xb9, 0xb9, 0xcd, 0xbc};  // 构图 in GBK, independent of the output encoder
+    return encode_mn6_archive(make_mn6_archive(1, categories));
 }
 void legacy_zip(const fs::path& tmp, const fs::path& source, const Bytes& sheet) {
-    const std::string legacy_path="sc_\xca\xb1\xbc\xe4\xd6\xe1 1.clip";
+    const std::string legacy_path = "sc_\xca\xb1\xbc\xe4\xd6\xe1 1.clip";
     auto drawing = read_file(source / "Inbetween/A/A1.dga");
     for (bool wrapped : {false, true}) {
-        const auto file=tmp / (wrapped ? "take.zip" : "direct.zip");
-        const std::string prefix=wrapped?"take/":"";
-        write_zip(file, {{prefix+"shot.sxf",sheet},
-                         {prefix+"shot.mn6",chinese_header()},
-                         {prefix+"Inbetween/A/A1.dga",drawing},
-                         {prefix+legacy_path,ascii("reference")}});
-        auto p=Project::open(file);
-        require(p.encoding().code_page==936 && read_file(p.root()/fs::path(u8"sc_时间轴 1.clip"))==ascii("reference") &&
-                p.resolve(bank,0,0).has_value(), "unmarked legacy member or root was not resolved");
-        require(set_exposure(*p.sheet(),bank,0,4,{Mark::Blank,{}},p.encoding()),"timing change in sample archive");
+        const auto file = tmp / (wrapped ? "take.zip" : "direct.zip");
+        const std::string prefix = wrapped ? "take/" : "";
+        write_zip(file, {{prefix + "shot.sxf", sheet},
+                         {prefix + "shot.mn6", chinese_header()},
+                         {prefix + "Inbetween/A/A1.dga", drawing},
+                         {prefix + legacy_path, ascii("reference")}});
+        auto p = Project::open(file);
+        require(p.encoding().code_page == 936 &&
+                    read_file(p.root() / fs::path(u8"sc_时间轴 1.clip")) == ascii("reference") &&
+                    p.resolve(bank, 0, 0).has_value(),
+                "unmarked legacy member or root was not resolved");
+        require(set_exposure(*p.sheet(), bank, 0, 4, {Mark::Blank, {}}, p.encoding()),
+                "timing change in sample archive");
         p.save_sheet(p.sheet_path());
-        auto q=Project::open(file);
-        require(q.packed() && (!wrapped || q.root().filename()=="take") &&
-                encode_score(q.sheet()->data())==encode_score(p.sheet()->data()) &&
-                read_file(q.root()/"Inbetween/A/A1.dga")==drawing &&
-                read_file(q.root()/fs::path(u8"sc_时间轴 1.clip"))==ascii("reference"),
+        auto q = Project::open(file);
+        require(q.packed() && (!wrapped || q.root().filename() == "take") &&
+                    encode_score(q.sheet()->data()) == encode_score(p.sheet()->data()) &&
+                    read_file(q.root() / "Inbetween/A/A1.dga") == drawing &&
+                    read_file(q.root() / fs::path(u8"sc_时间轴 1.clip")) == ascii("reference"),
                 "saving a legacy ZIP lost the wrapper, link, drawing or edited score");
     }
-    const auto file=tmp / "flagged.zip";
-    write_zip(file, {{"shot.sxf",sheet},{"shot.mn6",chinese_header()},{legacy_path,ascii("x"),{},utf8_flag}});
-    refused([&]{(void)Project::open(file);},"explicit UTF-8 flag silently reinterpreted via the cut header");
+    const auto file = tmp / "flagged.zip";
+    write_zip(file, {{"shot.sxf", sheet}, {"shot.mn6", chinese_header()}, {legacy_path, ascii("x"), {}, utf8_flag}});
+    refused([&] { (void)Project::open(file); }, "explicit UTF-8 flag silently reinterpreted via the cut header");
+}
+void dot_artwork(const fs::path& tmp, const Bytes& sheet) {
+    const auto file = tmp / "dot-refs.zip";
+    Raster photo(42, 38);
+    photo.set_pixel(2, 6, Pixel::rgba8(50, 122, 144));
+    const auto bg = encode_tga(photo);
+    photo.set_pixel(4, 9, Pixel::rgba8(255, 62, 140));
+    const auto lo = encode_tga(photo);
+    const auto catalog = [](std::string name) {
+        CelFolderIndex index;
+        index.entries.push_back({std::move(name), "", 1});
+        return save_native_cel_folder_index(index, {}, {65001});
+    };
+    write_zip(file, {{"take/timing.sxf", sheet},
+                     {"take/BG/.bg.tga", bg},
+                     {"take/BG/cfinfo.cf6", catalog(".bg.tga")},
+                     {"take/Layout/.lo.tga", lo},
+                     {"take/Layout/cfinfo.cf6", catalog(".lo.tga")}});
+    auto verify = [&](const Project& p) {
+        require(p.drawings().size() == 2 && p.image_files().size() == 2 &&
+                    std::ranges::all_of(p.drawings(),
+                                        [](const Drawing& d) { return d.reference_only && d.registration == 0; }),
+                "dot-prefixed background and layout must be registered films");
+        require(read_file(p.root() / "BG/.bg.tga") == bg && read_file(p.root() / "Layout/.lo.tga") == lo &&
+                    ProjectFiles::list(p, "BG").get().size() == 2,
+                "hidden art disappeared from the project");
+    };
+    auto p = Project::open(file);
+    verify(p);
+    p.finish_cut(p.publish_cut(file, bank, true).get());
+    verify(Project::open(file));
+    const auto dest = tmp / "dot-refs.star";
+    (void)p.publish_cut(dest, bank).get();
+    verify(Project::open(dest));
+}
+void scan_only_zip(const fs::path& tmp) {
+    const auto file = tmp / "scanned.zip";
+    const std::string outer = "take_\xd7\xee\xba\xf3/", title = "take_最后";
+    Raster image(32, 24);
+    image.set_pixel(4, 3, Pixel::rgba8(25, 84, 251));
+    const auto first = encode_tga(image);
+    image.set_pixel(7, 5, Pixel::rgba8(240, 17, 64));
+    const auto second = encode_tga(image);
+    const auto paper = encode_tga(Raster(24, 56));
+    const auto member = [&](std::string path, Bytes bytes) {
+        return Member{outer + path, std::move(bytes), extra_for(outer + path, title + "/" + path)};
+    };
+    write_zip(file, {member("_sheet/SHEET0022.tga", paper), member("A/A0001.tga", first), member("A/A0002.tga", second),
+                     member("notes.txt", ascii("retained"))});
+    const auto original = read_file(file);
+    auto project = Project::open(file);
+    require(project.packed() && project.cut_name() == title && project.sheet_images().size() == 1 && !project.sheet() &&
+                !project.editable() && project.can_add_timeline() && project.drawings().size() == 2,
+            "ZIP without SXF did not separate drawing banks and scanned sheets");
+    const auto a = project.drawings().front().id, b = project.drawings().back().id;
+    project.add_timeline("Main", 48, 24, false, bank);
+    require(project.first_sheet_pending() && !project.resolve(bank, 0, 0) && project.place_exposure(bank, 0, 0, a) &&
+                project.place_exposure(bank, 0, 4, b),
+            "first editable sheet did not use the existing image bank");
+    require(read_file(file) == original, "editing an unsaved sheet modified its source ZIP");
+    project.finish_cut(project.publish_cut(file, bank, true).get());
+    require(!project.first_sheet_pending() && !project.modified(), "first saved sheet remained pending");
+    project.add_timeline("Version", 36, 30, false, bank);
+    require(!project.resolve(bank, 0, 0) && project.place_exposure(bank, 0, 0, b), "new sheet not independent");
+    project.add_timeline("Copy", 36, 25, true, bank);
+    require(project.resolve(bank, 0, 0) == b && project.place_exposure(bank, 0, 2, a), "copied sheet lost exposure");
+    project.select_timeline(1);
+    project.finish_cut(project.publish_cut(file, bank, true).get());
+    auto again = Project::open(file);
+    require(again.timeline_count() == 3 && again.current_timeline() == 1 && again.frame_rate() == 30 &&
+                again.drawings().size() == 2 && again.resolve(bank, 0, 2) == again.drawings().back().id,
+            "active version or independent timing lost at save");
+    again.select_timeline(0);
+    require(again.timeline_info(0).name == "Main" && again.frame_rate() == 24 &&
+                again.resolve(bank, 0, 0) == again.drawings().front().id &&
+                again.resolve(bank, 0, 4) == again.drawings().back().id,
+            "original timing lost at save");
+    again.select_timeline(2);
+    require(again.frame_rate() == 25 && again.resolve(bank, 0, 2) == again.drawings().front().id &&
+                again.sheet_images().size() == 1 && read_file(again.sheet_images().front().file) == paper &&
+                read_file(again.root() / "A/A0001.tga") == first && read_file(again.root() / "A/A0002.tga") == second &&
+                read_file(again.root() / "notes.txt") == ascii("retained"),
+            "repacking lost a sheet, film or side file");
+    write_zip(file, {{"readme.txt", ascii("not a cut")}});
+    refused([&] { (void)Project::open(file); }, "unrelated ZIP became an empty project");
 }
 void extracted_catalog(const fs::path& tmp, const fs::path& source, const Bytes& sheet) {
-    auto root=tmp/"extracted", track=root/"Inbetween/A";
+    auto root = tmp / "extracted", track = root / "Inbetween/A";
     fs::create_directories(track);
-    write_file_atomic(root/"shot.mn6",chinese_header());
-    write_file_atomic(root/"shot.sxf",sheet);
-    auto catalog=decode_cel_folder_metadata(read_file(source/"Inbetween/A/cfinfo.cf6"));
-    auto& name=catalog.records.front().filename;
-    name=ascii("_\xc9\xe3\xd3\xb0\xd6\xb8\xca\xbe.dga");
-    write_file_atomic(track/"cfinfo.cf6",encode_cel_folder_metadata(catalog));
-    const auto actual=track/fs::path(u8"_╔ÒË░Í©╩¥.dga");
-    const auto bytes=read_file(source/"Inbetween/A/A1.dga");
-    write_file_atomic(actual,bytes);
-    auto p=Project::open(root);
-    require(p.drawings().size()==1 && p.active().name=="_摄影指示.dga" &&
-            p.active().document->path==fs::canonical(actual), "catalog did not recover a uniquely identified OEM extraction");
+    write_file_atomic(root / "shot.mn6", chinese_header());
+    write_file_atomic(root / "shot.sxf", sheet);
+    auto catalog = decode_cel_folder_metadata(read_file(source / "Inbetween/A/cfinfo.cf6"));
+    auto& name = catalog.records.front().filename;
+    name = ascii("_\xc9\xe3\xd3\xb0\xd6\xb8\xca\xbe.dga");
+    write_file_atomic(track / "cfinfo.cf6", encode_cel_folder_metadata(catalog));
+    const auto actual = track / fs::path(u8"_╔ÒË░Í©╩¥.dga");
+    const auto bytes = read_file(source / "Inbetween/A/A1.dga");
+    write_file_atomic(actual, bytes);
+    auto p = Project::open(root);
+    require(p.drawings().size() == 1 && p.active().name == "_摄影指示.dga" &&
+                p.active().document->path == fs::canonical(actual),
+            "catalog did not recover a uniquely identified OEM extraction");
     ProjectFiles::Change rename;
-    rename.drawing=p.active_id();rename.number="a0.5";
-    auto receipt=ProjectFiles::write(p,rename).get();
-    ProjectFiles::finish(p,receipt);
-    auto stored=decode_cel_folder_metadata(read_file(track/"cfinfo.cf6"));
-    require(stored.records.front().filename==name && stored.records.front().number==ascii("a0.5") &&
-            read_file(actual)==bytes && read_file(root/"shot.sxf")==sheet,
+    rename.drawing = p.active_id();
+    rename.number = "a0.5";
+    auto receipt = ProjectFiles::write(p, rename).get();
+    ProjectFiles::finish(p, receipt);
+    auto stored = decode_cel_folder_metadata(read_file(track / "cfinfo.cf6"));
+    require(stored.records.front().filename == name && stored.records.front().number == ascii("a0.5") &&
+                read_file(actual) == bytes && read_file(root / "shot.sxf") == sheet,
             "registration edit rewrote a legacy filename, source drawing or timing");
 }
 // Explicitly exercise a caller's archive using a fresh, private output copy.
 void check_received(const fs::path& source, const fs::path& target) {
-    if (!fs::copy_file(source,target)) throw std::runtime_error("Unable to create test copy");
-    auto p=Project::open(target);
+    if (!fs::copy_file(source, target))
+        throw std::runtime_error("Unable to create test copy");
+    auto p = Project::open(target);
     require(p.sheet() && p.packed(), "no timing in input archive");
-    auto& row=layers(p.sheet()->data(),bank).at(0);
-    auto chosen=exposure(row.cells[0],p.encoding()).mark==Mark::Blank ? Exposure{Mark::Drawing,"1"} : Exposure{Mark::Blank,{}};
-    require(set_exposure(*p.sheet(),bank,0,0,chosen,p.encoding()), "edit on private copy");
+    auto& row = layers(p.sheet()->data(), bank).at(0);
+    auto chosen = exposure(row.cells[0], p.encoding()).mark == Mark::Blank ? Exposure{Mark::Drawing, "1"}
+                                                                           : Exposure{Mark::Blank, {}};
+    require(set_exposure(*p.sheet(), bank, 0, 0, chosen, p.encoding()), "edit on private copy");
     p.save_sheet(p.sheet_path());
-    auto q=Project::open(target);
-    require(q.drawings().size()==p.drawings().size() && encode_score(q.sheet()->data())==encode_score(p.sheet()->data()),
+    auto q = Project::open(target);
+    require(q.drawings().size() == p.drawings().size() &&
+                encode_score(q.sheet()->data()) == encode_score(p.sheet()->data()),
             "edited package did not reopen");
-    std::cout<<q.drawings().size()<<" drawings, "<<q.sheet()->data().general.frame_count<<" frames, CP"<<q.encoding().code_page
-             <<", Bup="<<std::ranges::count(q.drawings(),std::string("Bup"),&Drawing::track)<<"\n";
+    std::cout << q.drawings().size() << " drawings, " << q.sheet()->data().general.frame_count << " frames, CP"
+              << q.encoding().code_page
+              << ", Bup=" << std::ranges::count(q.drawings(), std::string("Bup"), &Drawing::track) << "\n";
 }
 void zip_autosave(const fs::path& tmp, const fs::path& source, const Bytes& sheet) {
     const auto file = tmp / "received.zip", session = tmp / "zip-session.msgpack";
     const Bytes keep{9, 2, 0, 5};
-    write_zip(file,
-              {{"shot.sxf", sheet},
-               {"Inbetween/A/A1.dga", read_file(source / "Inbetween/A/A1.dga")},
-               {"notes.txt", keep}});
+    write_zip(
+        file,
+        {{"shot.sxf", sheet}, {"Inbetween/A/A1.dga", read_file(source / "Inbetween/A/A1.dga")}, {"notes.txt", keep}});
     const auto original = read_file(file);
     auto p = Project::open(file);
     require(p.packed() && p.source_path() == fs::canonical(file) && read_file(file) == original,
             "opening a ZIP should attach to the original without changing it");
     require(set_exposure(*p.sheet(), bank, 0, 4, {Mark::Blank, {}}, p.encoding()), "change exposure in ZIP");
     auto save = SessionArchive::save(p, {}, session, true).get();
-    require(save.published && save.package && save.error.empty() && SessionArchive::finish(p, save),
-            "ZIP autosave");
+    require(save.published && save.package && save.error.empty() && SessionArchive::finish(p, save), "ZIP autosave");
     auto restored = SessionArchive::read(session);
     require(!restored.external_change && restored.project.source_path() == fs::canonical(file) &&
                 encode_score(restored.project.sheet()->data()) == encode_score(p.sheet()->data()) &&
@@ -229,13 +308,12 @@ void round_trip(const fs::path& tmp, const fs::path& source, const Bytes& sheet)
     data.file_suffix = {8, 7, 1};
     const auto original = encode_cel_folder_metadata(data);
     const Bytes extra{9, 4, 7, 3};
-    write_zip(path,
-              {{"take/"},
-               {"take/shot.sxf", sheet},
-               {legacy, management, extra_for(legacy, "take/最后.mn6")},
-               {"take/Inbetween/A/A1.dga", read_file(source / track / "A1.dga")},
-               {"take/Inbetween/A/cfinfo.cf6", original},
-               {"take/notes/keep.bin", extra}});
+    write_zip(path, {{"take/"},
+                     {"take/shot.sxf", sheet},
+                     {legacy, management, extra_for(legacy, "take/最后.mn6")},
+                     {"take/Inbetween/A/A1.dga", read_file(source / track / "A1.dga")},
+                     {"take/Inbetween/A/cfinfo.cf6", original},
+                     {"take/notes/keep.bin", extra}});
     auto validate = [&](const Project& p) {
         auto dir = p.root();
         require(p.packed() && dir.filename() == "take" && p.sheet_path() == dir / "shot.sxf",
@@ -266,8 +344,7 @@ void round_trip(const fs::path& tmp, const fs::path& source, const Bytes& sheet)
                 vector_line_plane_references(*reopened.active().document->data.active_plane()).empty() &&
                 encode_score(reopened.sheet()->data()) == encode_score(p.sheet()->data()),
             "lost undo or timing");
-    require(read_file(reopened.root() / track / "cfinfo.cf6") == original,
-            "unrelated catalog record was rewritten");
+    require(read_file(reopened.root() / track / "cfinfo.cf6") == original, "unrelated catalog record was rewritten");
     auto id = p.add_drawing(bank, 0, 7, "2", true);
     p.save(id, p.drawing_destination(id));
     p.save_registrations();
@@ -281,11 +358,11 @@ void round_trip(const fs::path& tmp, const fs::path& source, const Bytes& sheet)
     after.records.pop_back();
     require(after == data, "appending a record changed existing catalog metadata");
 }
-} // namespace
-int main(int argc,char** argv) {
+}  // namespace
+int main(int argc, char** argv) {
     try {
-        if (argc==4 && std::string_view(argv[1])=="--check-copy") {
-            check_received(argv[2],argv[3]);
+        if (argc == 4 && std::string_view(argv[1]) == "--check-copy") {
+            check_received(argv[2], argv[3]);
             return 0;
         }
         Temporary tmp;
@@ -297,7 +374,9 @@ int main(int argc,char** argv) {
         p.finish_cut(p.publish_cut(source, bank, true).get());
         auto sheet = read_file(p.sheet_path());
         name_rules(tmp.path, sheet);
+        dot_artwork(tmp.path, sheet);
         legacy_zip(tmp.path, source, sheet);
+        scan_only_zip(tmp.path);
         extracted_catalog(tmp.path, source, sheet);
         zip_autosave(tmp.path, source, sheet);
         round_trip(tmp.path, source, sheet);

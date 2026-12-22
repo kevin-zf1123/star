@@ -17,4 +17,4 @@ private:
     double requested_in{}, requested_out{}, in{}, out{}, length{};
     bool speed{}, ratio{}, fade{};
 };
-} // namespace retas::brush
+}  // namespace retas::brush

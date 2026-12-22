@@ -21,7 +21,7 @@ void verify(const Asset& asset, const Version& base) {
         *asset.revisions[base.revision - 1] != *base.drawing)
         throw std::invalid_argument("Unknown base version");
 }
-} // namespace
+}  // namespace
 struct ReviewBoard::State {
     std::string owner;
     std::map<std::string, Asset> assets;
@@ -115,13 +115,12 @@ std::vector<Proposal> ReviewBoard::pending(const std::string& actor, const std::
     auto role = state_->access(actor, state_->assets.at(id));
     std::vector<Proposal> result;
     for (auto& [_, p] : state_->proposals)
-        if (p.base.asset == id && p.status == ReviewStatus::Pending &&
-            (role == Role::Reviewer || p.author == actor))
+        if (p.base.asset == id && p.status == ReviewStatus::Pending && (role == Role::Reviewer || p.author == actor))
             result.push_back(p);
     return result;
 }
-Version
-ReviewBoard::accept(const std::string& actor, std::uint64_t id, const Version& reviewed, bool replace_diverged) {
+Version ReviewBoard::accept(const std::string& actor, std::uint64_t id, const Version& reviewed,
+                            bool replace_diverged) {
     std::lock_guard lock(state_->mutex);
     auto& p = state_->to_review(actor, id);
     auto& asset = state_->assets.at(p.base.asset);
@@ -139,4 +138,4 @@ void ReviewBoard::return_to_artist(const std::string& actor, std::uint64_t id) {
     std::lock_guard lock(state_->mutex);
     state_->to_review(actor, id).status = ReviewStatus::Returned;
 }
-} // namespace retas::studio
+}  // namespace retas::studio

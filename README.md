@@ -13,7 +13,7 @@ git clone --recurse-submodules https://github.com/kevin-zf1123/star.git
 cd star
 ```
 
-After switching revisions, run `git submodule update --init --recursive`. STAR pins [PhotoSpider](https://github.com/kevin-zf1123/photospider) and [spiderUI](https://github.com/kevin-zf1123/spiderUI). GitHub's automatic source archives omit submodule contents. Each desktop release ZIP includes both checkouts under `sourcecode/external/`.
+After switching revisions, run `git submodule update --init --recursive`. STAR pins [PhotoSpider](https://github.com/kevin-zf1123/photospider) and [spiderUI](https://github.com/kevin-zf1123/spiderUI). GitHub's automatic source archives omit submodule contents. Use a recursive checkout for a build, or choose `--package --with-sources` to include both checkouts under `sourcecode/external/`.
 
 The core library, command-line programs and their tests build without a GUI SDK. Install CMake 3.25 or newer, Ninja, a C++23-capable Clang toolchain and zlib. The selected PhotoSpider numeric operators require Clang. Use Apple Clang on macOS, Clang and a current C++ standard library on Linux, or clang-cl in an x64 Visual Studio developer shell on Windows.
 
@@ -32,9 +32,9 @@ python3 -m pip install msgpack==1.2.2
 python3 tools/ci/build.py desktop --test
 ```
 
-The executable is in `build/ci-desktop/app/`. To create a distribution from a clean checkout, use `--package` in place of `--test`. It runs the same tests, adds the sources and notices, then extracts and checks the application and its helpers. Find the ZIP in `build/ci-desktop/artifacts/`.
+The executable is in `build/ci-desktop/app/`. Use `--package` in place of `--test` to run the desktop checks, bundle the runtime and its notices, then extract and test the application and its helpers. For a source-inclusive ZIP use `--package --with-sources` from a clean checkout with the pinned submodules. Find the ZIP in `build/ci-desktop/artifacts/`.
 
-The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows x64 and macOS arm64 jobs cache dependency archives and compiler results. A separate job runs the [FreeBSD build](tools/ci/freebsd.sh) inside a FreeBSD 15.1 amd64 guest with Xvfb. Only a version tag such as `v0.5.49` publishes a GitHub Release, after all four builds pass. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, application files and `sourcecode/`.
+The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows x64 and macOS arm64 jobs cache dependency archives and compiler results. A separate job runs the [FreeBSD build](tools/ci/freebsd.sh) inside a FreeBSD 15.1 amd64 guest with Xvfb. Only a version tag such as `v0.5.49` publishes a GitHub Release, after all four builds pass. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, and application files.
 
 ### Use a prebuilt SDK
 
@@ -62,6 +62,8 @@ The SDK prefix can be a CMake list of installation directories. Studio uses spid
 | Non-Apple image options | Install OpenEXR 3.1.11 or newer for EXR and Little CMS 2 for ICC proof transforms. |
 
 When packaging a desktop build, keep both helper executables, the three compiled catalogs and all dynamically linked codecs accessible. Build the UI library for the same architecture and platform as its consumer. Keep private input files, device profiles, external media and brush libraries outside version control.
+
+For mobile builds, set `STAR_SDK_HOME` to keep installed libraries outside the checkout and `STAR_BUILD_CACHE` to reuse dependency sources and build files. Each root gets a separate directory per target, such as `ipad-arm64`, `ipad-simulator-arm64` or `android-arm64`. Without these variables the script keeps the SDK and dependencies in the target's build directory. The app, artifacts and Android signing key stay in the build directory in either case.
 
 ## Apple builds
 
@@ -107,7 +109,7 @@ python3 tools/ci/build.py android
 
 The script builds a signed ARM64 test APK under `build/ci-android/artifacts/` for Android 10 or later with Vulkan. Keep `build/ci-android/signing/` private and reuse it for upgrades. Removing the key prevents installation over a previous test signed with it. Documents selected through the Android file picker are imported into local storage. To send a saved `.star` or ZIP to another device, open **On this device**, choose the project, then select **Save a copy in Files**.
 
-Add `--package` to any mobile build command to include the APK or Apple app in a ZIP with its sources, notices and quick start. Keep development-signed Apple builds with their intended testers. Only desktop ZIPs are released by the tag workflow.
+Add `--package` to any mobile build command to include the APK or Apple app in a ZIP with component notices and a quick start. Use `--package --with-sources` to include source files. Keep development-signed Apple builds with their intended testers. Only desktop ZIPs are released by the tag workflow.
 
 ## Other entry points
 

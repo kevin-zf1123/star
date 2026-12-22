@@ -6,6 +6,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <SDL3/SDL_surface.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -71,15 +72,37 @@ struct Stream {
         ComPtr<IMFMediaType> type;
         return SUCCEEDED(reader->GetNativeMediaType(stream, 0, &type));
     }
-    ComPtr<IMFMediaType> format(bool audio) {
+    ComPtr<IMFMediaType> format(bool audio, bool planar = true) {
         require(reader->SetStreamSelection(index, TRUE));
         ComPtr<IMFMediaType> config;
         require(MFCreateMediaType(&config));
         require(config->SetGUID(MF_MT_MAJOR_TYPE, audio ? MFMediaType_Audio : MFMediaType_Video));
+        // Prefer the decoder's planar output. Source Reader's thumbnail
+        // converter runs even for the intermediate frames that a seek skips.
+        if (!audio && planar) {
+            ComPtr<IMFMediaType> native;
+            UINT32 layout{}, matrix_hint{}, w{}, h{};
+            if (SUCCEEDED(reader->GetNativeMediaType(index, 0, &native)) &&
+                SUCCEEDED(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &w, &h)) && !(w % 2) && !(h % 2)) {
+                native->GetUINT32(MF_MT_INTERLACE_MODE, &layout);
+                native->GetUINT32(MF_MT_YUV_MATRIX, &matrix_hint);
+                if ((layout == MFVideoInterlace_Progressive || layout == MFVideoInterlace_Unknown ||
+                     layout == MFVideoInterlace_MixedInterlaceOrProgressive) &&
+                    (matrix_hint == MFVideoTransferMatrix_BT601 || matrix_hint == MFVideoTransferMatrix_BT709 ||
+                     matrix_hint == MFVideoTransferMatrix_Unknown)) {
+                    require(config->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
+                    if (SUCCEEDED(reader->SetCurrentMediaType(index, nullptr, config.Get())))
+                        return current_format();
+                }
+            }
+        }
         require(config->SetGUID(MF_MT_SUBTYPE, audio ? MFAudioFormat_PCM : MFVideoFormat_RGB32));
         if (audio)
             require(config->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
         require(reader->SetCurrentMediaType(index, nullptr, config.Get()));
+        return current_format();
+    }
+    ComPtr<IMFMediaType> current_format() const {
         ComPtr<IMFMediaType> selected;
         require(reader->GetCurrentMediaType(index, &selected));
         return selected;
@@ -91,12 +114,16 @@ struct Stream {
         require(reader->SetCurrentPosition(GUID_NULL, at));
         ended = false;
     }
-    ComPtr<IMFSample> read(LONGLONG& pts) {
+    template <class FormatChanged> ComPtr<IMFSample> read(LONGLONG& pts, FormatChanged changed) {
         while (!ended) {
             DWORD flags{};
             ComPtr<IMFSample> sample;
             require(reader->ReadSample(index, 0, nullptr, &flags, &pts, &sample));
-            check(!(flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)));
+            check(!(flags & MF_SOURCE_READERF_ERROR));
+            // An H.264 reader may finalize its output type on the first
+            // decoded sample. Accept the new stride before touching its buffer.
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
+                changed(current_format());
             ended = flags & MF_SOURCE_READERF_ENDOFSTREAM;
             if (sample)
                 return sample;
@@ -112,20 +139,40 @@ class WindowsSource final : public Decoder {
     MediaInfo info_;
     unsigned width{}, height{}, rotation{}, sound_rate{}, tracks{};
     LONG stride{};
+    bool nv12{};
+    SDL_Colorspace yuv{};
+    std::vector<std::uint8_t> upright;
     double begin_{}, end_{}, period{};
     spiderui::Picture image;
     std::int64_t cursor{-1}, base{};
     std::vector<std::int16_t> block;
-    void prepare_video() {
-        auto format = video_.format(false);
+    void prepare_video(const ComPtr<IMFMediaType>& format) {
+        GUID type;
+        require(format->GetGUID(MF_MT_SUBTYPE, &type));
+        nv12 = type == MFVideoFormat_NV12;
+        check(nv12 || type == MFVideoFormat_RGB32);
+        period = 0;
+        rotation = 0;
         require(MFGetAttributeSize(format.Get(), MF_MT_FRAME_SIZE, &width, &height));
-        check(width > 0 && height > 0 && width <= INT_MAX / 4 && height <= INT_MAX);
+        check(width > 0 && height > 0 && width <= INT_MAX / 4 && height <= INT_MAX &&
+              std::uint64_t(width) * height <= 128u * 1024 * 1024);
         UINT32 s;
         if (SUCCEEDED(format->GetUINT32(MF_MT_DEFAULT_STRIDE, &s)))
             stride = LONG(s);
         else
-            require(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &stride));
-        check(stride != LONG_MIN && std::abs(stride) >= LONG(width * 4));
+            require(MFGetStrideForBitmapInfoHeader(type.Data1, width, &stride));
+        check(stride != LONG_MIN && std::abs(stride) >= LONG(nv12 ? width : width * 4));
+        if (nv12) {
+            check(stride > 0 && !(stride % 2));
+            UINT32 matrix = MFVideoTransferMatrix_Unknown, range = MFNominalRange_Unknown;
+            format->GetUINT32(MF_MT_YUV_MATRIX, &matrix);
+            format->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range);
+            const bool hd =
+                matrix == MFVideoTransferMatrix_BT709 || (matrix == MFVideoTransferMatrix_Unknown && height > 576);
+            const bool full = range == MFNominalRange_0_255;
+            yuv = hd ? (full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED)
+                     : (full ? SDL_COLORSPACE_BT601_FULL : SDL_COLORSPACE_BT601_LIMITED);
+        }
         UINT32 n{}, d{};
         if (SUCCEEDED(MFGetAttributeRatio(format.Get(), MF_MT_FRAME_RATE, &n, &d)) && n && d)
             period = double(d) / n;
@@ -139,7 +186,12 @@ class WindowsSource final : public Decoder {
     }
     void prepare_audio() {
         audio_ = std::make_unique<Stream>(file, true);
-        auto format = audio_->format(true);
+        audio_format(audio_->format(true));
+    }
+    void audio_format(const ComPtr<IMFMediaType>& format) {
+        GUID type;
+        require(format->GetGUID(MF_MT_SUBTYPE, &type));
+        check(type == MFAudioFormat_PCM);
         require(format->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sound_rate));
         require(format->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &tracks));
         UINT32 bits{};
@@ -156,7 +208,7 @@ public:
         PropVariantClear(&p);
         info_.audio = video_.exists(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
         if (video_.exists(video_.index))
-            prepare_video();
+            prepare_video(video_.format(false));
         check(info_.seconds > 0 && (info_.audio || info_.video()));
     }
     MediaInfo info() const override { return info_; }
@@ -165,12 +217,26 @@ public:
             return {};
         if (image && time >= begin_ && time < end_)
             return image;
-        if (time < begin_ || time > end_ + period) {
-            video_.seek(time);
+        if (time < begin_ || time > end_ + std::max(.18, period)) {
+            video_.seek(std::max(0., time - .125));
             image.reset();
         }
         LONGLONG pts = 0;
-        while (auto sample = video_.read(pts)) {
+        while (auto sample = video_.read(pts, [&](const auto& type) {
+            prepare_video(type);
+            image.reset();
+        })) {
+            // MF often labels progressive H.264 as mixed until decoding starts.
+            // Keep native deinterlacing for an actual interlaced field.
+            UINT32 interlaced{};
+            if (nv12 && SUCCEEDED(sample->GetUINT32(MFSampleExtension_Interlaced, &interlaced)) && interlaced) {
+                sample.Reset();
+                prepare_video(video_.format(false, false));
+                check(!nv12);
+                video_.seek(std::max(0., time - .125));
+                image.reset();
+                continue;
+            }
             LONGLONG duration = 0;
             sample->GetSampleDuration(&duration);
             const auto start = pts / clock_rate, end = start + (duration > 0 ? duration / clock_rate : period);
@@ -180,11 +246,26 @@ public:
             end_ = end;
             Lock input(sample.Get());
             auto row = std::size_t(std::abs(stride));
-            check(row * (height - 1) + width * 4 <= input.size);
             auto out = std::make_shared<spiderui::Image>(info_.width, info_.height);
             out->color_space = 1;
+            if (nv12) {
+                auto needed = std::uint64_t(row) * (height + (height + 1) / 2);
+                check(needed <= input.size);
+                if (rotation)
+                    upright.resize(out->rgba.size());
+                auto* target = rotation ? upright.data() : out->rgba.data();
+                check(SDL_ConvertPixelsAndColorspace(int(width), int(height), SDL_PIXELFORMAT_NV12, yuv, 0, input.data,
+                                                     int(row), SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 0, target,
+                                                     int(width) * 4));
+                if (!rotation) {
+                    image = out;
+                    return image;
+                }
+                row = std::size_t(width) * 4;
+            } else
+                check(row * (height - 1) + width * 4 <= input.size);
             for (unsigned y = 0; y < height; ++y) {
-                auto* src = input.data + (stride < 0 ? height - 1 - y : y) * row;
+                auto* src = (nv12 ? upright.data() : input.data) + (stride < 0 ? height - 1 - y : y) * row;
                 for (unsigned x = 0; x < width; ++x, src += 4) {
                     std::size_t ox = x, oy = y;
                     if (rotation == 90) {
@@ -200,9 +281,9 @@ public:
                         oy = width - 1 - x;
                     }
                     auto* dest = out->rgba.data() + (oy * out->width + ox) * 4;
-                    dest[0] = src[2];
+                    dest[0] = src[nv12 ? 0 : 2];
                     dest[1] = src[1];
-                    dest[2] = src[0];
+                    dest[2] = src[nv12 ? 2 : 0];
                     dest[3] = 255;
                 }
             }
@@ -224,10 +305,14 @@ public:
             block.clear();
         }
         while (out.size() >= channels) {
-            const double target = double(cursor) * sound_rate / rate;
+            double target = double(cursor) * sound_rate / rate;
             while (block.empty() || target >= base + std::int64_t(block.size() / tracks)) {
                 LONGLONG pts = 0;
-                auto sample = audio_->read(pts);
+                auto sample = audio_->read(pts, [&](const auto& type) {
+                    audio_format(type);
+                    target = double(cursor) * sound_rate / rate;
+                    block.clear();
+                });
                 if (!sample)
                     return;
                 Lock input(sample.Get());
@@ -242,8 +327,7 @@ public:
                 auto next = std::min(index + 1, block.size() / tracks - 1);
                 for (int c = 0; c < channels; ++c) {
                     auto ch = std::min<unsigned>(c, tracks - 1);
-                    out[c] = std::lerp(float(block[index * tracks + ch]),
-                                       float(block[next * tracks + ch]),
+                    out[c] = std::lerp(float(block[index * tracks + ch]), float(block[next * tracks + ch]),
                                        float(target - base - index)) /
                              32768.f;
                 }
@@ -265,9 +349,7 @@ class WindowsMp4 final : public MovieWriter {
     std::int64_t samples{};
     Bytes yuv;
     static void ok(HRESULT status) { encoded(SUCCEEDED(status)); }
-    static LONGLONG timestamp(std::int64_t n, unsigned scale) {
-        return std::llround(double(n) * clock_rate / scale);
-    }
+    static LONGLONG timestamp(std::int64_t n, unsigned scale) { return std::llround(double(n) * clock_rate / scale); }
     ComPtr<IMFMediaType> video_type(bool output) {
         ComPtr<IMFMediaType> t;
         ok(MFCreateMediaType(&t));
@@ -346,13 +428,17 @@ public:
         ok(MFCreateAttributes(&attributes, 1));
         ok(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE));
         ok(MFCreateSinkWriterFromURL(file.c_str(), nullptr, attributes.Get(), &writer));
-        ok(writer->AddStream(video_type(true).Get(), &video));
-        ok(writer->SetInputMediaType(video, video_type(false).Get(), nullptr));
-        if (spec.audio) {
-            ok(writer->AddStream(sound_type(true).Get(), &audio));
-            ok(writer->SetInputMediaType(audio, sound_type(false).Get(), nullptr));
-        }
+    }
+    bool start() {
+        // A sink may exist even when H.264 or AAC negotiation is unavailable.
+        if (FAILED(writer->AddStream(video_type(true).Get(), &video)) ||
+            FAILED(writer->SetInputMediaType(video, video_type(false).Get(), nullptr)))
+            return false;
+        if (spec.audio && (FAILED(writer->AddStream(sound_type(true).Get(), &audio)) ||
+                           FAILED(writer->SetInputMediaType(audio, sound_type(false).Get(), nullptr))))
+            return false;
         ok(writer->BeginWriting());
+        return true;
     }
     void append(std::span<const std::uint8_t> rgba, bool hold) override {
         poll_export(stop);
@@ -362,15 +448,10 @@ public:
         if (spec.audio) {
             auto channels_in = spec.audio(index);
             std::vector<std::int16_t> pcm(channels_in.size());
-            std::ranges::transform(channels_in, pcm.begin(), [](float x) {
-                return std::int16_t(std::lround(std::clamp(x, -1.f, 1.f) * 32767));
-            });
+            std::ranges::transform(channels_in, pcm.begin(),
+                                   [](float x) { return std::int16_t(std::lround(std::clamp(x, -1.f, 1.f) * 32767)); });
             const auto next = samples + std::int64_t(pcm.size() / channels);
-            send(audio,
-                 pcm.data(),
-                 pcm.size() * sizeof(std::int16_t),
-                 timestamp(samples, rate),
-                 timestamp(next, rate));
+            send(audio, pcm.data(), pcm.size() * sizeof(std::int16_t), timestamp(samples, rate), timestamp(next, rate));
             samples = next;
         }
         ++index;
@@ -381,9 +462,18 @@ public:
         ok(writer->Finalize());
     }
 };
-} // namespace
+}  // namespace
 std::unique_ptr<MovieWriter> native_mp4(const fs::path& path, MovieSpec spec, std::stop_token stop) {
-    return std::make_unique<WindowsMp4>(path, std::move(spec), stop);
+#ifdef STAR_MOVIE_JPEG
+    // Under Wine the first failed AddStream can leave the next one blocked.
+    // Use the built-in MP4 writer without starting Media Foundation there.
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
+        return {};
+#endif
+    auto writer = std::make_unique<WindowsMp4>(path, std::move(spec), stop);
+    if (!writer->start())
+        return {};
+    return writer;
 }
 std::unique_ptr<Decoder> open(const fs::path& file) {
     if (!file.is_absolute() || !fs::is_regular_file(file))
@@ -396,8 +486,8 @@ spiderui::Picture system_image(const fs::path& file) {
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         return {};
     ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromFilename(
-            file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)))
+    if (FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                                  &decoder)))
         return {};
     ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(decoder->GetFrame(0, &frame)))
@@ -407,11 +497,7 @@ spiderui::Picture system_image(const fs::path& file) {
         return {};
     ComPtr<IWICFormatConverter> converted;
     if (FAILED(factory->CreateFormatConverter(&converted)) ||
-        FAILED(converted->Initialize(frame.Get(),
-                                     GUID_WICPixelFormat32bppRGBA,
-                                     WICBitmapDitherTypeNone,
-                                     nullptr,
-                                     0,
+        FAILED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
                                      WICBitmapPaletteTypeCustom)))
         return {};
     auto picture = std::make_shared<spiderui::Image>(w, h);
@@ -420,4 +506,4 @@ spiderui::Picture system_image(const fs::path& file) {
         return {};
     return picture;
 }
-} // namespace retas::studio::media
+}  // namespace retas::studio::media

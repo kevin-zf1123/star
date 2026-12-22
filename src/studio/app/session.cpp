@@ -16,23 +16,9 @@ void App::add_windows(SessionView& view, std::uint64_t serial) const {
         auto pos = slot == active_view ? live_position() : stored;
         if (pos.serial != serial)
             continue;
-        view.windows.push_back({slot,
-                                pos.drawing,
-                                pos.bank,
-                                pos.track,
-                                pos.frame,
-                                pos.first_track,
-                                pos.first_frame,
-                                pos.zoom,
-                                pos.angle,
-                                pos.pan.x,
-                                pos.pan.y,
-                                pos.sheet,
-                                pos.unbound,
-                                pos.hidden,
-                                pos.flip_x,
-                                pos.flip_y,
-                                slot == active_view});
+        view.windows.push_back({slot, pos.drawing, pos.bank, pos.track, pos.frame, pos.first_track, pos.first_frame,
+                                pos.zoom, pos.angle, pos.pan.x, pos.pan.y, pos.sheet, pos.unbound, pos.hidden,
+                                pos.flip_x, pos.flip_y, slot == active_view});
     }
 }
 std::map<std::uint64_t, App::SessionVersion> App::group_version() const {
@@ -43,9 +29,10 @@ std::map<std::uint64_t, App::SessionVersion> App::group_version() const {
         v.serial = serial;
         v.active = state.project.active_id();
         v.sheet = state.project.sheet() ? state.project.sheet()->state_generation() : 0;
+        v.timelines = state.project.timeline_revision();
         v.mapping = state.project.mapping_revision();
         v.media = state.project.media().revision();
-        v.light=state.project.light_version();
+        v.light = state.project.light_version();
         v.view = state.session_view();
         add_windows(v.view, serial);
         for (auto& d : state.project.drawings())
@@ -65,7 +52,7 @@ bool App::checkpoint_group(bool force, bool quit, bool discard) {
         return false;
     if (!force && (scene().captured() || scene().modal() || playing || motion))
         return false;
-    autosave.due = Clock::now() + std::chrono::seconds(preferences_.every_step?60:preferences_.autosave_seconds);
+    autosave.due = Clock::now() + std::chrono::seconds(preferences_.every_step ? 60 : preferences_.autosave_seconds);
     auto versions = group_version();
     if (!force && saved_active == project_serial && versions == saved_group)
         return false;
@@ -73,18 +60,19 @@ bool App::checkpoint_group(bool force, bool quit, bool discard) {
     members.push_back({recovery_key, &project, versions.at(project_serial).view});
     for (auto& [serial, s] : parked)
         members.push_back({s.recovery_key, &s.project, versions.at(serial).view});
-    const bool local=recovery_pending() && !quit && !discard;
+    const bool local = recovery_pending() && !quit && !discard;
     try {
-        group_job = SessionArchive::save_group(std::move(members),
-                                               session_path(),
-                                               !local && preferences_.write_back && !discard && preferences_.auto_enabled(),
-                                               preferences_.saved_minimum_width,
-                                               discard);
+        group_job =
+            SessionArchive::save_group(std::move(members), session_path(),
+                                       !local && preferences_.write_back && !discard && preferences_.auto_enabled(),
+                                       preferences_.saved_minimum_width, discard);
         group_saving = true;
-        if(recovery==Recovery::Pending)recovery=Recovery::Writing;
+        if (recovery == Recovery::Pending)
+            recovery = Recovery::Writing;
         for (auto& [_, s] : parked) {
             s.group_saving = true;
-            if(s.recovery==Recovery::Pending)s.recovery=Recovery::Writing;
+            if (s.recovery == Recovery::Pending)
+                s.recovery = Recovery::Writing;
         }
         saved_group = std::move(versions);
         saved_active = project_serial;
@@ -92,10 +80,13 @@ bool App::checkpoint_group(bool force, bool quit, bool discard) {
         group_discard = discard;
         group_again = false;
     } catch (const std::exception& e) {
-        if(local) {
-            if(recovery==Recovery::Pending)recovery=Recovery::Failed;
-            for(auto& [_,s]:parked)if(s.recovery==Recovery::Pending)s.recovery=Recovery::Failed;
-            rebuild=true;
+        if (local) {
+            if (recovery == Recovery::Pending)
+                recovery = Recovery::Failed;
+            for (auto& [_, s] : parked)
+                if (s.recovery == Recovery::Pending)
+                    s.recovery = Recovery::Failed;
+            rebuild = true;
         }
         message(tr("session.failed") + tr(e.what()));
     }
@@ -129,13 +120,14 @@ void App::poll_group() {
             if (!SessionArchive::finish(owner->project, part))
                 clean = false;
             owner->checkpoint_notice(part);
-            if(!result.published && owner->recovery==Recovery::Local)owner->recovery=Recovery::Failed;
+            if (!result.published && owner->recovery == Recovery::Local)
+                owner->recovery = Recovery::Failed;
         }
         if (!result.error.empty() || !result.published) {
             saved_group.clear();
             message(tr(result.published ? "session.local_fallback" : "session.failed") +
-                    (save_error.empty()?tr(result.error):save_error));
-            rebuild=true;
+                    (save_error.empty() ? tr(result.error) : save_error));
+            rebuild = true;
             return;
         }
         if (again || !clean || (quit && (current != saved_group || saved_active != project_serial))) {
@@ -148,12 +140,15 @@ void App::poll_group() {
             return;
         }
         update_caption();
-        message(!save_error.empty()?recovery_notice():tr("session.saved"), false);
+        message(!save_error.empty() ? recovery_notice() : tr("session.saved"), false);
         rebuild = true;
     } catch (const std::exception& e) {
-        if(recovery==Recovery::Writing)recovery=Recovery::Failed;
-        for(auto& [_,s]:parked)if(s.recovery==Recovery::Writing)s.recovery=Recovery::Failed;
-        rebuild=true;
+        if (recovery == Recovery::Writing)
+            recovery = Recovery::Failed;
+        for (auto& [_, s] : parked)
+            if (s.recovery == Recovery::Writing)
+                s.recovery = Recovery::Failed;
+        rebuild = true;
         saved_group.clear();
         message(tr("session.failed") + tr(e.what()));
     }
@@ -161,6 +156,10 @@ void App::poll_group() {
 void App::restore_projects(RestoredSession& restored) {
     if (!restored.key.empty())
         recovery_key = restored.key;
+    else if (!restored.view.local_recording.empty() && project.source_path().empty())
+        recovery_key = restored.view.local_recording;
+    if (project.source_path().empty())
+        attach_recording(*this);
     if (restored.partial)
         message(tr("views.missing"));
     documents.clear();
@@ -198,11 +197,13 @@ void App::restore_projects(RestoredSession& restored) {
         auto& s = parked[++next_serial];
         s.project_serial = next_serial;
         s.project = std::move(other.project);
+        restore_local_media(s.project);
         s.masks.inspect(s.project);
-        s.project.set_light_defaults(preferences_.table.through_on_flip,preferences_.onion_steps);
+        s.project.set_light_defaults(preferences_.table.through_on_flip, preferences_.onion_steps);
         s.project.set_original_opacity(preferences_.table.original_opacity());
         s.profile = std::move(other.profile);
         s.recovery_key = other.key;
+        attach_recording(s);
         s.autosave.due = autosave.due;
         auto& p = s.project;
         s.playback = other.view.playback;
@@ -218,7 +219,7 @@ void App::restore_projects(RestoredSession& restored) {
         s.mode = v.mode;
         if (auto* sheet = p.sheet()) {
             auto& g = sheet->data().general;
-            s.range_end = std::size_t(g.frame_count - 1);
+            s.range_end = std::size_t(p.frame_count() - 1);
             s.track = std::min(v.track, std::size_t(g.layer_count - 1));
             s.frame = std::min(v.frame, s.range_end);
             p.seek(s.bank, s.track, s.frame);
@@ -241,7 +242,8 @@ void App::restore_projects(RestoredSession& restored) {
 }
 void App::restore_session() {
     auto path = session_path();
-    if (opening.valid() || writing() || project.modified() || project.light_modified() || !parked.empty() || path.empty())
+    if (opening.valid() || writing() || project.modified() || project.light_modified() || !parked.empty() ||
+        path.empty())
         return;
     auto result = std::make_shared<RestoredSession>();
     autosave.restoring = result;
@@ -276,9 +278,9 @@ void App::restore_view(RestoredSession restored) {
     profile = std::move(restored.profile);
     display_changed();
     mode_change(v.mode);
-    const auto* requested=keys.slot(v.subtool);
-    if (!brush_book.ready && (v.tool==tool_code(Tool::Ink) ||
-        (requested && requested->owns_tip() && v.tool==tool_code(requested->tool))))
+    const auto* requested = keys.slot(v.subtool);
+    if (!brush_book.ready && (v.tool == tool_code(Tool::Ink) ||
+                              (requested && requested->owns_tip() && v.tool == tool_code(requested->tool))))
         brush_book.restore = v.subtool;
     if (auto tool = native_tool(v.tool); tool && tool_choice(*tool)) {
         auto slot = keys.slot(v.subtool);
@@ -298,10 +300,11 @@ void App::restore_view(RestoredSession restored) {
 App::SessionVersion App::version() const {
     SessionVersion rev;
     rev.serial = project_serial;
+    rev.timelines = project.timeline_revision();
     rev.active = project.active_id();
     rev.mapping = project.mapping_revision();
     rev.media = project.media().revision();
-    rev.light=project.light_version();
+    rev.light = project.light_version();
     if (auto score = project.sheet())
         rev.sheet = score->state_generation();
     for (auto& d : project.drawings())
@@ -319,58 +322,77 @@ bool App::observe_autosave_edits() {
     // inexpensive project counters. A background batch or an explicit
     // refresh also checks inactive drawings. Panning and opening a menu
     // must not generate a save to a local-only recovery session.
-    auto changed=[this](ProjectSession& s,const SessionVersion* baseline) {
-        const auto& p=s.project;
+    auto changed = [this](ProjectSession& s, const SessionVersion* baseline) {
+        const auto& p = s.project;
         AutoSave::ObservedEdit current{};
-        if(p.active_id())current.drawing=p.key(p.active_id());
-        if(auto* sheet=p.sheet())current.sheet=sheet->state_generation();
-        current.mapping=p.mapping_revision();current.media=p.media().revision();current.light=p.light_revision();
-        auto& state=s.autosave;
-        if(!state.check_edit && state.observed==current)return false;
-        state.observed=current;
-        state.check_edit=false;
-        if(!p.modified() && !p.light_modified())return false;
-        if(!baseline || baseline->serial!=s.project_serial || current.sheet!=baseline->sheet ||
-           current.media!=baseline->media || current.mapping!=baseline->mapping || p.light_version()!=baseline->light)
+        if (p.active_id())
+            current.drawing = p.key(p.active_id());
+        if (auto* sheet = p.sheet())
+            current.sheet = sheet->state_generation();
+        current.mapping = p.mapping_revision();
+        current.media = p.media().revision();
+        current.light = p.light_revision();
+        current.timing = p.timing_revision();
+        auto& state = s.autosave;
+        if (!state.check_edit && state.observed == current)
+            return false;
+        state.observed = current;
+        state.check_edit = false;
+        if (!p.modified() && !p.light_modified())
+            return false;
+        if (!baseline || baseline->serial != s.project_serial || current.sheet != baseline->sheet ||
+            current.media != baseline->media || current.mapping != baseline->mapping ||
+            p.light_version() != baseline->light || p.timeline_revision() != baseline->timelines)
             return true;
-        std::size_t n=0;
-        for(auto& art:p.drawings())if(!art.reference_only) {
-            if(n>=baseline->drawings.size() || baseline->drawings[n++]!=p.key(art.id))return true;
-        }
-        return n!=baseline->drawings.size();
+        std::size_t n = 0;
+        for (auto& art : p.drawings())
+            if (!art.reference_only) {
+                if (n >= baseline->drawings.size() || baseline->drawings[n++] != p.key(art.id))
+                    return true;
+            }
+        return n != baseline->drawings.size();
     };
-    if(parked.empty())return changed(*this,&autosave.captured);
-    auto group=[&](ProjectSession& s) {
-        auto i=saved_group.find(s.project_serial);
-        return changed(s,i==saved_group.end()?nullptr:&i->second);
+    if (parked.empty())
+        return changed(*this, &autosave.captured);
+    auto group = [&](ProjectSession& s) {
+        auto i = saved_group.find(s.project_serial);
+        return changed(s, i == saved_group.end() ? nullptr : &i->second);
     };
-    bool update=group(*this);
-    for(auto& [_,s]:parked)if(group(s))update=true;
+    bool update = group(*this);
+    for (auto& [_, s] : parked)
+        if (group(s))
+            update = true;
     return update;
 }
 bool App::checkpoint(bool force, bool quit, bool discard) {
     auto& a = autosave;
     auto path = session_path();
-    const bool local=recovery_pending() && !quit && !discard;
+    const bool local = recovery_pending() && !quit && !discard;
     if (path.empty() || !project_serial || a.suspended || settings_error) {
-        if(local) {
-            if(recovery==Recovery::Pending)recovery=Recovery::Failed;
-            for(auto& [_,s]:parked)if(s.recovery==Recovery::Pending)s.recovery=Recovery::Failed;
-            rebuild=true;
+        if (local) {
+            if (recovery == Recovery::Pending)
+                recovery = Recovery::Failed;
+            for (auto& [_, s] : parked)
+                if (s.recovery == Recovery::Pending)
+                    s.recovery = Recovery::Failed;
+            rebuild = true;
         }
         return false;
     }
-    if(local)force=true;
+    if (local)
+        force = true;
     auto now = Clock::now();
-    if(!force && (!preferences_.auto_enabled() || now<a.due)) {
-        if(!preferences_.every_step || busy() || has_background_writes() || group_job.valid() ||
-           gesture || helper_drag || dragging || dialog || scene().captured() || scene().modal() ||
-           playing || motion || opening.valid() || !observe_autosave_edits())return false;
+    if (!force && (!preferences_.auto_enabled() || now < a.due)) {
+        if (!preferences_.every_step || busy() || has_background_writes() || group_job.valid() || gesture ||
+            helper_drag || dragging || dialog || scene().captured() || scene().modal() || playing || motion ||
+            opening.valid() || !observe_autosave_edits())
+            return false;
     }
     if (!parked.empty() || group_job.valid())
         return checkpoint_group(force, quit, discard);
-    if (masks.busy() || shadows.busy() || !shadows.saves.empty() || opening.valid() || a.media.valid() || work_job.valid() || cut.job.valid() || xview.adding.valid() || dialog || gesture ||
-        helper_drag || dragging || !saving.empty() || a.score.valid())
+    if (masks.busy() || shadows.busy() || !shadows.saves.empty() || opening.valid() || a.media.valid() ||
+        work_job.valid() || cut.job.valid() || xview.adding.valid() || dialog || gesture || helper_drag || dragging ||
+        !saving.empty() || a.score.valid())
         return false;
     if (a.job.valid()) {
         a.quit |= quit;
@@ -380,7 +402,7 @@ bool App::checkpoint(bool force, bool quit, bool discard) {
     }
     if (!force && (scene().captured() || scene().modal() || playing || motion))
         return false;
-    a.due = now + std::chrono::seconds(preferences_.every_step?60:preferences_.autosave_seconds);
+    a.due = now + std::chrono::seconds(preferences_.every_step ? 60 : preferences_.autosave_seconds);
     auto current = version();
     if (!force && current == a.captured)
         return false;
@@ -388,15 +410,16 @@ bool App::checkpoint(bool force, bool quit, bool discard) {
     a.quit = quit;
     a.discard = discard;
     try {
-        a.job = SessionArchive::save(project,
-                                     a.captured.view,
-                                     path,
+        a.job = SessionArchive::save(project, a.captured.view, path,
                                      !local && preferences_.write_back && !discard && preferences_.auto_enabled(),
-                                     preferences_.saved_minimum_width,
-                                     discard);
-        if(recovery==Recovery::Pending)recovery=Recovery::Writing;
+                                     preferences_.saved_minimum_width, discard);
+        if (recovery == Recovery::Pending)
+            recovery = Recovery::Writing;
     } catch (const std::exception& e) {
-        if(recovery==Recovery::Pending){recovery=Recovery::Failed;rebuild=true;}
+        if (recovery == Recovery::Pending) {
+            recovery = Recovery::Failed;
+            rebuild = true;
+        }
         a.captured = {};
         a.quit = false;
         message(tr("session.failed") + tr(e.what()));
@@ -404,7 +427,10 @@ bool App::checkpoint(bool force, bool quit, bool discard) {
     return true;
 }
 void App::queue_sheet(const fs::path& path, bool batch) {
-    if(project.pending_relocations() && path==project.sheet_path()) {save_all();return;}
+    if ((project.pending_relocations() || project.timeline_count() > 1) && path == project.sheet_path()) {
+        save_all();
+        return;
+    }
     if (writing())
         throw std::logic_error(tr("app.wait_for_background_saves_to_finish"));
     autosave.manual_sheet = !batch;
@@ -423,14 +449,15 @@ void App::poll_checkpoint() {
             auto result = a.job.get();
             auto live = version();
             const bool changed = live.drawings != a.captured.drawings || live.sheet != a.captured.sheet ||
-                                 live.mapping != a.captured.mapping || live.media != a.captured.media || live.light != a.captured.light ||
-                                 (a.quit && live != a.captured);
+                                 live.mapping != a.captured.mapping || live.media != a.captured.media ||
+                                 live.light != a.captured.light || (a.quit && live != a.captured);
             const bool same = a.captured.serial == project_serial;
             const bool clean = same && SessionArchive::finish(project, result);
-            if(same) {
-                auto previous=recovery;
+            if (same) {
+                auto previous = recovery;
                 checkpoint_notice(result);
-                if(previous!=recovery || !result.error.empty())rebuild=true;
+                if (previous != recovery || !result.error.empty())
+                    rebuild = true;
             }
             if (!same) {
                 a.quit = a.again = false;
@@ -438,7 +465,7 @@ void App::poll_checkpoint() {
             }
             if (!result.drawings.empty() || result.sheet || result.package) {
                 update_caption();
-                rebuild=true;
+                rebuild = true;
             }
             if (!result.error.empty() || !result.published) {
                 a.quit = a.again = false;
@@ -463,12 +490,14 @@ void App::poll_checkpoint() {
             a.captured = {};
             a.quit = a.again = false;
             save_error = tr(e.what());
-            recovery=Recovery::Failed;
-            rebuild=true;
+            save_target = write_destination();
+            save_warning = SaveWarning::Options;
+            recovery = Recovery::Failed;
+            rebuild = true;
             message(tr("session.failed") + save_error);
         }
     }
     if (!a.job.valid())
         checkpoint();
 }
-} // namespace retas::studio
+}  // namespace retas::studio

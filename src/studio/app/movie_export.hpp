@@ -1,5 +1,6 @@
 #pragma once
 #include "../media/movie_writer.hpp"
+#include "../media/recording_codec.hpp"
 #include "../media/image.hpp"
 #include "frame_store.hpp"
 #include <future>
@@ -10,6 +11,7 @@ struct MoviePreferences {
     media::MovieFormat format{media::MovieFormat::Mp4};
     bool ask{true}, range{}, sound{}, underlay{}, folder{}, layers{}, lo{};
     bool show_shadow{true};
+    bool timeline{};
     std::string base;
     fs::path directory;
     Bytes bookmark;
@@ -27,7 +29,7 @@ struct MovieStatus {
     std::atomic<State> state{State::Pending};
     std::stop_source cancel;
     std::atomic_size_t frames{}, reused{};
-    std::size_t total{};
+    std::atomic_size_t total{};
     fs::path file;
     std::string title, error;
     bool stop();
@@ -38,16 +40,19 @@ struct MoviePlan {
     std::shared_ptr<FrameStore> cache;
     std::shared_ptr<StarPackage> package;
     std::vector<MediaClip> sound, underlay;
+    TimelineStage stage;
+    int paper_width{}, paper_height{};
+    std::array<std::uint8_t, 3> paper{255, 255, 255};
+    bool transparent_cache{};
+    bool needs_alpha() const {
+        return transparent_cache || !underlay.empty() || paper != std::array<std::uint8_t, 3>{255, 255, 255};
+    }
     unsigned fps{};
     bool show_shadow{};
     std::string title;
-    static MoviePlan capture(const Project&,
-                             std::span<const MotionTrack>,
-                             std::size_t first,
-                             std::size_t last,
-                             const MoviePreferences&,
-                             std::shared_ptr<FrameStore>,
-                             std::optional<MediaClip> native_audio);
+    static MoviePlan capture(const Project&, std::span<const MotionTrack>, std::size_t first, std::size_t last,
+                             const MoviePreferences&, std::shared_ptr<FrameStore>,
+                             std::optional<MediaClip> native_audio, std::span<const ExposureStyle> styles = {});
     fs::path write(const MovieTarget&, MovieStatus&, const fs::path& worker, unsigned threads) &&;
 };
 class MovieQueue {
@@ -57,6 +62,7 @@ class MovieQueue {
         MovieTarget target;
         fs::path worker;
         unsigned threads{};
+        std::future<media::RecordingExport> recording;
     };
     std::deque<Job> jobs_;
     std::future<fs::path> writer_;
@@ -75,15 +81,32 @@ public:
         return list;
     }
     std::shared_ptr<MovieStatus> submit(MoviePlan, MovieTarget, fs::path worker, unsigned threads);
+    std::shared_ptr<MovieStatus> submit_recording(std::future<media::RecordingExport>, MovieTarget, std::string title,
+                                                  std::size_t count);
     std::shared_ptr<MovieStatus> poll();
     void clear_result() { last_.reset(); }
+};
+struct PlaybackLayers {
+    std::vector<MotionTrack> tracks;
+    std::vector<ExposureStyle> styles;
+    std::vector<MotionTrack> visible_tracks() const {
+        if (styles.empty())
+            return tracks;
+        std::vector<MotionTrack> list;
+        for (std::size_t i = 0; i < tracks.size(); ++i)
+            if (styles.at(i).opacity)
+                list.push_back(tracks[i]);
+        return list;
+    }
+    bool operator==(const PlaybackLayers&) const = default;
 };
 struct MovieDialog {
     bool visible{}, settings{}, from_playback{};
     MoviePreferences draft, initial;
-    std::vector<MotionTrack> tracks;
+    PlaybackLayers authored, playback;
+    const PlaybackLayers& source() const { return draft.timeline ? playback : authored; }
     std::size_t first{}, last{};
     std::uint64_t serial{};
     std::string error;
 };
-} // namespace retas::studio
+}  // namespace retas::studio

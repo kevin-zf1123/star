@@ -4,8 +4,8 @@
 
 namespace retas {
 struct ColorReplaceRule {
-    Pixel source{65535,65535,65535,65535};
-    Pixel destination{65535,65535,65535,65535};
+    Pixel source{65535, 65535, 65535, 65535};
+    Pixel destination{65535, 65535, 65535, 65535};
     std::int32_t done{};
     auto operator<=>(const ColorReplaceRule&) const = default;
 };
@@ -28,8 +28,7 @@ inline constexpr std::size_t max_generated_color_replace_rules = 255;
 // PaintMan compares flattened byte-color images by coordinate. The first
 // destination observed for each differing source color wins; emitted rules
 // are ordered by the packed source color and enabled.
-ColorReplaceRules generate_color_replace_rules(const Raster& source,
-                                                const Raster& destination);
+ColorReplaceRules generate_color_replace_rules(const Raster& source, const Raster& destination);
 
 enum class ColorReplaceMode { Normal, WhiteIsEmpty, Nonwhite, RgbKeepAlpha };
 struct ColorReplaceResult {
@@ -37,14 +36,13 @@ struct ColorReplaceResult {
     bool cancelled{};
     std::uint64_t materialized_tiles{};
     std::uint64_t metadata_records_changed{};
-    bool modified() const {
-        return changed_pixels || materialized_tiles || metadata_records_changed;
-    }
+    bool modified() const { return changed_pixels || materialized_tiles || metadata_records_changed; }
 };
 // These workers leave the input unchanged on cancellation or exception.
 ColorReplaceResult replace_colors(Raster& image, std::span<const ColorReplaceRule> rules,
-                                 ColorReplaceMode mode=ColorReplaceMode::Normal,
-                                 std::stop_token stop={},std::array<std::uint64_t,2>* cumulative=nullptr);
+                                  ColorReplaceMode mode = ColorReplaceMode::Normal, std::stop_token stop = {},
+                                  std::array<std::uint64_t, 2>* cumulative = nullptr);
 ColorReplaceResult replace_colors(DocumentData& document, std::span<const ColorReplaceRule> rules,
-                                 std::stop_token stop={},std::optional<std::size_t> owner={},std::array<std::uint64_t,2>* cumulative=nullptr);
-}
+                                  std::stop_token stop = {}, std::optional<std::size_t> owner = {},
+                                  std::array<std::uint64_t, 2>* cumulative = nullptr);
+}  // namespace retas

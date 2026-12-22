@@ -7,12 +7,13 @@
 #include <vector>
 
 namespace retas {
-std::string_view next_tool_shortcut(const ShortcutProfile& profile, char16_t key,
-                                    std::string_view current, const DocumentData* document) {
+std::string_view next_tool_shortcut(const ShortcutProfile& profile, char16_t key, std::string_view current,
+                                    const DocumentData* document) {
     std::vector<std::string_view> candidates;
     for (const auto& tool : factory_tools) {
         // TRNS, BFIL, FRMV and VPMV have no keyboard route in the desktop.
-        if (!tool.key) continue;
+        if (!tool.key)
+            continue;
         const auto binding = std::ranges::find(profile.tools, tool.tag, &ToolBinding::tag);
         if (binding != profile.tools.end() && binding->key == key)
             candidates.push_back(tool.mnemonic);
@@ -25,7 +26,8 @@ std::string_view next_tool_shortcut(const ShortcutProfile& profile, char16_t key
                 candidates.insert(it == candidates.end() ? it : std::next(it), tool);
             };
             insert_after("JINT", "LSMT");
-            if (can_stylos_line_push(*document)) insert_after("LVOL", "LPUS");
+            if (can_stylos_line_push(*document))
+                insert_after("LVOL", "LPUS");
             std::erase(candidates, "LCOL");
         }
         constexpr auto pen_tag = 0x50454e20u;
@@ -34,9 +36,11 @@ std::string_view next_tool_shortcut(const ShortcutProfile& profile, char16_t key
             candidates.push_back("PEN ");
     }
 
-    if (candidates.empty()) return {};
+    if (candidates.empty())
+        return {};
     auto it = std::ranges::find(candidates, current);
-    if (it == candidates.end() || ++it == candidates.end()) return candidates.front();
+    if (it == candidates.end() || ++it == candidates.end())
+        return candidates.front();
     return *it;
 }
-}
+}  // namespace retas

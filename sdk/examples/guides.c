@@ -44,40 +44,13 @@ RETAS_EXPORT int32_t RETAS_CALL retas_plugin_load(const retas_host_v1* h, retas_
         return RETAS_INVALID;
     const char* items[] = {"Horizontal", "Vertical"};
     const retas_control_v1 controls[] = {
-        {sizeof(retas_control_v1),
-         1,
-         RETAS_BUTTON,
-         RETAS_TOOL_PANEL,
-         "Next drawing",
-         "Switch drawing without saving",
-         0,
-         1,
-         0,
-         NULL,
-         0},
+        {sizeof(retas_control_v1), 1, RETAS_BUTTON, RETAS_TOOL_PANEL, "Next drawing", "Switch drawing without saving",
+         0, 1, 0, NULL, 0},
         {sizeof(retas_control_v1), 2, RETAS_SLIDER, RETAS_INSPECTOR, "Guide width", "Pixels", 1, 24, 3, NULL, 0},
-        {sizeof(retas_control_v1),
-         3,
-         RETAS_DROPDOWN,
-         RETAS_INSPECTOR,
-         "Direction",
-         "Guide direction",
-         0,
-         1,
-         0,
-         items,
+        {sizeof(retas_control_v1), 3, RETAS_DROPDOWN, RETAS_INSPECTOR, "Direction", "Guide direction", 0, 1, 0, items,
          2},
-        {sizeof(retas_control_v1),
-         4,
-         RETAS_BUTTON,
-         RETAS_INSPECTOR,
-         "Draw guide",
-         "Commit one undoable vector line",
-         0,
-         1,
-         0,
-         NULL,
-         0}};
+        {sizeof(retas_control_v1), 4, RETAS_BUTTON, RETAS_INSPECTOR, "Draw guide", "Commit one undoable vector line", 0,
+         1, 0, NULL, 0}};
     for (unsigned i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
         int32_t status = h->add_control(h->user, &controls[i]);
         if (status != RETAS_OK)

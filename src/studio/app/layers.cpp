@@ -34,66 +34,79 @@ struct StackDrag : std::enable_shared_from_this<StackDrag> {
     };
     std::vector<Row> entries;
     std::optional<Target> hover;
-    Id port{},marker{};
-    std::function<void(folders::Item,Target,unsigned)> drop;
-    std::optional<Target> target(ui::Scene& scene,ui::Point at) const {
-        const auto box=scene.bounds(port);
-        if(!box.contains(at))return {};
-        const auto y=at.y-box.y+scene.scroll_y(port);
-        for(const auto& row:entries) {
-            if(y>=row.bottom)continue;
-            if(row.item.folder && y>=row.top+6 && y<row.top+24)
-                return Target{row.item.folder,row.child_count,row.top,true};
-            const bool above=y<row.top+std::min(15.f,(row.bottom-row.top)*.5f);
-            return Target{row.parent,row.index+unsigned(above),above?row.top:row.bottom,false};
+    Id port{}, marker{};
+    std::function<void(folders::Item, Target, unsigned)> drop;
+    std::optional<Target> target(ui::Scene& scene, ui::Point at) const {
+        const auto box = scene.bounds(port);
+        if (!box.contains(at))
+            return {};
+        const auto y = at.y - box.y + scene.scroll_y(port);
+        for (const auto& row : entries) {
+            if (y >= row.bottom)
+                continue;
+            if (row.item.folder && y >= row.top + 6 && y < row.top + 24)
+                return Target{row.item.folder, row.child_count, row.top, true};
+            const bool above = y < row.top + std::min(15.f, (row.bottom - row.top) * .5f);
+            return Target{row.parent, row.index + unsigned(above), above ? row.top : row.bottom, false};
         }
-        return entries.empty()?std::optional<Target>{}:Target{0,0,entries.back().bottom,false};
+        return entries.empty() ? std::optional<Target>{} : Target{0, 0, entries.back().bottom, false};
     }
-    void attach(Widget& button,folders::Item item) {
-        struct Press {bool tracking{},moved{};ui::Point down{};};
-        auto state=std::make_shared<Press>();
-        button.on_event=[self=shared_from_this(),state,item,previous=std::move(button.on_event)]
-                         (auto& scene,Id id,const ui::Event& e) {
+    void attach(Widget& button, folders::Item item) {
+        struct Press {
+            bool tracking{}, moved{};
+            ui::Point down{};
+        };
+        auto state = std::make_shared<Press>();
+        button.on_event = [self = shared_from_this(), state, item,
+                           previous = std::move(button.on_event)](auto& scene, Id id, const ui::Event& e) {
             using enum ui::Input;
-            if(e.type==Down) {
-                auto b=scene.bounds(id);
-                const bool grip=e.position.x>=b.x+b.w-29;
-                *state={(e.device!=ui::Device::Touch || grip) && (e.device!=ui::Device::Mouse || e.button==1),
-                        false,e.position};
-                if(grip)scene.claim_drag();
+            if (e.type == Down) {
+                auto b = scene.bounds(id);
+                const bool grip = e.position.x >= b.x + b.w - 29;
+                *state = {(e.device != ui::Device::Touch || grip) && (e.device != ui::Device::Mouse || e.button == 1),
+                          false, e.position};
+                if (grip)
+                    scene.claim_drag();
             }
-            if(state->tracking && (e.type==Move || e.type==Up || e.type==Cancel)) {
-                if(std::hypot(e.position.x-state->down.x,e.position.y-state->down.y)>4)state->moved=true;
-                self->hover=(state->moved && e.type!=Cancel)?self->target(scene,e.position):std::nullopt;
-                if(scene.contains(self->marker))scene.invalidate(self->marker);
-                if(e.type!=Move) {
-                    state->tracking=false;
-                    auto landing=std::exchange(self->hover,{});
-                    if(landing)self->drop(item,*landing,e.modifiers);
+            if (state->tracking && (e.type == Move || e.type == Up || e.type == Cancel)) {
+                if (std::hypot(e.position.x - state->down.x, e.position.y - state->down.y) > 4)
+                    state->moved = true;
+                self->hover = (state->moved && e.type != Cancel) ? self->target(scene, e.position) : std::nullopt;
+                if (scene.contains(self->marker))
+                    scene.invalidate(self->marker);
+                if (e.type != Move) {
+                    state->tracking = false;
+                    auto landing = std::exchange(self->hover, {});
+                    if (landing)
+                        self->drop(item, *landing, e.modifiers);
                 }
             }
-            if(e.type==Action && std::exchange(state->moved,false))return;
-            if(previous)previous(scene,id,e);
+            if (e.type == Action && std::exchange(state->moved, false))
+                return;
+            if (previous)
+                previous(scene, id, e);
         };
     }
-    Widget overlay(Id id,Id parent,float w,float h,ui::Scene& scene) {
-        marker=id;
-        Widget hint{id,parent,Kind::Group,{0,0,w,h},5};
-        hint.hit_test=[](auto,auto){return false;};
-        hint.paint=[self=shared_from_this(),&scene](auto& p,Box r) {
-            if(auto& t=self->hover;t) {
-                auto c=ui::palette(scene.theme()).accent;
-                if(t->inside) {
-                    auto fill=c;fill.a=.25f;
-                    p.box({r.x+2,r.y+t->y,r.w-4,30},fill,5,c,1.5f);
-                }else p.line({r.x+2,r.y+t->y},{r.x+r.w-3,r.y+t->y},c,2.5f);
+    Widget overlay(Id id, Id parent, float w, float h, ui::Scene& scene) {
+        marker = id;
+        Widget hint{id, parent, Kind::Group, {0, 0, w, h}, 5};
+        hint.hit_test = [](auto, auto) { return false; };
+        hint.paint = [self = shared_from_this(), &scene](auto& p, Box r) {
+            if (auto& t = self->hover; t) {
+                auto c = ui::palette(scene.theme()).accent;
+                if (t->inside) {
+                    auto fill = c;
+                    fill.a = .25f;
+                    p.box({r.x + 2, r.y + t->y, r.w - 4, 30}, fill, 5, c, 1.5f);
+                } else
+                    p.line({r.x + 2, r.y + t->y}, {r.x + r.w - 3, r.y + t->y}, c, 2.5f);
             }
         };
         return hint;
     }
 };
 std::string folder_title(const LayerGroup& group) {
-    return group.name.empty()?tr("layers.folder_name")+" "+std::to_string(group.id):group.name;
+    return group.name.empty() ? tr("layers.folder_name") + " " + std::to_string(group.id) : group.name;
 }
 unsigned color_word(std::uint64_t value) {
     return unsigned(((value >> 8) & 255) << 16 | ((value >> 24) & 255) << 8 | ((value >> 40) & 255));
@@ -113,32 +126,52 @@ bool line_plane(std::uint32_t type) {
 }
 std::string family_title(std::uint32_t type) {
     switch (type) {
-    case 0x21210001: return tr("layers.vector_main");
-    case 0x21220001: return tr("layers.vector_trace");
-    case 0x11210001: return tr("layers.raster_main");
-    case 0x11220001: return tr("layers.raster_trace");
-    case 0x11240001: return tr("layers.detail");
-    case 0x12400001: return tr("layers.shadow_fill");
-    case 0x11410001: return tr("layers.shadow_edge");
-    case 0x11110001: return tr("layers.tone_ink");
-    case 0x11110002: return tr("layers.binary_ink");
-    case 0x12100001: return tr("layers.flat_colour");
-    case 0x10000001: return tr("inspector.raster");
-    case 0x21110001: return tr("layers.vector_ink");
-    case 0x21120001: return tr("layers.vector_tone");
-    case 0x22100001: return tr("layers.vector_fill");
-    case 0x40002008: return tr("layers.camera_frame");
-    case 0x40000010: return tr("layers.adjustment");
-    default: return tr("layers.unknown");
+    case 0x21210001:
+        return tr("layers.vector_main");
+    case 0x21220001:
+        return tr("layers.vector_trace");
+    case 0x11210001:
+        return tr("layers.raster_main");
+    case 0x11220001:
+        return tr("layers.raster_trace");
+    case 0x11240001:
+        return tr("layers.detail");
+    case 0x12400001:
+        return tr("layers.shadow_fill");
+    case 0x11410001:
+        return tr("layers.shadow_edge");
+    case 0x11110001:
+        return tr("layers.tone_ink");
+    case 0x11110002:
+        return tr("layers.binary_ink");
+    case 0x12100001:
+        return tr("layers.flat_colour");
+    case 0x10000001:
+        return tr("inspector.raster");
+    case 0x21110001:
+        return tr("layers.vector_ink");
+    case 0x21120001:
+        return tr("layers.vector_tone");
+    case 0x22100001:
+        return tr("layers.vector_fill");
+    case 0x40002008:
+        return tr("layers.camera_frame");
+    case 0x40000010:
+        return tr("layers.adjustment");
+    default:
+        return tr("layers.unknown");
     }
 }
 std::string decorate(std::string role, const std::string& name) {
-    if (name.empty() || name == role) return role;
-    if (name.starts_with(role)) return name;
+    if (name.empty() || name == role)
+        return role;
+    if (name.starts_with(role))
+        return name;
     return role + " · " + name;
 }
 std::vector<unsigned> layer_choices(const DocumentData& data) {
-    if (!data.dga) return {0x10000100};
+    if (!data.dga)
+        return {0x10000100};
     std::vector<unsigned> kinds{0x22100000, 0x10000100, 0x12000200, 0x14002000, 0x24400000};
     if (std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end())
         kinds.push_back(0x10040000);
@@ -146,24 +179,35 @@ std::vector<unsigned> layer_choices(const DocumentData& data) {
 }
 std::string layer_caption(unsigned family) {
     switch (family) {
-    case 0x22100000: return tr("layers.vector");
-    case 0x12000200: return tr("layers.drawing_raster");
-    case 0x14002000: return tr("layers.raster_correction");
-    case 0x24400000: return tr("key_manager.vector_correction");
-    case 0x10040000: return tr("layers.shadow");
-    case 0x10000400: return tr("layers.draft");
-    case 0x10008000: return tr("layers.selection");
-    case 0x18004000: return tr("layers.guide");
-    default: return tr("layers.raster");
+    case 0x22100000:
+        return tr("layers.vector");
+    case 0x12000200:
+        return tr("layers.drawing_raster");
+    case 0x14002000:
+        return tr("layers.raster_correction");
+    case 0x24400000:
+        return tr("key_manager.vector_correction");
+    case 0x10040000:
+        return tr("layers.shadow");
+    case 0x10000400:
+        return tr("layers.draft");
+    case 0x10008000:
+        return tr("layers.selection");
+    case 0x18004000:
+        return tr("layers.guide");
+    default:
+        return tr("layers.raster");
     }
 }
-bool correction_layer(unsigned type) {return type==0x14002000 || type==0x24400000;}
+bool correction_layer(unsigned type) {
+    return type == 0x14002000 || type == 0x24400000;
+}
 std::uint64_t paper_tint(std::size_t index) {
-    static const auto preset=default_application_preferences();
-    return std::get<std::uint64_t>(preset.at("ModifyColor"+std::to_string(1+index%3)));
+    static const auto preset = default_application_preferences();
+    return std::get<std::uint64_t>(preset.at("ModifyColor" + std::to_string(1 + index % 3)));
 }
 std::uint64_t next_paper(const DocumentData& data) {
-    return paper_tint(std::ranges::count_if(data.layers,[](auto& l){return (l.family&0x04000000u)!=0;}));
+    return paper_tint(std::ranges::count_if(data.layers, [](auto& l) { return (l.family & 0x04000000u) != 0; }));
 }
 Layer create_drawing_layer(const DocumentData& data, unsigned family, const Bytes& name) {
     const auto allowed = layer_choices(data);
@@ -180,7 +224,8 @@ Layer create_drawing_layer(const DocumentData& data, unsigned family, const Byte
         layer.common.opacity = 50;
         layer.planes = {make_plane(layer, 0x12400001, ascii("Shadow Paint")),
                         make_plane(layer, 0x11410001, ascii("Shadow Boundary"))};
-        for (auto& plane : layer.planes) plane.common.opacity_mode = 5;
+        for (auto& plane : layer.planes)
+            plane.common.opacity_mode = 5;
         layer.current_plane = 0;
         layer.planes.front().common.flags[2] = 1;
     } else {
@@ -195,10 +240,10 @@ Layer create_drawing_layer(const DocumentData& data, unsigned family, const Byte
                 plane.common.flags[2] = main;
             }
         }
-        if(correction_layer(family)) {
-            layer.common.flags[4]=1;
-            layer.common.color=next_paper(data);
-            layer.common.opacity=50;
+        if (correction_layer(family)) {
+            layer.common.flags[4] = 1;
+            layer.common.color = next_paper(data);
+            layer.common.opacity = 50;
         }
     }
     layer.common.name = name;
@@ -211,18 +256,34 @@ std::size_t plane_position(const Layer& layer, std::uint32_t type) {
         return 0;
     return std::min(layer.planes.size(), std::size_t(layer.current_plane) + 1);
 }
-} // namespace
+}  // namespace
+void App::select_art_plane(std::size_t layer, std::size_t plane) {
+    // An explicit layer pick replaces the previous O-tool subject, even
+    // when that subject came from the media strip or another exposure.
+    if (free_transform && free_transform->material_frame)
+        cancel_transform();
+    project.select_plane(layer, plane);
+    media_selection = 0;
+    resolve_tool();
+    if (auto target = layer_move_target())
+        begin_transform(true, target);
+    refresh();
+}
 void App::insert_draft_layer() {
-    if(!project.editable())throw std::invalid_argument("draft.notEditable");
-    auto& doc=*project.active().document;
-    const auto current=doc.data.current_layer;
-    if(current<0 || doc.data.unrestored_external_content || doc.has_floating_selection() ||
-       doc.has_floating_transform() || doc.has_text_preview())throw std::invalid_argument("draft.notEditable");
-    const auto family=doc.data.dga?0x22100000u:0x10000100u;
-    auto next=create_drawing_layer(doc.data,family,
-        encode_native_preference_text(tr("layers.draft")+" "+std::to_string(doc.data.layers.size()+1),project.encoding()));
-    const bool on_paper=doc.data.layers.at(current).family==0x40001000;
-    doc.insert_layer(current+(on_paper?0:1),std::move(next),tr("draft.layer"));
+    if (!project.editable())
+        throw std::invalid_argument("draft.notEditable");
+    auto& doc = *project.active().document;
+    const auto current = doc.data.current_layer;
+    if (current < 0 || doc.data.unrestored_external_content || doc.has_floating_selection() ||
+        doc.has_floating_transform() || doc.has_text_preview())
+        throw std::invalid_argument("draft.notEditable");
+    const auto family = doc.data.dga ? 0x22100000u : 0x10000100u;
+    auto next = create_drawing_layer(
+        doc.data, family,
+        encode_native_preference_text(tr("layers.draft") + " " + std::to_string(doc.data.layers.size() + 1),
+                                      project.encoding()));
+    const bool on_paper = doc.data.layers.at(current).family == 0x40001000;
+    doc.insert_layer(current + (on_paper ? 0 : 1), std::move(next), tr("draft.layer"));
     reset_art_checks();
     resolve_tool();
     refresh();
@@ -265,13 +326,19 @@ void App::begin_plane(const Layer& layer) {
 std::string App::layer_title(std::size_t i) const {
     auto& l = project.active().document->data.layers.at(i);
     auto name = decoded(l.common.name, project.encoding());
-    if(l.family==0x40000800u || l.family==0x48040800u)
-        return tr(l.family==0x40000800u?"key_manager.text":"type.note")+(name.empty()?"":" · "+name);
-    if(l.family==0x40001000)
-        return tr("layers.frame")+(name.empty()?"":" · "+name);
+    if (l.family == 0x40000800u || l.family == 0x48040800u)
+        return tr(l.family == 0x40000800u ? "key_manager.text" : "type.note") + (name.empty() ? "" : " · " + name);
+    if (l.family == 0x40001000)
+        return tr("layers.frame") + (name.empty() ? "" : " · " + name);
     switch (l.family) {
-    case 0x10000100: case 0x12000200: case 0x14002000: case 0x24400000:
-    case 0x10040000: case 0x10000400: case 0x10008000: case 0x18004000:
+    case 0x10000100:
+    case 0x12000200:
+    case 0x14002000:
+    case 0x24400000:
+    case 0x10040000:
+    case 0x10000400:
+    case 0x10008000:
+    case 0x18004000:
         return decorate(layer_caption(l.family), name);
     }
     if (!name.empty())
@@ -285,8 +352,8 @@ std::string App::plane_title(std::size_t i, std::size_t j) const {
     auto& l = project.active().document->data.layers.at(i);
     const auto& plane = l.planes.at(j);
     auto name = decoded(plane.common.name, project.encoding());
-    if(plane.family==0x40001008||plane.family==0x40002008)
-        return tr(plane.family==0x40001008?"layers.origin_frame":"layers.camera_frame");
+    if (plane.family == 0x40001008 || plane.family == 0x40002008)
+        return tr(plane.family == 0x40001008 ? "layers.origin_frame" : "layers.camera_frame");
     if (is_line_bitmap(plane.family)) {
         auto kind = family_title(plane.family);
         if (l.family == 0x14002000 && plane.family != 0x11240001)
@@ -297,11 +364,11 @@ std::string App::plane_title(std::size_t i, std::size_t j) const {
             kind += " " + tr("layers.binary");
         return decorate(kind, name);
     }
-    if (is_shadow_plane(l, plane) || plane.family == 0x12100001 ||
-        plane.family == 0x11110001 || plane.family == 0x11110002)
+    if (is_shadow_plane(l, plane) || plane.family == 0x12100001 || plane.family == 0x11110001 ||
+        plane.family == 0x11110002)
         return decorate(family_title(plane.family), name);
-    if(plane.family==0x10000001) {
-        if (l.family==0x18004000 || l.family==0x10000400 || l.family==0x10008000)
+    if (plane.family == 0x10000001) {
+        if (l.family == 0x18004000 || l.family == 0x10000400 || l.family == 0x10008000)
             return decorate(layer_caption(l.family), name);
         return decorate(tr("inspector.raster"), name);
     }
@@ -313,17 +380,19 @@ bool App::plane_properties_available(const Document& doc) {
     // Eligibility for opening the dialog only. Full line ownership validation
     // stays on the actual command, never on every panel or menu repaint.
     const auto* plane = doc.data.active_plane();
-    return plane && !plane->opaque && !doc.data.layers.at(doc.data.current_layer).opaque &&
-           !doc.has_text_preview() && !doc.has_floating_transform() && !doc.has_frame_move() &&
-           !doc.has_vanishing_point_move();
+    return plane && !plane->opaque && !doc.data.layers.at(doc.data.current_layer).opaque && !doc.has_text_preview() &&
+           !doc.has_floating_transform() && !doc.has_frame_move() && !doc.has_vanishing_point_move();
 }
-bool App::delete_available(const Document& doc,bool plane) {
-    const auto& d=doc.data;
-    if(!d.active_plane()||doc.has_floating_selection()||!plane_properties_available(doc))return false;
-    const auto& owner=d.layers.at(d.current_layer);
-    if(owner.common.flags[0])return false;
-    if(plane)return !d.active_plane()->common.flags[0]&&doc.can_delete_selected_planes();
-    return d.layers.size()>1&&std::ranges::none_of(owner.planes,[](auto& p){return p.common.flags[0]!=0;});
+bool App::delete_available(const Document& doc, bool plane) {
+    const auto& d = doc.data;
+    if (!d.active_plane() || doc.has_floating_selection() || !plane_properties_available(doc))
+        return false;
+    const auto& owner = d.layers.at(d.current_layer);
+    if (owner.common.flags[0])
+        return false;
+    if (plane)
+        return !d.active_plane()->common.flags[0] && doc.can_delete_selected_planes();
+    return d.layers.size() > 1 && std::ranges::none_of(owner.planes, [](auto& p) { return p.common.flags[0] != 0; });
 }
 void App::layer_command(std::string_view command) {
     if (!project.editable() || gesture || helper_drag || motion || opening.valid())
@@ -334,14 +403,14 @@ void App::layer_command(std::string_view command) {
     if (data.current_layer < 0 || std::size_t(data.current_layer) >= data.layers.size())
         return;
     auto i = std::size_t(data.current_layer);
-    if(command=="STUDIO_NEW_RASTER"){
-        const auto insert=data.layers[i].family==0x40001000?i:i+1;
-        doc.insert_layer(insert,make_layer(data.base,{}),tr("layers.new_raster"));
+    if (command == "STUDIO_NEW_RASTER") {
+        const auto insert = data.layers[i].family == 0x40001000 ? i : i + 1;
+        doc.insert_layer(insert, make_layer(data.base, {}), tr("layers.new_raster"));
         resolve_tool();
-        if(options.tool==Tool::Hand&&!supports(preferred_tools[std::size_t(mode)])&&supports(Tool::Ink))
+        if (options.tool == Tool::Hand && !supports(preferred_tools[std::size_t(mode)]) && supports(Tool::Ink))
             select_tool(Tool::Ink);
         refresh();
-        message(tr("layers.raster_ready")+std::to_string(insert+1)+".1");
+        message(tr("layers.raster_ready") + std::to_string(insert + 1) + ".1");
         return;
     }
     if (command == "CEL_LAYER_NEW") {
@@ -364,24 +433,33 @@ void App::layer_command(std::string_view command) {
             cut_page(CutPage::Plane);
         return;
     }
-    if(command=="CEL_LAYER_DELETE"||command=="CEL_PLANE_DELETE") {
-        const bool child=command=="CEL_PLANE_DELETE";
-        if(!delete_available(doc,child))return;
-        const auto& owner=data.layers.at(i);
-        if(child) {
-            const auto selected=owner.current_plane;
+    if (command == "CEL_LAYER_DELETE" || command == "CEL_PLANE_DELETE") {
+        const bool child = command == "CEL_PLANE_DELETE";
+        if (!delete_available(doc, child))
+            return;
+        const auto& owner = data.layers.at(i);
+        if (child) {
+            const auto selected = owner.current_plane;
             std::vector<int> marks;
-            for(auto& p:owner.planes)marks.push_back(p.common.flags[2]);
-            auto mark=[&](bool active){
-                auto& children=doc.data.layers.at(i).planes;
-                for(std::size_t j=0;j<children.size();++j)
-                    children[j].common.flags[2]=active?int(j)==selected:marks[j];
+            for (auto& p : owner.planes)
+                marks.push_back(p.common.flags[2]);
+            auto mark = [&](bool active) {
+                auto& children = doc.data.layers.at(i).planes;
+                for (std::size_t j = 0; j < children.size(); ++j)
+                    children[j].common.flags[2] = active ? int(j) == selected : marks[j];
             };
             mark(true);
-            try{
-                if(!doc.delete_selected_planes(tr("layers.delete_plane"))){mark(false);return;}
-            }catch(...){mark(false);throw;}
-        }else if(!doc.delete_layers({i},tr("layers.delete")))return;
+            try {
+                if (!doc.delete_selected_planes(tr("layers.delete_plane"))) {
+                    mark(false);
+                    return;
+                }
+            } catch (...) {
+                mark(false);
+                throw;
+            }
+        } else if (!doc.delete_layers({i}, tr("layers.delete")))
+            return;
         resolve_tool();
         refresh();
         return;
@@ -399,123 +477,145 @@ void App::layer_command(std::string_view command) {
     } else if (command == "STUDIO_LAYER_UP" || command == "STUDIO_LAYER_DOWN") {
         if ((!i && command == "STUDIO_LAYER_DOWN") || (i + 1 == data.layers.size() && command == "STUDIO_LAYER_UP"))
             return;
-        const bool up=command=="STUDIO_LAYER_UP";
-        if(data.groups.empty()) {
+        const bool up = command == "STUDIO_LAYER_UP";
+        if (data.groups.empty()) {
             std::vector<std::size_t> order(data.layers.size());
             std::iota(order.begin(), order.end(), 0);
-            std::swap(order[i], order[up?i+1:i-1]);
+            std::swap(order[i], order[up ? i + 1 : i - 1]);
             doc.order_layers(order, tr("layers.order"));
         } else {
             folders::Tree tree(data);
-            const auto other=up?i+1:i-1;
-            auto target=data.layers[other].appearance.group;
-            const auto& children=tree.at(target).children;
-            const auto dest=std::ranges::find(children,folders::Item{0,other});
-            move_layer_entry(doc,0,i,target,std::size_t(dest-children.begin())+unsigned(up));
+            const auto other = up ? i + 1 : i - 1;
+            auto target = data.layers[other].appearance.group;
+            const auto& children = tree.at(target).children;
+            const auto dest = std::ranges::find(children, folders::Item{0, other});
+            move_layer_entry(doc, 0, i, target, std::size_t(dest - children.begin()) + unsigned(up));
         }
     } else
         return;
     resolve_tool();
     refresh();
 }
-void App::layer_group_bar(Box b,Id view,float& y) {
-    auto& state=panels.layout.panels.at(view);
-    auto& doc=*project.active().document;
-    const auto group=state.editing_group;
-    const auto folder=std::ranges::find(doc.data.groups,group,&LayerGroup::id);
-    if(!group || folder==doc.data.groups.end())return;
-    const auto w=std::max(90.f,b.w-12);
-    const bool editable=project.editable() && !motion;
-    auto run=[this,group,view,stamp=project.key(project.active_id()),serial=project_serial]
-             (FolderAction action,unsigned value=0,std::string name={}) {
-        if(serial!=project_serial || !project.current(stamp) || project.active_id()!=stamp.id ||
-           !project.editable() || motion || gesture || helper_drag)return;
-        auto& d=*project.active().document;
-        edit_folder(d,group,action,value,std::move(name));
-        if(action==FolderAction::Ungroup)panels.layout.panels.at(view).editing_group=0;
+void App::layer_group_bar(Box b, Id view, float& y) {
+    auto& state = panels.layout.panels.at(view);
+    auto& doc = *project.active().document;
+    const auto group = state.editing_group;
+    const auto folder = std::ranges::find(doc.data.groups, group, &LayerGroup::id);
+    if (!group || folder == doc.data.groups.end())
+        return;
+    const auto w = std::max(90.f, b.w - 12);
+    const bool editable = project.editable() && !motion;
+    auto run = [this, group, view, stamp = project.key(project.active_id()),
+                serial = project_serial](FolderAction action, unsigned value = 0, std::string name = {}) {
+        if (serial != project_serial || !project.current(stamp) || project.active_id() != stamp.id ||
+            !project.editable() || motion || gesture || helper_drag)
+            return;
+        auto& d = *project.active().document;
+        edit_folder(d, group, action, value, std::move(name));
+        if (action == FolderAction::Ungroup)
+            panels.layout.panels.at(view).editing_group = 0;
         resolve_tool();
         refresh();
     };
-    auto rename=[this,view,run] {
-        auto& v=panels.layout.panels.at(view);
-        if(!v.group_name.empty())run(FolderAction::Rename,0,v.group_name);
+    auto rename = [this, view, run] {
+        auto& v = panels.layout.panels.at(view);
+        if (!v.group_name.empty())
+            run(FolderAction::Rename, 0, v.group_name);
     };
-    Widget title{27241,27200,Kind::TextField,{5,y,w-72,31},0,state.group_name};
-    title.accessible_name=tr("layers.rename_group");
-    title.enabled=editable;
-    title.on_event=[this,view,rename](auto& s,Id id,const ui::Event& e) {
-        if(e.type==ui::Input::Change)panels.layout.panels.at(view).group_name=s.get(id).text;
-        if(e.type==ui::Input::Action)rename();
+    Widget title{27241, 27200, Kind::TextField, {5, y, w - 72, 31}, 0, state.group_name};
+    title.accessible_name = tr("layers.rename_group");
+    title.enabled = editable;
+    title.on_event = [this, view, rename](auto& s, Id id, const ui::Event& e) {
+        if (e.type == ui::Input::Change)
+            panels.layout.panels.at(view).group_name = s.get(id).text;
+        if (e.type == ui::Input::Action)
+            rename();
     };
     put(std::move(title));
-    icon(27242,27200,{w-64,y,31,31},Glyph::Check,tr("layers.rename_group"),rename,false,editable);
-    icon(27243,27200,{w-30,y,31,31},Glyph::Close,tr("layers.return_layer"),[this,view]{
-        panels.layout.panels.at(view).editing_group=0;rebuild=true;
+    icon(27242, 27200, {w - 64, y, 31, 31}, Glyph::Check, tr("layers.rename_group"), rename, false, editable);
+    icon(27243, 27200, {w - 30, y, 31, 31}, Glyph::Close, tr("layers.return_layer"), [this, view] {
+        panels.layout.panels.at(view).editing_group = 0;
+        rebuild = true;
     });
-    y+=35;
-    std::vector<unsigned> modes{255,0,1,2,3,4,5,7,8,9,10,11,12,14,15,16,21,17,18,19,20,22,6,13,36,23,24,25,26};
+    y += 35;
+    std::vector<unsigned> modes{255, 0,  1,  2,  3,  4,  5,  7, 8,  9,  10, 11, 12, 14, 15,
+                                16,  21, 17, 18, 19, 20, 22, 6, 13, 36, 23, 24, 25, 26};
     std::vector<std::string> names;
-    for(auto mode:modes)names.push_back(mode==255?tr("layers.through"):tr("brush.blend."+std::to_string(mode)));
-    auto active=std::ranges::find(modes,folder->blend);
-    Widget blend{27244,27200,Kind::Dropdown,{5,y,w,30}};
-    blend.items=std::move(names);
-    blend.value=active-modes.begin();
-    blend.flip_choices=true;blend.enabled=editable;
-    blend.accessible_name=tr("layers.groupBlend");
-    blend.on_event=[modes,run](auto& s,Id id,const auto& e){
-        if(e.type==ui::Input::Change)run(FolderAction::Blend,modes.at(std::size_t(s.get(id).value)));
+    for (auto mode : modes)
+        names.push_back(mode == 255 ? tr("layers.through") : tr("brush.blend." + std::to_string(mode)));
+    auto active = std::ranges::find(modes, folder->blend);
+    Widget blend{27244, 27200, Kind::Dropdown, {5, y, w, 30}};
+    blend.items = std::move(names);
+    blend.value = active - modes.begin();
+    blend.flip_choices = true;
+    blend.enabled = editable;
+    blend.accessible_name = tr("layers.groupBlend");
+    blend.on_event = [modes, run](auto& s, Id id, const auto& e) {
+        if (e.type == ui::Input::Change)
+            run(FolderAction::Blend, modes.at(std::size_t(s.get(id).value)));
     };
-    put(std::move(blend));y+=34;
-    Widget opacity{27245,27200,Kind::Slider,{5,y,w-51,27}};
-    opacity.enabled=editable;
-    opacity.maximum=100;opacity.value=folder->opacity;
-    opacity.accessible_name=tr("layers.groupOpacity");
-    opacity.on_event=[run](auto& s,Id id,const auto& e) {
-        if(e.type==ui::Input::Up || (e.type==ui::Input::Change && !s.captured()))
-            run(FolderAction::Opacity,unsigned(std::lround(s.get(id).value)));
+    put(std::move(blend));
+    y += 34;
+    Widget opacity{27245, 27200, Kind::Slider, {5, y, w - 51, 27}};
+    opacity.enabled = editable;
+    opacity.maximum = 100;
+    opacity.value = folder->opacity;
+    opacity.accessible_name = tr("layers.groupOpacity");
+    opacity.on_event = [run](auto& s, Id id, const auto& e) {
+        if (e.type == ui::Input::Up || (e.type == ui::Input::Change && !s.captured()))
+            run(FolderAction::Opacity, unsigned(std::lround(s.get(id).value)));
     };
     put(std::move(opacity));
-    label(27246,27200,{w-43,y,47,27},std::to_string(folder->opacity)+"%",12,ui::Align::Right);
-    y+=30;
-    button(27247,27200,{5,y,w,30},tr("layers.ungroup"),[run]{run(FolderAction::Ungroup);},false,editable);
-    y+=35;
+    label(27246, 27200, {w - 43, y, 47, 27}, std::to_string(folder->opacity) + "%", 12, ui::Align::Right);
+    y += 30;
+    button(27247, 27200, {5, y, w, 30}, tr("layers.ungroup"), [run] { run(FolderAction::Ungroup); }, false, editable);
+    y += 35;
 }
 const ArtChecks& ProjectSession::checked_art() const {
     static const ArtChecks empty;
-    auto found=art_checks.find(project.active_id());
-    return found==art_checks.end()?empty:found->second;
+    auto found = art_checks.find(project.active_id());
+    return found == art_checks.end() ? empty : found->second;
 }
 void App::toggle_group(std::uint64_t id) {
-    if(!project.editable() || gesture || helper_drag || motion || (free_transform && free_transform->committing))return;
+    if (!project.editable() || gesture || helper_drag || motion || (free_transform && free_transform->committing))
+        return;
     cancel_transform();
-    auto& selection=art_checks[project.active_id()].groups;
-    if(!selection.erase(id))selection.insert(id);
-    rebuild=true;
+    auto& selection = art_checks[project.active_id()].groups;
+    if (!selection.erase(id))
+        selection.insert(id);
+    rebuild = true;
 }
-void App::toggle_art(std::size_t layer,std::optional<std::size_t> plane) {
-    if(!project.editable() || gesture || helper_drag || motion || (free_transform && free_transform->committing))return;
+void App::toggle_art(std::size_t layer, std::optional<std::size_t> plane) {
+    if (!project.editable() || gesture || helper_drag || motion || (free_transform && free_transform->committing))
+        return;
     cancel_transform();
-    auto& d=project.active().document->data;
-    auto& owner=d.layers.at(layer);
-    auto uid=owner.common.runtime_identity;
-    auto& selected=art_checks[project.active_id()];
-    if(plane) {
-        auto item=std::pair{uid,owner.planes.at(*plane).common.runtime_identity};
-        if(selected.layers.erase(uid)) {
+    auto& d = project.active().document->data;
+    auto& owner = d.layers.at(layer);
+    auto uid = owner.common.runtime_identity;
+    auto& selected = art_checks[project.active_id()];
+    if (plane) {
+        auto item = std::pair{uid, owner.planes.at(*plane).common.runtime_identity};
+        if (selected.layers.erase(uid)) {
             // Refining a checked layer to individual planes starts with
             // every sibling included, so only the tapped plane changes.
-            for(const auto& p:owner.planes)selected.planes.emplace(uid,p.common.runtime_identity);
+            for (const auto& p : owner.planes)
+                selected.planes.emplace(uid, p.common.runtime_identity);
         }
-        if(!selected.planes.erase(item))selected.planes.insert(item);
+        if (!selected.planes.erase(item))
+            selected.planes.insert(item);
     } else {
-        if(!selected.layers.erase(uid))selected.layers.insert(uid);
-        std::erase_if(selected.planes,[uid](auto& key){return key.first==uid;});
+        if (!selected.layers.erase(uid))
+            selected.layers.insert(uid);
+        std::erase_if(selected.planes, [uid](auto& key) { return key.first == uid; });
     }
-    rebuild=true;
+    rebuild = true;
 }
 void App::reset_art_checks() {
-    if(free_transform && free_transform->committing)return;
-    cancel_transform();art_checks.erase(project.active_id());rebuild=true;
+    if (free_transform && free_transform->committing)
+        return;
+    cancel_transform();
+    art_checks.erase(project.active_id());
+    rebuild = true;
 }
 void App::layer_panel(Box b) {
     if (!project.active_id() || project.blank()) {
@@ -524,371 +624,464 @@ void App::layer_panel(Box b) {
     }
     const auto& document = *project.active().document;
     const auto& data = document.data;
-    const auto view=panels.building;
-    auto& state=panels.layout.panels.at(view);
-    const bool compact=state.compact;
-    const bool edit=project.editable() && !motion;
-    if(state.group_document!=project.active_id()){
-        state.group_document=project.active_id();
-        state.editing_group=0;
-        state.folded_layers.clear();state.folded_groups.clear();
-        state.layer_tools_scroll=0;
+    const auto view = panels.building;
+    auto& state = panels.layout.panels.at(view);
+    const bool compact = state.compact;
+    const bool edit = project.editable() && !motion;
+    if (state.group_document != project.active_id()) {
+        state.group_document = project.active_id();
+        state.editing_group = 0;
+        state.folded_layers.clear();
+        state.folded_groups.clear();
+        state.layer_tools_scroll = 0;
     }
-    if(state.editing_group && std::ranges::find(data.groups,state.editing_group,&LayerGroup::id)==data.groups.end())
-        state.editing_group=0;
-    put({27200,PanelScroll,Kind::Group,{0,0,b.w,b.h}});
+    if (state.editing_group &&
+        std::ranges::find(data.groups, state.editing_group, &LayerGroup::id) == data.groups.end())
+        state.editing_group = 0;
+    put({27200, PanelScroll, Kind::Group, {0, 0, b.w, b.h}});
     float y = 3;
     const auto width = std::max(1.f, b.w - 14.f);
-    if(state.editing_group)layer_group_bar(b,view,y);
-    else if(data.active_plane() && width>=72)appearance_controls(width,y,edit);
+    if (state.editing_group)
+        layer_group_bar(b, view, y);
+    else if (data.active_plane() && width >= 72)
+        appearance_controls(width, y, edit);
     const bool roomy = width >= 196;
     const float step = std::min(35.f, (width - 3) / (roomy ? 8 : 6));
     float x = 4;
     auto action = [&](Id id, Glyph image, const char* text, const char* cmd, bool enabled = true) {
         icon(
-            id,
-            27200,
-            {x, y, std::max(1.f, step), 31},
-            image,
-            tr(text),
-            [this, cmd] { layer_command(cmd); },
-            false,
-            edit && enabled,
-            17);
+            id, 27200, {x, y, std::max(1.f, step), 31}, image, tr(text), [this, cmd] { layer_command(cmd); }, false,
+            edit && enabled, 17);
         x += step;
     };
     action(15710, Glyph::Add, "layers.new", "CEL_LAYER_NEW");
-    icon(27205,27200,{x,y,step,31},Glyph::Folder,tr("layers.empty_group"),[this,view]{
-        if(!project.editable() || motion || gesture || helper_drag)return;
-        auto& panel=panels.layout.panels.at(view);
-        auto& d=*project.active().document;
-        auto id=create_folder(d,{},true,panel.editing_group);
-        panel.folded_groups.erase(panel.editing_group);
-        panel.editing_group=id;
-        panel.group_name=tr("layers.folder_name")+" "+std::to_string(id);
-        panel.layer_tools_scroll=0;
-        refresh();
-    },false,edit,17);
-    x+=step;
+    icon(
+        27205, 27200, {x, y, step, 31}, Glyph::Folder, tr("layers.empty_group"),
+        [this, view] {
+            if (!project.editable() || motion || gesture || helper_drag)
+                return;
+            auto& panel = panels.layout.panels.at(view);
+            auto& d = *project.active().document;
+            auto id = create_folder(d, {}, true, panel.editing_group);
+            panel.folded_groups.erase(panel.editing_group);
+            panel.editing_group = id;
+            panel.group_name = tr("layers.folder_name") + " " + std::to_string(id);
+            panel.layer_tools_scroll = 0;
+            refresh();
+        },
+        false, edit, 17);
+    x += step;
     action(15711, Glyph::Layers, "layers.properties", "STUDIO_LAYER");
     action(15712, Glyph::Sliders, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
     action(15713, Glyph::Duplicate, "layers.copy_plane", "STUDIO_COPY_PLANE", document.can_copy_current_plane());
     if (roomy) {
-        action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP", data.current_layer >= 0 && std::size_t(data.current_layer + 1) < data.layers.size());
-        action(15715,
-               Glyph::Down,
-               "layers.down",
-               "STUDIO_LAYER_DOWN",
-               data.current_layer > 0);
+        action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP",
+               data.current_layer >= 0 && std::size_t(data.current_layer + 1) < data.layers.size());
+        action(15715, Glyph::Down, "layers.down", "STUDIO_LAYER_DOWN", data.current_layer > 0);
     }
-    action(15717,Glyph::Remove,"layers.delete","CEL_LAYER_DELETE",delete_available(document,false));
+    action(15717, Glyph::Remove, "layers.delete", "CEL_LAYER_DELETE", delete_available(document, false));
     y += 34;
-    const bool guide=data.current_layer>=0&&data.layers.at(data.current_layer).family==0x40001000;
-    if(guide){
-        label(15720,27200,{5,y,std::max(1.f,width-5),25},tr("layers.frame_help"),12);
-        y+=28;
+    const bool guide = data.current_layer >= 0 && data.layers.at(data.current_layer).family == 0x40001000;
+    if (guide) {
+        label(15720, 27200, {5, y, std::max(1.f, width - 5), 25}, tr("layers.frame_help"), 12);
+        y += 28;
     }
     const auto half = roomy ? (width - 10) / 2 : std::max(1.f, width - 5);
     const bool add_plane = edit && can_add_plane(document);
-    button(15723, 27200, {5, y, half, 30}, tr("layers.new_plane"),
-           [this] { layer_command("CEL_PLANE_NEW"); }, false, add_plane,
-           tr(add_plane ? "layers.plane_tip" : "layers.no_plane"));
+    button(
+        15723, 27200, {5, y, half, 30}, tr("layers.new_plane"), [this] { layer_command("CEL_PLANE_NEW"); }, false,
+        add_plane, tr(add_plane ? "layers.plane_tip" : "layers.no_plane"));
     if (!roomy)
         y += 34;
-    button(15719, 27200, {roomy ? half + 10 : 5, y, half, 30}, tr("layers.new_raster"),
-           [this] { layer_command("STUDIO_NEW_RASTER"); }, false, edit, tr("layers.raster_tip"));
+    button(
+        15719, 27200, {roomy ? half + 10 : 5, y, half, 30}, tr("layers.new_raster"),
+        [this] { layer_command("STUDIO_NEW_RASTER"); }, false, edit, tr("layers.raster_tip"));
     y += 35;
-    const bool vectors = std::ranges::any_of(data.layers,[](const auto& layer){
-        return layer.family==0x22100000 && layer.common.flags[1] && !layer.opaque;
+    const bool vectors = std::ranges::any_of(data.layers, [](const auto& layer) {
+        return layer.family == 0x22100000 && layer.common.flags[1] && !layer.opaque;
     });
-    if (vectors || std::ranges::any_of(data.layers,[](const auto& layer){return layer.family==0x10040000;})) {
-        const auto span=std::max(1.f,width-45);
-        button(15724,27200,{5,y,span,29},tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
-               [this]{request_shadow(true);},false,edit && vectors && !shadows.contains(project.active_id()),tr("shadow.hint"));
-        icon(15725,27200,{span+9,y,32,29},Glyph::Link,tr("shadow.auto"),
-             [this]{toggle_shadow_sync();},preferences_.auto_shadow,true,16);
-        y+=33;
+    if (vectors || std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
+        const auto span = std::max(1.f, width - 45);
+        button(
+            15724, 27200, {5, y, span, 29},
+            tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
+            [this] { request_shadow(true); }, false, edit && vectors && !shadows.contains(project.active_id()),
+            tr("shadow.hint"));
+        icon(
+            15725, 27200, {span + 9, y, 32, 29}, Glyph::Link, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
+            preferences_.auto_shadow, true, 16);
+        y += 33;
     }
-    if(!checked_art().empty()) {
-        auto& checks=checked_art();
-        auto count=checks.groups.size()+checks.layers.size()+checks.planes.size();
-        button(27209,27200,{4,y,width-4,28},tr("area.reset")+"  ("+std::to_string(count)+")",
-               [this]{reset_art_checks();},false,edit);
-        y+=32;
+    if (!checked_art().empty()) {
+        auto& checks = checked_art();
+        auto count = checks.groups.size() + checks.layers.size() + checks.planes.size();
+        button(
+            27209, 27200, {4, y, width - 4, 28}, tr("area.reset") + "  (" + std::to_string(count) + ")",
+            [this] { reset_art_checks(); }, false, edit);
+        y += 32;
     }
-    const auto toolHeight=std::min(y+3,std::max(49.f,b.h-88));
-    auto header=panels.control(view,27200).value();
-    scene().set_bounds(header,{0,0,b.w,toolHeight});
-    if(y+3>toolHeight)scene().set_vertical_scroll(header,y+3,state.layer_tools_scroll,30);
-    put({27201,PanelScroll,Kind::Group,{0,toolHeight,b.w,std::max(8.f,b.h-toolHeight)}});
-    const auto port=panels.control(view,27201).value();
-    layer_contents({0,0,b.w,std::max(8.f,b.h-toolHeight)},port,width,compact,edit);
+    const auto toolHeight = std::min(y + 3, std::max(49.f, b.h - 88));
+    auto header = panels.control(view, 27200).value();
+    scene().set_bounds(header, {0, 0, b.w, toolHeight});
+    if (y + 3 > toolHeight)
+        scene().set_vertical_scroll(header, y + 3, state.layer_tools_scroll, 30);
+    put({27201, PanelScroll, Kind::Group, {0, toolHeight, b.w, std::max(8.f, b.h - toolHeight)}});
+    const auto port = panels.control(view, 27201).value();
+    layer_contents({0, 0, b.w, std::max(8.f, b.h - toolHeight)}, port, width, compact, edit);
 }
-void App::layer_contents(Box b,Id port,float width,bool compact,bool edit) {
-    const auto view=panels.building;
-    auto& state=panels.layout.panels.at(view);
-    const auto& document=*project.active().document;
-    auto& data=document.data;
-    auto rows=std::make_shared<PanelRows>();
-    auto stack=std::make_shared<StackDrag>();
-    auto ready=[this,key=project.key(project.active_id()),serial=project_serial] {
-        if(serial!=project_serial || project.active_id()!=key.id || !project.current(key) ||
-           !project.editable() || motion || gesture || helper_drag || opening.valid())return false;
-        auto& doc=*project.active().document;
-        return !doc.has_floating_selection() && !doc.has_floating_transform() &&
-               !doc.has_text_preview() && !doc.has_frame_move() && !doc.has_vanishing_point_move();
+void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
+    const auto view = panels.building;
+    auto& state = panels.layout.panels.at(view);
+    const auto& document = *project.active().document;
+    auto& data = document.data;
+    auto rows = std::make_shared<PanelRows>();
+    auto stack = std::make_shared<StackDrag>();
+    auto ready = [this, key = project.key(project.active_id()), serial = project_serial] {
+        if (serial != project_serial || project.active_id() != key.id || !project.current(key) || !project.editable() ||
+            motion || gesture || helper_drag || opening.valid())
+            return false;
+        auto& doc = *project.active().document;
+        return !doc.has_floating_selection() && !doc.has_floating_transform() && !doc.has_text_preview() &&
+               !doc.has_frame_move() && !doc.has_vanishing_point_move();
     };
-    auto duplicate=[this](unsigned mods) {
-        return keys.clone_mask && (surface_modifiers(mods)&keys.clone_mask)==keys.clone_mask;
+    auto duplicate = [this](unsigned mods) {
+        return keys.clone_mask && (surface_modifiers(mods) & keys.clone_mask) == keys.clone_mask;
     };
-    stack->port=port;
-    stack->drop=[this,view,ready,duplicate](folders::Item from,StackDrag::Target to,unsigned mods) {
-        if(!ready())return;
+    stack->port = port;
+    stack->drop = [this, view, ready, duplicate](folders::Item from, StackDrag::Target to, unsigned mods) {
+        if (!ready())
+            return;
         cancel_transform();
-        move_layer_entry(*project.active().document,from.folder,from.layer,to.group,to.gap,duplicate(mods));
-        auto& panel=panels.layout.panels.at(view);
-        if(to.inside)panel.folded_groups.erase(to.group);
-        panel.editing_group=0;
-        mask_target=0;
+        move_layer_entry(*project.active().document, from.folder, from.layer, to.group, to.gap, duplicate(mods));
+        auto& panel = panels.layout.panels.at(view);
+        if (to.inside)
+            panel.folded_groups.erase(to.group);
+        panel.editing_group = 0;
+        mask_target = 0;
         resolve_tool();
         refresh();
     };
-    rows->copy=[this,ready,duplicate](PanelRows::Slot from,PanelRows::Slot to,unsigned flags) {
-        if(!ready() || from.lane!=to.lane || !from.lane || !duplicate(flags))return false;
+    rows->copy = [this, ready, duplicate](PanelRows::Slot from, PanelRows::Slot to, unsigned flags) {
+        if (!ready() || from.lane != to.lane || !from.lane || !duplicate(flags))
+            return false;
         cancel_transform();
-        duplicate_plane_entry(*project.active().document,from.lane-1,from.gap,to.gap);
-        mask_target=0;
+        duplicate_plane_entry(*project.active().document, from.lane - 1, from.gap, to.gap);
+        mask_target = 0;
         resolve_tool();
         refresh();
         return true;
     };
-    rows->move=[this,ready](PanelRows::Slot from,PanelRows::Slot to) {
-        if(!ready() || from.lane!=to.lane || !from.lane)return;
-        auto& doc=*project.active().document;
-        const auto& layer=doc.data.layers.at(from.lane-1);
-        if(layer.opaque || layer.common.flags[0] || layer.planes.at(from.gap).opaque ||
-           layer.planes.at(from.gap).common.flags[0])throw std::invalid_argument("layers.reorder_locked");
+    rows->move = [this, ready](PanelRows::Slot from, PanelRows::Slot to) {
+        if (!ready() || from.lane != to.lane || !from.lane)
+            return;
+        auto& doc = *project.active().document;
+        const auto& layer = doc.data.layers.at(from.lane - 1);
+        if (layer.opaque || layer.common.flags[0] || layer.planes.at(from.gap).opaque ||
+            layer.planes.at(from.gap).common.flags[0])
+            throw std::invalid_argument("layers.reorder_locked");
         std::vector<std::size_t> order(layer.planes.size());
-        std::iota(order.begin(),order.end(),0);
-        order.erase(order.begin()+from.gap);
-        order.insert(order.begin()+to.gap-(to.gap>from.gap),from.gap);
+        std::iota(order.begin(), order.end(), 0);
+        order.erase(order.begin() + from.gap);
+        order.insert(order.begin() + to.gap - (to.gap > from.gap), from.gap);
         cancel_transform();
-        doc.order_planes(from.lane-1,order,tr("layers.reorder_plane"));
+        doc.order_planes(from.lane - 1, order, tr("layers.reorder_plane"));
         resolve_tool();
         refresh();
     };
-    float y=2;
-    const float eye=std::min(30.f,width*.2f);
-    auto visibility=[&](std::size_t i,std::optional<std::size_t> j,bool on,float height,float x) {
-        icon(dynamic_id++,27201,{x,y,eye,height},on?Glyph::Eye:Glyph::EyeOff,
-             tr(on?"layers.hide":"layers.show"),[this,i,j,on,ready]{
-                if(!ready())return;
+    float y = 2;
+    const float eye = std::min(30.f, width * .2f);
+    auto visibility = [&](std::size_t i, std::optional<std::size_t> j, bool on, float height, float x) {
+        icon(
+            dynamic_id++, 27201, {x, y, eye, height}, on ? Glyph::Eye : Glyph::EyeOff,
+            tr(on ? "layers.hide" : "layers.show"),
+            [this, i, j, on, ready] {
+                if (!ready())
+                    return;
                 cancel();
-                project.active().document->set_visibility(i,j,!on);
-                resolve_tool();refresh();
-             },false,edit,16);
-    };
-    folders::Tree tree(data);
-    auto visit=[&](auto&& self,folders::Id parent,unsigned depth)->void {
-        const auto& members=tree.at(parent).children;
-        const float indent=std::min(width*.25f,12.f*depth);
-        for(std::size_t pos=members.size();pos-->0;) {
-            auto entry=members[pos];
-            if(entry.folder) {
-                auto id=entry.folder;
-                auto& f=tree.at(id);
-                const auto& group=f.value;
-                const bool closed=state.folded_groups.contains(id);
-                stack->entries.push_back({entry,parent,pos,f.children.size(),y,y+32});
-                icon(dynamic_id++,27201,{3+indent,y,eye,30},group.visible?Glyph::Eye:Glyph::EyeOff,
-                     tr("layers.groupVisible"),[this,id,ready]{
-                        if(!ready())return;
-                        edit_folder(*project.active().document,id,FolderAction::Visible);
-                        refresh();
-                     },false,edit,16);
-                auto left=3+indent+eye;
-                icon(dynamic_id++,27201,{left,y,24,30},closed?Glyph::Expand:Glyph::Down,
-                     tr(closed?"layers.expand_group":"layers.fold_group"),[this,id,view]{
-                        auto& folded=panels.layout.panels.at(view).folded_groups;
-                        if(!folded.erase(id))folded.insert(id);
-                        rebuild=true;
-                     },false,true,14);
-                left+=25;
-                const auto marked=checked_art().groups.contains(id);
-                icon(dynamic_id++,27201,{left,y,23,30},marked?Glyph::Check:Glyph::Rectangle,tr("area.group"),
-                    [this,id,ready]{if(ready())toggle_group(id);},marked,edit,14);
-                left+=24;
-                auto name=folder_title(group);
-                Widget folder{dynamic_id++,27201,Kind::Button,{left,y,std::max(1.f,width-left),30}};
-                folder.selected=state.editing_group==id;
-                folder.accessible_name=name;
-                folder.tip=tr("layers.drag_group");
-                folder.paint=[this,name,opacity=group.opacity,on=folder.selected](auto& p,Box r) {
-                    const auto c=ui::palette(scene().theme());
-                    auto ink=on?c.on_accent:c.ink;
-                    glyph(p,{r.x+3,r.y,23,r.h},Glyph::Folder,ink,16);
-                    const auto text=name+(opacity==100?std::string{}:"  "+std::to_string(opacity)+"%");
-                    p.text({r.x+28,r.y,std::max(1.f,r.w-52),r.h},text,ink,13);
-                    glyph(p,{r.x+r.w-24,r.y,24,r.h},Glyph::Drag,on?ink:c.secondary,14);
-                };
-                folder.on_event=[this,id,view,name](auto&,Id,const ui::Event& e) {
-                    if(e.type!=ui::Input::Action)return;
-                    if(surface_modifiers(e.modifiers)&keys.select_mask){toggle_group(id);return;}
-                    auto& v=panels.layout.panels.at(view);
-                    v.editing_group=id;v.group_name=name;v.layer_tools_scroll=0;
-                    if(auto header=panels.control(view,27200);header && scene().contains(*header))
-                        scene().set_vertical_scroll(*header,0,0);
-                    rebuild=true;
-                };
-                if(edit)stack->attach(folder,entry);
-                put(std::move(folder));y+=32;
-                if(!closed)self(self,id,depth+1);
-                continue;
-            }
-            const auto i=entry.layer;
-            const auto& l=data.layers[i];
-            const bool plain=l.family==0x10000100 && l.planes.size()==1 && l.planes.front().family==0x10000001;
-            const bool foldable=!plain && !l.planes.empty();
-            const auto uid=l.common.runtime_identity;
-            const bool folded=foldable && state.folded_layers.contains(uid);
-            stack->entries.push_back({entry,parent,pos,0,y,y+30});
-            const auto title=layer_title(i);
-            const auto start=3+indent;
-            visibility(i,{},bool(l.common.flags[1]),29,start);
-            auto left=start+eye;
-            if(foldable) {
-                icon(dynamic_id++,27201,{left,y,23,29},folded?Glyph::Expand:Glyph::Down,
-                     tr(folded?"layers.expand_planes":"layers.fold_planes"),[this,view,uid]{
-                        auto& set=panels.layout.panels.at(view).folded_layers;
-                        if(!set.erase(uid))set.insert(uid);
-                        rebuild=true;
-                     },false,true,13);
-                left+=23;
-            }
-            const auto mark=std::min(24.f,width*.13f);
-            const bool checked=checked_art().layers.contains(uid);
-            icon(dynamic_id++,27201,{left,y,mark,29},checked?Glyph::Check:Glyph::Rectangle,
-                 tr("area.layer"),[this,i,ready]{if(ready())toggle_art(i,{});},checked,edit && !l.opaque,14);
-            left+=mark+2;
-            auto line=title+(l.common.flags[0]?tr("palettes.locked"):"");
-            if(l.common.opacity!=100)line+="  "+std::to_string(l.common.opacity)+"%";
-            auto edit_layer=[this,view,i,ready](bool rename) {
-                if(!ready())return;
-                auto& owner=project.active().document->data.layers.at(i);
-                if(owner.current_plane<0 || owner.planes.empty())return;
-                mask_target=0;
-                panels.layout.panels.at(view).editing_group=0;
-                project.select_plane(i,owner.current_plane);
+                project.active().document->set_visibility(i, j, !on);
                 resolve_tool();
                 refresh();
-                if(rename)layer_command("STUDIO_LAYER");
+            },
+            false, edit, 16);
+    };
+    folders::Tree tree(data);
+    auto visit = [&](auto&& self, folders::Id parent, unsigned depth) -> void {
+        const auto& members = tree.at(parent).children;
+        const float indent = std::min(width * .25f, 12.f * depth);
+        for (std::size_t pos = members.size(); pos-- > 0;) {
+            auto entry = members[pos];
+            if (entry.folder) {
+                auto id = entry.folder;
+                auto& f = tree.at(id);
+                const auto& group = f.value;
+                const bool closed = state.folded_groups.contains(id);
+                stack->entries.push_back({entry, parent, pos, f.children.size(), y, y + 32});
+                icon(
+                    dynamic_id++, 27201, {3 + indent, y, eye, 30}, group.visible ? Glyph::Eye : Glyph::EyeOff,
+                    tr("layers.groupVisible"),
+                    [this, id, ready] {
+                        if (!ready())
+                            return;
+                        edit_folder(*project.active().document, id, FolderAction::Visible);
+                        refresh();
+                    },
+                    false, edit, 16);
+                auto left = 3 + indent + eye;
+                icon(
+                    dynamic_id++, 27201, {left, y, 24, 30}, closed ? Glyph::Expand : Glyph::Down,
+                    tr(closed ? "layers.expand_group" : "layers.fold_group"),
+                    [this, id, view] {
+                        auto& folded = panels.layout.panels.at(view).folded_groups;
+                        if (!folded.erase(id))
+                            folded.insert(id);
+                        rebuild = true;
+                    },
+                    false, true, 14);
+                left += 25;
+                const auto marked = checked_art().groups.contains(id);
+                icon(
+                    dynamic_id++, 27201, {left, y, 23, 30}, marked ? Glyph::Check : Glyph::Rectangle, tr("area.group"),
+                    [this, id, ready] {
+                        if (ready())
+                            toggle_group(id);
+                    },
+                    marked, edit, 14);
+                left += 24;
+                auto name = folder_title(group);
+                Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, width - left), 30}};
+                folder.selected = state.editing_group == id;
+                folder.accessible_name = name;
+                folder.tip = tr("layers.drag_group");
+                folder.paint = [this, name, opacity = group.opacity, on = folder.selected](auto& p, Box r) {
+                    const auto c = ui::palette(scene().theme());
+                    auto ink = on ? c.on_accent : c.ink;
+                    glyph(p, {r.x + 3, r.y, 23, r.h}, Glyph::Folder, ink, 16);
+                    const auto text = name + (opacity == 100 ? std::string{} : "  " + std::to_string(opacity) + "%");
+                    p.text({r.x + 28, r.y, std::max(1.f, r.w - 52), r.h}, text, ink, 13);
+                    glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, on ? ink : c.secondary, 14);
+                };
+                folder.on_event = [this, id, view, name](auto&, Id, const ui::Event& e) {
+                    if (e.type != ui::Input::Action)
+                        return;
+                    if (surface_modifiers(e.modifiers) & keys.select_mask) {
+                        toggle_group(id);
+                        return;
+                    }
+                    auto& v = panels.layout.panels.at(view);
+                    v.editing_group = id;
+                    v.group_name = name;
+                    v.layer_tools_scroll = 0;
+                    if (auto header = panels.control(view, 27200); header && scene().contains(*header))
+                        scene().set_vertical_scroll(*header, 0, 0);
+                    rebuild = true;
+                };
+                if (edit)
+                    stack->attach(folder, entry);
+                put(std::move(folder));
+                y += 32;
+                if (!closed)
+                    self(self, id, depth + 1);
+                continue;
+            }
+            const auto i = entry.layer;
+            const auto& l = data.layers[i];
+            const bool plain = l.family == 0x10000100 && l.planes.size() == 1 && l.planes.front().family == 0x10000001;
+            const bool foldable = !plain && !l.planes.empty();
+            const auto uid = l.common.runtime_identity;
+            const bool folded = foldable && state.folded_layers.contains(uid);
+            const float row_height = std::max(23.f, 29.f * appearance.layer_size / 100);
+            stack->entries.push_back({entry, parent, pos, 0, y, y + row_height + 1});
+            const auto title = layer_title(i);
+            const auto start = 3 + indent;
+            visibility(i, {}, bool(l.common.flags[1]), row_height, start);
+            auto left = start + eye;
+            if (foldable) {
+                icon(
+                    dynamic_id++, 27201, {left, y, 23, row_height}, folded ? Glyph::Expand : Glyph::Down,
+                    tr(folded ? "layers.expand_planes" : "layers.fold_planes"),
+                    [this, view, uid] {
+                        auto& set = panels.layout.panels.at(view).folded_layers;
+                        if (!set.erase(uid))
+                            set.insert(uid);
+                        rebuild = true;
+                    },
+                    false, true, 13);
+                left += 23;
+            }
+            const auto mark = std::min(24.f, width * .13f);
+            const bool checked = checked_art().layers.contains(uid);
+            icon(
+                dynamic_id++, 27201, {left, y, mark, row_height}, checked ? Glyph::Check : Glyph::Rectangle,
+                tr("area.layer"),
+                [this, i, ready] {
+                    if (ready())
+                        toggle_art(i, {});
+                },
+                checked, edit && !l.opaque, 14);
+            left += mark + 2;
+            auto line = title + (l.common.flags[0] ? tr("palettes.locked") : "");
+            if (l.common.opacity != 100)
+                line += "  " + std::to_string(l.common.opacity) + "%";
+            auto edit_layer = [this, view, i, ready](bool rename) {
+                if (!ready())
+                    return;
+                auto& owner = project.active().document->data.layers.at(i);
+                if (owner.current_plane < 0 || owner.planes.empty())
+                    return;
+                mask_target = 0;
+                panels.layout.panels.at(view).editing_group = 0;
+                select_art_plane(i, owner.current_plane);
+                if (rename)
+                    layer_command("STUDIO_LAYER");
             };
-            const bool rename=width-left>=124;
-            if(rename)icon(dynamic_id++,27201,{width-26,y,26,29},Glyph::Pencil,tr("layers.rename"),
-                           [edit_layer]{edit_layer(true);},false,edit&&!l.opaque,14);
-            Widget owner{dynamic_id++,27201,Kind::Button,{left,y,std::max(1.f,width-left-(rename?27:0)),29}};
-            owner.plain=true;
-            owner.accessible_name=line;
-            owner.tip=tr("layers.drag_owner");
-            owner.selected=!state.editing_group && int(i)==data.current_layer;
-            owner.paint=[this,line,edit,tag=l.appearance.label,reference=l.appearance.reference,
-                         draft=l.appearance.draft,active=owner.selected,plain](auto& p,Box r){
-                auto c=ui::palette(scene().theme());
-                if(tag)p.box({r.x+1,r.y+1,5,r.h-2},Color::rgb(*tag),2);
-                float x=r.x+8;
-                auto ink=active?c.on_accent:c.ink;
-                auto mark=[&](Glyph icon){glyph(p,{x,r.y,16,r.h},icon,ink,14);x+=17;};
-                if(plain)mark(Glyph::Grid);
-                if(reference)mark(Glyph::ReferenceLayer);
-                if(draft)mark(Glyph::DraftLayer);
-                p.text({x,r.y,std::max(1.f,r.x+r.w-x-24),r.h},line,ink,12);
-                if(edit)glyph(p,{r.x+r.w-24,r.y,24,r.h},Glyph::Drag,active?ink:c.secondary,14);
-            };
-            owner.on_event=[this,i,edit_layer](auto&,Id,const ui::Event& e){
-                if(e.type!=ui::Input::Action)return;
-                if(surface_modifiers(e.modifiers)&keys.select_mask)toggle_art(i,{});
-                else edit_layer(e.clicks>=2);
-            };
-            if(edit)stack->attach(owner,entry);
-            put(std::move(owner));y+=30;
-            if(folded || !foldable) { y+=3;stack->entries.back().bottom=y;continue; }
-            rows->lanes[i+1]={port,{y},false};
-            for(std::size_t j=0;j<l.planes.size();++j){
-                const auto& plane=l.planes[j];
-                const float child=std::min(width*.29f,start+13);
-                std::string name=plane_title(i,j);
-                float height=compact?28:35;
-                visibility(i,j,bool(plane.common.flags[1]),height,child);
-                const bool marked=checked || checked_art().planes.contains({uid,plane.common.runtime_identity});
-                icon(dynamic_id++,27201,{child+eye+1,y,mark,height},marked?Glyph::Check:Glyph::Rectangle,
-                     tr("area.plane"),[this,i,j,ready]{if(ready())toggle_art(i,j);},marked,
-                     edit && !l.opaque && !plane.opaque,14);
-                Widget w{dynamic_id++,27201,Kind::Button,{child+eye+mark+3,y,std::max(1.f,width-child-eye-mark-3),height}};
-            w.plain = true;
-            w.selected = int(i) == data.current_layer && int(j) == l.current_plane;
-            auto index = std::to_string(i + 1) + "." + std::to_string(j + 1);
-            w.tip = title + " · " + name + "    " + index;
-            const bool frame=l.family==0x40001000;
-            auto ink = Color::rgb(color_word(plane.common.color));
-            bool hidden = !l.common.flags[1] || !plane.common.flags[1];
-            w.accessible_name=index+"  "+name;
-            w.paint = [this, ink, tag=plane_label(plane),index, name, hidden, on = w.selected, compact,frame,edit](auto& p, Box r) {
+            const bool rename = width - left >= 124;
+            if (rename)
+                icon(
+                    dynamic_id++, 27201, {width - 26, y, 26, row_height}, Glyph::Pencil, tr("layers.rename"),
+                    [edit_layer] { edit_layer(true); }, false, edit && !l.opaque, 14);
+            Widget owner{dynamic_id++,
+                         27201,
+                         Kind::Button,
+                         {left, y, std::max(1.f, width - left - (rename ? 27 : 0)), row_height}};
+            owner.plain = true;
+            owner.accessible_name = line;
+            owner.tip = tr("layers.drag_owner");
+            owner.selected = !state.editing_group && int(i) == data.current_layer;
+            owner.paint = [this, i, line, edit, tag = l.appearance.label, reference = l.appearance.reference,
+                           draft = l.appearance.draft, active = owner.selected, plain](auto& p, Box r) {
                 auto c = ui::palette(scene().theme());
-                auto fg = on ? c.on_accent : c.ink;
-                if (hidden)
-                    fg.a = .43f;
-                if(tag)p.box({r.x,r.y+1,4,r.h-2},Color::rgb(*tag),2);
-                const float sw = compact ? 13 : 19;
-                ui::Rect badge{r.x+6,r.y+(r.h-sw)/2,sw,sw};
-                if(frame)glyph(p,badge,Glyph::Fit,fg,sw);
-                else p.box(badge, ink,4,on?c.on_accent:c.edge,1,1);
-                p.text({r.x+13+sw,r.y,std::max(1.f,r.w-(edit?39:16)-sw),r.h},
-                       (r.w>150 ? index+"  " : "")+name,fg,12);
-                if (edit) glyph(p,{r.x+r.w-24,r.y,24,r.h},Glyph::Drag,fg,14);
+                if (tag)
+                    p.box({r.x + 1, r.y + 1, 5, r.h - 2}, Color::rgb(*tag), 2);
+                float x = r.x + 8;
+                auto ink = active ? c.on_accent : c.ink;
+                auto mark = [&](Glyph icon) {
+                    glyph(p, {x, r.y, 16, r.h}, icon, ink, 14);
+                    x += 17;
+                };
+                const auto tile = std::min(r.h - 4, r.w * .25f);
+                if (tile >= 16) {
+                    const Box preview{x, r.y + (r.h - tile) / 2, tile, tile};
+                    p.box(preview, c.background, 3, c.edge, 1);
+                    if (auto image = layer_tile(i))
+                        p.image(fit(preview.inset(1), image->width, image->height), image);
+                    else if (plain)
+                        glyph(p, preview, Glyph::Grid, ink, 12);
+                    x += tile + 5;
+                } else if (plain)
+                    mark(Glyph::Grid);
+                if (reference)
+                    mark(Glyph::ReferenceLayer);
+                if (draft)
+                    mark(Glyph::DraftLayer);
+                p.text({x, r.y, std::max(1.f, r.x + r.w - x - 24), r.h}, line, ink, 12);
+                if (edit)
+                    glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, active ? ink : c.secondary, 14);
             };
-            w.on_event = [this, i, j, view](auto&, Id, const auto& e) {
-                if (e.type == ui::Input::Action) {
-                    if(surface_modifiers(e.modifiers)&keys.select_mask){toggle_art(i,j);return;}
-                    cancel();
-                    mask_target=0;
-                    panels.layout.panels.at(view).editing_group=0;
-                    project.select_plane(i, j);
-                    resolve_tool();
-                    refresh();
-                    if (e.clicks >= 2)
-                        layer_command("STUDIO_PLANE");
-                }
+            owner.on_event = [this, i, edit_layer](auto&, Id, const ui::Event& e) {
+                if (e.type != ui::Input::Action)
+                    return;
+                if (surface_modifiers(e.modifiers) & keys.select_mask)
+                    toggle_art(i, {});
+                else
+                    edit_layer(e.clicks >= 2);
             };
-            if (edit) rows->attach(w,{i+1,j});
-            put(w);
-            y += height + 1;
-            rows->lanes.at(i+1).edges.push_back(y);
-        }
-            y+=4;
-            stack->entries.back().bottom=y;
+            if (edit)
+                stack->attach(owner, entry);
+            put(std::move(owner));
+            y += row_height + 1;
+            if (folded || !foldable) {
+                y += 3;
+                stack->entries.back().bottom = y;
+                continue;
+            }
+            rows->lanes[i + 1] = {port, {y}, false};
+            for (std::size_t j = 0; j < l.planes.size(); ++j) {
+                const auto& plane = l.planes[j];
+                const float child = std::min(width * .29f, start + 13);
+                std::string name = plane_title(i, j);
+                float height = std::max(22.f, (compact ? 28.f : 35.f) * appearance.layer_size / 100);
+                visibility(i, j, bool(plane.common.flags[1]), height, child);
+                const bool marked = checked || checked_art().planes.contains({uid, plane.common.runtime_identity});
+                icon(
+                    dynamic_id++, 27201, {child + eye + 1, y, mark, height}, marked ? Glyph::Check : Glyph::Rectangle,
+                    tr("area.plane"),
+                    [this, i, j, ready] {
+                        if (ready())
+                            toggle_art(i, j);
+                    },
+                    marked, edit && !l.opaque && !plane.opaque, 14);
+                Widget w{dynamic_id++,
+                         27201,
+                         Kind::Button,
+                         {child + eye + mark + 3, y, std::max(1.f, width - child - eye - mark - 3), height}};
+                w.plain = true;
+                w.selected = int(i) == data.current_layer && int(j) == l.current_plane;
+                auto index = std::to_string(i + 1) + "." + std::to_string(j + 1);
+                w.tip = title + " · " + name + "    " + index;
+                const bool frame = l.family == 0x40001000;
+                auto ink = Color::rgb(color_word(plane.common.color));
+                bool hidden = !l.common.flags[1] || !plane.common.flags[1];
+                w.accessible_name = index + "  " + name;
+                w.paint = [this, ink, tag = plane_label(plane), index, name, hidden, on = w.selected, compact, frame,
+                           edit](auto& p, Box r) {
+                    auto c = ui::palette(scene().theme());
+                    auto fg = on ? c.on_accent : c.ink;
+                    if (hidden)
+                        fg.a = .43f;
+                    if (tag)
+                        p.box({r.x, r.y + 1, 4, r.h - 2}, Color::rgb(*tag), 2);
+                    const float sw = compact ? 13 : 19;
+                    ui::Rect badge{r.x + 6, r.y + (r.h - sw) / 2, sw, sw};
+                    if (frame)
+                        glyph(p, badge, Glyph::Fit, fg, sw);
+                    else
+                        p.box(badge, ink, 4, on ? c.on_accent : c.edge, 1, 1);
+                    p.text({r.x + 13 + sw, r.y, std::max(1.f, r.w - (edit ? 39 : 16) - sw), r.h},
+                           (r.w > 150 ? index + "  " : "") + name, fg, 12);
+                    if (edit)
+                        glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, fg, 14);
+                };
+                w.on_event = [this, i, j, view](auto&, Id, const auto& e) {
+                    if (e.type == ui::Input::Action) {
+                        if (surface_modifiers(e.modifiers) & keys.select_mask) {
+                            toggle_art(i, j);
+                            return;
+                        }
+                        cancel();
+                        mask_target = 0;
+                        panels.layout.panels.at(view).editing_group = 0;
+                        select_art_plane(i, j);
+                        if (e.clicks >= 2)
+                            layer_command("STUDIO_PLANE");
+                    }
+                };
+                if (edit)
+                    rows->attach(w, {i + 1, j});
+                put(w);
+                y += height + 1;
+                rows->lanes.at(i + 1).edges.push_back(y);
+            }
+            y += 4;
+            stack->entries.back().bottom = y;
         }
     };
-    visit(visit,0,0);
-    if(edit){
-        put(rows->overlay(scene(),dynamic_id++,27201,{0,0,width,y}));
-        put(stack->overlay(dynamic_id++,27201,width,y,scene()));
+    visit(visit, 0, 0);
+    if (edit) {
+        put(rows->overlay(scene(), dynamic_id++, 27201, {0, 0, width, y}));
+        put(stack->overlay(dynamic_id++, 27201, width, y, scene()));
     }
     if (data.active_plane() && fixed_ink(*data.active_plane())) {
         button(
-            15716,
-            27201,
-            {5, y, std::max(1.f, width - 5), 31},
-            tr("layers.use_ink"),
-            [this] { layer_command("STUDIO_USE_PLANE_INK"); },
-            false,
-            edit && plane_properties_available(document),
+            15716, 27201, {5, y, std::max(1.f, width - 5), 31}, tr("layers.use_ink"),
+            [this] { layer_command("STUDIO_USE_PLANE_INK"); }, false, edit && plane_properties_available(document),
             tr("layers.ink_tip"));
         y += 37;
     }
-    if (data.active_plane()&&data.layers.at(data.current_layer).planes.size()>1){
-        button(15718,27201,{5,y,std::max(1.f,width-5),31},tr("layers.delete_plane"),
-               [this]{layer_command("CEL_PLANE_DELETE");},false,edit&&delete_available(document,true));
-        y+=37;
+    if (data.active_plane() && data.layers.at(data.current_layer).planes.size() > 1) {
+        button(
+            15718, 27201, {5, y, std::max(1.f, width - 5), 31}, tr("layers.delete_plane"),
+            [this] { layer_command("CEL_PLANE_DELETE"); }, false, edit && delete_available(document, true));
+        y += 37;
     }
     scroll_panel(27201, y + 6);
 }
@@ -904,11 +1097,15 @@ void App::layer_dialog(Box v) {
     bool creating = cut.page == CutPage::NewLayer;
     const bool adding = cut.page == CutPage::NewPlane;
     bool plane = cut.page == CutPage::Plane;
-    const bool paper=(creating && correction_layer(cut.layer_family)) ||
-                     (cut.page==CutPage::Layer && correction_layer(l.family));
-    const bool color_picker = paper?true:adding ? line_plane(cut.plane_family) : plane && fixed_ink(l.planes.at(j));
-    const float w = std::min(v.w - 22, color_picker ? 540.f : 462.f);
-    const float h = std::min(v.h - 24, paper?566.f:color_picker ? (adding ? 526.f : 478.f) : 293.f);
+    const bool paper =
+        (creating && correction_layer(cut.layer_family)) || (cut.page == CutPage::Layer && correction_layer(l.family));
+    const bool color_picker = paper ? true : adding ? line_plane(cut.plane_family) : plane && fixed_ink(l.planes.at(j));
+    const bool colors = creating && cut.layer_family == 0x22100000;
+    const float w = std::min(v.w - 22, colors ? 560.f : color_picker ? 540.f : 462.f);
+    const float h = std::min(v.h - 24, colors         ? 558.f
+                                       : paper        ? 566.f
+                                       : color_picker ? (adding ? 526.f : 478.f)
+                                                      : 293.f);
     auto close = [this] {
         cut.page = CutPage::None;
         rebuild = true;
@@ -921,13 +1118,11 @@ void App::layer_dialog(Box v) {
             close();
     };
     put(modal);
-    label(15600,
-          Dlg,
-          {19, 12, w - 42, 33},
-          tr(adding ? "layers.new_plane"
+    label(15600, Dlg, {19, 12, w - 42, 33},
+          tr(adding     ? "layers.new_plane"
              : creating ? "layers.new"
-             : plane  ? "layers.plane"
-                      : "layers.properties"),
+             : plane    ? "layers.plane"
+                        : "layers.properties"),
           18);
     label(15601, Dlg, {20, 60, 92, 32}, tr("layers.name"));
     Widget title{15602, Dlg, Kind::TextField, {114, 58, w - 136, 36}, 0, cut.fields[0]};
@@ -966,20 +1161,24 @@ void App::layer_dialog(Box v) {
         }
         const auto index = std::ranges::find(kinds, cut.layer_family) - kinds.begin();
         dropdown(15604, Dlg, {114, 108, w - 136, 36}, choices, index, [this, kinds](auto n) {
-            const auto kind=kinds.at(n);
-            if(!correction_layer(cut.layer_family) && correction_layer(kind)) {
-                cut.original_color=cut.plane_color=next_paper(project.active().document->data);
-                cut.correction_paper=true;cut.color_page=0;cut.plane_hue=hue;
+            const auto kind = kinds.at(n);
+            if (!correction_layer(cut.layer_family) && correction_layer(kind)) {
+                cut.original_color = cut.plane_color = next_paper(project.active().document->data);
+                cut.correction_paper = true;
+                cut.color_page = 0;
+                cut.plane_hue = hue;
             }
-            cut.layer_family=kind;
+            cut.layer_family = kind;
             rebuild = true;
         });
+        if (colors)
+            trace_planes({18, 150, w - 36, h - 237});
         if (cut.layer_family == 0x10040000 || cut.layer_family == 0x12000200)
             label(15605, Dlg, {20, 155, w - 40, 40},
                   tr(cut.layer_family == 0x10040000 ? "layers.shadow_info" : "layers.binary_info"), 12);
     } else if (plane) {
-        if(l.family==0x40001000)
-            label(15605,Dlg,{20,155,w-40,40},tr("layers.frame_help"),12);
+        if (l.family == 0x40001000)
+            label(15605, Dlg, {20, 155, w - 40, 40}, tr("layers.frame_help"), 12);
         else if (color_picker)
             plane_color_picker({20, 104, w - 40, h - 195});
         else
@@ -992,44 +1191,49 @@ void App::layer_dialog(Box v) {
             scene().set_text(15603, caption());
         });
     }
-    if(paper) {
-        button(15650,Dlg,{20,151,145,32},tr("layers.colorPaper"),[this]{
-            cut.correction_paper=!cut.correction_paper;
-            if(cut.correction_paper && !(cut.plane_color>>48))
-                cut.plane_color=next_paper(project.active().document->data);
-            rebuild=true;
-        },cut.correction_paper,true,tr("layers.paperTip"));
-        for(unsigned k=0;k<3;++k) {
-            auto tint=paper_tint(k);
-            Widget chip{15651+k,Dlg,Kind::Button,{174.f+k*50.f,150,47,34}};
-            chip.tip=chip.accessible_name=tr("layers.colorPaper")+" "+std::to_string(k+1);
-            chip.selected=cut.correction_paper && color_word(tint)==color_word(cut.plane_color);
-            chip.paint=[tint,selected=chip.selected,this](auto& p,Box r) {
-                auto c=ui::palette(scene().theme());
-                p.box(r.inset(1),c.background,6,selected?c.accent:c.edge,selected?2:1);
-                p.box(r.inset(4),Color::rgb(color_word(tint)),4);
-                if(selected)glyph(p,r,Glyph::Check,Color::rgb(0x222937),16);
+    if (paper) {
+        button(
+            15650, Dlg, {20, 151, 145, 32}, tr("layers.colorPaper"),
+            [this] {
+                cut.correction_paper = !cut.correction_paper;
+                if (cut.correction_paper && !(cut.plane_color >> 48))
+                    cut.plane_color = next_paper(project.active().document->data);
+                rebuild = true;
+            },
+            cut.correction_paper, true, tr("layers.paperTip"));
+        for (unsigned k = 0; k < 3; ++k) {
+            auto tint = paper_tint(k);
+            Widget chip{15651 + k, Dlg, Kind::Button, {174.f + k * 50.f, 150, 47, 34}};
+            chip.tip = chip.accessible_name = tr("layers.colorPaper") + " " + std::to_string(k + 1);
+            chip.selected = cut.correction_paper && color_word(tint) == color_word(cut.plane_color);
+            chip.paint = [tint, selected = chip.selected, this](auto& p, Box r) {
+                auto c = ui::palette(scene().theme());
+                p.box(r.inset(1), c.background, 6, selected ? c.accent : c.edge, selected ? 2 : 1);
+                p.box(r.inset(4), Color::rgb(color_word(tint)), 4, {}, 0, 1);
+                if (selected)
+                    glyph(p, r, Glyph::Check, Color::rgb(0x222937), 16);
             };
-            chip.on_event=[this,tint](auto&,Id,const auto& e) {
-                if(e.type!=ui::Input::Action)return;
-                cut.correction_paper=true;cut.plane_color=tint;rebuild=true;
+            chip.on_event = [this, tint](auto&, Id, const auto& e) {
+                if (e.type != ui::Input::Action)
+                    return;
+                cut.correction_paper = true;
+                cut.plane_color = tint;
+                rebuild = true;
             };
             put(std::move(chip));
         }
-        label(15654,Dlg,{329,151,w-348,32},tr("layers.paperPreview"),12);
-        if(cut.correction_paper && h>=390)plane_color_picker({20,191,w-40,h-282});
+        label(15654, Dlg, {329, 151, w - 348, 32}, tr("layers.paperPreview"), 12);
+        if (cut.correction_paper && h >= 390)
+            plane_color_picker({20, 191, w - 40, h - 282});
     }
-    label(15606,
-          Dlg,
-          {20, h - 88, w - 40, 31},
-          cut.error.empty() && paper?tr("layers.paperTip"):cut.error.empty() && color_picker ? tr(adding ? "layers.plane_tip" : "layers.ink_tip") : cut.error,
+    label(15606, Dlg, {20, h - 88, w - 40, 31},
+          cut.error.empty() && paper          ? tr("layers.paperTip")
+          : cut.error.empty() && color_picker ? tr(adding ? "layers.plane_tip" : "layers.ink_tip")
+                                              : cut.error,
           12);
     button(15607, Dlg, {w - 232, h - 53, 94, 37}, tr("dialogs.cancel"), close);
     button(
-        15608,
-        Dlg,
-        {w - 131, h - 53, 109, 37},
-        tr("key_manager.ok"),
+        15608, Dlg, {w - 131, h - 53, 109, 37}, tr("key_manager.ok"),
         [this, i, j, adding, creating, plane, close] {
             try {
                 auto& doc = *project.active().document;
@@ -1042,23 +1246,36 @@ void App::layer_dialog(Box v) {
                     const auto type = cut.plane_family;
                     if (!can_add_plane(doc) || std::ranges::find(types, type) == types.end())
                         throw std::invalid_argument("layers.no_plane");
-                    auto child = make_plane(owner, type, std::move(bytes),
-                                            line_plane(type) ? cut.plane_color : pack_ink(0));
+                    auto child =
+                        make_plane(owner, type, std::move(bytes), line_plane(type) ? cut.plane_color : pack_ink(0));
                     auto position = plane_position(owner, type);
                     doc.insert_plane(i, position, std::move(child), tr("layers.new_plane"));
                     doc.data.layers[i].runtime_new_plane_type = type;
                 } else if (creating) {
                     auto next = create_drawing_layer(doc.data, cut.layer_family, bytes);
-                    if(correction_layer(cut.layer_family)) {
-                        next.common.flags[4]=cut.correction_paper;
-                        next.common.color=cut.plane_color;
+                    if (cut.layer_family == 0x22100000)
+                        setup_trace_planes(next);
+                    if (correction_layer(cut.layer_family)) {
+                        next.common.flags[4] = cut.correction_paper;
+                        next.common.color = cut.plane_color;
                     }
-                    const bool above = doc.data.layers.at(i).family == 0x40001000 ||
-                                       cut.layer_family == 0x10040000 || cut.layer_family == 0x14002000 ||
-                                       cut.layer_family == 0x24400000;
+                    const bool above = doc.data.layers.at(i).family == 0x40001000 || cut.layer_family == 0x10040000 ||
+                                       cut.layer_family == 0x14002000 || cut.layer_family == 0x24400000;
                     const auto insert = above ? i : i + 1;
                     doc.insert_layer(insert, std::move(next), tr("layers.new"));
-                    if (cut.layer_family==0x10040000) request_shadow();
+                    if (cut.layer_family == 0x22100000) {
+                        preferences_.default_planes = cut.trace_colors;
+                        preferences_.trace_palette = cut.trace_palette;
+                        if (!opts.settings.empty() && !settings_error && !opts.demo) {
+                            try {
+                                preferences_.save(opts.settings);
+                            } catch (const std::exception& e) {
+                                message(tr(e.what()));
+                            }
+                        }
+                    }
+                    if (cut.layer_family == 0x10040000)
+                        request_shadow();
                 } else if (plane) {
                     auto fields = doc.plane_properties(i, j);
                     if (cut.fields[0] != cut.original_name) {
@@ -1070,14 +1287,17 @@ void App::layer_dialog(Box v) {
                         doc.set_plane_properties(i, j, fields, tr("layers.use_ink"));
                     }
                 } else {
-                    if(correction_layer(doc.data.layers.at(i).family)) {
-                        const auto& stored=doc.data.layers.at(i).common;
-                        if(stored.color!=cut.plane_color || bool(stored.flags[4])!=cut.correction_paper)
-                            doc.transact(tr("layers.colorPaper"),[&](DocumentData& data){
-                                auto& common=data.layers.at(i).common;
-                                common.flags[4]=cut.correction_paper;
-                                common.color=cut.plane_color;
-                            },HistorySelection::PreserveCurrent);
+                    if (correction_layer(doc.data.layers.at(i).family)) {
+                        const auto& stored = doc.data.layers.at(i).common;
+                        if (stored.color != cut.plane_color || bool(stored.flags[4]) != cut.correction_paper)
+                            doc.transact(
+                                tr("layers.colorPaper"),
+                                [&](DocumentData& data) {
+                                    auto& common = data.layers.at(i).common;
+                                    common.flags[4] = cut.correction_paper;
+                                    common.color = cut.plane_color;
+                                },
+                                HistorySelection::PreserveCurrent);
                     }
                     auto fields = doc.layer_properties(i);
                     if (cut.fields[0] != cut.original_name) {
@@ -1096,4 +1316,4 @@ void App::layer_dialog(Box v) {
         },
         true);
 }
-} // namespace retas::studio
+}  // namespace retas::studio

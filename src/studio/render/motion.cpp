@@ -4,8 +4,7 @@
 #include <algorithm>
 
 namespace retas::studio {
-std::vector<MotionTrack>
-MotionSelection::resolve(const ScoreData& sheet, ScoreBank current, std::size_t row) const {
+std::vector<MotionTrack> MotionSelection::resolve(const ScoreData& sheet, ScoreBank current, std::size_t row) const {
     if (mode == Mode::Solo)
         return {{current, row}};
     std::vector<MotionTrack> result;
@@ -33,18 +32,48 @@ std::size_t MotionFrames::step(std::size_t f, int direction, bool by_exposure) c
     } while (by_exposure && index != at && frames[index] == frames[at]);
     return index + first;
 }
-MotionPlan MotionPlan::capture(const Project& project,
-                               std::span<const MotionTrack> tracks,
-                               std::size_t first,
-                               std::size_t last,
-                               bool include_pixels,MotionSource source) {
+MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTrack> tracks, std::size_t first,
+                               std::size_t last, bool include_pixels, MotionSource source,
+                               std::span<const ExposureStyle> styles) {
     auto* sheet = project.sheet();
     if (!sheet || first > last || last >= std::size_t(sheet->data().general.frame_count) || tracks.empty())
         throw std::invalid_argument("Choose a valid playback range and exposure tracks");
+    if (!styles.empty() && (source != MotionSource::Display || tracks.size() != styles.size()))
+        throw std::invalid_argument("Invalid preview track settings");
+    for (std::size_t i = 0; i < styles.size(); ++i)
+        if (styles[i].bank != tracks[i].first || styles[i].opacity > 100 ||
+            styles[i].mode > PreviewReferenceMode::Halftone)
+            throw std::invalid_argument("Invalid timeline track style");
     MotionPlan plan;
     auto& r = plan.result;
     r.first = first;
     r.sheet_generation = sheet->state_generation();
+    r.stage_version = project.stage_version();
+    auto& stage = project.stage();
+    const bool animated = stage.animated();
+    const auto reference = project.active_id() ? &project.active().document->data.base : nullptr;
+    const int page_width = reference ? reference->width() : 0, page_height = reference ? reference->height() : 0;
+    const auto output = stage.size(page_width, page_height);
+    std::vector<std::size_t> indices(tracks.size());
+    for (std::size_t i = 0; i < indices.size(); ++i)
+        indices[i] = i;
+    if (!stage.nodes.empty()) {
+        std::map<MotionTrack, std::size_t> order;
+        for (auto id : stage.descendants(0)) {
+            auto n = stage.find(id);
+            if (n->kind == StageKind::Artwork)
+                order[{n->bank, n->row}] = order.size();
+        }
+        std::vector<std::size_t> positions(tracks.size(), order.size());
+        for (std::size_t i = 0; i < positions.size(); ++i)
+            if (auto it = order.find(tracks[i]); it != order.end())
+                positions[i] = it->second;
+        std::stable_sort(indices.begin(), indices.end(), [&](auto a, auto b) { return positions[a] < positions[b]; });
+    }
+    std::vector<const StageNode*> nodes;
+    if (animated)
+        for (auto [bank, row] : tracks)
+            nodes.push_back(stage.track(bank, row));
     std::map<MotionExposure, std::size_t> seen;
     struct Source {
         DrawingId id{};
@@ -54,23 +83,32 @@ MotionPlan MotionPlan::capture(const Project& project,
     std::vector<Source> current(tracks.size());
     for (std::size_t f = first; f <= last; ++f) {
         MotionExposure exposure;
-        for (std::size_t i = 0; i < tracks.size(); ++i) {
+        for (auto i : indices) {
+            if (!styles.empty() && !styles[i].opacity)
+                continue;
             auto [bank, row] = tracks[i];
-            const auto& rows=layers(sheet->data(),bank);
+            const auto& rows = layers(sheet->data(), bank);
             auto& held = current[i];
-            if(row>=rows.size()) {
-                if(source!=MotionSource::Display || row>=project.timeline_tracks())continue;
-                auto& lane=project.draft_tracks()[row-rows.size()];
-                if(f==first || lane.keys.contains(f))held.id=lane.visible?lane.at(f):0;
+            if (row >= rows.size()) {
+                if (source != MotionSource::Display || row >= project.timeline_tracks())
+                    continue;
+                auto& lane = project.draft_tracks()[row - rows.size()];
+                if (f == first || lane.keys.contains(f))
+                    held.id = lane.visible ? lane.at(f) : 0;
             } else if (f == first || (rows[row].cells.at(f).marker & 9)) {
-                auto id = source==MotionSource::Display?project.displayed(bank,row,f):project.resolve(bank,row,f);
+                auto id =
+                    source == MotionSource::Display ? project.displayed(bank, row, f) : project.resolve(bank, row, f);
                 held.id = id.value_or(0);
                 held.missing = !id && held_label(sheet->data(), bank, row, f, project.encoding()).has_value();
             }
             exposure.missing |= held.missing;
             if (!held.id)
                 continue;
+            if (animated)
+                exposure.samples.push_back(stage.sample(nodes[i], double(f), page_width, page_height));
             exposure.drawings.push_back(held.id);
+            if (!styles.empty())
+                exposure.styles.push_back(styles[i]);
             if (!captured.insert(held.id).second)
                 continue;
             auto& d = *project.drawing(held.id).document;
@@ -102,6 +140,10 @@ MotionPlan MotionPlan::capture(const Project& project,
         r.width = base.width();
         r.height = base.height();
     }
+    if (stage.camera()) {
+        r.width = output[0];
+        r.height = output[1];
+    }
     if (!r.width || !r.height)
         throw std::invalid_argument("No drawings are linked on these tracks. Check the exposure numbers.");
     return plan;
@@ -111,6 +153,7 @@ MotionPlan MotionPlan::missing(const Project& project, std::span<const std::size
     jobs.result.width = result.width;
     jobs.result.height = result.height;
     jobs.result.sheet_generation = result.sheet_generation;
+    jobs.result.stage_version = result.stage_version;
     for (auto i : mixtures) {
         auto& group = result.unique.at(i);
         jobs.result.unique.push_back(group);
@@ -135,24 +178,15 @@ MotionPlan MotionPlan::missing(const Project& project, std::span<const std::size
     }
     return jobs;
 }
-MotionFrames MotionPlan::render(const std::filesystem::path& worker,
-                                unsigned threads,
-                                ThumbnailRequest limit,
-                                std::stop_token stop,
-                                std::atomic_size_t& ready,
-                                std::shared_ptr<RenderCache> cache,
+MotionFrames MotionPlan::render(const std::filesystem::path& worker, unsigned threads, ThumbnailRequest limit,
+                                std::stop_token stop, std::atomic_size_t& ready, std::shared_ptr<RenderCache> cache,
                                 std::function<void(std::size_t, Thumbnail&&)> publish) && {
     stream_motion(*this, worker, threads, limit, stop, ready, std::move(cache), publish, {});
     return std::move(result);
 }
 
-void stream_motion(MotionPlan& plan,
-                   const std::filesystem::path& worker,
-                   unsigned threads,
-                   ThumbnailRequest limit,
-                   std::stop_token stop,
-                   std::atomic_size_t& ready,
-                   std::shared_ptr<RenderCache> cache,
+void stream_motion(MotionPlan& plan, const std::filesystem::path& worker, unsigned threads, ThumbnailRequest limit,
+                   std::stop_token stop, std::atomic_size_t& ready, std::shared_ptr<RenderCache> cache,
                    const std::function<void(std::size_t, Thumbnail&&)>& publish,
                    const std::function<bool(std::size_t)>& reuse) {
     auto& result = plan.result;
@@ -168,6 +202,9 @@ void stream_motion(MotionPlan& plan,
         for (auto id : exposure.drawings)
             ++remaining[id];
     std::map<DrawingId, Result> active;
+    // Adjacent mixtures can share a static background, but never a moving
+    // camera. The cache is per source and exact evaluated sampling matrix.
+    std::map<std::pair<DrawingId, StageSample>, std::vector<PreviewPixel>> projected;
     ExposureMixer mixer(plan.accelerate);
     const int width = result.width, height = result.height;
     for (std::size_t index = 0; index < result.unique.size(); ++index) {
@@ -178,6 +215,12 @@ void stream_motion(MotionPlan& plan,
         if (!reuse || !reuse(index)) {
             std::vector<ExposureLayer> layers;
             layers.reserve(exposure.drawings.size());
+            std::erase_if(projected, [&](auto& item) {
+                for (std::size_t n = 0; n < exposure.samples.size(); ++n)
+                    if (exposure.drawings[n] == item.first.first && exposure.samples[n] == item.first.second)
+                        return false;
+                return true;
+            });
             for (auto it = exposure.drawings.rbegin(); it != exposure.drawings.rend(); ++it) {
                 poll();
                 const auto id = *it;
@@ -207,7 +250,20 @@ void stream_motion(MotionPlan& plan,
                 }
                 const auto& image = slot->second;
                 const auto region = image.key.region;
-                layers.push_back({region.width, region.height, image.pixels});
+                const auto at = exposure.drawings.size() - layers.size() - 1;
+                auto style = exposure.styles.empty() ? std::nullopt : std::optional(exposure.styles.at(at));
+                if (!exposure.samples.empty() &&
+                    (!exposure.samples[at].neutral() || region.width > width || region.height > height)) {
+                    const auto& sample = exposure.samples[at];
+                    auto [entry, first] = projected.try_emplace(std::pair{id, sample});
+                    if (first) {
+                        entry->second.resize(std::size_t(width) * height);
+                        resample_exposure(image.pixels, region.width, region.height, entry->second, width, height,
+                                          sample, stop);
+                    }
+                    layers.push_back({width, height, entry->second, style});
+                } else
+                    layers.push_back({region.width, region.height, image.pixels, style});
             }
             poll();
             output = mixer.mix(layers, width, height, limit, stop);
@@ -238,4 +294,4 @@ void stream_motion(MotionPlan& plan,
         ++ready;
     }
 }
-} // namespace retas::studio
+}  // namespace retas::studio

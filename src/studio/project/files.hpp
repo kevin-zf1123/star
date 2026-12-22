@@ -3,9 +3,14 @@
 #include "../paths.hpp"
 
 namespace retas::studio {
+class LocalFileHistory;
 // Directory paths are relative to the current cut, including in a package.
 // No path in a request is resolved relative to the process working directory.
 struct ProjectFiles {
+    class History;
+    static std::shared_ptr<History> start_history(const Project&);
+    static void seal_history(History&, const Project&);
+    static void replay(History&, Project&);
     struct Entry {
         fs::path name;
         bool folder{};
@@ -20,7 +25,12 @@ struct ProjectFiles {
         fs::file_time_type modified{};
     };
     enum class Choice { Ask, KeepBoth, Replace };
-    enum class Action { Add, Move, Trash, Unlink };
+    enum class Action { Add, Move, Trash, Unlink, Rename, Copy };
+    struct Item {
+        fs::path from, to;
+        std::optional<Entry> expected;
+    };
+    static bool protected_name(const fs::path&);
     struct SheetLinks {
         std::size_t films{}, exposures{};
         std::uint64_t revision{}, mappings{}, timing{};
@@ -43,6 +53,10 @@ struct ProjectFiles {
         std::optional<Entry> expected;
         Recycle recycle{};
         std::optional<SheetLinks> links;
+        // Every source in a selection is a child of the same directory.
+        // Rename supplies both paths. Copy and move use the target directory.
+        std::vector<Item> items;
+        std::shared_ptr<History> history;
     };
     struct Receipt {
         fs::path root, relative;
@@ -56,11 +70,17 @@ struct ProjectFiles {
         Action action{Action::Add};
         fs::path previous, recovery;
         std::map<fs::path, Bytes> catalogs;
-        std::optional<std::size_t> erased_slot;
+        std::vector<Item> items;
+        std::vector<fs::path> images;
+        std::set<std::size_t> erased_slots;
         std::map<DrawingId, Drawing> relinked;
+        std::map<Project::Binding, DrawingId> carried;
+        std::optional<TrackRoles> moved_roles;
+        std::optional<Bytes> media_manifest;
         std::vector<Drawing> discovered;
         std::optional<SheetLinks> links;
         std::optional<ProjectMetadata> metadata;
+        std::shared_ptr<LocalFileHistory> local_history;
     };
     static bool available(const Project&);
     static bool can_number(const Project&, const Drawing&);

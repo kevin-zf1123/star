@@ -14,25 +14,31 @@ namespace retas::vector_boundary_detail {
 // The raster connector driver still requires positive radii.
 // JINT uses extra=true for ordinary connector MC flag0x41; special source
 // replacement copies its original flags. Branch/gather modes remain excluded.
-struct GapWedge {int region{-1};bool two_sided{};float previous{},current{};};
-struct GapTarget {int model{-1},subcurve{-1};float parameter{};bool special{};};
+struct GapWedge {
+    int region{-1};
+    bool two_sided{};
+    float previous{}, current{};
+};
+struct GapTarget {
+    int model{-1}, subcurve{-1};
+    float parameter{};
+    bool special{};
+};
 struct GapResult {
-    bool processed{}; //5B22C0: a join branch completed, independent of cuts.
-    bool storage_changed{}; //False ordinary joins may still have cut targets.
+    bool processed{};        // 5B22C0: a join branch completed, independent of cuts.
+    bool storage_changed{};  // False ordinary joins may still have cut targets.
     std::vector<int> regions;
     VectorBounds context_dirty;
 };
-GapWedge source_gap_wedge(Integrator&,int vertex);
-std::optional<GapTarget> find_gap_target(Integrator&,int vertex,const GapWedge&,
-    int radius,const vector_probe_detail::Scope& = {});
-//5B0330 /5B0640. Ordinary returns false AFTER target cut and dirty union
+GapWedge source_gap_wedge(Integrator&, int vertex);
+std::optional<GapTarget> find_gap_target(Integrator&, int vertex, const GapWedge&, int radius,
+                                         const vector_probe_detail::Scope& = {});
+// 5B0330 /5B0640. Ordinary returns false AFTER target cut and dirty union
 // when source/cut coordinates coincide. Special has no native BOOL gate.
-GapResult join_gap(Integrator&,int source_vertex,const GapTarget&,bool special);
-GapResult join_gap(Integrator&,int source_vertex,const GapTarget&,bool special,bool joint_line_extra);
-GapResult close_gaps(Integrator&,int seed_region,int radius,
-    const vector_probe_detail::Scope& = {});
-GapResult close_gaps(Integrator&,int seed_region,int radius,
-    const vector_probe_detail::Scope&,bool joint_line_extra);
-GapResult close_raster_gaps(Integrator&,int seed_region,int radius,
-    const vector_probe_detail::Scope&);
-}
+GapResult join_gap(Integrator&, int source_vertex, const GapTarget&, bool special);
+GapResult join_gap(Integrator&, int source_vertex, const GapTarget&, bool special, bool joint_line_extra);
+GapResult close_gaps(Integrator&, int seed_region, int radius, const vector_probe_detail::Scope& = {});
+GapResult close_gaps(Integrator&, int seed_region, int radius, const vector_probe_detail::Scope&,
+                     bool joint_line_extra);
+GapResult close_raster_gaps(Integrator&, int seed_region, int radius, const vector_probe_detail::Scope&);
+}  // namespace retas::vector_boundary_detail

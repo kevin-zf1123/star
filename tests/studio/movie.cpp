@@ -124,6 +124,140 @@ void compare(const fs::path& file, int width, int height, std::size_t first, std
     require(data.size() > 12 && std::string(data.begin() + 4, data.begin() + 8) == "ftyp", "MP4 signature");
 #endif
 }
+void camera_exports(const fs::path& root, const fs::path& worker) {
+    using enum StageAxis;
+    auto p = sample();
+    TimelineStage stage;
+    StageNode a;
+    a.title = "A";
+    auto a_id = stage.add(a);
+    auto lens = stage.group(std::array{a_id}, "Camera", 160, 90);
+    auto& camera = *stage.find(lens);
+    camera.motion[PositionX].set({0, 80, Interpolation::Linear});
+    camera.motion[PositionX].set({5, 240, Interpolation::Hold});
+    camera.motion[PositionY].base = 45;
+    p.set_stage(stage);
+    CachePolicy policy;
+    policy.directory = root / "camera-cache";
+    auto cache = std::make_shared<FrameStore>(policy);
+    cache->register_project(p);
+    auto capture = [&] { return MoviePlan::capture(p, tracks, 0, 5, {}, cache, {}); };
+    MovieQueue queue;
+    auto plan = capture();
+    require(plan.artwork.result.width == 160 && plan.artwork.result.height == 90 && plan.keys.size() == 6 &&
+                plan.keys[0] != plan.keys[1] && plan.artwork.result.unique[3].samples[0].inverse[2] == 96,
+            "camera motion reused a stationary cel or lost the gate");
+    auto shot = queue.submit(std::move(plan), {root / "shot.mp4"}, worker, 2);
+    auto duplicate = queue.submit(capture(), {root / "shot-repeat.mp4"}, worker, 2);
+    camera.motion[PositionX].set({5, 80});
+    p.set_stage(stage);
+    auto parked = capture();
+    require(parked.keys.size() == 1, "static camera recomposed an unchanged hold");
+    auto still = queue.submit(std::move(parked), {root / "locked.mp4"}, worker, 2);
+    drain(queue);
+    for (auto& result : {shot, duplicate, still})
+        finished(*result);
+    require(duplicate->reused == 6 && still->reused == 1, "per-frame camera cache did not reuse equal transforms");
+#ifdef __APPLE__
+    auto decoder = media::open(shot->file);
+    for (int frame : {0, 3, 5}) {
+        auto pixels = decoder->video((frame + .25) / 24.);
+        require(pixels && pixels->width == 160 && pixels->height == 90, "encoded camera gate");
+        auto red = [&](int x) {
+            auto px = pixels->rgba.data() + 4 * (pixels->width * 43 + x);
+            return px[0] > px[1] + 70;
+        };
+        require(red(24) == (frame < 5) && red(130) == (frame == 0),
+                "camera movie used an incorrect per-frame exposure");
+    }
+#endif
+}
+void independent_cameras() {
+    using enum StageAxis;
+    TimelineStage stage;
+    auto lane = [&](int i) {
+        StageNode n;
+        n.row = i;
+        n.title = "track";
+        return stage.add(n);
+    };
+    auto bg = lane(0), a = lane(1), b = lane(2);
+    auto first = stage.group(std::array{a}, "A1");
+    auto c1 = stage.group(std::array{first}, "L1", 4, 4);
+    auto c2 = stage.group(std::array{b}, "L2", 4, 4);
+    stage.find(c1)->value(PositionX, 0, 2, true, Interpolation::Hold);
+    stage.find(c1)->value(PositionX, 2, 4, true);
+    stage.find(c2)->value(PositionX, 0, 6, false);
+    auto pose = [&](StageId id, int frame) { return stage.sample(stage.find(id), frame, 8, 4); };
+    auto source = std::vector<PreviewPixel>(32);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 8; ++x)
+            source[8 * y + x] = {std::uint8_t(20 * x), 80, 175, 255};
+    std::array<PreviewPixel, 16> output{};
+    auto sample = [&](StageSample sample) {
+        resample_exposure(source, 8, 4, output, 4, 4, sample);
+        return output[5];
+    };
+    require(sample(pose(bg, 1)).r == 60 && sample(pose(a, 0)).r == 20 && sample(pose(b, 0)).r == 100 &&
+                sample(pose(a, 2)).r == 60 && pose(bg, 0) == pose(bg, 2) && pose(b, 0) == pose(b, 2),
+            "nested cameras moved another branch or stationary background");
+    stage.find(first)->value(PositionX, 0, .5, false);
+    require(std::abs(int(sample(pose(a, 2)).r) - 50) <= 1, "bicubic half-pixel interpolation of a linear ramp");
+    stage.find(c2)->value(Angle, 0, 90, false);
+    auto turning = sample(pose(b, 0));
+    require(turning.r == 120 && turning.a == 255, "camera rotation failed to pivot at the gate center");
+    stage.find(c1)->value(Opacity, 0, 50, false);
+    require(std::abs(int(sample(pose(a, 2)).a) - 128) <= 1, "camera opacity not applied exactly once");
+    auto duplicate = stage;
+    refused([&] { stage.move(std::array{c1}, c2); }, "nested camera accepted");
+    require(stage == duplicate, "rejected nesting changed the tree");
+    refused([&] { stage.move(std::array{c1}, first); }, "cyclic group accepted");
+    auto empty = stage;
+    empty.dissolve(c1);
+    empty.dissolve(c2);
+    require(!empty.camera() && empty.find(first)->parent == 0 && empty.find(a)->parent == first,
+            "ungroup removed a drawing or its own subgroup");
+}
+void timeline_exports(const fs::path& root, const fs::path& worker) {
+    auto p = sample();
+    const auto red = p.drawings()[0].id, green = p.drawings()[1].id;
+    require(p.display_as(0, 0, FilmStage::Supervisor, green), "timeline replacement");
+    CachePolicy policy;
+    policy.directory = root / "timeline-cache";
+    auto cache = std::make_shared<FrameStore>(policy);
+    cache->register_project(p);
+    MovieQueue queue;
+    MoviePreferences options;
+    auto submit = [&](std::string name, DrawingId expected, std::span<const ExposureStyle> styles = {}) {
+        auto plan = MoviePlan::capture(p, tracks, 0, 2, options, cache, {}, styles);
+        require(plan.artwork.result.unique.front().drawings == std::vector<DrawingId>{expected},
+                "incorrect exposure captured for export");
+        return queue.submit(std::move(plan), {root / name}, worker, 2);
+    };
+    auto source = submit("original.mp4", red);
+    options.timeline = true;
+    auto playback = submit("preview.mp4", green);
+    const ExposureStyle style[]{{animation, 55, PreviewReferenceMode::Monotone, 0x0000ff}};
+    auto tinted = submit("tint.mp4", green, style);
+    auto same = submit("repeat.mp4", green, style);
+    require(p.display_as(0, 0, FilmStage::Animation, red), "clear timeline override");
+    drain(queue);
+    for (const auto& video : {source, playback, tinted, same})
+        finished(*video);
+    require(same->reused > 0 && !tinted->reused, "timeline style missing from the exposure cache key");
+#ifdef __APPLE__
+    auto pixel = [&](const MovieStatus& movie) {
+        auto image = media::open(movie.file)->video(.01);
+        require(image && image->width == 320 && image->height == 180, "timeline export frame size");
+        auto px = image->rgba.data() + (45 * image->width + 80) * 4;
+        return std::array<int, 3>{px[0], px[1], px[2]};
+    };
+    auto original = pixel(*source), override = pixel(*playback), style_frame = pixel(*tinted);
+    require(original[0] > original[1] + 70 && override[1] > override[0] + 70 && style_frame[2] > style_frame[0] + 25 &&
+                style_frame[0] > 80 && style_frame[1] > 80 && pixel(*same) == style_frame,
+            "movie pixels lost the override, tint, opacity or cached style");
+#endif
+}
 void verify(const fs::path& root, const fs::path& worker) {
     auto p = sample();
     MoviePreferences opt;
@@ -183,16 +317,19 @@ void verify(const fs::path& root, const fs::path& worker) {
                 require(b[0] == 0x1a && b[1] == 0x45 && b[2] == 0xdf && b[3] == 0xa3, "MKV header");
         }
     }
-    require(std::ranges::none_of(
-                fs::directory_iterator(root),
-                [](auto& file) { return file.path().filename().string().starts_with(".star-movie-"); }),
-            "staging files retained");
+    require(
+        std::ranges::none_of(fs::directory_iterator(root),
+                             [](auto& file) { return file.path().filename().string().starts_with(".star-movie-"); }),
+        "staging files retained");
 }
-} // namespace
+}  // namespace
 int main(int argc, char** argv) try {
     require(argc == 2, "supply the render worker");
     Temporary tmp;
     verify(tmp.path, fs::absolute(argv[1]));
+    independent_cameras();
+    camera_exports(tmp.path, fs::absolute(argv[1]));
+    timeline_exports(tmp.path, fs::absolute(argv[1]));
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

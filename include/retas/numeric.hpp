@@ -19,7 +19,7 @@ inline double binary64(double value) noexcept {
 inline bool native_point_axis_matches(double anchor, double value) noexcept {
     return binary64(anchor - 1e-8) < value && value < binary64(anchor + 1e-8);
 }
-}
+}  // namespace numeric_detail
 
 // PaintMan rtwUtl.dll rtDouble2Int/rtDouble2Short (same export address).
 // Supported contract: round-to-nearest binary64 arithmetic, finite input and
@@ -28,14 +28,15 @@ inline bool native_point_axis_matches(double anchor, double value) noexcept {
 // This is NOT std::round: fractions are quantized to thousandths, exact half
 // ties go toward zero, and the negative near-integer branch is intentional.
 inline std::optional<std::int32_t> legacy_rt_double_to_int(double value) noexcept {
-    static_assert(std::numeric_limits<double>::is_iec559 &&
-                  std::numeric_limits<double>::digits == 53);
-    if (!std::isfinite(value)) return std::nullopt;
+    static_assert(std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53);
+    if (!std::isfinite(value))
+        return std::nullopt;
     double integer{};
     const double fraction = std::modf(value, &integer);
     const double scaled = numeric_detail::binary64(std::abs(fraction) * 1000.0);
     double thousandths = std::trunc(scaled);
-    if (numeric_detail::binary64(scaled - thousandths) >= 0.5) ++thousandths;
+    if (numeric_detail::binary64(scaled - thousandths) >= 0.5)
+        ++thousandths;
     const double quantized = numeric_detail::binary64(thousandths * 0.001);
     double result = integer;
     if (quantized >= 1.0) {
@@ -45,15 +46,16 @@ inline std::optional<std::int32_t> legacy_rt_double_to_int(double value) noexcep
     } else if (quantized > 0.5) {
         result = numeric_detail::binary64(integer + (value < 0.0 ? -1.0 : 1.0));
     }
-    if (result < std::numeric_limits<std::int32_t>::min() ||
-        result > std::numeric_limits<std::int32_t>::max()) return std::nullopt;
+    if (result < std::numeric_limits<std::int32_t>::min() || result > std::numeric_limits<std::int32_t>::max())
+        return std::nullopt;
     return static_cast<std::int32_t>(result);
 }
 
-inline std::optional<std::int32_t> legacy_rt_mul_div(
-    std::int32_t value, std::int32_t multiplier, std::int32_t divisor) noexcept {
-    if (divisor == 0) return 0;
+inline std::optional<std::int32_t> legacy_rt_mul_div(std::int32_t value, std::int32_t multiplier,
+                                                     std::int32_t divisor) noexcept {
+    if (divisor == 0)
+        return 0;
     const double product = numeric_detail::binary64(double(value) * double(multiplier));
     return legacy_rt_double_to_int(numeric_detail::binary64(product / double(divisor)));
 }
-}
+}  // namespace retas

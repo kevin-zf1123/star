@@ -7,12 +7,12 @@ namespace retas {
 // Transient native face graph. Indices are dense runtime identities;
 // these records are never serialized as a vector-paint archive.
 struct VectorFaceVertex {
-    std::int32_t x{},y{};
+    std::int32_t x{}, y{};
     bool operator==(const VectorFaceVertex&) const = default;
 };
 struct VectorFaceSpan {
-    std::uint32_t start{},end{};
-    std::int32_t control_x{},control_y{};
+    std::uint32_t start{}, end{};
+    std::int32_t control_x{}, control_y{};
     bool operator==(const VectorFaceSpan&) const = default;
 };
 struct VectorFaceModel {
@@ -21,12 +21,12 @@ struct VectorFaceModel {
     std::uint32_t flags{3};
     std::vector<VectorFaceSpan> spans;
     // -1 is a null adjacent loop. Equal owners suppress this internal edge.
-    std::int32_t outside_loop{-1},inside_loop{-1};
+    std::int32_t outside_loop{-1}, inside_loop{-1};
     bool operator==(const VectorFaceModel&) const = default;
 };
 struct VectorFaceMember {
     std::uint32_t model{};
-    std::int32_t selector{1}; // nonzero: forward/inside; zero: reverse/outside
+    std::int32_t selector{1};  // nonzero: forward/inside; zero: reverse/outside
     bool operator==(const VectorFaceMember&) const = default;
 };
 struct VectorFaceLoop {
@@ -45,13 +45,14 @@ struct VectorFaceGeometry {
     std::uint32_t outer_loop{};
     std::vector<std::uint32_t> holes;
     std::uint32_t material_flags{1};
-    std::uint64_t color{}; // native AAAABBBBGGGGRRRR
-    std::shared_ptr<const VectorGradationMaterial> gradation; // required for low nibble2
-    std::shared_ptr<const VectorTextureMaterial> texture; // required for low nibble4
+    std::uint64_t color{};                                     // native AAAABBBBGGGGRRRR
+    std::shared_ptr<const VectorGradationMaterial> gradation;  // required for low nibble2
+    std::shared_ptr<const VectorTextureMaterial> texture;      // required for low nibble4
     bool operator==(const VectorFaceGeometry& b) const {
-        return vertices==b.vertices&&models==b.models&&loops==b.loops&&outer_loop==b.outer_loop&&holes==b.holes&&
-            material_flags==b.material_flags&&color==b.color&&bool(gradation)==bool(b.gradation)&&(!gradation||*gradation==*b.gradation)&&
-            bool(texture)==bool(b.texture)&&(!texture||*texture==*b.texture);
+        return vertices == b.vertices && models == b.models && loops == b.loops && outer_loop == b.outer_loop &&
+               holes == b.holes && material_flags == b.material_flags && color == b.color &&
+               bool(gradation) == bool(b.gradation) && (!gradation || *gradation == *b.gradation) &&
+               bool(texture) == bool(b.texture) && (!texture || *texture == *b.texture);
     }
 };
 struct VectorFaceRaster {
@@ -64,17 +65,17 @@ struct VectorFaceRaster {
 // includes alpha-zero writes. Invalid graphs throw invalid_argument, bounded
 // work/storage violations throw length_error, cancellation throws runtime_error.
 // Complete routing/span preparation precedes output raster/mask allocation.
-bool can_render_vector_face_geometry(const VectorFaceGeometry&,const VectorRenderContext&);
-VectorFaceRaster render_vector_face_geometry(const VectorFaceGeometry&,
-    const VectorRenderContext&,std::stop_token stop={});
+bool can_render_vector_face_geometry(const VectorFaceGeometry&, const VectorRenderContext&);
+VectorFaceRaster render_vector_face_geometry(const VectorFaceGeometry&, const VectorRenderContext&,
+                                             std::stop_token stop = {});
 // Original-span native region predicate, including the +0.125 axis probe and
 // orthogonal-ray edge handling used by no-routed-point block fallback.
-bool vector_face_region_contains(const VectorFaceGeometry&,VectorFaceVertex raw_point);
+bool vector_face_region_contains(const VectorFaceGeometry&, VectorFaceVertex raw_point);
 // Pure AA2 routing certificate for native material queries. Includes zero
 // coverage tails and same-floor floor(right) queries, checks actual row
 // interval endpoints, and never reads/decompresses/copies the embedded image.
-void admit_vector_face_texture_queries(const VectorFaceGeometry&,
-    const VectorRenderContext&,const VectorTextureMaterial&);
+void admit_vector_face_texture_queries(const VectorFaceGeometry&, const VectorRenderContext&,
+                                       const VectorTextureMaterial&);
 struct VectorFacePlaneView {
     // Saved plane order; faces retain the native forward list order.
     std::span<const VectorFaceGeometry* const> faces;
@@ -101,10 +102,10 @@ struct VectorFacePlaneView {
 // Structural/numeric/planar prerequisites and error types match the direct
 // API above. Resource limits apply to the whole batch, not independently to
 // each face. A null face pointer is invalid. Empty planes/owners are allowed.
-bool can_render_vector_face_planes(std::span<const VectorFacePlaneView>,const VectorRenderContext&);
-Raster render_vector_face_planes(std::span<const VectorFacePlaneView>,
-    const VectorRenderContext&,std::stop_token stop={});
+bool can_render_vector_face_planes(std::span<const VectorFacePlaneView>, const VectorRenderContext&);
+Raster render_vector_face_planes(std::span<const VectorFacePlaneView>, const VectorRenderContext&,
+                                 std::stop_token stop = {});
 // Uses the same complete physical-block routing and owner resolve as render.
-Pixel vector_face_planes_pixel(std::span<const VectorFacePlaneView>,
-    const VectorRenderContext&,int x,int y,std::stop_token stop={});
-}
+Pixel vector_face_planes_pixel(std::span<const VectorFacePlaneView>, const VectorRenderContext&, int x, int y,
+                               std::stop_token stop = {});
+}  // namespace retas

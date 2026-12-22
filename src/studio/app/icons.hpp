@@ -96,10 +96,20 @@ enum class Glyph {
     Transform,
     Photo,
     Link,
-    LayerLock, AlphaLock, ReferenceLayer, DraftLayer, Mask, MaskBake, MaskInvert, Tint, Merge, Transfer,
+    LayerLock,
+    AlphaLock,
+    ReferenceLayer,
+    DraftLayer,
+    Mask,
+    MaskBake,
+    MaskInvert,
+    Tint,
+    Merge,
+    Transfer,
+    Wrench,
     Text
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);
 void glyph(spiderui::Painter&, spiderui::Rect, Glyph, spiderui::Color, float size = 18);
-} // namespace retas::studio
+}  // namespace retas::studio

@@ -4,6 +4,11 @@
     "url": "https://codeload.github.com/libsdl-org/SDL/tar.gz/4efb4a0d95e8187a77f2574d197e6843e483c5bf",
     "sha256": "712c9ca459f1becf42fd141c5544f0ddb88050187430716049ea0c5d2cfb375e"
   },
+  "lcms2": {
+    "version": "2.20",
+    "url": "https://codeload.github.com/mm2/Little-CMS/tar.gz/7717fce0d85447ef3b2df0cca2e99207c15eeecd",
+    "sha256": "0bb5e2468da857d06218554effb99bb7cef66e85eeda658218283fae99ab99d1"
+  },
   "zlib": {
     "version": "1.3.1",
     "url": "https://codeload.github.com/madler/zlib/tar.gz/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf",

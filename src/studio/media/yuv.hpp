@@ -3,23 +3,16 @@
 #include <spiderui/ui.hpp>
 #include <cmath>
 namespace retas::studio::media::iso {
-inline spiderui::Picture
-yuv420(const Track& track, const std::uint8_t* const planes[], int y_stride, int uv_stride) {
+inline spiderui::Picture yuv420(const Track& track, const std::uint8_t* const planes[], int y_stride, int uv_stride) {
     const auto rotated = track.rotation == 90 || track.rotation == 270;
-    auto out = std::make_shared<spiderui::Image>(rotated ? track.height : track.width,
-                                                 rotated ? track.width : track.height);
+    auto out =
+        std::make_shared<spiderui::Image>(rotated ? track.height : track.width, rotated ? track.width : track.height);
     out->color_space = 1;
     // nclx/nclc matrix coefficients. Untagged SD is treated as 601,
     // untagged HD as 709. Y and chroma have different studio ranges.
     auto hd = track.matrix == 1 || (!track.matrix && track.height >= 720);
     const bool rec2020 = track.matrix == 9;
-    const double kr = rec2020 ? .2627
-                      : hd    ? .2126
-                              : .299,
-                 kb = rec2020 ? .0593
-                      : hd    ? .0722
-                              : .114,
-                 kg = 1 - kr - kb;
+    const double kr = rec2020 ? .2627 : hd ? .2126 : .299, kb = rec2020 ? .0593 : hd ? .0722 : .114, kg = 1 - kr - kb;
     const double chroma = track.full_range ? 1. : 255. / 224;
     auto scale = [](double k) { return int(std::lround(k * 16384)); };
     const int cy = scale(track.full_range ? 1. : 255. / 219);
@@ -53,4 +46,4 @@ yuv420(const Track& track, const std::uint8_t* const planes[], int y_stride, int
     }
     return out;
 }
-} // namespace retas::studio::media::iso
+}  // namespace retas::studio::media::iso

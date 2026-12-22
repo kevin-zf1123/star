@@ -5,13 +5,16 @@
 #include "files.hpp"
 #include "cut_io.hpp"
 #include "labels.hpp"
+#include "light_archive.hpp"
 #include "package.hpp"
 #include "publish_directory.hpp"
 #include "../media/image_types.hpp"
 #include "../../canvas/raster/native_storage.hpp"
+#include "../../document/mask_relocation.hpp"
 #include "retas/brush/archive.hpp"
 #include <algorithm>
 #include <random>
+#include <fstream>
 #include <set>
 #include <tuple>
 
@@ -257,13 +260,14 @@ struct FileTree {
     std::map<fs::path, ProjectFiles::Entry> entries;
     explicit FileTree(fs::path source) : path(std::move(source)) {
         const auto entry = read_entry(path);
+        ensure(!entry.folder || !utf8(entry.name).starts_with('.'), "files.protected");
         entries.emplace(fs::path{}, entry);
         if (!entry.folder)
             return;
         for (const auto& file : fs::recursive_directory_iterator(path)) {
             const auto child = read_entry(file.path());
             const auto name = lower(child.name);
-            ensure((!name.starts_with('.') || name == ".ds_store") &&
+            ensure((!name.starts_with('.') || name == ".ds_store" || (!child.folder && cut_io::dot_artwork(name))) &&
                        (child.folder || !managed(child.name) || name == "cfinfo.cf6" || name.ends_with(".ink.msgpack")),
                    "files.protected");
             entries.emplace(file.path().lexically_relative(path), child);
@@ -291,7 +295,7 @@ struct CatalogUpdate {
     }
 };
 void transfer_native(const std::vector<std::pair<fs::path, fs::path>>& paths, const std::vector<CatalogUpdate>& updates,
-                     TrashFolder* trash) {
+                     TrashFolder* trash, cut_io::DirectoryStage* stage) {
     std::size_t moved = 0, written = 0;
     try {
         for (const auto& [from, to] : paths) {
@@ -320,6 +324,8 @@ void transfer_native(const std::vector<std::pair<fs::path, fs::path>>& paths, co
         if (failed) {
             if (trash)
                 trash->keep = true;
+            if (stage)
+                stage->retain();
             throw std::runtime_error("files.rollback");
         }
         throw;
@@ -327,6 +333,230 @@ void transfer_native(const std::vector<std::pair<fs::path, fs::path>>& paths, co
 }
 }  // namespace
 
+// The journal is scoped to one completed file command. Only the selected
+// members, their sidecars and metadata actually rewritten by the command
+// enter the temporary area. Browsing a cut creates no file copies.
+class ProjectFiles::History {
+    struct State {
+        std::vector<Drawing> drawings;
+        std::map<DrawingId, fs::path> paths;
+        decltype(Project::image_files_) images;
+        decltype(Project::sheet_images_) sheets;
+        decltype(Project::catalogs_) catalogs;
+        decltype(Project::mappings_) mappings;
+        TrackRoles roles;
+        ProjectMetadata metadata;
+        MediaTimeline media;
+        DrawingId active{};
+        bool saved{};
+        explicit State(const Project& p)
+            : drawings(p.drawings_), images(p.image_files_), sheets(p.sheet_images_), catalogs(p.catalogs_),
+              mappings(p.mappings_), roles(p.track_roles_), metadata(p.metadata_), media(p.media_), active(p.active_),
+              saved(p.saved_mappings_ == p.mapping_generation_) {
+            for (auto& d : drawings)
+                paths.emplace(d.id, d.document->path);
+        }
+    };
+    fs::path root;
+    State opposite;
+    std::shared_ptr<cut_io::DirectoryStage> temp;
+    std::set<fs::path> targets;
+    std::vector<DrawingId> live_ids;
+    bool forward{true}, metadata_changed{}, media_changed{}, roles_changed{}, mapping_changed{};
+    fs::path slot(bool side) const { return temp->root() / (side ? "after" : "before"); }
+
+    // Copy through an isolated tree and compare bytes, not just mtimes.
+    // This also detects a file added to a directory after the operation.
+    static bool equal_files(const fs::path& a, const fs::path& b) {
+        if (fs::file_size(a) != fs::file_size(b))
+            return false;
+        std::ifstream x(a, std::ios::binary), y(b, std::ios::binary);
+        std::array<char, 32768> left, right;
+        if (!x || !y)
+            return false;
+        do {
+            x.read(left.data(), left.size());
+            y.read(right.data(), right.size());
+            if (x.gcount() != y.gcount() || !std::equal(left.begin(), left.begin() + x.gcount(), right.begin()))
+                return false;
+        } while (x && y);
+        return x.eof() && y.eof() && !x.bad() && !y.bad();
+    }
+    static void copy(const fs::path& from, const fs::path& to) {
+        if (!exists_at(from))
+            return;
+        fs::create_directories(to.parent_path());
+        FileTree(from).copy_to(to);
+    }
+    static void compare(const fs::path& a, const fs::path& b) {
+        ensure(exists_at(a) == exists_at(b), "files.history_changed");
+        if (!exists_at(a))
+            return;
+        const auto x = FileTree(a), y = FileTree(b);
+        ensure(x.entries.size() == y.entries.size(), "files.history_changed");
+        for (const auto& [name, entry] : x.entries) {
+            const auto it = y.entries.find(name);
+            ensure(it != y.entries.end() && it->second.folder == entry.folder, "files.history_changed");
+            if (!entry.folder)
+                ensure(equal_files(name.empty() ? a : a / name, name.empty() ? b : b / name), "files.history_changed");
+        }
+    }
+    void validate(const fs::path& relative) const {
+        ensure(!relative.empty() && !relative.is_absolute() && relative != "." &&
+                   relative.lexically_normal() == relative && *relative.begin() != "..",
+               "files.protected");
+        auto current = root;
+        for (const auto& element : relative.parent_path()) {
+            current /= element;
+            ensure(fs::is_directory(fs::symlink_status(current)), "files.history_changed");
+        }
+    }
+
+public:
+    explicit History(const Project& p) : root(p.root_), opposite(p) {}
+    void capture(std::vector<fs::path> absolute) {
+        temp = std::make_shared<cut_io::DirectoryStage>(fs::temp_directory_path());
+        fs::permissions(temp->root(), fs::perms::owner_all, fs::perm_options::replace);
+        for (const auto& file : absolute)
+            if (!file.empty())
+                targets.insert(file.lexically_relative(root));
+        for (auto it = targets.begin(); it != targets.end();) {
+            bool nested = false;
+            for (auto parent = it->parent_path(); !parent.empty() && parent != parent.parent_path();
+                 parent = parent.parent_path())
+                if (targets.contains(parent)) {
+                    nested = true;
+                    break;
+                }
+            if (nested)
+                it = targets.erase(it);
+            else
+                ++it;
+        }
+        fs::create_directory(slot(false));
+        fs::create_directory(slot(true));
+        for (const auto& path : targets) {
+            validate(path);
+            copy(root / path, slot(false) / path);
+        }
+    }
+    void seal(const Project& p) {
+        if (!temp)
+            capture({});
+        for (const auto& path : targets)
+            copy(root / path, slot(true) / path);
+        for (const auto& d : p.drawings_)
+            live_ids.push_back(d.id);
+        metadata_changed = !p.metadata_.path().empty() && targets.contains(p.metadata_.path().lexically_relative(root));
+        media_changed = p.media_.all_tracks() != opposite.media.all_tracks();
+        roles_changed = p.track_roles_ != opposite.roles;
+        mapping_changed = p.mappings_ != opposite.mappings;
+    }
+    void exchange(Project& p) {
+        ensure(p.root_ == root && temp && !p.requires_package_copy(), "files.history_changed");
+        ensure(std::ranges::equal(p.drawings_, live_ids, {}, &Drawing::id), "files.history_changed");
+        MaskRelocation masks;
+        std::vector<DrawingId> restored;
+        for (const auto& item : opposite.drawings) {
+            restored.push_back(item.id);
+            auto found = std::ranges::find(p.drawings_, item.id, &Drawing::id);
+            if (found == p.drawings_.end())
+                continue;
+            ensure(found->document == item.document, "files.history_changed");
+            MaskRelocation::Address a{found->bank ? int(*found->bank) : -1, found->track, found->name};
+            MaskRelocation::Address b{item.bank ? int(*item.bank) : -1, item.track, item.name};
+            if (a != b)
+                masks.moves.emplace(std::move(a), std::move(b));
+        }
+        for (auto& d : p.drawings_) {
+            if (!opposite.paths.contains(d.id))
+                ensure(!d.document->modified(), "files.history_changed");
+            if (!masks.moves.empty() && !d.pinned && !d.reference_only)
+                masks.prepare(*d.document);
+        }
+        if (!masks.moves.empty())
+            for (auto& [_, d] : p.withdrawn_)
+                masks.prepare(*d.document);
+        State current(p);
+        auto from = slot(forward), to = slot(!forward);
+        if (!targets.empty()) {
+            for (auto& path : targets) {
+                validate(path);
+                compare(root / path, from / path);
+            }
+            cut_io::DirectoryStage stage(root);
+            std::vector<fs::path> removed;
+            std::vector<std::pair<fs::path, fs::path>> moves, install;
+            for (auto& path : targets) {
+                auto incoming = stage.root() / path;
+                if (exists_at(to / path)) {
+                    copy(to / path, incoming);
+                    install.emplace_back(incoming, root / path);
+                }
+                if (exists_at(from / path)) {
+                    removed.push_back(path);
+                    if (!p.package_)
+                        moves.emplace_back(root / path, stage.root() / ("old-" + std::to_string(moves.size()) + "-" +
+                                                                        Production::new_id()));
+                }
+            }
+            for (const auto& path : targets) {
+                validate(path);
+                compare(root / path, from / path);
+            }
+            if (p.package_)
+                p.package_->publish(stage.root(), removed);
+            else {
+                moves.insert(moves.end(), install.begin(), install.end());
+                transfer_native(moves, {}, nullptr, &stage);
+            }
+        }
+        masks.apply();
+        for (auto& item : opposite.drawings)
+            item.document->path.swap(opposite.paths.at(item.id));
+        p.drawings_.swap(opposite.drawings);
+        p.image_files_.swap(opposite.images);
+        p.sheet_images_.swap(opposite.sheets);
+        p.catalogs_.swap(opposite.catalogs);
+        if (mapping_changed)
+            p.mappings_.swap(opposite.mappings);
+        if (roles_changed) {
+            p.track_roles_.swap(opposite.roles);
+            ++p.version_revision_;
+        }
+        if (metadata_changed)
+            p.metadata_ = std::move(opposite.metadata);
+        if (media_changed) {
+            const auto previous = p.media_.view_revision_;
+            p.media_ = std::move(opposite.media);
+            p.media_.view_revision_ = previous + 1;
+        }
+        if (std::ranges::find(p.drawings_, p.active_, &Drawing::id) == p.drawings_.end()) {
+            p.active_ = opposite.active;
+            p.blank_ = !p.active_;
+        }
+        ++p.mapping_generation_;
+        if (opposite.saved)
+            p.saved_mappings_ = p.mapping_generation_;
+        p.check_displays();
+        live_ids.swap(restored);
+        opposite = std::move(current);
+        forward = !forward;
+    }
+};
+std::shared_ptr<ProjectFiles::History> ProjectFiles::start_history(const Project& p) {
+    return std::make_shared<History>(p);
+}
+void ProjectFiles::seal_history(History& h, const Project& p) {
+    h.seal(p);
+}
+void ProjectFiles::replay(History& h, Project& p) {
+    h.exchange(p);
+}
+
+bool ProjectFiles::protected_name(const fs::path& name) {
+    return managed(name) || (utf8(name).starts_with('.') && !cut_io::dot_artwork(utf8(name)));
+}
 bool ProjectFiles::available(const Project& p) {
     return !p.root().empty() && (p.packed() || p.source_path() == p.root() || !p.sheet_path().empty());
 }
@@ -345,7 +575,8 @@ std::future<std::vector<ProjectFiles::Entry>> ProjectFiles::list(const Project& 
         std::vector<Entry> rows;
         for (auto& file : fs::directory_iterator(checked_folder(root, folder))) {
             auto name = file.path().filename();
-            if (utf8(name).starts_with('.') || name == "__MACOSX" || file.is_symlink())
+            if (name == "__MACOSX" || file.is_symlink() ||
+                (utf8(name).starts_with('.') && !(file.is_regular_file() && cut_io::dot_artwork(utf8(name)))))
                 continue;
             if (file.is_directory() || file.is_regular_file())
                 rows.push_back(read_entry(file.path()));
@@ -360,17 +591,18 @@ std::future<std::vector<ProjectFiles::Entry>> ProjectFiles::list(const Project& 
 }
 
 ProjectFiles::SheetLinks ProjectFiles::sheet_links(const Project& p, const fs::path& item) {
-    ensure(available(p) && p.sheet_, "files.need_sheet");
+    ensure(available(p) && p.sheet(), "files.need_sheet");
     ensure(!item.empty() && !item.has_root_path() && item.lexically_normal() == item && item != "." &&
                *item.begin() != ".." && !item.filename().empty(),
            "files.folder_error");
-    for (const auto& part : item)
+    for (const auto& part : item.parent_path())
         ensure(cut_io::component(utf8(part)) == part, "files.folder_error");
+    ensure(cut_io::artwork_name(utf8(item.filename())) == item.filename(), "files.folder_error");
     ensure(!p.sheet_locked(), "timing.lockedSheet");
     const auto source = p.root_ / item;
-    const auto& sheet = p.sheet_->data();
+    const auto& sheet = p.sheet()->data();
     SheetLinks result;
-    result.revision = p.sheet_->content_revision();
+    result.revision = p.sheet()->content_revision();
     result.mappings = p.mapping_generation_;
     result.timing = p.timing_revision_;
     std::set<DrawingId> selected, linked;
@@ -471,6 +703,8 @@ std::future<ProjectFiles::Receipt> ProjectFiles::unlink(Project& p, Change reque
                           result.folder = entry.folder;
                           result.links = std::move(links);
                           auto file = meta.path();
+                          if (request.history)
+                              request.history->capture({file});
                           if (package)
                               package->write_profile(file, meta, meta.color(), std::move(bindings));
                           else
@@ -481,7 +715,8 @@ std::future<ProjectFiles::Receipt> ProjectFiles::unlink(Project& p, Change reque
 }
 std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change request) {
     ensure(!p.requires_package_copy(), "star.changed");
-    if(request.action==Action::Unlink)return unlink(p,std::move(request));
+    if (request.action == Action::Unlink)
+        return unlink(p, std::move(request));
     if (request.action != Action::Add)
         return organize(p, std::move(request));
     std::optional<Drawing> edited;
@@ -517,7 +752,7 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
         current.labels.insert(number_key(d.number));
         current.last = std::max(current.last, d.position);
     }
-    for (auto& item : p.media().tracks())
+    for (auto& item : p.media().all_tracks())
         if (item.file.parent_path() == dir)
             current.files.insert(lower(item.file.filename()));
     const auto original_path = edited ? edited->document->path : fs::path{};
@@ -554,6 +789,8 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
                 edited->number = result.number;
                 add_record(result, current, *edited, enc);
             }
+            if (request.history)
+                request.history->capture({catalog});
             if (package)
                 package->put(catalog, *result.catalog);
             else
@@ -563,7 +800,7 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
         }
         const bool directory = !request.folder.empty();
         const auto name =
-            directory ? cut_io::component(request.folder) : cut_io::component(utf8(request.source.filename()));
+            directory ? cut_io::component(request.folder) : cut_io::artwork_name(utf8(request.source.filename()));
         if (!directory)
             ensure(regular(request.source), "files.source");
         auto chosen = name;
@@ -581,8 +818,8 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
             auto alternative = name;
             for (std::size_t n = 2; occupied_name(alternative); ++n) {
                 auto base = directory ? utf8(name) : utf8(name.stem());
-                alternative = cut_io::component(base + " (" + std::to_string(n) + ")" +
-                                                (directory ? "" : utf8(name.extension())));
+                alternative = cut_io::artwork_name(base + " (" + std::to_string(n) + ")" +
+                                                   (directory ? "" : utf8(name.extension())));
             }
             const bool replaceable = !directory && !managed(existing) && regular(file) &&
                                      !current.files.contains(lower(existing)) && !fs::equivalent(file, request.source);
@@ -606,6 +843,8 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
         const auto dest = folder / chosen;
         if (directory) {
             result.folder = true;
+            if (request.history)
+                request.history->capture({dest});
             if (package) {
                 Stage stage(root);
                 fs::create_directories(stage.top / result.relative);
@@ -649,6 +888,9 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
             ensure(same_file(folder, *request.conflict));
         else
             ensure(!exists_at(dest) && (!ink || !exists_at(brush::ink_path(dest))));
+        if (request.history)
+            request.history->capture(
+                {dest, ink ? brush::ink_path(dest) : fs::path{}, result.catalog ? catalog : fs::path{}});
         if (package) {
             package->publish(stage.top);
         } else if (result.replaced) {
@@ -673,75 +915,198 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
         return result;
     });
 }
-std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change request) {
-    ensure(available(p) && !request.item.empty() && !request.item.has_root_path() &&
-               request.item.lexically_normal() == request.item && *request.item.begin() != ".." &&
-               !request.directory.has_root_path() && request.directory.lexically_normal() == request.directory &&
-               (request.directory.empty() || *request.directory.begin() != ".."),
+namespace {
+// A selection is always made in one pane. Resolve a descendant against the
+// original roots just once so shifted names and swaps cannot cascade.
+struct BatchPaths {
+    fs::path parent;
+    std::map<fs::path, std::size_t> slots;
+    std::optional<std::size_t> find(const fs::path& file) const {
+        if (file.empty())
+            return {};
+        auto rel = file.lexically_relative(parent);
+        if (rel.empty())
+            return {};
+        auto it = slots.find(*rel.begin());
+        if (it == slots.end())
+            return {};
+        return it->second;
+    }
+};
+struct FileBatch {
+    fs::path root, folder;
+    BatchPaths paths;
+    std::map<fs::path, Drawing> films;
+    std::map<fs::path, std::shared_ptr<const Bytes>> originals;
+    std::map<fs::path, Bytes> catalogs;
+    FilmNumbers occupied;
+    Existing target;
+    std::map<std::string, std::string> renamed;
+    std::map<FilmTrack, FilmTrack> moved_tracks;
+    std::optional<TrackRoles> moved_roles;
+    std::map<fs::path, fs::path> media_links;
+    fs::path manifest;
+    Bytes media_bytes;
+    std::vector<ExposureBinding> saved_links;
+    ProjectMetadata metadata;
+};
+std::string portable_name(const fs::path& path) {
+    const auto u = path.generic_u8string();
+    return std::string(u.begin(), u.end());
+}
+void validate_relative(const fs::path& name, bool file = false) {
+    ensure(!name.has_root_path() && name.lexically_normal() == name && (name.empty() || *name.begin() != ".."),
            "files.folder_error");
-    const auto leaf = request.item.filename();
-    ensure(cut_io::component(utf8(leaf)) == leaf && !managed(leaf), "files.protected");
-    const auto root = p.root_, from = root / request.item;
+    for (const auto& component : file ? name.parent_path() : name)
+        ensure(cut_io::component(utf8(component)) == component, "files.folder_error");
+    if (file)
+        ensure(cut_io::artwork_name(utf8(name.filename())) == name.filename(), "files.folder_error");
+}
+}  // namespace
+
+std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change request) {
+    ensure(available(p), "files.need_project");
     const bool remove = request.action == Action::Trash;
-    const auto folder = request.directory.empty() ? root : root / request.directory;
-    ensure(remove || (!within(folder, from) && folder != from.parent_path()), "files.into_self");
-    auto affected = [&](const fs::path& path) { return !path.empty() && within(path, from); };
+    const bool copy = request.action == Action::Copy;
+    const bool rename = request.action == Action::Rename;
+    if (request.items.empty())
+        request.items.push_back({request.item, {}, request.expected});
+    FileBatch batch;
+    const auto root = batch.root = p.root_;
+    validate_relative(request.directory);
+    const auto folder = batch.folder = request.directory.empty() ? root : root / request.directory;
+    const auto parent = request.items.front().from.parent_path();
+    batch.paths.parent = parent.empty() ? root : root / parent;
+    if (rename)
+        ensure(request.directory == parent, "files.folder_error");
+    if (!remove && !copy && !rename)
+        ensure(request.directory != parent, "files.into_self");
+    for (std::size_t i = 0; i < request.items.size(); ++i) {
+        auto& item = request.items[i];
+        validate_relative(item.from, true);
+        ensure(!item.from.empty() && item.from.parent_path() == parent && !item.from.filename().empty(),
+               "files.folder_error");
+        const auto leaf = item.from.filename();
+        ensure(!protected_name(leaf) && (!p.working_cut_ || item.from != "Inbetween"), "files.protected");
+        ensure(batch.paths.slots.emplace(leaf, i).second, "files.duplicate");
+        if (rename) {
+            validate_relative(item.to, true);
+            ensure(item.to.parent_path() == parent && !item.to.filename().empty() &&
+                       !protected_name(item.to.filename()),
+                   "files.protected");
+        } else
+            item.to = remove ? fs::path{} : request.directory / leaf;
+        ensure(remove || !within(folder, root / item.from), "files.into_self");
+    }
+    auto affected = [&](const fs::path& path) { return batch.paths.find(path).has_value(); };
     ensure(!affected(p.sheet_path_) && !affected(p.production_path_) && !affected(p.metadata_.path()) &&
                !affected(p.source_),
            "files.protected");
-    for (const auto& track : p.media().tracks())
-        ensure(!affected(track.file), "files.referenced");
-    if (p.sheet_ && p.sheet_->sound_binding())
-        ensure(!affected(p.sheet_->sound_binding()->path), "files.referenced");
-    ensure(!p.working_cut_ || request.item != "Inbetween", "files.protected");
-    // Snapshot immutable original bytes on the session thread. The writer
-    // never dereferences a live Document or mutates it off the UI thread.
-    std::map<fs::path, std::shared_ptr<const Bytes>> originals;
+    if (!copy) {
+        // Embedded members have fixed Media/clip-N paths. Ordinary links
+        // into the open cut can follow a move, even on inactive timelines.
+        const auto& media = p.media();
+        auto relocated = [&](const MediaClip& track) -> std::optional<fs::path> {
+            const auto slot = batch.paths.find(track.file);
+            if (!slot)
+                return {};
+            ensure(!remove && !track.embedded && !p.packed(), "files.referenced");
+            const auto& item = request.items[*slot];
+            return rebase(track.file, root / item.from, root / item.to);
+        };
+        for (const auto& track : media.all_tracks())
+            (void)relocated(track);
+        for (const auto& track : media.saved_)
+            if (auto path = relocated(track))
+                batch.media_links.emplace(track.file, std::move(*path));
+        if (!batch.media_links.empty()) {
+            ensure(!media.original_.empty() && !media.manifest_.empty() && !affected(media.manifest_) &&
+                       within(media.manifest_, root),
+                   "files.referenced");
+            batch.media_bytes = media.original_;
+            batch.manifest = media.manifest_;
+        }
+        for (const auto& page : p.pages_)
+            if (page.score->sound_binding())
+                ensure(!affected(page.score->sound_binding()->path), "files.referenced");
+    }
+    // All project and artwork access happens on the UI thread. The worker
+    // checks immutable bytes and directory stamps immediately before publish.
     std::set<DrawingId> changing;
     std::set<std::tuple<int, std::string, std::string>> addresses;
     std::map<std::pair<ScoreBank, std::string>, std::set<std::string>> affected_numbers;
-    std::optional<Drawing> film;
-    std::map<fs::path, Drawing> loose;
-    FilmNumbers occupied;
-    Existing target;
     for (const auto& d : p.drawings_) {
         const auto& path = d.document->path;
-        ensure(!affected(d.watched_file), "files.referenced");
-        if (!remove && path.parent_path() == folder) {
-            target.files.insert(ascii_lower(d.name));
-            target.labels.insert(number_key(d.number));
-            target.last = std::max(target.last, d.position);
+        if (remove)
+            ensure(!affected(d.watched_file), "files.referenced");
+        if (path.empty() && !d.pinned && d.bank && !d.track.empty()) {
+            const auto intended = root / p.native_directory(d) / path_of(d.name);
+            ensure(!affected(intended), "files.referenced");
+            if (intended.parent_path() == folder)
+                batch.target.files.insert(lower(intended.filename()));
         }
-        if (path.empty() && !d.pinned && d.bank && !d.track.empty())
-            ensure(!affected(root / p.native_directory(d) / path_of(d.name)), "files.referenced");
-        if (!affected(path)) {
-            if (!remove)
-                occupied.add(d);
+        auto found = batch.paths.find(path);
+        if (!remove && path.parent_path() == folder && (copy || !found)) {
+            batch.target.files.insert(ascii_lower(d.name));
+            batch.target.labels.insert(number_key(d.number));
+            batch.target.last = std::max(batch.target.last, d.position);
+        }
+        if (!remove && (!found || copy))
+            batch.occupied.add(d);
+        if (!found)
             continue;
+        // Move the durable bytes, then redirect the same live Document.
+        // Neither an open tab nor unsaved paint requires a forced save.
+        ensure(!d.pinned && !d.relocating && !d.ink_mismatch, "files.referenced");
+        if (remove || copy)
+            ensure(!d.pending_registration && !d.document->modified() && !p.pending_relocations() &&
+                       (!remove || p.active_ != d.id || p.blank_),
+                   "files.referenced");
+        batch.films.emplace(path, d);
+        batch.originals.emplace(path, d.source_image ? d.source_image : d.document->data.original);
+        if (!d.reference_only)
+            batch.originals.emplace(brush::ink_path(path), d.ink_source);
+        if (copy)
+            continue;
+        addresses.emplace(d.bank ? int(*d.bank) : -1, d.track, d.name);
+        const auto& item = request.items[*found];
+        const auto source = root / item.from;
+        if (!remove) {
+            auto dest = rebase(path, source, root / item.to);
+            if (source != path) {
+                const auto directory = dest.parent_path();
+                FilmTrack before{d.bank, d.track};
+                FilmTrack after{cut_io::drawing_bank(directory), utf8(directory.filename())};
+                if (before != after)
+                    batch.moved_tracks.emplace(std::move(before), std::move(after));
+            }
+            const auto& base = p.sheet_path_.empty() ? p.metadata_.path() : p.sheet_path_;
+            if (!base.empty())
+                batch.renamed.emplace(portable_name(path.lexically_relative(base.parent_path())),
+                                      portable_name(dest.lexically_relative(base.parent_path())));
+            // File names and sheet labels are independent. Keep the catalog
+            // slot, live identity and even an explicit cross-bank binding.
+            if (rename && source == path)
+                continue;
         }
-        ensure(!d.pinned && !d.pending_registration && !d.relocating && !d.document->modified() && !d.ink_mismatch &&
-                   !p.pending_relocations() && (!remove || p.active_ != d.id || p.blank_),
-               "files.referenced");
         changing.insert(d.id);
         for (auto bank : {ScoreBank::Primary, ScoreBank::Derived})
             if (!d.bank || d.bank == bank)
                 affected_numbers[{bank, ascii_lower(d.track)}].insert(bank == ScoreBank::Derived ? number_key(d.number)
                                                                                                  : d.number);
-        addresses.emplace(d.bank ? int(*d.bank) : -1, d.track, d.name);
-        originals.emplace(path, d.source_image ? d.source_image : d.document->data.original);
-        if (!d.reference_only)
-            originals.emplace(brush::ink_path(path), d.ink_source);
-        if (path == from)
-            film = d;
-        else if (d.reference_only && !d.registration)
-            loose.emplace(path, d);
     }
     if (!remove)
-        occupied.reserve(root, folder, target.labels);
-    if (!changing.empty()) {
+        batch.occupied.reserve(root, folder, batch.target.labels);
+    if (remove && !addresses.empty())
+        for (const auto& d : p.drawings_)
+            for (const auto& layer : d.document->data.layers)
+                if (auto& mask = layer.appearance.mask_source; mask && mask->kind == MaskSource::Kind::Drawing)
+                    ensure(!addresses.contains({mask->bank, mask->track, mask->drawing}), "files.referenced");
+    if (remove && !changing.empty()) {
         auto clear = [&](DrawingId id) { ensure(!changing.contains(id), "files.referenced"); };
         for (const auto& [_, id] : p.mappings_)
-            if(id)clear(*id);
+            if (id)
+                clear(*id);
         for (const auto& item : p.versions_) {
             clear(item.owner);
             clear(item.image);
@@ -753,231 +1118,449 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
             for (const auto& item : list)
                 clear(item.id);
         }
-        for (const auto& lane : p.drafts_)
-            for (auto [_, id] : lane.keys)
-                clear(id);
-        for (const auto& d : p.drawings_)
-            for (const auto& layer : d.document->data.layers)
-                if (auto& mask = layer.appearance.mask_source; mask && mask->kind == MaskSource::Kind::Drawing)
-                    ensure(!addresses.contains({mask->bank, mask->track, mask->drawing}), "files.referenced");
-        if (!remove && !film)
-            for (const auto& d : p.drawings_)
-                if (changing.contains(d.id)) {
-                    const auto dest = rebase(d.document->path, from, folder / leaf).parent_path();
-                    const auto bank = cut_io::drawing_bank(dest);
-                    const auto track = utf8(dest.filename());
-                    if (d.bank != bank || d.track != track)
-                        ensure(!occupied.conflicts(bank, track, d.number), "film.number_used");
+        for (std::size_t i = 0; i < p.timeline_count(); ++i)
+            for (const auto& lane : p.timeline_drafts(i))
+                for (auto [_, id] : lane.keys)
+                    clear(id);
+        ensure(!p.timing_uses(changing), "files.referenced");
+    }
+    std::map<Project::Binding, DrawingId> carried;
+    if (!changing.empty() && p.sheet()) {
+        auto matches = [&](const Project& sheets) {
+            std::map<Project::Binding, DrawingId> links;
+            for (const auto& page : sheets.pages_) {
+                const auto& score = page.score->data();
+                for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
+                    const auto& rows = layers(score, bank);
+                    for (std::size_t row = 0; row < rows.size(); ++row) {
+                        const auto title = decode_native_preference_text(rows[row].name, p.encoding());
+                        auto name = title;
+                        if (p.production_)
+                            name = p.production_->catalog_track(row, name);
+                        const auto matches = affected_numbers.find({bank, ascii_lower(name)});
+                        if (matches == affected_numbers.end())
+                            continue;
+                        // Only resolve a matching number once per column. A large
+                        // sheet can expose the same drawing thousands of times.
+                        std::set<std::string> checked;
+                        for (std::size_t f = 0; f < rows[row].cells.size(); ++f)
+                            if (rows[row].cells[f].marker & 1) {
+                                const auto label = held_label(score, bank, row, f, p.encoding());
+                                if (!label ||
+                                    !matches->second.contains(bank == ScoreBank::Derived ? number_key(*label)
+                                                                                         : *label) ||
+                                    !checked.insert(*label).second)
+                                    continue;
+                                Project::Binding key{bank, row, title, *label};
+                                const auto id = p.registered_film(key);
+                                if (id && changing.contains(*id))
+                                    links.emplace(std::move(key), *id);
+                            }
+                    }
                 }
-        if (p.sheet_) {
-            ensure(!p.timing_uses(changing), "files.referenced");
-            for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
-                const auto& rows = layers(p.sheet_->data(), bank);
-                for (std::size_t row = 0; row < rows.size(); ++row) {
-                    auto name = decode_native_preference_text(rows[row].name, p.encoding());
-                    if (p.production_)
-                        name = p.production_->catalog_track(row, name);
-                    const auto matches = affected_numbers.find({bank, ascii_lower(name)});
-                    if (matches == affected_numbers.end())
-                        continue;
-                    // Only resolve a matching number once per column. A large
-                    // sheet can expose the same drawing thousands of times.
-                    std::set<std::string> checked;
-                    for (std::size_t f = 0; f < rows[row].cells.size(); ++f)
-                        if (rows[row].cells[f].marker & 1) {
-                            const auto label = held_label(p.sheet_->data(), bank, row, f, p.encoding());
-                            if (label &&
-                                matches->second.contains(bank == ScoreBank::Derived ? number_key(*label) : *label) &&
-                                checked.insert(*label).second)
-                                clear(p.resolve(bank, row, f).value_or(0));
-                        }
+            }
+            return links;
+        };
+        carried = matches(p);
+        if (remove) {
+            for (const auto& [key, id] : carried)
+                ensure(p.mappings_.contains(key), "files.referenced");
+            carried.clear();
+        } else if (!p.metadata_.path().empty() && !p.original_sheet_.empty()) {
+            // The file operation is durable immediately. Rebase the last
+            // published sheet separately from any pending timing edits.
+            const auto save_links = [&](const auto& old) {
+                for (auto& [key, id] : old) {
+                    const auto path = portable_name(p.drawing(id).document->path.lexically_relative(p.root_));
+                    batch.saved_links.push_back(
+                        {key.bank == ScoreBank::Primary, key.track, key.name, key.label, batch.renamed.at(path)});
                 }
+            };
+            if (lower(p.sheet_path_.extension()) == ".sxf" &&
+                (p.page_generation_ != p.saved_pages_ ||
+                 std::ranges::any_of(p.pages_, [](const auto& page) { return page.score->modified(); }))) {
+                Project stored;
+                stored.set_sheet(decode_score(p.original_sheet_));
+                stored.restore_timelines(p.metadata_.timelines_);
+                save_links(matches(stored));
+            } else {
+                save_links(carried);
             }
         }
     }
-    std::map<fs::path, Bytes> catalogs;
     for (const auto& [dir, bytes] : p.catalogs_) {
-        if (dir == from.parent_path() || affected(dir))
-            catalogs.emplace(dir, bytes);
+        if (dir == batch.paths.parent || affected(dir))
+            batch.catalogs.emplace(dir, bytes);
         if (!remove && dir == folder)
-            target.catalog = bytes;
+            batch.target.catalog = bytes;
     }
-    return std::async(std::launch::async, [root, from, leaf, folder, remove, request = std::move(request),
-                                           package = p.package_, options = p.options_, target = std::move(target),
-                                           catalogs = std::move(catalogs), originals = std::move(originals),
-                                           film = std::move(film), loose = std::move(loose),
-                                           occupied = std::move(occupied)]() mutable {
+    for (const auto& track : p.media().all_tracks())
+        if (track.file.parent_path() == folder)
+            batch.target.files.insert(lower(track.file.filename()));
+    if (!batch.renamed.empty())
+        batch.metadata = p.metadata_;
+    if (!batch.moved_tracks.empty() && !p.track_roles_.empty()) {
+        auto roles = p.track_roles_;
+        if (light_archive::move_tracks(roles, batch.moved_tracks))
+            batch.moved_roles = std::move(roles);
+    }
+    return std::async(std::launch::async, [remove, copy, rename, root, folder, request = std::move(request),
+                                           carried = std::move(carried), batch = std::move(batch), package = p.package_,
+                                           options = p.options_]() mutable {
         Receipt result;
         result.root = root;
         result.action = request.action;
-        result.previous = request.item;
-        result.relative = remove ? fs::path{} : request.directory / leaf;
-        auto validate_folders = [&] {
-            ensure(checked_folder(root, request.item.parent_path()) == from.parent_path());
-            // Require the spelling actually listed by the filesystem. A
-            // differently cased alias must not bypass the live-film checks.
-            ensure(std::ranges::any_of(fs::directory_iterator(from.parent_path()),
-                                       [&](const auto& item) { return item.path().filename() == leaf; }),
-                   "files.source");
-            if (!remove) {
-                ensure(checked_folder(root, request.directory) == folder);
-                ensure(!exists_at(folder / leaf) && !target.files.contains(lower(leaf)) &&
-                           !exists_at(brush::ink_path(folder / leaf)),
-                       "files.duplicate");
-                for (const auto& child : fs::directory_iterator(folder))
-                    ensure(lower(child.path().filename()) != lower(leaf), "files.duplicate");
+        result.carried = std::move(carried);
+        result.moved_roles = std::move(batch.moved_roles);
+        result.items = std::move(request.items);
+        auto& items = result.items;
+        const auto parent = batch.paths.parent;
+        const auto enc = options.encoding;
+        auto& target = batch.target;
+        auto& occupied = batch.occupied;
+        auto& catalogs = batch.catalogs;
+        auto& originals = batch.originals;
+        std::vector<FileTree> trees;
+        std::set<fs::path> accompanying;
+        auto validate = [&](bool prepare) {
+            ensure(checked_folder(root, items.front().from.parent_path()) == parent);
+            std::set<fs::path> files;
+            for (const auto& child : fs::directory_iterator(parent))
+                files.insert(child.path().filename());
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                auto& item = items[i];
+                ensure(files.contains(item.from.filename()), "files.source");
+                const auto from = root / item.from;
+                FileTree tree(from);
+                const auto& entry = tree.entries.at(fs::path{});
+                ensure(!item.expected || *item.expected == entry);
+                if (rename && !entry.folder)
+                    ensure(item.from.extension() == item.to.extension(), "files.extension");
+                if (rename && entry.folder)
+                    ensure(!utf8(item.to.filename()).starts_with('.'), "files.protected");
+                const auto ink = brush::ink_path(from);
+                if (!entry.folder && exists_at(ink)) {
+                    ensure(regular(ink) && (lower(from.extension()) == ".dga" || lower(from.extension()) == ".cel"),
+                           "files.referenced");
+                    if (prepare)
+                        accompanying.insert(from);
+                    else
+                        ensure(accompanying.contains(from));
+                } else
+                    ensure(!accompanying.contains(from));
+                if (prepare)
+                    trees.push_back(std::move(tree));
+                else
+                    ensure(tree.entries == trees[i].entries);
+            }
+            for (const auto& [path, bytes] : originals) {
+                if (!bytes)
+                    ensure(!exists_at(path));
+                else
+                    ensure(regular(path) && fs::file_size(path) == bytes->size() && read_file(path) == *bytes);
+            }
+            for (const auto& [dir, bytes] : catalogs)
+                check_catalog(cut_io::catalog_file(dir), bytes);
+            if (!catalogs.contains(parent))
+                check_catalog(cut_io::catalog_file(parent), {});
+            if (remove)
+                return;
+            ensure(checked_folder(root, request.directory) == folder);
+            check_catalog(cut_io::catalog_file(folder), batch.target.catalog);
+            auto used = target.files;
+            std::set<fs::path> vacated;
+            if (rename)
+                for (const auto& item : items) {
+                    vacated.insert(item.from.filename());
+                    if (accompanying.contains(root / item.from))
+                        vacated.insert(brush::ink_path(item.from.filename()));
+                }
+            for (const auto& child : fs::directory_iterator(folder)) {
+                const auto leaf = child.path().filename();
+                if (!vacated.contains(leaf))
+                    used.insert(lower(leaf));
+            }
+            auto taken = [&](const fs::path& name) {
+                return used.contains(lower(name)) || used.contains(lower(brush::ink_path(name)));
+            };
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                auto& item = items[i];
+                auto name = item.to.filename();
+                if (copy && prepare && taken(name)) {
+                    const auto directory = trees[i].entries.at(fs::path{}).folder;
+                    const auto base = utf8(directory ? name : name.stem());
+                    const auto ext = directory ? std::string{} : utf8(name.extension());
+                    for (std::size_t n = 2; taken(name); ++n)
+                        name = cut_io::artwork_name(base + " (" + std::to_string(n) + ")" + ext);
+                    item.to = request.directory / name;
+                }
+                ensure(!taken(name), "files.duplicate");
+                used.insert(lower(name));
+                if (accompanying.contains(root / item.from))
+                    used.insert(lower(brush::ink_path(name)));
             }
         };
-        validate_folders();
-        FileTree tree(from);
-        const auto& entry = tree.entries.at(fs::path{});
-        ensure(!request.expected || *request.expected == entry);
-        result.folder = entry.folder;
-        for (const auto& [path, bytes] : originals) {
-            if (!bytes)
-                ensure(!exists_at(path));
-            else
-                ensure(regular(path) && fs::file_size(path) == bytes->size() && read_file(path) == *bytes);
-        }
-        const auto enc = options.encoding;
+        validate(true);
+        result.previous = items.front().from;
+        result.relative = items.front().to;
+        result.folder = trees.front().entries.at(fs::path{}).folder;
         std::vector<CatalogUpdate> updates;
-        for (const auto& [path, bytes] : catalogs)
-            check_catalog(cut_io::catalog_file(path), bytes);
-        if (!entry.folder && !catalogs.contains(from.parent_path()))
-            check_catalog(cut_io::catalog_file(from.parent_path()), {});
-        std::optional<CelFolderRecord> record;
-        if (film && film->registration) {
-            const auto& bytes = catalogs.at(from.parent_path());
-            auto raw = decode_cel_folder_metadata(bytes);
-            auto slot = *film->registration;
-            record = raw.records.at(slot);
-            const auto parsed =
-                cut_io::catalog_name({reinterpret_cast<const char*>(record->filename.data()), record->filename.size()},
-                                     from.parent_path(), enc);
-            ensure(ascii_lower(parsed.file) == lower(leaf) && text(record->number, enc) == film->number,
-                   "files.catalog_conflict");
-            raw.records.erase(raw.records.begin() + slot);
-            result.erased_slot = slot;
-            updates.push_back({cut_io::catalog_file(from.parent_path()), bytes, encode_cel_folder_metadata(raw)});
-        }
-        if (!remove) {
-            std::map<fs::path, Existing> loose_catalogs;
-            // Images that enter a drawing bank become available immediately,
-            // just as they would be discovered on reopening the project.
-            for (const auto& [relative, item] : tree.entries) {
-                if (item.folder)
+        if (!batch.media_links.empty()) {
+            // Change only the published link fields. Saving the live list
+            // here would prematurely commit pending trims, gain or opacity.
+            auto metadata = exchange::Json::from_msgpack(batch.media_bytes);
+            for (auto& row : metadata.at("media")) {
+                if (row.at("embed").get<bool>())
                     continue;
-                auto source = relative.empty() ? from : from / relative;
-                auto dest = rebase(source, from, folder / leaf);
-                auto dir = dest.parent_path();
-                const auto bank = dir == root ? std::optional<ScoreBank>{} : cut_io::drawing_bank(dir);
-                const bool in_bank = dir != root && (bank || cut_io::reference_bank(dir));
-                if (!relative.empty() && originals.contains(source)) {
-                    auto entry = loose.find(source);
-                    if (in_bank || entry == loose.end())
-                        continue;
-                    // A loose image is discovered by its bank directory.
-                    // After moving outside the bank it needs a CF06 entry
-                    // to remain a film when the project is opened again.
-                    auto parent = source.parent_path();
-                    auto [it, first] = loose_catalogs.try_emplace(parent);
-                    if (first) {
-                        it->second.catalog = catalogs[parent];
-                        check_catalog(cut_io::catalog_file(parent), it->second.catalog);
-                    }
-                    Receipt change;
-                    auto& d = entry->second;
-                    register_film(change, it->second, d, item.name, enc, true);
-                    if (change.catalog)
-                        it->second.catalog = std::move(*change.catalog);
-                    result.relinked.emplace(d.id, std::move(d));
-                    continue;
+                auto source = path_of(row.at("file").get<std::string>());
+                if (auto it = batch.media_links.find(source); it != batch.media_links.end()) {
+                    row["file"] = utf8(it->second);
+                    if (row.at("name") == utf8(source.filename()))
+                        row["name"] = utf8(it->second.filename());
                 }
-                if (!film &&
-                    (!media::image_extension(source) || !(in_bank || (relative.empty() && !target.catalog.empty()))))
-                    continue;
-                Drawing moved;
-                if (film)
-                    moved = *film;
-                else {
-                    auto opened = Project::open(source, options);
-                    ensure(opened.drawings_.size() == 1, "files.source");
-                    moved = std::move(opened.drawings_.front());
-                    moved.document->path = dest;
-                }
-                moved.track = dir == root ? "A" : utf8(dir.filename());
-                moved.bank = bank;
-                moved.registration.reset();
-                moved.position = 0;
-                if (relative.empty() && (in_bank || film || !target.catalog.empty())) {
-                    auto catalog = cut_io::catalog_file(dir);
-                    check_catalog(catalog, target.catalog);
-                    Receipt change;
-                    register_film(change, target, moved, leaf, enc, bool(film));
-                    if (change.catalog) {
-                        if (record) {
-                            auto raw = decode_cel_folder_metadata(*change.catalog);
-                            raw.records.at(change.registration).suffix = record->suffix;
-                            change.catalog = encode_cel_folder_metadata(raw);
-                        }
-                        updates.push_back({catalog, target.catalog, std::move(*change.catalog)});
-                    }
-                }
-                ensure(!occupied.conflicts(moved.bank, moved.track, moved.number), "film.number_used");
-                if (film)
-                    result.relinked.emplace(moved.id, std::move(moved));
-                else
-                    result.discovered.push_back(std::move(moved));
             }
-            for (auto& [dir, updated] : loose_catalogs)
-                if (updated.catalog != catalogs.at(dir))
-                    updates.push_back({rebase(cut_io::catalog_file(dir), from, folder / leaf), catalogs.at(dir),
-                                       std::move(updated.catalog)});
+            const auto data = exchange::Json::to_msgpack(metadata);
+            result.media_manifest.emplace(data.begin(), data.end());
+            check_catalog(batch.manifest, batch.media_bytes);
+            updates.push_back({batch.manifest, std::move(batch.media_bytes), *result.media_manifest});
         }
-        for (const auto& change : updates)
-            result.catalogs.emplace(change.file.parent_path(), change.after);
+        auto record_change = [&](fs::path file, const Bytes& before, Bytes after) {
+            if (before == after)
+                return;
+            result.catalogs.insert_or_assign(file.parent_path(), after);
+            updates.push_back({std::move(file), before, std::move(after)});
+        };
+        std::map<fs::path, Bytes> suffixes;
+        const auto& old_source = catalogs[parent];
+        auto source_catalog = old_source.empty() ? CelFolderMetadata{} : decode_cel_folder_metadata(old_source);
+        std::set<std::string> renamable;
+        if (!copy) {
+            for (const auto& item : items) {
+                auto it = batch.films.find(root / item.from);
+                if (it == batch.films.end() || !it->second.registration)
+                    continue;
+                const auto& d = it->second;
+                auto slot = *d.registration;
+                auto& record = source_catalog.records.at(slot);
+                const auto parsed = cut_io::catalog_name(
+                    {reinterpret_cast<const char*>(record.filename.data()), record.filename.size()}, parent, enc);
+                ensure(ascii_lower(parsed.file) == lower(item.from.filename()) && text(record.number, enc) == d.number,
+                       "files.catalog_conflict");
+                if (rename) {
+                    record.filename = encode_native_preference_text(utf8(item.to.filename()), enc);
+                    renamable.insert(lower(item.to.filename()));
+                } else {
+                    suffixes.emplace(root / item.from, record.suffix);
+                    result.erased_slots.insert(slot);
+                }
+            }
+            for (auto it = result.erased_slots.rbegin(); it != result.erased_slots.rend(); ++it)
+                source_catalog.records.erase(source_catalog.records.begin() + *it);
+            if (!renamable.empty()) {
+                std::set<std::string> names;
+                for (const auto& row : source_catalog.records) {
+                    const auto key = ascii_lower(text(row.filename, enc));
+                    ensure(names.insert(key).second || !renamable.contains(key), "files.catalog_conflict");
+                }
+            }
+        }
+        auto next = target;
+        if (rename)
+            next.catalog = old_source.empty() ? Bytes{} : encode_cel_folder_metadata(source_catalog);
+        else if (!result.erased_slots.empty())
+            record_change(cut_io::catalog_file(parent), old_source, encode_cel_folder_metadata(source_catalog));
+        auto saved_metadata = batch.metadata.original_;
+        if (batch.metadata.remap_files(batch.renamed, batch.saved_links, batch.moved_tracks)) {
+            result.metadata = std::move(batch.metadata);
+            const auto& meta = *result.metadata;
+            updates.push_back({meta.path(), Bytes(saved_metadata.begin(), saved_metadata.end()),
+                               Bytes(meta.original_.begin(), meta.original_.end())});
+        }
+        std::map<fs::path, Existing> nested;
+        auto register_one = [&](Existing& current, Drawing& d, const fs::path& leaf, bool keep,
+                                const fs::path& original) {
+            Receipt change;
+            register_film(change, current, d, leaf, enc, keep);
+            if (change.catalog) {
+                if (auto suffix = suffixes.find(original); suffix != suffixes.end() && !suffix->second.empty()) {
+                    auto raw = decode_cel_folder_metadata(*change.catalog);
+                    raw.records.at(change.registration).suffix = suffix->second;
+                    change.catalog = encode_cel_folder_metadata(raw);
+                }
+                current.catalog = std::move(*change.catalog);
+            }
+            current.labels.insert(number_key(d.number));
+            current.last = std::max(current.last, d.position);
+        };
+        if (!remove) {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const auto from = root / items[i].from, to = root / items[i].to;
+                for (const auto& [path, info] : trees[i].entries) {
+                    if (info.folder)
+                        continue;
+                    const auto source = path.empty() ? from : from / path;
+                    const auto dest = path.empty() ? to : to / path;
+                    const auto dir = dest.parent_path();
+                    const auto bank = dir == root ? std::optional<ScoreBank>{} : cut_io::drawing_bank(dir);
+                    const bool in_bank = dir != root && (bank || cut_io::reference_bank(dir));
+                    const auto found = batch.films.find(source);
+                    const bool film = found != batch.films.end();
+                    const bool image = media::image_extension(source);
+                    const bool native = lower(source.extension()) == ".dga" || lower(source.extension()) == ".cel";
+                    if (copy && (image || native))
+                        result.images.push_back(dest);
+                    if (!film && !(image && (in_bank || (path.empty() && !next.catalog.empty()))) && !(copy && native))
+                        continue;
+                    if (!path.empty() && film && !copy) {
+                        auto d = found->second;
+                        const auto track = utf8(dir.filename());
+                        if (d.bank != bank || d.track != track)
+                            ensure(!occupied.conflicts(bank, track, d.number), "film.number_used");
+                        d.bank = bank;
+                        d.track = track;
+                        occupied.add(d);
+                        if (!in_bank && d.reference_only && !d.registration) {
+                            const auto parent = source.parent_path();
+                            auto [it, first] = nested.try_emplace(parent);
+                            if (first) {
+                                it->second.catalog = catalogs[parent];
+                                check_catalog(cut_io::catalog_file(parent), it->second.catalog);
+                            }
+                            register_one(it->second, d, info.name, true, source);
+                            result.relinked.emplace(d.id, std::move(d));
+                        }
+                        continue;
+                    }
+                    Drawing moved;
+                    if (film && !copy)
+                        moved = found->second;
+                    else {
+                        auto opened = Project::open(source, options);
+                        ensure(opened.drawings().size() == 1, "files.source");
+                        moved = opened.drawings().front();
+                        moved.document->path = dest;
+                        if (!path.empty() && film) {
+                            moved.registration = found->second.registration;
+                            moved.position = found->second.position;
+                            moved.number = found->second.number;
+                        }
+                    }
+                    moved.name = utf8(dest.filename());
+                    moved.track = dir == root ? "A" : utf8(dir.filename());
+                    moved.bank = bank;
+                    if (path.empty()) {
+                        if (rename && film && moved.registration) {
+                            // In-place filename changes do not recycle CF06 slots.
+                            result.relinked.emplace(moved.id, std::move(moved));
+                            continue;
+                        }
+                        moved.registration.reset();
+                        moved.position = 0;
+                        if (in_bank || film || !next.catalog.empty())
+                            register_one(next, moved, dest.filename(), film && !copy, source);
+                    }
+                    if (!rename || !film)
+                        ensure(!occupied.conflicts(moved.bank, moved.track, moved.number), "film.number_used");
+                    occupied.add(moved);
+                    if (film && !copy)
+                        result.relinked.emplace(moved.id, std::move(moved));
+                    else
+                        result.discovered.push_back(std::move(moved));
+                }
+                if (copy)
+                    for (const auto& [path, bytes] : catalogs)
+                        if (within(path, from))
+                            result.catalogs.emplace(rebase(path, from, to), bytes);
+            }
+            if (next.catalog != target.catalog)
+                record_change(cut_io::catalog_file(folder), target.catalog, std::move(next.catalog));
+            for (auto& [dir, updated] : nested) {
+                auto& item = items.at(*batch.paths.find(dir));
+                record_change(rebase(cut_io::catalog_file(dir), root / item.from, root / item.to), catalogs.at(dir),
+                              std::move(updated.catalog));
+            }
+        }
         std::optional<TrashFolder> trash;
+        fs::path bin;
         if (remove) {
             trash.emplace(package ? package->path().parent_path() : root);
-            result.recovery = trash->folder / (package ? package->path().filename() : root.filename()) / request.item;
-            fs::create_directories(result.recovery.parent_path());
+            bin = trash->folder / (package ? package->path().filename() : root.filename());
+            result.recovery = items.size() == 1 ? bin / items.front().from : bin / items.front().from.parent_path();
         }
-        const auto destination = remove ? result.recovery : root / result.relative;
-        const bool ink = !result.folder && exists_at(brush::ink_path(from));
-        if (ink)
-            ensure(regular(brush::ink_path(from)) && film && film->ink_source, "files.referenced");
-        if (package) {
-            Stage stage(root);
-            fs::create_directories(stage.top / request.item.parent_path());
-            auto output = remove ? destination : stage.top / result.relative;
-            fs::create_directories(output.parent_path());
-            tree.copy_to(output);
-            std::vector<fs::path> retired{request.item};
-            if (ink) {
-                copy_source(brush::ink_path(from), brush::ink_path(output));
-                retired.push_back(brush::ink_path(request.item));
+        cut_io::DirectoryStage stage(root);
+        std::vector<fs::path> retired;
+        using Relocation = std::pair<fs::path, fs::path>;
+        std::vector<Relocation> moves, install;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const auto& item = items[i];
+            const auto from = root / item.from;
+            const auto dest = remove ? bin / item.from : root / item.to;
+            const auto staged = package ? (remove ? dest : stage.root() / item.to) : stage.root() / std::to_string(i);
+            const bool ink = accompanying.contains(from);
+            if (remove)
+                fs::create_directories(dest.parent_path());
+            if (package || copy) {
+                fs::create_directories(staged.parent_path());
+                trees[i].copy_to(staged);
+                if (ink)
+                    copy_source(brush::ink_path(from), brush::ink_path(staged));
             }
-            for (const auto& op : updates) {
-                auto file = stage.top / op.file.lexically_relative(root);
+            if (!copy) {
+                retired.push_back(item.from);
+                if (ink)
+                    retired.push_back(brush::ink_path(item.from));
+            }
+            if (!package) {
+                if (!copy) {
+                    moves.emplace_back(from, staged);
+                    if (ink)
+                        moves.emplace_back(brush::ink_path(from), brush::ink_path(staged));
+                }
+                install.emplace_back(staged, dest);
+                if (ink)
+                    install.emplace_back(brush::ink_path(staged), brush::ink_path(dest));
+            }
+        }
+        if (package)
+            for (const auto& update : updates) {
+                auto file = stage.root() / update.file.lexically_relative(root);
                 fs::create_directories(file.parent_path());
-                write_file_atomic(file, op.after);
+                write_file_atomic(file, update.after);
             }
-            validate_folders();
-            ensure(FileTree(from).entries == tree.entries);
-            package->publish(stage.top, retired);
-        } else {
-            std::vector<std::pair<fs::path, fs::path>> paths{{from, destination}};
-            if (ink)
-                paths.emplace_back(brush::ink_path(from), brush::ink_path(destination));
-            validate_folders();
-            ensure(FileTree(from).entries == tree.entries);
-            transfer_native(paths, updates, trash ? &*trash : nullptr);
+        validate(false);
+        if (request.history) {
+            std::vector<fs::path> paths;
+            for (const auto& item : items) {
+                if (!copy)
+                    paths.push_back(root / item.from);
+                if (!remove)
+                    paths.push_back(root / item.to);
+                if (accompanying.contains(root / item.from)) {
+                    if (!copy)
+                        paths.push_back(brush::ink_path(root / item.from));
+                    if (!remove)
+                        paths.push_back(brush::ink_path(root / item.to));
+                }
+            }
+            for (const auto& update : updates)
+                paths.push_back(update.file);
+            request.history->capture(std::move(paths));
+        }
+        if (result.metadata)
+            for (auto& update : updates)
+                if (update.file == result.metadata->path())
+                    check_catalog(update.file, update.before);
+        if (package)
+            package->publish(stage.root(), retired);
+        else {
+            // Vacate all old names before installing any new ones. The same
+            // reverse-order journal handles swaps, offsets and case-only edits.
+            moves.insert(moves.end(), install.begin(), install.end());
+            transfer_native(moves, updates, trash ? &*trash : nullptr, &stage);
         }
         if (trash) {
-            // A native trash service may be unavailable on a remote volume.
-            // Keep the project-local recovery copy if the system declines it.
-            const auto& item = ink ? trash->folder : result.recovery;
-            if (request.recycle && request.recycle(item))
+            const auto& item = items.size() > 1 || !accompanying.empty() ? trash->folder : result.recovery;
+            if (request.history || (request.recycle && request.recycle(item)))
                 result.recovery.clear();
             else
                 trash->keep = true;
@@ -986,66 +1569,145 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
     });
 }
 void ProjectFiles::finish_organization(Project& p, Receipt& result) {
-    const auto from = p.root_ / result.previous, to = p.root_ / result.relative;
     const bool remove = result.action == Action::Trash;
+    const bool copy = result.action == Action::Copy;
     const auto before = p.drawings_.size();
+    BatchPaths paths;
+    paths.parent = p.root_ / result.previous.parent_path();
+    if (result.previous.parent_path().empty())
+        paths.parent = p.root_;
+    if (!copy)
+        for (std::size_t i = 0; i < result.items.size(); ++i)
+            paths.slots.emplace(result.items[i].from.filename(), i);
+    auto target = [&](const fs::path& file) -> std::optional<fs::path> {
+        auto found = paths.find(file);
+        if (!found)
+            return {};
+        const auto& item = result.items[*found];
+        return remove ? fs::path{} : rebase(file, p.root_ / item.from, p.root_ / item.to);
+    };
+    if (!remove && !copy) {
+        MaskRelocation masks;
+        for (const auto& d : p.drawings_) {
+            auto dest = target(d.document->path);
+            if (!dest)
+                continue;
+            const auto dir = dest->parent_path();
+            const auto bank = dir == p.root_ ? std::optional<ScoreBank>{} : cut_io::drawing_bank(dir);
+            const MaskRelocation::Address before{d.bank ? int(*d.bank) : -1, d.track, d.name};
+            const auto update = result.relinked.find(d.id);
+            const MaskRelocation::Address after{bank ? int(*bank) : -1, dir == p.root_ ? "A" : utf8(dir.filename()),
+                                                update == result.relinked.end() ? d.name : update->second.name};
+            if (before != after)
+                masks.moves.emplace(before, after);
+        }
+        if (!masks.moves.empty()) {
+            for (const auto& d : p.drawings_)
+                if (!d.pinned && !d.reference_only)
+                    masks.prepare(*d.document);
+            for (const auto& [_, d] : p.withdrawn_)
+                masks.prepare(*d.document);
+            masks.apply();
+        }
+        for (auto& [key, id] : result.carried)
+            p.mappings_.try_emplace(key, id);
+        auto& media = p.media();
+        auto rebase_links = [&](auto& tracks) {
+            bool changed = false;
+            for (auto& clip : tracks) {
+                if (clip.embedded)
+                    continue;
+                if (auto path = target(clip.file)) {
+                    if (clip.name == utf8(clip.file.filename()))
+                        clip.name = utf8(path->filename());
+                    clip.file = std::move(*path);
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+        if (result.media_manifest) {
+            media.original_ = std::move(*result.media_manifest);
+            rebase_links(media.saved_);
+        }
+        if (rebase_links(media.tracks_))
+            media.refresh();
+    }
     if (remove) {
-        std::erase_if(p.drawings_, [&](const Drawing& d) { return within(d.document->path, from); });
-        if(p.active_ && std::ranges::find(p.drawings_,p.active_,&Drawing::id)==p.drawings_.end())
-            p.active_=p.drawings_.empty()?DrawingId{}:p.drawings_.front().id;
+        std::erase_if(p.drawings_, [&](const Drawing& d) { return paths.find(d.document->path).has_value(); });
+        if (p.active_ && std::ranges::find(p.drawings_, p.active_, &Drawing::id) == p.drawings_.end())
+            p.active_ = p.drawings_.empty() ? DrawingId{} : p.drawings_.front().id;
     }
     bool moved_film = false;
     for (auto& d : p.drawings_) {
+        if (auto updated = target(d.watched_file))
+            d.watched_file = std::move(*updated);
         auto& file = d.document->path;
-        if (result.erased_slot && file.parent_path() == from.parent_path() && d.registration &&
-            *d.registration > *result.erased_slot)
-            --*d.registration;
-        if (!within(file, from))
+        if (d.registration && file.parent_path() == paths.parent && !result.erased_slots.empty())
+            *d.registration -= std::size_t(
+                std::distance(result.erased_slots.begin(), result.erased_slots.lower_bound(*d.registration)));
+        auto dest = target(file);
+        if (!dest)
             continue;
         moved_film = true;
-        file = rebase(file, from, to);
+        file = std::move(*dest);
         if (auto relocated = result.relinked.find(d.id); relocated != result.relinked.end()) {
             const auto& update = relocated->second;
+            d.name = update.name;
             d.registration = update.registration;
             d.number = update.number;
             d.position = update.position;
+            if (d.registration)
+                d.pending_registration = false;
         }
         d.bank = file.parent_path() == p.root_ ? std::optional<ScoreBank>{} : cut_io::drawing_bank(file.parent_path());
         d.track = file.parent_path() == p.root_ ? "A" : utf8(file.parent_path().filename());
     }
-    for (auto& d : result.discovered)
+    for (auto& d : result.discovered) {
+        if (!p.active_)
+            p.active_ = d.id;
         p.drawings_.push_back(std::move(d));
+    }
     std::erase_if(p.catalogs_, [&](const auto& pair) {
-        if (!within(pair.first, from))
+        auto dest = target(pair.first);
+        if (!dest)
             return false;
         if (!remove)
-            result.catalogs.emplace(rebase(pair.first, from, to), pair.second);
+            result.catalogs.emplace(*dest, pair.second);
         return true;
     });
     for (auto& [path, bytes] : result.catalogs)
         p.catalogs_[path] = std::move(bytes);
-    std::vector<fs::path> moved;
+    if (result.metadata)
+        p.metadata_ = std::move(*result.metadata);
+    if (result.moved_roles) {
+        p.track_roles_ = std::move(*result.moved_roles);
+        ++p.version_revision_;
+    }
     std::erase_if(p.image_files_, [&](const fs::path& file) {
-        if (!within(file, from))
+        auto dest = target(file);
+        if (!dest)
             return false;
         if (!remove)
-            moved.push_back(rebase(file, from, to));
+            result.images.push_back(*dest);
         return true;
     });
-    std::erase_if(p.sheet_images_, [&](const auto& page) { return within(page.file, from); });
-    for (const auto& file : moved)
-        p.note_file(file);
+    std::erase_if(p.sheet_images_, [&](const auto& page) { return paths.find(page.file).has_value(); });
+    for (const auto& path : result.images)
+        p.note_file(path);
     if (before != p.drawings_.size() || moved_film) {
         const bool saved = p.mapping_generation_ == p.saved_mappings_;
         ++p.mapping_generation_;
         if (saved)
             p.saved_mappings_ = p.mapping_generation_;
+        p.check_displays();
     }
 }
 void ProjectFiles::finish(Project& p, Receipt result) {
     ensure(p.root_ == result.root && !result.conflict);
     if (result.action == Action::Unlink) {
-        ensure(result.metadata && result.links && p.sheet_ && result.links->revision == p.sheet_->content_revision() &&
+        ensure(result.metadata && result.links && p.sheet() &&
+                   result.links->revision == p.sheet()->content_revision() &&
                    result.links->mappings == p.mapping_generation_ && result.links->timing == p.timing_revision_,
                "timing.stale");
         const bool saved = p.mapping_generation_ == p.saved_mappings_;
