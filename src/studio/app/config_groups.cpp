@@ -1,4 +1,5 @@
 #include "config_comparison.hpp"
+#include "rgb_hex.hpp"
 #include <algorithm>
 
 namespace retas::studio::config {
@@ -13,6 +14,10 @@ std::string member_title(const InputProfile& profile, std::string id) {
         id.erase(0, 7);
     else if (id.starts_with("tool/"))
         id.erase(0, 5);
+    if (toolbox_owner(id))
+        return toolbox_title(id);
+    if (auto item = profile.custom_classes.find(id); item != profile.custom_classes.end())
+        return item->second;
     if (auto* slot = profile.slot(id))
         return display_title(slot->title);
     if (auto tool = native_tool(id))
@@ -109,6 +114,72 @@ void Comparison::tool_groups() {
                     to[group] = from.at(group);
                 else
                     to.erase(group);
+            }});
+    }
+    // Parent links and class declarations form a single restore choice:
+    // applying one without the other could strand an entire toolbox.
+    const auto& lhs = left.keys;
+    const auto& rhs = right.keys;
+    auto describe_tree = [&](const InputProfile& p) {
+        std::string text;
+        for (const auto& [box, tag] : p.box_parent) {
+            if (!text.empty())
+                text += "  ·  ";
+            text += (p.custom_classes.contains(tag) ? p.custom_classes.at(tag) : group_title(tag));
+            text += "  ›  " + toolbox_title(box);
+        }
+        return text.empty() ? tr("backup.original_order") : text;
+    };
+    if (lhs.box_parent != rhs.box_parent || lhs.custom_classes != rhs.custom_classes)
+        add({Area::Input, Kind::Tools, section, tr("backup.toolboxTree"), describe_tree(lhs), describe_tree(rhs), true},
+            {[](Values& dest, const Values& src) {
+                dest.keys.custom_classes = src.keys.custom_classes;
+                dest.keys.box_parent = src.keys.box_parent;
+            }});
+    std::set<std::string> marks;
+    for (auto* p : {&lhs, &rhs})
+        for (const auto& [key, value] : p->tool_symbols)
+            marks.insert(key);
+    for (const auto& key : marks) {
+        auto mark = [&](const InputProfile& p) {
+            auto it = p.tool_symbols.find(key);
+            return it == p.tool_symbols.end() ? ToolSymbol{} : it->second;
+        };
+        const auto l = mark(lhs), r = mark(rhs);
+        if (l == r)
+            continue;
+        auto label = [](const ToolSymbol& m) {
+            auto text = m.icon ? tool_name(*m.icon) : tr("backup.absent");
+            if (m.background)
+                text += "  " + rgb_hex::hex(*m.background);
+            return text;
+        };
+        add({Area::Input, Kind::Tools, tr("shelf.iconShape"),
+             member_title(lhs.tool_symbols.contains(key) ? lhs : rhs, key), label(l), label(r), true},
+            {[key](Values& dest, const Values& src) {
+                auto it = src.keys.tool_symbols.find(key);
+                if (it == src.keys.tool_symbols.end())
+                    dest.keys.tool_symbols.erase(key);
+                else
+                    dest.keys.tool_symbols[key] = it->second;
+            }});
+    }
+    std::set<std::string> choices;
+    for (auto* p : {&lhs, &rhs})
+        for (const auto& [key, value] : p->last_choice)
+            choices.insert(key);
+    for (const auto& key : choices) {
+        const auto from = lhs.last_choice.contains(key) ? lhs.last_choice.at(key) : std::string{};
+        const auto to = rhs.last_choice.contains(key) ? rhs.last_choice.at(key) : std::string{};
+        if (from == to)
+            continue;
+        add({Area::Input, Kind::Tools, tr("backup.active_tool"), member_title(from.empty() ? rhs : lhs, key),
+             member_title(lhs, from), member_title(rhs, to), true},
+            {[key](Values& dest, const Values& src) {
+                if (src.keys.last_choice.contains(key))
+                    dest.keys.last_choice[key] = src.keys.last_choice.at(key);
+                else
+                    dest.keys.last_choice.erase(key);
             }});
     }
     // Registration order is the fallback when no explicit palette order exists.

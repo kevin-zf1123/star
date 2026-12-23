@@ -1200,17 +1200,21 @@ struct Gesture::State {
         samples.resize(count);
         rendered_end = end;
     }
+    // Presentation tiles do not change the document's 256 px storage.
+    // Keep the working set near the nib bounded even when a thin line
+    // crosses the same display block repeatedly or overlaps a reference.
+    static constexpr int preview_side = 96;
     void touch(Damage& dirty, int x, int y) const {
         const auto& page = owner->data.base;
         if (x < 0 || y < 0 || x >= page.width() || y >= page.height())
             return;
-        auto& area = dirty[{x / Raster::tile_side, y / Raster::tile_side}];
+        auto& area = dirty[{x / preview_side, y / preview_side}];
         area = unite(area, {x, y, 1, 1});
     }
     void touch(Damage& dirty, Rect a) const {
         if (a.width <= 0 || a.height <= 0)
             return;
-        constexpr int n = Raster::tile_side;
+        constexpr int n = preview_side;
         for (int y = a.y / n; y <= (a.y + a.height - 1) / n; ++y)
             for (int x = a.x / n; x <= (a.x + a.width - 1) / n; ++x) {
                 touch(dirty, std::max(a.x, x * n), std::max(a.y, y * n));

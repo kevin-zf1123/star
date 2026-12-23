@@ -224,7 +224,16 @@ Program::Program(const Stroke& stroke) : stroke_(stroke) {
     if (stroke.style->paper)
         paper_.emplace(*stroke.style);
     const bool colored = stroke.style->tip_color && !stroke.fixed_ink && stroke.style->colored_tips();
-    if ((stroke.style->mix || stroke.style->vary_color || colored) && stroke.sampler == Sampler::Material)
+    // Glaze picks up colour but always retains the source alpha. A single-
+    // ink bitmap discards that colour. Keep evaluating the dynamics in the
+    // engine (including its random stream), and accumulate identical Q15
+    // coverage without allocating or sampling an RGB pigment field.
+    const auto& style = *stroke.style;
+    const bool glaze_mask = stroke.coverage_only && stroke.fixed_ink && stroke.color.a == 65535 &&
+                            style.blend == Composite::Normal && style.mix && style.water_mode == 2 &&
+                            (!style.paper || style.texture_each) && !style.dual_enabled && !style.edge &&
+                            !style.vary_color && !style.vary_stroke && !style.ribbon;
+    if (!glaze_mask && (style.mix || style.vary_color || colored) && stroke.sampler == Sampler::Material)
         mixing_.emplace(*stroke.style);
 }
 Rect Program::paint(const Stamp& dab, const Raster& base, Raster& output, MaskTiles& masks, WetState& wet,

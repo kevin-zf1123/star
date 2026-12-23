@@ -60,6 +60,7 @@ void App::poll_display() {
     }
     scene().set_glass_tint(appearance.glass_tint(scene().theme()));
 #ifdef RETAS_MOBILE
+    window->hold_rotation_frame(appearance.lock_orientation);
     if (appearance.lock_orientation || orientation_start) {
         // Quarter turns are measured in screen coordinates, clockwise.
         std::optional<int> q;

@@ -192,7 +192,7 @@ void App::update_menus() {
     for (auto& slot : keys.subtools) {
         auto it = std::ranges::find(keys.tools, slot.id, &Binding::subtool);
         auto shortcut = it == keys.tools.end() || !it->key ? std::string{} : keys.describe(it->key, it->modifiers);
-        tools.children.push_back({display_title(slot.title), "SUB/" + slot.id, std::move(shortcut), supports(slot),
+        tools.children.push_back({display_title(slot.title), "SUB/" + slot.id, std::move(shortcut), slot.selectable(),
                                   options.tool == slot.tool && keys.current(slot.tool) == slot.id});
     }
     divider();
@@ -300,7 +300,7 @@ void App::update_menus() {
     add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
     if (home.visible) {
         menu.resize(2);
-        for (auto& group : menu)
+        for (auto& group : menu) {
             std::erase_if(group.children, [this](const ui::MenuItem& item) {
                 const auto& k = item.action;
                 if (k == "STUDIO_FILES" || (file_view.standalone && (k == "EDIT_UNDO" || k == "EDIT_REDO")))
@@ -312,6 +312,16 @@ void App::update_menus() {
                        k != "STUDIO_BRUSHES" && k != "STUDIO_TOOL_IO" && k != "STUDIO_SESSION_SETTINGS" &&
                        k != "STUDIO_CONFIG_BACKUPS";
             });
+            // Removing workspace-only commands can leave several adjacent
+            // dividers. Reserve one row only between two visible sections.
+            auto& items = group.children;
+            for (auto it = items.begin(); it != items.end();) {
+                if (it->title.empty() && (it == items.begin() || it + 1 == items.end() || (it + 1)->title.empty()))
+                    it = items.erase(it);
+                else
+                    ++it;
+            }
+        }
     }
 #if defined(__APPLE__) && !defined(RETAS_IPAD)
     window->set_menus(std::move(menu));

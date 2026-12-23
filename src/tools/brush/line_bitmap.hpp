@@ -38,6 +38,76 @@ class LineBitmap {
         return s;
     }
 
+    // At 8x, one byte covers exactly one document column. Read both
+    // snapshots once per tile. Only detach when a byte actually changes.
+    void paint_bits(Raster& raster, const Raster& coverage, Rect dirty) {
+        constexpr int side = Raster::tile_side;
+        const int x0 = std::max(0, dirty.x), y0 = std::max(0, dirty.y);
+        const int x1 = std::min(raster.width, dirty.x + dirty.width);
+        const int y1 = std::min(raster.height, dirty.y + dirty.height);
+        for (int top = y0 / side * side; top < y1; top += side) {
+            for (int left = x0 / side * side; left < x1; left += side) {
+                const TileCoord key{left / side, top / side};
+                auto read = [&](const Raster& image) -> const std::uint8_t* {
+                    auto it = image.tiles.find(key);
+                    if (it == image.tiles.end())
+                        return nullptr;
+                    if (!it->second || it->second->size() != side * side / 8)
+                        throw std::invalid_argument("Invalid line bitmap tile");
+                    return it->second->data();
+                };
+                const auto* original = read(before_);
+                const auto* current = read(raster);
+                std::uint8_t* edit = nullptr;
+                bool cleared = false;
+                const int from = std::max(x0, left), to = std::min(x1, left + side);
+                const int first = from & ~7;
+                for (int y = std::max(y0, top); y < std::min(y1, top + side); ++y) {
+                    ColorRead8 row{};
+                    int origin = first;
+                    const auto* ranks = ranks_.data() + (y & 7) * 8;
+                    for (int x = first; x < to; x += 8) {
+                        if (x + 8 > origin + row.count) {
+                            origin = x;
+                            row = coverage.read_row8(x, y);
+                            if (row.count < 8)
+                                throw std::invalid_argument("Truncated 8x brush row");
+                        }
+                        if (selected_ && !selected_->contains(x / 8, y / 8))
+                            continue;
+                        const auto i = (y - top) * (side / 8) + (x - left) / 8;
+                        const unsigned prior = current ? current[i] : 0;
+                        const unsigned base = original ? original[i] : 0;
+                        unsigned bits = 0;
+                        if (row.a) {
+                            const auto* a = row.a + (x - origin) * row.stride;
+                            for (unsigned bit = 0; bit != 8; ++bit)
+                                bits = (bits << 1) | unsigned(a[bit * row.stride] > ranks[bit]);
+                        }
+                        const unsigned keep = (255u >> std::max(0, from - x)) & (255u << std::max(0, x + 8 - to));
+                        const auto value = erasing_ ? base & ~bits : base | bits;
+                        const auto next = (prior & ~keep) | (value & keep);
+                        if (prior == next)
+                            continue;
+                        if (!edit) {
+                            auto& tile = raster.tiles[key];
+                            if (!tile)
+                                tile = std::make_shared<Bytes>(side * side / 8, 0);
+                            else if (tile.use_count() != 1)
+                                tile = std::make_shared<Bytes>(*tile);
+                            edit = tile->data();
+                            current = edit;
+                        }
+                        edit[i] = std::uint8_t(next);
+                        cleared |= (prior & ~next) != 0;
+                    }
+                }
+                if (cleared)
+                    cleared_.insert(key);
+            }
+        }
+    }
+
 public:
     const int pitch;
     LineBitmap(const Layer& owner, const Raster& target, const RegionSelection& selection, int scale, Stroke& line)
@@ -67,6 +137,7 @@ public:
         // A single-ink plane stores coverage. Its owner supplies the colour.
         style->blend = Composite::Normal;
         line.style = std::move(style);
+        line.coverage_only = true;
         line.diameter *= pitch;
         line.input_zoom /= pitch;
     }
@@ -121,6 +192,12 @@ public:
             r.height = bottom - r.y;
         }
         pending_ = r;
+        if (pitch == 8) {
+            paint_bits(raster, coverage, area);
+            target.pixels_changed = target.raster_modified = true;
+            target.ink.reset();
+            return;
+        }
         constexpr int side = Raster::tile_side;
         const int right = std::min(raster.width, area.x + area.width);
         const int bottom = std::min(raster.height, area.y + area.height);

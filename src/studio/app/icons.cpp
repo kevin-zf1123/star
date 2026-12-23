@@ -7,19 +7,21 @@
 namespace retas::studio {
 Glyph symbol(Tool t) {
     using enum Glyph;
-    constexpr Glyph list[] = {Pen,       Eraser,     Brush,   Pencil,   Bucket, Pan,     Push,  Width,     Inspect,
-                              Zoom,      Rotate,     Dropper, Join,     Smooth, Line,    Curve, Rectangle, Move,
-                              LightMove, SelectLine, Shape,   Polyline, Brush,  Wand,    Trace, Object,    Dust,
-                              Transform, Text,       Brush,   Push,     Bucket, Palette, Lasso, Ruler,     Duplicate,
-                              Grid,      Shape,      Grid,    Line,     Curve,  Layers};
+    constexpr Glyph list[] = {Pen,      Eraser,   Brush,       Pencil,       Bucket,       Pan,        Push,
+                              Width,    Inspect,  Zoom,        Rotate,       Dropper,      Join,       Smooth,
+                              Line,     Curve,    Rectangle,   Move,         LightMove,    SelectLine, Shape,
+                              Polyline, InkTip,   Wand,        Trace,        Object,       Dust,       Transform,
+                              Text,     ColorMix, Liquify,     FillArea,     GradientRamp, Lasso,      Ruler,
+                              Stamp,    PixelPen, FigureTools, SpeechBubble, Starburst,    Retrace,    PickLayer};
     static_assert(std::size(list) == unsigned(Tool::Last) + 1);
     return list[unsigned(t)];
 }
 Glyph symbol(Panel t) {
     using enum Glyph;
-    constexpr Glyph list[] = {Keyboard,  Pen,    Palette,  Sliders, Swatches, History,  Screen, Sliders,
-                              Navigator, File,   Sheet,    Layers,  Film,     Timeline, Light,  History,
-                              Check,     Screen, Swatches, Sliders, Brush,    Link,     Wrench};
+    constexpr Glyph list[] = {CommandBar,  Pen,        DropPalette, ColorChannels, Swatches, History,
+                              FilmGallery, Sliders,    Navigator,   File,          Sheet,    Layers,
+                              Film,        Timeline,   Light,       TaskList,      Check,    DocumentView,
+                              ColorChart,  BatchStack, BrushSet,    VersionTree,   Wrench};
     static_assert(std::size(list) == unsigned(Panel::ToolDetail) + 1);
     return list[unsigned(t)];
 }
@@ -88,6 +90,337 @@ struct Ink {
     ui::Picture make(Glyph g) {
         using enum Glyph;
         switch (g) {
+        case ImportIn:
+        case ExportOut: {
+            const bool out = g == ExportOut;
+            line({{6, 11}, {3, 11}, {3, 20}, {21, 20}, {21, 11}, {18, 11}}, 1.95f);
+            edge({12, 3}, {12, 15}, 2.25f);
+            const float apex = out ? 3.f : 15.f, wing = out ? 7.7f : 10.3f;
+            line({{7.4f, wing}, {12, apex}, {16.6f, wing}}, 2.25f);
+            break;
+        }
+        case FollowSheet:
+            rect(2.75f, 3, 13.75f, 18, 1.3f);
+            edge({3, 8}, {16, 8}, 1.6f);
+            edge({8, 3}, {8, 21}, 1.6f);
+            edge({3, 14}, {8, 14}, 1.6f);
+            line({{22, 7}, {22, 14}, {11, 14}}, 2.15f);
+            line({{14, 11}, {11, 14}, {14, 17}}, 1.9f);
+            break;
+        case CelPager:
+        case LightPager:
+            rect(6, 3, 15, 17, 2);
+            line({{2, 8}, {2, 19}, {5, 22}, {16, 22}});
+            if (g == CelPager) {
+                line({{10, 7}, {12, 7}}, 1.6f);
+                dot(16.5f, 7, 2.2f);
+                line({{11, 16}, {16, 12}, {16, 18}});
+            } else {
+                arc(13.5f, 11, 3.5f);
+                edge({12, 16.5f}, {15, 16.5f});
+            }
+            break;
+        case CommandBar:
+            rect(2, 6, 20, 12, 3);
+            for (float x : {6.5f, 12.f, 17.5f})
+                edge({x, 10}, {x, 14}, 2.5f);
+            break;
+        case ColorChannels:
+            arc(12, 8, 5.6f);
+            arc(7.8f, 15.5f, 5.6f);
+            arc(16.2f, 15.5f, 5.6f);
+            break;
+        case FilmGallery:
+            rect(6, 3, 16, 14, 1.6f);
+            dot(11, 7.4f, 2.4f);
+            line({{7, 14}, {10, 11}, {13, 13}, {17, 9}, {21, 14}});
+            line({{2, 7}, {2, 20}, {3, 21}, {18, 21}});
+            break;
+        case TaskList:
+            for (float y : {5.f, 12.f, 19.f}) {
+                edge({10, y}, {21, y}, 2.f);
+                if (y == 19)
+                    dot(5, y, 3.1f);
+                else
+                    line({{2, y}, {4.3f, y + 2}, {7, y - 2}}, 1.9f);
+            }
+            break;
+        case ColorChart:
+            rect(3, 3, 18, 18);
+            for (float x : {9.f, 15.f}) {
+                edge({x, 3}, {x, 21}, 1.5f);
+                edge({3, x}, {21, x}, 1.5f);
+            }
+            edge({11, 6}, {13, 6}, 3);
+            edge({17, 12}, {19, 12}, 3);
+            break;
+        case BatchStack:
+            rect(3, 3, 18, 11);
+            line({{3, 17.5f}, {21, 17.5f}});
+            edge({5, 21}, {19, 21});
+            line({{10, 6}, {15, 8.5f}, {10, 11}, {10, 6}}, 1.65f);
+            break;
+        case BrushSet:
+            line({{4, 14}, {3, 21}, {9, 18}, {17, 5}, {14, 3}, {4, 14}});
+            edge({4, 14}, {9, 18});
+            edge({13, 15}, {21, 15});
+            edge({12, 20}, {21, 20});
+            break;
+        case DocumentView:
+            rect(3, 3, 18, 18, 2);
+            edge({3, 8}, {21, 8});
+            line({{6, 16}, {12, 11}, {18, 16}});
+            break;
+        case VersionTree:
+            arc(6, 5, 2.5f);
+            arc(6, 19, 2.5f);
+            arc(18, 5, 2.5f);
+            edge({6, 7.5f}, {6, 16.5f});
+            line({{18, 7.5f}, {18, 10}, {15, 13}, {9, 13}, {6, 16}});
+            break;
+        case InkTip:
+            line({{8, 14}, {10, 7}, {20, 2}, {22, 4}, {17, 14}, {10, 16}, {4, 21}, {8, 14}});
+            edge({10, 7}, {17, 14});
+            edge({7, 17}, {12, 12});
+            dot(12, 12, 2.7f);
+            break;
+        case ColorMix:
+            line({{10, 3}, {4, 11}, {3, 15}, {4, 18}, {7, 20}, {11, 20}, {14, 17}, {14, 13}, {10, 3}});
+            arc(15.5f, 13.5f, 5.9f, -118, 114);
+            edge({6.5f, 14}, {7.5f, 16});
+            break;
+        case Liquify:
+            arc(11.5, 12.5, 9, 35, 238);
+            arc(14, 11, 7.5, -135, 75);
+            arc(11.5, 11.5, 5, 60, 316);
+            line({{15, 8}, {15.5f, 11}, {13, 13}, {11, 12}});
+            break;
+        case FillArea:
+            arc(12, 11, 9, 43, 255, 1.8f);
+            arc(12, 11, 9, -82, 30, 1.8f);
+            line({{12, 5.5f}, {8, 11}, {8, 14}, {10, 16}, {14, 16}, {16, 14}, {16, 11}, {12, 5.5f}});
+            edge({10, 13}, {14, 13}, 2.8f);
+            break;
+        case GradientRamp:
+            rect(2, 5, 20, 14);
+            for (int i = 0; i < 4; ++i) {
+                float x = 4 + 4 * i;
+                edge({x, 7}, {x, 17}, 3.5f - i * .9f);
+            }
+            break;
+        case Stamp:
+            line({{4, 13},
+                  {8, 13},
+                  {9, 10},
+                  {8, 6},
+                  {9, 3},
+                  {15, 3},
+                  {16, 6},
+                  {15, 10},
+                  {16, 13},
+                  {20, 13},
+                  {21, 18},
+                  {3, 18},
+                  {4, 13}});
+            edge({5, 21}, {19, 21}, 2);
+            break;
+        case PixelPen:
+            line({{3, 20},
+                  {3, 15},
+                  {7, 15},
+                  {7, 11},
+                  {11, 11},
+                  {11, 7},
+                  {15, 7},
+                  {15, 3},
+                  {20, 3},
+                  {20, 9},
+                  {16, 9},
+                  {16, 13},
+                  {12, 13},
+                  {12, 17},
+                  {8, 17},
+                  {8, 20},
+                  {3, 20}});
+            break;
+        case FigureTools:
+            arc(9, 9, 6.2f);
+            line({{12, 21}, {17, 10}, {22, 21}, {12, 21}});
+            line({{4, 16}, {4, 21}, {9, 21}});
+            break;
+        case SpeechBubble:
+            line({{3, 6},
+                  {5, 4},
+                  {19, 4},
+                  {21, 6},
+                  {21, 15},
+                  {19, 17},
+                  {12, 17},
+                  {7, 21},
+                  {7, 17},
+                  {5, 17},
+                  {3, 15},
+                  {3, 6}});
+            for (float x : {7.5f, 12.f, 16.5f})
+                dot(x, 10.5f, 2);
+            break;
+        case Starburst:
+            line({{12, 2}, {14, 9}, {21, 11}, {14, 14}, {12, 22}, {9, 14}, {2, 11}, {9, 9}, {12, 2}});
+            dot(19, 5, 3);
+            dot(5, 19, 3);
+            break;
+        case Retrace:
+            line({{2, 19}, {4, 12}, {7, 8}, {11, 6}, {15, 6}}, 1.7f);
+            line({{6, 21}, {7, 16}, {11, 12}, {16, 12}, {21, 15}}, 2.25f);
+            line({{14, 2}, {18, 6}, {14, 9}});
+            break;
+        case PickLayer:
+            line({{2, 7}, {12, 2}, {22, 7}, {16, 10}});
+            line({{2, 7}, {8, 10}});
+            line({{2, 12}, {8, 15}});
+            line({{11, 9}, {11, 21}, {15, 17}, {20, 17}, {11, 9}});
+            break;
+        case ShadowLayer:
+            line({{2, 8}, {11, 3}, {20, 8}, {11, 13}, {2, 8}});
+            line({{2, 13}, {11, 18}, {13, 17}});
+            for (float i : {0.f, 4.f, 8.f})
+                edge({6 + i, 8}, {9 + i, 6.5f}, 1.6f);
+            edge({15, 18}, {22, 18}, 2);
+            edge({18.5f, 14.5f}, {18.5f, 21.5f}, 2);
+            break;
+        case PasteImage:
+            rect(4, 5, 16, 17);
+            rect(8, 2, 8, 5, 1.3f);
+            dot(9, 11, 2.6f);
+            line({{7, 18}, {11, 14}, {13, 16}, {16, 13}});
+            break;
+        case Scissors:
+            arc(6, 6, 3.1f);
+            arc(6, 18, 3.1f);
+            edge({8, 8}, {21, 20}, 1.9f);
+            edge({8, 16}, {21, 4}, 1.9f);
+            break;
+        case NewFolder:
+            line({{3, 19}, {3, 5}, {10, 5}, {12, 7}, {21, 7}, {21, 19}, {3, 19}});
+            edge({9, 13}, {15, 13}, 2);
+            edge({12, 10}, {12, 16}, 2);
+            break;
+        case BreakLink:
+            line({{6, 11}, {3, 14}, {3, 17}, {7, 21}, {10, 21}, {13, 18}});
+            line({{11, 6}, {14, 3}, {17, 3}, {21, 7}, {21, 10}, {18, 13}});
+            edge({4, 4}, {20, 20}, 2.3f);
+            break;
+        case RangeStart:
+        case RangeEnd: {
+            const float x = g == RangeStart ? 4 : 20;
+            const float d = g == RangeStart ? 1 : -1;
+            edge({x, 3}, {x, 21}, 2.4f);
+            edge({x + d * 4, 12}, {x + d * 17, 12}, 2);
+            line({{x + 9 * d, 7}, {x + 4 * d, 12}, {x + 9 * d, 17}}, 2);
+            break;
+        }
+        case Refresh:
+            arc(12, 12, 8.6f, -177, -21);
+            arc(12, 12, 8.6f, 3, 159);
+            line({{20, 3}, {20, 9}, {14, 9}});
+            line({{4, 21}, {4, 15}, {10, 15}});
+            break;
+        case TunePlayback:
+            line({{4, 3}, {4, 14}, {14, 8.5}, {4, 3}});
+            edge({3, 19}, {13, 19});
+            edge({19, 19}, {22, 19});
+            arc(16, 19, 2.6f);
+            break;
+        case ReelSize:
+            rect(2, 4, 14, 12);
+            dot(9, 7, 2);
+            line({{6, 19}, {20, 19}, {20, 7}});
+            line({{15, 14}, {20, 19}, {15, 19}});
+            break;
+        case MovePaper:
+            rect(2, 6, 11, 13);
+            line({{8, 6}, {8, 3}, {21, 3}, {21, 16}, {17, 16}});
+            line({{7, 13}, {18, 13}, {15, 10}}, 2);
+            edge({18, 13}, {15, 16}, 2);
+            break;
+        case SearchText:
+            edge({3, 4}, {19, 4}, 1.8f);
+            edge({3, 9}, {9, 9});
+            edge({3, 14}, {7, 14});
+            arc(15, 13, 4.8f);
+            edge({18, 17}, {22, 21}, 2.1f);
+            break;
+        case RenameItem:
+            line({{8, 7}, {3, 7}, {3, 17}, {8, 17}});
+            line({{16, 7}, {21, 7}, {21, 17}, {16, 17}});
+            edge({12, 3}, {12, 21}, 2);
+            edge({9, 3}, {15, 3}, 2);
+            edge({9, 21}, {15, 21}, 2);
+            break;
+        case CommandCopy:
+            rect(9, 7, 12, 14);
+            line({{16, 4}, {16, 2}, {3, 2}, {3, 16}, {6, 16}});
+            edge({12, 12}, {18, 12});
+            edge({12, 16}, {16, 16});
+            break;
+        case TimelineSettings:
+            line({{2, 5}, {21, 5}});
+            edge({4, 9}, {11, 9});
+            edge({8, 2}, {8, 12}, 2);
+            edge({2, 17}, {12, 17});
+            edge({18, 17}, {22, 17});
+            arc(15, 17, 3);
+            break;
+        case DropPalette:
+            arc(12, 12, 9.7f);
+            line({{12, 2}, {12, 12}, {20, 17}});
+            edge({12, 12}, {4, 17});
+            dot(12, 12, 4);
+            break;
+        case AddCel:
+            line({{20, 12}, {20, 4}, {2, 4}, {2, 20}, {12, 20}});
+            edge({6, 8}, {8, 8});
+            dot(12, 8, 2.6f);
+            edge({14, 17}, {22, 17}, 2.3f);
+            edge({18, 13}, {18, 21}, 2.3f);
+            break;
+        case SelectCels:
+            rect(3, 4, 17, 14);
+            dot(7, 7, 2);
+            dot(12, 7, 2);
+            line({{9, 14}, {13, 18}, {22, 10}}, 2.6f);
+            break;
+        case PlaneStack:
+            for (float y : {4.f, 11.f, 18.f})
+                rect(3, y, 18, 3.3f, 1);
+            break;
+        case PrintSheet:
+            rect(2, 8, 20, 10, 2);
+            line({{6, 8}, {6, 3}, {18, 3}, {18, 8}});
+            rect(6, 14, 12, 8, .6f);
+            dot(18, 11, 2);
+            break;
+        case Opacity:
+            line({{12, 2}, {5, 12}, {5, 17}, {8, 21}, {16, 21}, {19, 17}, {19, 12}, {12, 2}});
+            edge({12, 8}, {12, 18}, 1.8f);
+            edge({14, 12}, {14, 18}, 3);
+            break;
+        case ShadeAuto:
+            line({{2, 6}, {10, 2}, {18, 6}, {10, 10}, {2, 6}});
+            line({{2, 11}, {10, 15}, {13, 13}});
+            line({{18, 10}, {14, 17}, {19, 16}, {17, 22}, {22, 14}, {18, 15}, {18, 10}}, 1.35f);
+            break;
+        case AddLight:
+            arc(9, 9.5f, 6.8f, 140, 407);
+            line({{4, 14}, {7, 17}, {7, 19}, {11, 19}});
+            edge({6, 22}, {11, 22});
+            edge({15, 17}, {22, 17}, 2);
+            edge({18.5f, 13.5f}, {18.5f, 20.5f}, 2);
+            break;
+        case CinemaCamera:
+            rect(2, 6, 13, 12, 2.2f);
+            line({{15, 10}, {22, 6}, {22, 18}, {15, 14}});
+            break;
         case Wand:
             line({{4, 19}, {15, 8}, {17, 10}, {6, 21}, {4, 19}});
             edge({12, 11}, {14, 13});
@@ -225,12 +558,15 @@ struct Ink {
             break;
         case Save:
         case SaveAs:
-            line({{6, 12}, {3, 12}, {3, 19}, {4, 20}, {20, 20}, {21, 19}, {21, 12}, {18, 12}});
-            line({{8, 10}, {12, 14}, {16, 10}});
-            edge({12, 3}, {12, 14});
-            if (g == SaveAs) {
-                edge({18, 5}, {22, 5});
-                edge({20, 3}, {20, 7});
+            line({{3, 3}, {17, 3}, {21, 7}, {21, 11}});
+            line({{3, 3}, {3, 21}, {10, 21}});
+            line({{7, 3}, {7, 9}, {16, 9}, {16, 3}});
+            if (g == Save) {
+                line({{10, 21}, {21, 21}, {21, 11}});
+                line({{7, 21}, {7, 13}, {17, 13}, {17, 21}});
+            } else {
+                line({{11, 21}, {12, 17}, {19, 10}, {22, 13}, {15, 20}, {11, 21}});
+                edge({17, 12}, {20, 15});
             }
             break;
         case Undo:
@@ -451,13 +787,12 @@ struct Ink {
             edge({8, 3}, {8, 21});
             break;
         case Film:
-            rect(2, 4, 20, 16);
-            for (int i = 0; i < 4; ++i) {
-                dot(6 + i * 4, 6.7f, 1.7f);
-                dot(6 + i * 4, 17.3f, 1.7f);
-            }
-            edge({2, 9}, {22, 9});
-            edge({2, 15}, {22, 15});
+            // Animation cel with the two slots and round centre hole of a
+            // registration bar. Keep the rest of the sheet unobstructed.
+            rect(1.8f, 4, 20.4f, 16, 1.55f);
+            edge({5, 7.8f}, {7.6f, 7.8f}, 1.9f);
+            dot(12, 7.8f, 2.35f);
+            edge({16.4f, 7.8f}, {19, 7.8f}, 1.9f);
             break;
         case Bulb:
             arc(12, 9, 7, -225, 45);
@@ -490,6 +825,9 @@ struct Ink {
             line({{5, 9}, {12, 16}, {19, 9}}, 2);
             break;
         case Back:
+            line({{11, 5}, {4, 12}, {11, 19}}, 2);
+            edge({5, 12}, {21, 12}, 2);
+            break;
         case Fold:
         case Collapse:
             line({{15, 5}, {8, 12}, {15, 19}}, 2);
@@ -497,6 +835,9 @@ struct Ink {
                 line({{22, 5}, {15, 12}, {22, 19}}, 2);
             break;
         case Forward:
+            line({{13, 5}, {20, 12}, {13, 19}}, 2);
+            edge({3, 12}, {19, 12}, 2);
+            break;
         case Expand:
         case Unfold:
             line({{9, 5}, {16, 12}, {9, 19}}, 2);
@@ -535,8 +876,12 @@ struct Ink {
             line({{12, 3}, {21, 12}, {16, 12}, {10, 18}, {6, 14}, {12, 8}, {12, 3}});
             edge({8, 16}, {3, 21});
             break;
-        case Duplicate:
         case Float:
+            line({{10, 4}, {3, 4}, {3, 21}, {20, 21}, {20, 14}});
+            line({{14, 3}, {21, 3}, {21, 10}});
+            edge({21, 3}, {10, 14}, 2);
+            break;
+        case Duplicate:
             rect(8, 3, 13, 13);
             line({{5, 8}, {3, 8}, {3, 20}, {4, 21}, {16, 21}, {16, 19}});
             break;
@@ -558,6 +903,12 @@ struct Ink {
             }
             break;
         case Swatches:
+            rect(3, 3, 7, 18, 1.5f);
+            edge({3, 9}, {10, 9});
+            edge({3, 15}, {10, 15});
+            line({{11, 11}, {15, 5}, {20, 9}, {11, 20}});
+            line({{15, 15}, {21, 15}, {21, 21}, {6, 21}});
+            break;
         case Grid:
             for (int i = 0; i < 2; ++i)
                 for (int j = 0; j < 2; ++j)

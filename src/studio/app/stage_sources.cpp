@@ -84,11 +84,11 @@ void App::bind_pixels(Id view, DrawingId owner, FilmStage stage, std::string tit
         std::async(std::launch::async, freeze, view, owner, stage, std::move(title), std::move(pixels));
     rebuild = true;
 }
-void App::import_version(Id view, DrawingId owner, FilmStage role, fs::path file) {
+void App::import_version(Id view, DrawingId owner, FilmStage role, fs::path file, std::shared_ptr<void> lease) {
     if (!owner || revisions.inserting.valid())
         return;
     revisions.error.clear();
-    revisions.inserting = std::async(std::launch::async, [owner, role, view, file = std::move(file)] {
+    revisions.inserting = std::async(std::launch::async, [owner, role, view, file = std::move(file), lease = std::move(lease)] {
         return freeze(view, owner, role, utf8(file.filename()), media::decode_image(file).picture);
     });
     rebuild = true;
@@ -98,21 +98,24 @@ void App::pick_versions(Id view, bool folder, bool bind) {
         return;
     auto owner = revisions.views.at(view).owner;
     auto role = revisions.views.at(view).role;
-    dialog = true;
-    auto picked = [this, serial = project_serial, view, owner, role, bind](std::string text) {
-        dialog = false;
-        if (text.empty() || serial != project_serial || !panels.layout.panels.contains(view))
-            return;
-        auto file = path_of(text);
-        if (bind)
-            import_version(view, owner, role, std::move(file));
-        else
-            link_artwork(view, file);
-    };
-    if (folder)
-        window->open_folder(std::move(picked));
-    else
-        window->open_file(std::move(picked));
+    if (folder) {
+        dialog = true;
+        window->open_folder([this, serial = project_serial, view](std::string text) {
+            dialog = false;
+            if (!text.empty() && serial == project_serial && panels.layout.panels.contains(view))
+                link_artwork(view, path_of(text));
+        });
+        return;
+    }
+    choose_image(bind ? PickContent::Image : PickContent::Source,
+                 [this, view, owner, role, bind](auto file, auto lease, bool) {
+                     if (!panels.layout.panels.contains(view))
+                         return;
+                     if (bind)
+                         import_version(view, owner, role, std::move(file), std::move(lease));
+                     else
+                         link_artwork(view, std::move(file), std::move(lease));
+                 });
 }
 void App::link_artwork(Id view, fs::path file, std::shared_ptr<void> lease) {
     if (!panels.layout.panels.contains(view) || file.empty())
@@ -139,15 +142,9 @@ void App::link_artwork(Id view, fs::path file, std::shared_ptr<void> lease) {
                        if (!fs::is_directory(type) && !(fs::is_regular_file(type) && media::image_extension(file)))
                            throw std::invalid_argument("reference.unsupported");
                        if (scope) {
-                           // A temporary Files provider URL cannot be reopened. Keep a
-                           // private copy of the selected image, never of an arbitrary tree.
-                           if (!fs::is_regular_file(type) || dir.empty())
+                           if (dir.empty())
                                throw std::runtime_error("versions.temporary");
-                           auto location = dir / "References" / "Staged" / Production::new_id();
-                           fs::create_directories(location);
-                           auto stored = location / file.filename();
-                           fs::copy_file(file, stored);
-                           file = std::move(stored);
+                           file = StageCatalog::keep_source(file, dir / "References" / "Staged" / Production::new_id());
                        }
                        auto previous = std::ranges::find(links, file, &StageLink::file);
                        if (previous == links.end())

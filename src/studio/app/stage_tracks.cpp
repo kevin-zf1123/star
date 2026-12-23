@@ -86,7 +86,7 @@ void App::stage_group(std::span<const StageId> selection, bool camera) {
 void App::stage_control(Id parent, Rect box) {
     const auto view = panels.building;
     icon(
-        StageControls, parent, box, Glyph::Photo, tr("stage.title"),
+        StageControls, parent, box, Glyph::CinemaCamera, tr("stage.title"),
         [this, view] {
             auto control = panels.control(view, StageControls);
             if (!control || !scene().contains(*control))

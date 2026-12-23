@@ -548,7 +548,7 @@ void App::sheet_workspace(Box area) {
     else
         more("xsheet.format", "SCORE_SET_GENERAL");
     if (show_play)
-        icon(15017, SheetCanvas, {w - 45, actions_y, 37, 34}, Glyph::Play, tr("key_manager.playback_settings"),
+        icon(15017, SheetCanvas, {w - 45, actions_y, 37, 34}, Glyph::TunePlayback, tr("key_manager.playback_settings"),
              [this] { open_motion_options(); });
     else
         more("key_manager.playback_settings", "SCORE_MOTIONCHECK_SETTING");
@@ -634,7 +634,7 @@ void App::sheet_workspace(Box area) {
                 bank == ScoreBank::Derived && project.active_id() && !project.blank(), 17);
         if (w >= 448) {
             icon(
-                15034, SheetCanvas, {w - 235, area.h - 32, 33, 31}, Glyph::SelectLine, tr("xsheet.select_refs"),
+                15034, SheetCanvas, {w - 235, area.h - 32, 33, 31}, Glyph::SelectCels, tr("xsheet.select_refs"),
                 [this] {
                     xview.select_references = !xview.select_references;
                     rebuild = true;

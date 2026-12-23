@@ -747,6 +747,62 @@ void wet_pixels() {
                 bleed.pixel(251, 32) == red,
             "local bleed flattened the whole dab");
 }
+void single_ink_glaze() {
+    auto paper = std::make_shared<Mask>();
+    paper->width = 5;
+    paper->height = 3;
+    paper->pixels = {82, 41, 155, 9, 255, 0, 25, 250, 87, 109, 0, 170, 205, 118, 10};
+    for (bool textured : {false, true})
+        for (bool maximum : {false, true}) {
+            auto style = std::make_shared<Style>();
+            style->size = 37.5;
+            style->aa = 3;
+            style->mix = true;
+            style->water_mode = 2;
+            style->hardness = .68;
+            style->flow = .57;
+            style->opacity = .66;
+            style->ink = .27;
+            style->ink_density = .47;
+            style->extension = .62;
+            style->darken_overlap = maximum;
+            style->control(Channel::Size).flags = 1;
+            if (textured) {
+                style->paper = paper;
+                style->texture_each = true;
+                style->texture_strength = .74;
+            }
+            Stroke reference;
+            reference.style = style;
+            reference.fixed_ink = true;
+            reference.diameter = style->size;
+            reference.color = Pixel::rgba8(199, 51, 64);
+            reference.clip = {203, 8, 103, 73};
+            Stroke line = reference;
+            line.coverage_only = true;
+            Raster source(323, 86);
+            Engine pigment(source, reference), mask(source, line);
+            auto compare = [&] {
+                const auto& full = pigment.result();
+                const auto& alpha = mask.result();
+                for (int y = 0; y < 86; ++y)
+                    for (int x = 182; x < 323; ++x)
+                        require(full.pixel(x, y).a == alpha.pixel(x, y).a, "single-ink glaze changed coverage");
+            };
+            for (int i = 0; i < 18; ++i) {
+                Sample sample{207.5 + 11.7 * (i < 9 ? i : 18 - i), 41 + 25 * std::sin(i * .93),
+                              .58 + .4 * std::sin(i * .81)};
+                pigment.append(sample);
+                mask.append(sample);
+                if (i == 6 || i == 13)
+                    compare();
+            }
+            pigment.finish();
+            mask.finish();
+            compare();
+            require(mask.dirty().width > 35, "glaze test did not paint across tile boundaries");
+        }
+}
 void coverage_quality() {
     auto paint = [](int quality, double zoom, bool bitmap, Rect clip = {}) {
         auto style = std::make_shared<Style>();
@@ -1340,6 +1396,7 @@ int main(int argc, char** argv) {
         strip_paths();
         held_contact();
         wet_pixels();
+        single_ink_glaze();
         coverage_quality();
         sequence_and_envelopes();
         incremental_material();

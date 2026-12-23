@@ -242,6 +242,8 @@ struct Stroke {
     // A vector or single-ink plane uses the luminance of image tips
     // for coverage while the plane supplies the line colour.
     bool fixed_ink{}, keep_alpha{};
+    // Live single-ink bitmaps consume only the alpha of the brush mask.
+    bool coverage_only{};
     // Live input only. Captured samples keep their calibrated pressure.
     std::shared_ptr<const PressureCurve> pressure_response;
     // Captured line art is detached from the live reference layers on

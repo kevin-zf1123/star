@@ -84,10 +84,11 @@ struct PenRate {
     std::uint64_t id{}, first{}, last{}, count{}, widest{};
     std::uint64_t last_native{}, skipped{}, events{}, consumed{}, inserted{}, raw_packets{}, original{};
     std::uint64_t repeated{}, reversed{}, missing{};
+    std::uint64_t native_samples{}, native_batches{};
     unsigned vendor{}, product{};
     double max_input_age{}, max_queue{}, max_stamp{}, max_submit{}, max_gap{}, max_drawable{};
     std::size_t presentations{};
-    std::chrono::steady_clock::time_point last_present{};
+    std::chrono::steady_clock::time_point first_present{}, last_present{};
 
     bool fullscreen{}, compact{}, focused{};
     std::size_t timers{};
@@ -99,9 +100,16 @@ struct PenRate {
     double first_ink_ms{}, max_ink_ms{};
 
     double hz() const { return count > 1 && last > first ? double(count - 1) * 1e9 / double(last - first) : 0.; }
-    double event_hz() const {
-        return !missing && !reversed && events > 1 && last > first ? double(events - 1) * 1e9 / double(last - first)
-                                                                   : 0.;
+    double rate(std::uint64_t n) const {
+        return !missing && !reversed && n > 1 && last > first ? double(n - 1) * 1e9 / double(last - first) : 0.;
+    }
+    double event_hz() const { return rate(events); }
+    double native_hz() const { return rate(native_samples); }
+    double batch_hz() const { return rate(native_batches); }
+    double frame_hz() const {
+        return presentations > 1 && last_present > first_present
+                   ? (presentations - 1) / std::chrono::duration<double>(last_present - first_present).count()
+                   : 0.;
     }
     void sample(const ui::Event&);
     std::string describe() const;
@@ -742,7 +750,7 @@ struct App : ProjectSession {
     std::future<BackgroundImage> background_job;
     std::string background_error;
     std::optional<std::string> paper_edit;
-    void load_background(fs::path, bool restoring = false);
+    void load_background(fs::path, bool restoring = false, std::shared_ptr<void> lease = {});
     void poll_background();
     void paint_background(ui::Painter&, ui::Rect, float strength = 1.f) const;
     void save_display_preferences();
@@ -833,6 +841,7 @@ struct App : ProjectSession {
     LiquidUI liquid;
     void set_compact(bool, bool animate = false);
     bool workspace_swipe(const ui::Event&);
+    bool edge_contact(const ui::Event&);
     void compact_exit();
     void reveal_workspace(ui::Frame&);
     void liquid_workspace(ui::Rect);
@@ -864,7 +873,18 @@ struct App : ProjectSession {
     bool touch_gesture(const ui::TouchGesture&);
     void update_hands(Clock::time_point);
     void toggle_favorite();
+    mutable std::map<std::string, OrbGroup, std::less<>> user_groups;
+    const OrbGroup& palette_group(std::string_view tag, Tool fallback) const;
+    std::vector<const OrbGroup*> palette_groups() const;
     const OrbGroup& tool_family(Tool, std::string_view id = {}) const;
+    std::optional<OrbTool> palette_choice(std::string_view key) const;
+    void select_palette(std::string_view key);
+    void move_toolbox(const ShelfBox&, std::string destination);
+    std::map<ui::Id, std::string> class_targets;
+    std::optional<std::pair<ShelfBox, ui::Point>> moving_box;
+    void toolbox_handle(ui::Widget&, ShelfBox);
+    void tool_symbol_menu(ui::Id, ui::Point, std::string key, Tool fallback);
+    void remember_shortcut_view();
     const OrbGroup& shelf_family(const PanelView&) const;
     void subtool_panel(ui::Rect);
     void select_shelf(Tool);
@@ -958,7 +978,7 @@ struct App : ProjectSession {
     void assign_version_at(Placement, FilmStage);
     void version_assignment_dialog(ui::Rect);
     void apply_version_assignment();
-    void import_version(ui::Id, DrawingId, FilmStage, fs::path);
+    void import_version(ui::Id, DrawingId, FilmStage, fs::path, std::shared_ptr<void> lease = {});
     void versions_panel(ui::Rect);
     void version_sources(ui::Id, ui::Rect);
     void load_version_links(std::optional<std::vector<media::StageLink>> links = {});
@@ -1414,7 +1434,8 @@ struct App : ProjectSession {
     void adjust_reference_opacity(ReferenceScope);
     void step_light(int direction);
     void light_opacity(unsigned);
-    void refresh_light();
+    // An eye change can reuse the last two composite images. Zero is the master eye.
+    void refresh_light(std::optional<DrawingId> visibility = {});
     void remove_light(bool all);
     void clear_light_tables(bool restore);
     void open_light_tint(const Reference&);
@@ -1582,6 +1603,7 @@ struct App : ProjectSession {
     void paint_cursor(ui::Painter&);
     float cursor_size(Tool);
     Tool cursor_tool() const;
+    bool cursor_blocked(Tool) const;
     void trackpad(const ui::Event&);
     std::optional<ui::Point> cursor;
     bool helper_drag{};
@@ -1829,9 +1851,16 @@ struct App : ProjectSession {
         Pixel color{};
         Homography warp{};
         std::optional<ExposureStyle> track;
+        bool see_through{};
         bool operator==(const CompositeSource&) const = default;
     };
-    std::vector<CompositeSource> composition;
+    struct CanvasComposition {
+        std::vector<CompositeSource> sources, other_sources;
+        ui::Picture other;
+        DrawingId retain{};
+        bool switching{};
+        void clear() { *this = {}; }
+    } composition;
     std::vector<Reference> other_exposures() const;
     void change_tracks(bool all, unsigned opacity, bool save);
 
@@ -1892,7 +1921,7 @@ struct App : ProjectSession {
     std::string last_caption;
     std::string caption() const;
     void update_caption();
-    void refresh(bool layout = true);
+    void refresh(bool layout = true, bool repaint = true);
     void update_menus();
     void menu_action(std::string_view);
     void layout();
@@ -1901,7 +1930,7 @@ struct App : ProjectSession {
     void start_view(const ui::Event&, const ModifierRule*);
     void move_view(const ui::Event&);
     void pointer(const ui::Event&);
-    void cancel();
+    void cancel(bool repaint = true);
     void close_drawing();
     void step(int);
     void move_frame(int);
@@ -2090,7 +2119,34 @@ struct App : ProjectSession {
     GalleryView gallery;
     void poll_gallery();
     void drop_file(ui::DroppedFile);
-    void open_reference_photos(ui::Id);
+    enum class PickContent { Image, Images, Gallery, Document, Files, FilesAndFolders, Source };
+    using PickHandler = std::function<void(fs::path, std::shared_ptr<void>, bool folder)>;
+    struct ImageChooser {
+        PickContent type;
+        PickHandler handler;
+        std::uint64_t serial;
+        ui::Id anchor, surface;
+        ui::Rect origin;
+        bool dragging{}, inside{};
+        std::string issue;
+        std::vector<ui::PickedPhoto> pending;
+        bool multiple() const;
+        bool folders() const;
+        bool pictures() const;
+    };
+    std::optional<ImageChooser> image_chooser;
+    Clock::time_point drop_target_since{};
+    void close_image_chooser();
+    void choose_image(PickContent, PickHandler);
+    void image_chooser_panel();
+    void image_dialog(ui::Id);
+    void image_selection(std::vector<ui::PickedPhoto>);
+    void chooser_drop(ui::DroppedFile);
+    void pick_layer_images();
+#ifdef __ANDROID__
+    std::shared_ptr<void> picker_workspace;
+    void poll_image_selection();
+#endif
     void open_reference_image(ui::Id, std::uint64_t replace = 0);
     void import_reference_image(ui::Id, fs::path, std::uint64_t, std::shared_ptr<void>);
     void gallery_menu(ui::Id, ui::Id, ui::Point);
@@ -2506,7 +2562,15 @@ enum : ui::Id {
     BrowserImportClip = 23215,
     BrowserLayerHost = 23216,
     BrowserLayerTree = 23217,
-    BrowserPhotos = 23211,
+    ImageFlyout = 32500,
+    ImageDrop,
+    ImageFiles,
+    ImagePhotos,
+    ImageFolder,
+    ImageClose,
+    ImageTitle,
+    ImageHighlight,
+    LayerImport,
     BrowserRulesButton = 23218,
     BrowserRuleOrder,
     BrowserRuleReverse,

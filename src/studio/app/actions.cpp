@@ -213,7 +213,7 @@ void App::option_command(std::string_view name) {
     else if (name == "OPTION_ERASER_CIRCLE" && t == Tool::Eraser)
         o.eraser.pattern_raw = o.eraser.pattern_raw ? 0 : 1;
     else if (name == "OPTION_ERASE_POINT" || name == "OPTION_ERASE_WHOLE" || name == "OPTION_ERASE_TRIM") {
-        if (!supports(Tool::Eraser)) {
+        if (!tool_choice(Tool::Eraser)) {
             unavailable();
             return;
         }

@@ -11,7 +11,7 @@ void App::liquid_settings(ui::Rect v) {
         preferences_.protect(SettingsArea::Compact, preferences_);
     }
     auto& p = preferences_.liquid;
-    const float w = std::min(v.w - 24, 550.f), h = std::min(v.h - 24, liquid.gesture_tab ? 580.f : 492.f);
+    const float w = std::min(v.w - 24, 550.f), h = std::min(v.h - 24, liquid.gesture_tab ? 645.f : 492.f);
     auto finish = [this](SettingsChoice choice) {
         if (choice == SettingsChoice::Discard) {
             preferences_.restore(SettingsArea::Compact, *compact_edit);
@@ -130,10 +130,20 @@ void App::liquid_settings(ui::Rect v) {
                 rebuild = true;
             },
             true, tr("draft.swipe"));
-        label(14626, body, {19, 346.f, w - 38, 24}, tr(p.touch == TouchPolicy::Off ? "touch.recover" : "touch.tip"),
-              12);
-        label(14627, body, {19, 370.f, w - 38, 24}, tr("liquid.gesture"), 12);
-        scene().set_vertical_scroll(body, 402, liquid.gesture_scroll, 42);
+        label(14655, body, {19, 350, w - 114, 34}, tr("touch.workspace"), 13);
+        glass_toggle(
+            14656, body, {w - 84, 350, 62, 34}, "", p.workspace_swipe,
+            [this] {
+                preferences_.liquid.workspace_swipe = !preferences_.liquid.workspace_swipe;
+                rebuild = true;
+            },
+            p.touch != TouchPolicy::Off, tr("touch.workspace"));
+        label(14626, body, {19, 389, w - 38, 24}, tr(p.touch == TouchPolicy::Off ? "touch.recover" : "touch.tip"), 12);
+        label(14627, body, {19, 413, w - 38, 24}, tr("liquid.gesture"), 12);
+#ifdef RETAS_IPAD
+        label(14657, body, {19, 437, w - 38, 24}, tr("touch.ipadMultitasking"), 12);
+#endif
+        scene().set_vertical_scroll(body, 466, liquid.gesture_scroll, 42);
     } else {
         label(14602, Dlg, {20, 98, 135, 32}, tr("liquid.mode_select"));
         dropdown(14603, Dlg, {158, 98, w - 178, 33}, {tr("liquid.tools"), tr("liquid.presets")}, p.subtools,

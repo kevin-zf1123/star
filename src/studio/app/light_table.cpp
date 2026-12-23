@@ -127,11 +127,24 @@ void App::choose_reference(const Reference& ref) {
     selected_light = ref.scope;
     rebuild = true;
 }
-void App::refresh_light() {
+void App::refresh_light(std::optional<DrawingId> visibility) {
     visible_previews_dirty = true;
     if (free_transform && free_transform->placement)
         free_transform->placement->invalidate_preview();
-    composition.clear();
+    if (visibility) {
+        autosave.check_edit = true;
+        composition.switching = true;
+        // Only hold a reference that was already displayed. Never ask
+        // the renderer for the contents of a hidden registration.
+        composition.retain = 0;
+        if (*visibility && *visibility != project.active_id() && frames) {
+            const auto limit = opts.cache_bytes.value_or(frames->limits().film);
+            const auto item = cache.find(*visibility);
+            if (item != cache.end() && item->second.picture && item->second.bytes() <= limit / 2)
+                composition.retain = *visibility;
+        }
+    } else
+        composition.clear();
     if (scene().contains(Canvas))
         scene().invalidate(Canvas);
     redraw(NavigatorImage);
@@ -478,7 +491,7 @@ void App::light_toolbar(Box b) {
         20427, PanelScroll, slot(unit), light_hidden ? Glyph::EyeOff : Glyph::Eye, tr("light.toggle"),
         [this] { dispatch_shortcut("STUDIO_LIGHT_TOGGLE"); }, !light_hidden);
     icon(
-        18457, PanelScroll, slot(unit), Glyph::Pin, tr("light.original"), [this] { show_original(true); },
+        18457, PanelScroll, slot(unit), Glyph::FollowSheet, tr("light.original"), [this] { show_original(true); },
         project.following(), bool(project.sheet()));
     pos += 3;
     switch_row(20401, PanelScroll, slot(unit * 2),
@@ -511,7 +524,7 @@ void App::light_toolbar(Box b) {
     };
     put(std::move(scrub));
     icon(
-        20404, PanelScroll, slot(unit), Glyph::Sliders, tr("light.slider"),
+        20404, PanelScroll, slot(unit), Glyph::Opacity, tr("light.slider"),
         [this, view] {
             auto& on = panels.layout.panels.at(view).light_slider;
             on = !on;
@@ -579,14 +592,14 @@ void App::light_toolbar(Box b) {
         button(20423, PanelScroll, pager_button, tr(compact ? "pager.light" : "light.board"), toggle, shown,
                pager_enabled, tr("pager.light"));
     else
-        icon(20423, PanelScroll, pager_button, Glyph::Light, tr("pager.light"), toggle, shown, pager_enabled, 17);
+        icon(20423, PanelScroll, pager_button, Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 17);
     y += 39;
     if (!v.light_expanded)
         return;
     pos = 6;
     unit = std::min(31.f, w / 8.0f);
     icon(
-        18455, PanelScroll, slot(unit, y), Glyph::Folder, tr("light.file"), [this] { select_reference(); }, false,
+        18455, PanelScroll, slot(unit, y), Glyph::ImportIn, tr("light.file"), [this] { select_reference(); }, false,
         !checking.valid());
     icon(
         20407, PanelScroll, slot(unit, y), Glyph::Remove, tr("light.release"), [this] { remove_light(false); }, false,
@@ -827,7 +840,7 @@ void App::light_table_panel(ui::Rect b) {
             items.push_back(role + d.name);
         }
         icon(
-            18470 + group, section, {w - 102, 1, 29, 29}, Glyph::Add, tr("light.from_selection"),
+            18470 + group, section, {w - 102, 1, 29, 29}, Glyph::AddLight, tr("light.from_selection"),
             [this, scope] {
                 std::vector<DrawingId> added;
                 if (scope == ReferenceScope::Drawing)
@@ -873,9 +886,14 @@ void App::light_table_panel(ui::Rect b) {
                     if (project_serial != serial || project.active_id() != id || project.blank())
                         return;
                     auto page = project.working_sheet();
+                    const bool shown = page.visible;
                     edit(page);
-                    if (project.set_working_sheet(id, page))
-                        refresh_light();
+                    if (project.set_working_sheet(id, page)) {
+                        if (shown != page.visible)
+                            refresh_light(id);
+                        else
+                            refresh_light();
+                    }
                 };
                 icon(
                     base, body, {1, y + 5, 25, 29}, sheet.visible ? Glyph::Eye : Glyph::EyeOff,
@@ -923,9 +941,8 @@ void App::light_table_panel(ui::Rect b) {
                 base, body, {1, y + 5, 25, 29}, ref.visible ? Glyph::Eye : Glyph::EyeOff,
                 tr(ref.visible ? "light.hide" : "light.show"),
                 [this, ref] {
-                    project.set_reference_visible(ref.id, !ref.visible, ref.scope);
-                    composition.clear();
-                    refresh();
+                    if (project.set_reference_visible(ref.id, !ref.visible, ref.scope))
+                        refresh_light(ref.id);
                 },
                 false, true, 15);
             const bool checked = checked_owner == project.active_id() && checked_lights.contains({ref.scope, ref.id});
@@ -1021,7 +1038,7 @@ void App::light_table_panel(ui::Rect b) {
             };
             put(std::move(fade));
             icon(
-                base + 5, body, {line - 52, y + 4, 26, 29}, Glyph::Sliders, tr("light.transform"),
+                base + 5, body, {line - 52, y + 4, 26, 29}, Glyph::MovePaper, tr("light.transform"),
                 [this, view, group, ref] {
                     choose_reference(ref);
                     auto& id = panels.layout.panels.at(view).light_detail[group];

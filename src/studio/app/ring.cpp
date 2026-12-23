@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "tool_palette.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -38,6 +39,7 @@ void position_picker(Ring& r, Box safe) {
     r.pitch = std::min(63.f, (extent - 29) / std::max<std::size_t>(1, r.visible));
     auto selected = std::ranges::find(r.items, true, &RingItem::selected);
     r.focus = selected == r.items.end() ? 0 : float(selected - r.items.begin());
+    r.center_focus();
 }
 }  // namespace
 void App::show_ring(Id view, P origin, RingKind kind) {
@@ -69,6 +71,7 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         if (!panels.layout.liquid)
             set_compact(true);
         liquid.menu = true;
+        liquid.fold_edges = false;
         rebuild = true;
     };
     auto more = [this, view, c] { show_ring(view, c, RingKind::Orb); };
@@ -90,18 +93,26 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         });
         add(Glyph::Settings, tr("liquid.title"), [this] { liquid.settings = rebuild = true; });
     } else if (kind == RingKind::Tool) {
-        for (auto* family : orb_groups(preferences_.liquid)) {
+        for (auto* family : palette_groups()) {
             auto members = orb_choices(*family);
             if (members.empty())
                 continue;
             auto selected = orb_member(*family);
-            RingItem group{family->icon, tr(family->title),
+            RingItem group{family->icon, family->label(),
                            [this, view, selected] { choose_orb_member(view, selected); },
                            orb_family(view).tag == family->tag};
             group.tool = family->tools.front();
+            const auto style = mark_for(keys, class_key(family->tag));
+            if (style.icon)
+                group.glyph = symbol(*style.icon);
+            group.background = style.background;
             for (auto& item : members) {
                 RingItem member{symbol(item.tool), item.title, [this, view, item] { choose_orb_member(view, item); },
                                 item.key() == selected.key()};
+                auto mark = mark_for(keys, item.key());
+                if (mark.icon)
+                    member.glyph = symbol(*mark.icon);
+                member.background = mark.background;
                 member.slot = item.slot;
                 member.tool = item.tool;
                 group.choices.push_back(std::move(member));
@@ -111,7 +122,7 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         add(Glyph::More, tr("liquid.others"), more);
     } else if (kind == RingKind::Presets) {
         for (const auto& slot : keys.subtools) {
-            if ((slot.tool != Tool::Ink && slot.tool != Tool::Pen) || !supports(slot))
+            if ((slot.tool != Tool::Ink && slot.tool != Tool::Pen) || !slot.selectable())
                 continue;
             auto& item = add(
                 symbol(slot.tool), display_title(slot.title),
@@ -123,11 +134,11 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         add(Glyph::More, tr("liquid.tools"), [this, view, c] { show_ring(view, c, RingKind::Tool); });
     } else if (kind == RingKind::Timing) {
         const auto [row, frame] = timeline_point;
-        add(Glyph::Back, tr("key_manager.set_playback_start"),
+        add(Glyph::RangeStart, tr("key_manager.set_playback_start"),
             [this, row, frame] { timeline_action("in", row, frame); });
-        add(Glyph::Forward, tr("key_manager.set_playback_end"),
+        add(Glyph::RangeEnd, tr("key_manager.set_playback_end"),
             [this, row, frame] { timeline_action("out", row, frame); });
-        add(Glyph::Add, tr("timeline.new_here"), [this, row, frame] { timeline_action("new", row, frame); });
+        add(Glyph::AddCel, tr("timeline.new_here"), [this, row, frame] { timeline_action("new", row, frame); });
         add(Glyph::Pencil, tr("draft.quick"), [this, frame] { quick_draft(frame); });
         add(Glyph::Close, tr("timing.blank"), [this, row, frame] { timeline_action("blank", row, frame); });
         if (timing_edit && can_cancel_exposure(bank, row, frame))
@@ -137,12 +148,12 @@ void App::show_ring(Id view, P origin, RingKind kind) {
         add(Glyph::Check, tr("work.toggle_tip"), [this, row, frame] { timeline_action("done", row, frame); });
         add(Glyph::Movie, tr("media.title"), [this] { open_media(); });
     } else if (kind == RingKind::PinGroup) {
-        for (auto* family : orb_groups(preferences_.liquid))
-            add(family->icon, tr(family->title), [this, family, c] { pin_orb(*family, c); });
+        for (auto* family : palette_groups())
+            add(family->icon, family->label(), [this, family, c] { pin_orb(*family, c); });
     } else if (kind == RingKind::Add) {
-        add(Glyph::Timeline, tr("pager.track"), [this, c] { add_quick_orb(OrbRole::TrackPager, c); });
+        add(Glyph::CelPager, tr("pager.track"), [this, c] { add_quick_orb(OrbRole::TrackPager, c); });
         add(Glyph::Pencil, tr("draft.quick"), [this, c] { add_quick_orb(OrbRole::Draft, c); });
-        add(Glyph::Light, tr("pager.light"), [this, c] { add_quick_orb(OrbRole::LightPager, c); });
+        add(Glyph::LightPager, tr("pager.light"), [this, c] { add_quick_orb(OrbRole::LightPager, c); });
         add(Glyph::Dropper, tr("pager.pick"), [this, c] { add_quick_orb(OrbRole::ColorPick, c); });
         add(Glyph::Play, tr("pager.play"), [this, c] { add_quick_orb(OrbRole::Playback, c); });
         add(Glyph::Keyboard, tr("orb.modifiers"), [this, c] { add_quick_orb(OrbRole::Modifiers, c); });
@@ -158,10 +169,11 @@ void App::show_ring(Id view, P origin, RingKind kind) {
                 [this, t, where] { place_orb(t, where); });
         }
     } else if (kind == RingKind::Clipboard) {
-        add(Glyph::Duplicate, tr("key_manager.copy"), [this] { dispatch_shortcut("EDIT_COPY"); });
-        add(Glyph::SelectLine, tr("drawing_tools.cut"), [this] { dispatch_shortcut("EDIT_CUT"); });
-        add(Glyph::File, tr("drawing_tools.paste"), [this] { dispatch_shortcut("EDIT_PASTE"); });
-        add(Glyph::Add, tr("drawing_tools.paste_to_current_plane"), [this] { dispatch_shortcut("EDIT_SELECTPASTE"); });
+        add(Glyph::CommandCopy, tr("key_manager.copy"), [this] { dispatch_shortcut("EDIT_COPY"); });
+        add(Glyph::Scissors, tr("drawing_tools.cut"), [this] { dispatch_shortcut("EDIT_CUT"); });
+        add(Glyph::PasteImage, tr("drawing_tools.paste"), [this] { dispatch_shortcut("EDIT_PASTE"); });
+        add(Glyph::PasteImage, tr("drawing_tools.paste_to_current_plane"),
+            [this] { dispatch_shortcut("EDIT_SELECTPASTE"); });
         add(Glyph::Rectangle, tr("drawing_tools.select_all"), [this] { dispatch_shortcut("EDIT_SELECTALL"); });
     } else if (kind == RingKind::Color) {
         ring.radius = std::min({150.f, (l.safe.w - 12) / 2, (l.safe.h - 76) / 2});
@@ -197,11 +209,11 @@ void App::show_ring(Id view, P origin, RingKind kind) {
             add(Glyph::Settings, tr("toolIO.title"), [this] { open_tool_manager(); });
         add(Glyph::Brush, tr("key_manager.sub_tool"), [this, view, c] { show_ring(view, c, RingKind::Subtool); });
         if (type == Panel::LightTable && desk.orbs.contains(view)) {
-            add(Glyph::Light, tr("pager.light"), [this, c, view] { add_quick_orb(OrbRole::LightPager, c, view); });
-            add(Glyph::Add, tr("pager.add_pair"), [this] { register_neighbors(); });
+            add(Glyph::LightPager, tr("pager.light"), [this, c, view] { add_quick_orb(OrbRole::LightPager, c, view); });
+            add(Glyph::AddLight, tr("pager.add_pair"), [this] { register_neighbors(); });
         }
         if (type == Panel::Timing && desk.orbs.contains(view))
-            add(Glyph::Timeline, tr("pager.track"), [this, view, c] { add_quick_orb(OrbRole::TrackPager, c, view); });
+            add(Glyph::CelPager, tr("pager.track"), [this, view, c] { add_quick_orb(OrbRole::TrackPager, c, view); });
         if (type == Panel::Tools && desk.orbs.contains(view)) {
             bool pinned = !desk.orbs.at(view).tool_group.empty();
             add(Glyph::Pin, tr(pinned ? "orb.unpin" : "orb.pin"), [this, view, pinned] {
@@ -425,7 +437,7 @@ void App::top_menu() {
     tool(104, Glyph::Save, tr("top.save"), [this] { save_all(); }, !writing);
     if (large)
         tool(
-            192, Glyph::SaveAs, tr("top.export"), [this] { cut_page(CutPage::Export); },
+            192, Glyph::ExportOut, tr("top.export"), [this] { cut_page(CutPage::Export); },
             !writing && sheet && project.active_id());
     tool(
         105, Glyph::Undo, tr("top.undo"),

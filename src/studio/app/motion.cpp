@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <numbers>
 
 namespace retas::studio {
 namespace {
@@ -728,24 +727,14 @@ void App::motion_paint(ui::Painter& p, Box viewport) {
     displaying_exposure = *visible_motion_frame;
     auto index = clip.frames.at(*visible_motion_frame - playback_first());
     auto pic = playing_picture;
-    canvas_view = viewport;
-    auto stage = viewport.inset(std::min({22.f, viewport.w / 4, viewport.h / 4}));
-    const bool swap = orientation_turns % 2 != 0;
-    float s = std::min((swap ? stage.h : stage.w) / clip.width, (swap ? stage.w : stage.h) / clip.height) * zoom;
-    float w = clip.width * s, h = clip.height * s;
-    paper = {stage.x + (stage.w - w) * .5f + pan.x, stage.y + (stage.h - h) * .5f + pan.y, w, h};
-    const ui::Point center{paper.x + w / 2, paper.y + h / 2};
-    auto a = (angle + orientation_turns * 90.) * std::numbers::pi / 180;
-    float co = float(std::cos(a)), sn = float(std::sin(a)), sx = flip_x ? -1.f : 1.f, sy = flip_y ? -1.f : 1.f;
-    paper_transform = {{co * sx, sn * sx}, {-sn * sy, co * sy}, {}};
-    auto at = paper_transform.map(center);
-    paper_transform.offset = {center.x - at.x, center.y - at.y};
+    position_paper(viewport);
     if (playback_output.transparent)
         paint_footage(p, clip.width, clip.height);
     p.transformed_image(paper, pic, paper_transform);
     if (xview.show_cues)
         motion_cues(p, viewport, *visible_motion_frame);
     if (clip.unique.at(index).missing) {
+        const auto w = paper.w, h = paper.h;
         p.line(paper_transform.map({paper.x, paper.y}), paper_transform.map({paper.x + w, paper.y + h}),
                ui::Color::rgb(0xda3a4b), 1);
         p.line(paper_transform.map({paper.x + w, paper.y}), paper_transform.map({paper.x, paper.y + h}),

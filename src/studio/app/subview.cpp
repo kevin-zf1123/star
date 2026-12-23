@@ -282,7 +282,7 @@ void App::subview_panel(Box b, bool navigator) {
     Box region{5, y, std::max(1.f, b.w - 10), std::max(1.f, b.h - y - (controls ? 34.f : 4.f))};
     if (controls) {
         constexpr const char* titles[]{"reference.drawing", "xsheet.title", "reference.image", "reference.video"};
-        constexpr Glyph marks[]{Glyph::Pen, Glyph::Sheet, Glyph::File, Glyph::Movie};
+        constexpr Glyph marks[]{Glyph::Pen, Glyph::Sheet, Glyph::Photo, Glyph::Movie};
         std::vector<SwitchChoice> sources;
         float span = (b.w - 34) / 4;
         for (unsigned i = 0; i < 4; ++i) {

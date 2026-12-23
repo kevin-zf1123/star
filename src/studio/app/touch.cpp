@@ -158,6 +158,11 @@ bool App::workspace_swipe(const ui::Event& e) {
             for (auto& [_, f] : fingers)
                 f.start = f.point;
             scene().cancel_capture();
+            // The remaining releases belong to the four-finger gesture.
+            // Retire modifier and edge contacts that will never receive them.
+            refresh_modifier_pad(true);
+            liquid.reveal_contact.reset();
+            liquid.recalled = 0;
             liquid.navigation.reset();
         }
         return swipe.claimed;
@@ -166,32 +171,38 @@ bool App::workspace_swipe(const ui::Event& e) {
     if (it == fingers.end())
         return false;
     const bool claimed = swipe.claimed;
-    if (e.type == Cancel)
-        swipe.rejected = true;
     it->second.point = e.position;
     if (length(offset(e.position, it->second.start)) > ui::TapOptions{}.travel)
         swipe.moved = true;
-    if (claimed && !swipe.rejected && !swipe.switched && fingers.size() == 4 && !swipe.lifted && !dialog &&
-        !scene().modal() && !scene().popup() && !home.visible && !motion && !opening.valid() && !gesture &&
-        !helper_drag) {
+    if (claimed && !swipe.rejected && !swipe.switched && !swipe.lifted && fingers.size() == 4 &&
+        preferences_.liquid.workspace_swipe && !dialog && !scene().modal() && !scene().popup() && !home.visible &&
+        !motion && !opening.valid() && !gesture && !helper_drag) {
         const float sign = panels.layout.liquid ? -1.f : 1.f;
-        const float limit = std::clamp(scene().viewport().h * .04f, 28.f, 48.f);
-        P delta{};
+        // iPadOS may take over at only 7–16 points of travel. Inspect the
+        // four last positions together before removing the first contact.
+        // For a short cancelled stroke require all four to agree, so a
+        // cancelled tap, pinch or rotation cannot switch workspaces.
+        const float limit = std::clamp(scene().viewport().h * .024f, 18.f, 28.f);
+        float along = 0, across = 0;
         int travelling = 0;
-        bool opposed = false;
+        bool opposed = false, together = true;
         for (const auto& [_, finger] : fingers) {
             auto d = offset(finger.point, finger.start);
-            delta.x += d.x / 4;
-            delta.y += d.y / 4;
-            travelling += d.y * sign >= limit * .45f;
-            opposed |= d.y * sign < -limit * .3f;
+            auto dy = d.y * sign;
+            along += dy * .25f;
+            across += std::abs(d.x) * .25f;
+            travelling += dy >= limit * .45f;
+            opposed |= dy < -limit * .3f;
+            together &= dy >= 4 && dy > std::abs(d.x);
         }
-        if (!opposed && travelling >= 3 && delta.y * sign >= limit && std::abs(delta.y) > 1.35f * std::abs(delta.x)) {
+        const bool interrupted = e.type == Cancel && together && along >= 6;
+        if ((interrupted || (!opposed && travelling >= 3 && along >= limit)) && along > 1.35f * across) {
             swipe.switched = true;
             set_compact(sign > 0, sign > 0);
         }
     }
     if (e.type == Up || e.type == Cancel) {
+        swipe.rejected |= e.type == Cancel;
         swipe.lifted = true;
         fingers.erase(it);
         if (fingers.empty()) {

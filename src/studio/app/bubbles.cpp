@@ -1,4 +1,6 @@
 #include "app.hpp"
+#include "droplet_optics.hpp"
+#include "tool_palette.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -33,6 +35,7 @@ void collapse(Ring& r, Clock::time_point now) {
     r.started = now - std::chrono::duration_cast<Clock::duration>(
                           std::chrono::duration<float>((1 - r.expansion) * duration(r)));
     r.pressed = false;
+    r.edge = 0;
 }
 bool animate(Ring& r, Clock::time_point now, bool immediate) {
     if (!r.closing && r.progress >= 1)
@@ -45,6 +48,7 @@ bool animate(Ring& r, Clock::time_point now, bool immediate) {
 void focus(Ring& r, float index, bool apply) {
     r.focus = std::clamp(index, 0.f, float(r.items.size() - 1));
     auto i = std::size_t(std::round(r.focus));
+    r.center_focus();
     r.hovered = i;
     if (apply && r.items[i].tool) {
         auto fn = r.items[i].action;
@@ -55,18 +59,25 @@ void focus(Ring& r, float index, bool apply) {
     }
 }
 }  // namespace
-std::vector<Bubble> Ring::bubbles(float open) const {
+void Ring::center_focus() {
+    if (!visible)
+        return;
+    first = std::size_t(std::clamp(std::lround(focus) - long(visible / 2), 0l, long(items.size() - visible)));
+    edge = 0;
+    slide = 0;
+}
+std::vector<Bubble> Ring::bubbles(float open, bool decorate) const {
     std::vector<Bubble> out;
     if (!visible || items.empty())
         return out;
     const bool secondary = kind == RingKind::Subtool;
     const float middle = (visible - 1) * .5f;
-    const float start = std::clamp(focus - middle, 0.f, float(items.size() - visible));
-    const auto first = std::size_t(std::round(start));
+    const auto active = hovered.value_or(std::size_t(std::round(focus)));
     const float size = std::clamp(pitch * (secondary ? .399f : .418f), 16.f, 28.f);
     for (std::size_t i = first; i < first + visible; ++i) {
-        const float slot = float(i) - start;
-        const float weight = 1 - smooth(std::abs(float(i) - focus));
+        const float slot = float(i - first);
+        const float weight = 1 - smooth(std::abs(float(i) - float(active)));
+        const float lift = decorate && hovered && !child ? 1 - smooth(std::abs(float(i) - float(active)) / 1.65f) : 0;
         const float drift = visible > 1 ? std::sin(std::numbers::pi_v<float> * (slot + .5f) / visible) : .4f;
         const float progress = std::clamp((open - .035f * float(i - first)) / (1 - .035f * (visible - 1)), 0.f, 1.f);
         const float travel = smooth(progress);
@@ -74,20 +85,28 @@ std::vector<Bubble> Ring::bubbles(float open) const {
         // before inflating the tips creates a narrow neck, then a clean break.
         const float along = secondary ? first_offset + slot * pitch : (slot + 1) * pitch;
         const float across = secondary ? (1.24f + .28f * drift) * pitch : (.18f + .42f * drift) * pitch;
-        auto at = toward(toward(center, axis, along * travel), inward, across * travel);
+        const float shift = decorate ? slide * pitch : 0;
+        auto at =
+            toward(toward(center, axis, (along + shift) * travel), inward, (across + lift * size * .53f) * travel);
         const auto fall = visible < 4 ? 0.f : smooth(std::abs(slot - middle) / std::max(middle, .5f));
         const float fade = 1 - smooth((std::abs(slot - middle) - middle) * 2);
         const float alpha = std::max(weight, 1 - .49f * fall) * fade;
-        const float radius = size * (1 - .105f * fall + .11f * weight);
+        const float radius = size * (1 - .105f * fall + .11f * weight + .26f * lift);
         out.push_back({i, at, radius * (.22f + .78f * travel), alpha * smooth(progress * 3)});
     }
     return out;
 }
-std::optional<std::size_t> Ring::hit(P pt) const {
+std::optional<std::size_t> Ring::hit(P pt, bool extend) const {
+    // Use the fixed slots even while the ink under the tip is magnified or
+    // the next item is sliding in. Moving the hit area makes the focus jump.
     std::optional<std::size_t> result;
-    float best = pitch * .52f;
-    for (auto b : bubbles()) {
-        auto d = distance(b.center, pt);
+    float best = pitch * .63f;
+    for (auto b : bubbles(1, false)) {
+        const float dx = pt.x - b.center.x, dy = pt.y - b.center.y;
+        float along = dx * axis.x + dy * axis.y;
+        if (extend && ((b.index == first && along < 0) || (b.index + 1 == first + visible && along > 0)))
+            along = 0;
+        const auto d = std::hypot(along, dx * inward.x + dy * inward.y);
         if (d < best && b.opacity > 0) {
             result = b.index;
             best = d;
@@ -110,7 +129,7 @@ void App::expand_group(std::size_t index) {
     auto& r = *liquid.ring;
     if (r.closing || index >= r.items.size() || r.items[index].choices.empty())
         return;
-    auto slots = r.bubbles();
+    auto slots = r.bubbles(1, false);
     auto anchor = std::ranges::find(slots, index, &Bubble::index);
     if (anchor == slots.end())
         return;
@@ -143,6 +162,7 @@ void App::expand_group(std::size_t index) {
     child->pitch = std::min({52.f, r.pitch * .84f, (length - 12) / float(child->visible)});
     auto selected = std::ranges::find(child->items, true, &RingItem::selected);
     child->focus = selected == child->items.end() ? 0 : float(selected - child->items.begin());
+    child->center_focus();
     const auto half = child->pitch * .5f, extent = (child->visible - 1) * child->pitch;
     float lower = (dir > 0 ? lo - at : at - lo - length) + half;
     child->first_offset = std::clamp(-extent * .5f, lower, std::max(lower, lower + length - 2 * half - extent));
@@ -159,9 +179,46 @@ void App::animate_picker(Clock::time_point now) {
         return;
     auto& r = *liquid.ring;
     bool immediate = preferences_.liquid.reduce_motion;
-    if (!r.closing && r.progress >= 1 && (!r.child || (!r.child->closing && r.child->progress >= 1)))
+    auto& active = r.child_input && r.child ? *r.child : r;
+    const auto area = r.damage();
+    bool moved = false;
+    if (r.pressed && active.hovered && !active.closing && !r.closing) {
+        if (active.edge && now >= active.step_due) {
+            if (&active == &r && r.child) {
+                r.next_child.reset();
+                collapse(*r.child, now);
+            }
+            auto& step = active.edge;
+            const auto end = active.items.size() - active.visible;
+            active.first = step > 0 ? std::min(active.first + 1, end) : active.first ? active.first - 1 : 0;
+            active.hovered = step > 0 ? active.first + active.visible - 1 : active.first;
+            active.step_due = now + 175ms;
+            active.shifted = active.hover_since = now;
+            active.last_step = step;
+            active.slide = immediate ? 0 : step * .62f;
+            if (step > 0 ? active.first == end : !active.first)
+                step = 0;
+            r.slid = moved = true;
+        } else if (!active.edge && &active == &r && !r.items[*r.hovered].choices.empty() &&
+                   now - r.hover_since >= 280ms &&
+                   (!r.child || (!r.child->closing && r.child->parent_index != *r.hovered))) {
+            r.opened_on_hold = true;
+            expand_group(*r.hovered);
+            moved = true;
+        }
+    }
+    auto settle = [&](Ring& row) {
+        if (!row.slide)
+            return;
+        const float t = std::chrono::duration<float>(now - row.shifted).count() / .12f;
+        row.slide = immediate ? 0 : row.last_step * .62f * (1 - smooth(t));
+        moved = true;
+    };
+    settle(r);
+    if (r.child)
+        settle(*r.child);
+    if (!moved && !r.closing && r.progress >= 1 && (!r.child || (!r.child->closing && r.child->progress >= 1)))
         return;
-    auto area = r.damage();
     if (r.child && animate(*r.child, now, immediate)) {
         auto next = std::exchange(r.next_child, {});
         r.child.reset();
@@ -222,95 +279,102 @@ void App::bubble_input(const ui::Event& e, bool captured) {
         rebuild = true;
         return;
     }
+    if (e.type != Down && e.type != Move && e.type != Up && e.type != Wheel)
+        return;
     const auto at = e.position;
-    const bool over_child = main.child && !main.child->closing && main.child->hit(at).has_value();
-    if (e.type == Down || e.type == Wheel)
-        main.child_input = over_child;
-    auto& r = (main.child_input && main.child) ? *main.child : main;
-    auto adjust = [&](float index, bool apply) {
-        if (&r == &main)
-            set_picker_focus(index, apply);
-        else {
-            focus(r, index, apply);
-            if (scene().contains(LiquidRing))
-                scene().invalidate(LiquidRing, main.damage());
-        }
-    };
-    if (e.type == Wheel) {
-        float d = std::abs(e.wheel.y) > std::abs(e.wheel.x) ? -e.wheel.y : e.wheel.x;
-        if (d)
-            adjust(std::round(r.focus) + (d > 0 ? 1 : -1), true);
-        return;
+    const auto now = Clock::now();
+    const bool press = e.type == Down || main.pressed || captured;
+    if (e.type == Down || (captured && !main.pressed)) {
+        main.pressed = true;
+        main.down = captured ? main.origin : at;
+        main.slid = main.opened_on_hold = false;
+        main.hover_since = now;
     }
-    auto target = r.hit(at);
-    auto choose = [&](std::size_t index) {
-        if (!r.items[index].choices.empty())
-            expand_group(index);
-        else
-            dismiss_picker(r.items[index].action);
-    };
-    if (captured) {
-        if (distance(at, r.origin) < 12) {
-            if (e.type == Up) {
-                r.origin_held = false;
-                rebuild = true;
-            }
-            return;
+    if (press && distance(at, main.down) > ui::drag_threshold(e.device))
+        main.slid = true;
+    const auto before = main.damage();
+    if (captured && distance(at, main.origin) < 12) {
+        main.edge = 0;
+        main.hovered.reset();
+        if (main.child) {
+            main.child->edge = 0;
+            main.child->hovered.reset();
         }
-        r.hovered = target;
-        scene().invalidate(LiquidRing, main.damage());
         if (e.type == Up) {
-            r.origin_held = false;
-            if (target)
-                choose(*target);
-            else
-                rebuild = true;
+            main.pressed = false;
+            rebuild = true;
+        }
+        if (scene().contains(LiquidRing))
+            scene().invalidate(LiquidRing, before);
+        return;
+    }
+    auto sub = main.child && !main.child->closing ? main.child.get() : nullptr;
+    const bool reach = press && main.slid && distance(at, main.center) > main.nub_radius;
+    auto target = main.hit(at, reach);
+    auto branch = sub ? sub->hit(at, reach) : std::nullopt;
+    main.child_input = bool(branch);
+    if (branch)
+        target = branch;
+    auto& r = branch ? *sub : main;
+    if (e.type == Wheel) {
+        const float d = std::abs(e.wheel.y) > std::abs(e.wheel.x) ? -e.wheel.y : e.wheel.x;
+        if (!d)
+            return;
+        const auto next = std::round(r.focus) + (d > 0 ? 1 : -1);
+        if (&r == &main)
+            set_picker_focus(next, true);
+        else {
+            focus(r, next, true);
+            if (scene().contains(LiquidRing))
+                scene().invalidate(LiquidRing, before.united(main.damage()));
         }
         return;
     }
-    if (e.type == Down) {
-        r.pressed = true;
-        r.scrolling = false;
-        r.down = at;
-        r.pressed_item = target;
-        r.base_focus = r.focus;
+    if (branch)
+        main.edge = 0;
+    else if (sub) {
+        sub->edge = 0;
+        sub->hovered.reset();
+    }
+    if (r.hovered != target || e.type == Down) {
+        r.hover_since = now;
         r.hovered = target;
+        r.edge = 0;
     }
-    if (e.type != Up && e.type != Move && e.type != Down)
-        return;
-    if (r.pressed) {
-        float dx = at.x - r.down.x, dy = at.y - r.down.y;
-        float scroll = dx * r.axis.x + dy * r.axis.y;
-        if (std::abs(scroll) < std::abs(dx * r.axis.y - dy * r.axis.x))
-            scroll = r.axis.x == 0 ? dx : dy;
-        if (std::abs(scroll) > 12)
-            r.scrolling = true;
-        if (r.scrolling) {
-            auto next = r.base_focus - scroll / r.pitch;
-            if (e.type == Up) {
-                if (std::round(next) == std::round(r.base_focus))
-                    next = std::round(r.base_focus) + (scroll < 0 ? 1 : -1);
-                next = std::round(next);
-                r.pressed = false;
-            }
-            adjust(next, e.type == Up);
-            return;
+    // Direct contact always selects the slot under the tip. Only a hold on
+    // the first/last visible slot advances the window, even with no motion.
+    if (target && press && e.type != Up) {
+        const int direction = *target == r.first && r.first                                        ? -1
+                              : *target + 1 == r.first + r.visible && *target + 1 < r.items.size() ? 1
+                                                                                                   : 0;
+        if (r.edge != direction) {
+            r.edge = direction;
+            r.step_due = now + 325ms;
         }
-    }
-    r.hovered = target;
-    if (e.type == Up && r.pressed) {
-        r.pressed = false;
-        if (target && target == r.pressed_item) {
-            choose(*target);
-            return;
-        }
-        if (!target) {
-            dismiss_picker();
-            return;
-        }
-    }
+    } else
+        r.edge = 0;
     if (scene().contains(LiquidRing))
-        scene().invalidate(LiquidRing, main.damage());
+        scene().invalidate(LiquidRing, before.united(main.damage()));
+    if (e.type != Up || !press)
+        return;
+    main.pressed = false;
+    if (!target) {
+        if (captured)
+            rebuild = true;
+        else
+            dismiss_picker();
+        return;
+    }
+    auto& item = r.items[*target];
+    if (!item.choices.empty()) {
+        if (main.opened_on_hold && main.child && !main.child->closing && main.child->parent_index == *target)
+            return;
+        if (!main.slid) {
+            expand_group(*target);
+            return;
+        }
+    }
+    dismiss_picker(item.action);
 }
 void App::bubble_paint(ui::Painter& p) {
     const auto& r = *liquid.ring;
@@ -346,7 +410,7 @@ void App::bubble_paint(ui::Painter& p) {
     else {
         auto tint = theme.panel;
         tint.a = .75f;
-        p.glass_shape(pieces, tint, scene().glass());
+        p.glass_shape(pieces, tint, droplet_glass(scene().glass(), 16));
         p.shape(pieces, Color::rgb(0, 0), Color::rgb(0xffffff, .35f), .85f);
     }
     auto collapsed = theme.ink;
@@ -374,7 +438,7 @@ void App::bubble_paint(ui::Painter& p) {
             else if (b.index == focus)
                 p.box(circle(b.center, b.radius - 1), Color::rgb(0, 0), b.radius, tint, 1.8f);
             if (ink.a > .02f)
-                glyph(p, circle(b.center, b.radius), item.glyph, ink, b.radius * .93f);
+                tool_mark(p, circle(b.center, b.radius), {{}, item.background}, item.glyph, ink, b.radius * .93f);
             if (!item.slot.empty() && ink.a > .2f)
                 p.text({b.center.x + 4, b.center.y + 3, 14, 16}, std::to_string(b.index + 1), ink, 10,
                        ui::Align::Center);

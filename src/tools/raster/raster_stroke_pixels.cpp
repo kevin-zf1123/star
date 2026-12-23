@@ -316,10 +316,14 @@ static RasterStrokePixelResult render_pixels(Raster& target, Point center, const
     try {
         if (!raster_stroke_surface_supported(target) || target.width <= 0 || target.height <= 0)
             throw std::invalid_argument("Raster stroke requires a canonical offscreen target");
-        for (const auto& [key, tile] : target.tiles)
-            if (key.x < 0 || key.y < 0 || std::int64_t(key.x) * 256 >= target.width ||
-                std::int64_t(key.y) * 256 >= target.height || !tile || tile->size() != target.tile_bytes())
-                throw std::invalid_argument("Malformed stroke offscreen tile");
+        // The stroke session creates the private 8-bit mask and validates
+        // the source once. Checking every old mask tile for every dab makes
+        // the cost of a new segment grow with the entire path length.
+        if (!private_mask)
+            for (const auto& [key, tile] : target.tiles)
+                if (key.x < 0 || key.y < 0 || std::int64_t(key.x) * 256 >= target.width ||
+                    std::int64_t(key.y) * 256 >= target.height || !tile || tile->size() != target.tile_bytes())
+                    throw std::invalid_argument("Malformed stroke offscreen tile");
         // Bound all native integer conversions and squared geometry arithmetic.
         constexpr double limit = retas::capacity::extent;
         if (!std::isfinite(center.x) || !std::isfinite(center.y) || std::abs(center.x) > limit ||
@@ -369,7 +373,51 @@ static RasterStrokePixelResult render_pixels(Raster& target, Point center, const
             auto span = std::array<int, 2>{x0, x1 - 1};
             if (!aa && dab.pattern == RasterStrokePattern::Circle)
                 span = raster_stroke_detail::circle_span(ox, diameter, y - oy);
-            for (int x = std::max(x0, span[0]); x < std::min(x1, span[1] + 1); ++x) {
+            // A private stroke mask stores only the mixer alpha. Keep the
+            // exact AA and blend arithmetic, but borrow each tile row once.
+            const int first = std::max(x0, span[0]), end = std::min(x1, span[1] + 1);
+            if (private_mask && target.depth == 8 && dab.hardness == 100 && !selection && !reference) {
+                const bool blend =
+                    dab.terminal == RasterStrokeTerminal::Blend || dab.terminal == RasterStrokeTerminal::AlphaBlend;
+                constexpr int side = Raster::tile_side;
+                for (int left = first; left < end;) {
+                    const int right = std::min(end, left + side - left % side);
+                    const TileCoord key{left / side, y / side};
+                    auto item = staged.tiles.find(key);
+                    if (item != staged.tiles.end() && (!item->second || item->second->size() != side * side))
+                        throw std::invalid_argument("Invalid coverage tile");
+                    const auto* row = item == staged.tiles.end() ? nullptr : item->second->data() + (y % side) * side;
+                    std::uint8_t* out = nullptr;
+                    for (int x = left; x < right; ++x) {
+                        const unsigned coverage = aa ? aa_coverage(x, y, center, dab.radius_pixels) : 255;
+                        if (!coverage)
+                            continue;
+                        const unsigned weight = (unsigned(source.a) * coverage / 255) >> 8;
+                        const unsigned before = row ? row[x % side] : 0;
+                        const unsigned after = blend ? before + (255 - before) * weight / 255 : weight;
+                        if (before == after)
+                            continue;
+                        if (!out) {
+                            auto& tile = staged.tiles[key];
+                            if (!tile)
+                                tile = std::make_shared<Bytes>(side * side, 0);
+                            else if (tile.use_count() != 1)
+                                tile = std::make_shared<Bytes>(*tile);
+                            out = tile->data() + (y % side) * side;
+                            row = out;
+                        }
+                        out[x % side] = std::uint8_t(after);
+                        ++result.changed_pixels;
+                        minx = std::min(minx, x);
+                        miny = std::min(miny, y);
+                        maxx = std::max(maxx, x);
+                        maxy = std::max(maxy, y);
+                    }
+                    left = right;
+                }
+                continue;
+            }
+            for (int x = first; x < end; ++x) {
                 const unsigned coverage = aa ? aa_coverage(x, y, center, dab.radius_pixels) : 255;
                 if (!coverage || (selection && !selection->contains(x / selection_pitch, y / selection_pitch)) ||
                     (reference && !reference->allows(x, y)))
@@ -425,6 +473,18 @@ RasterStrokePixelResult raster_stroke_pixels(Raster& target, Point center, const
                                              const std::optional<RasterSelection>& selection, std::stop_token stop,
                                              const RasterStrokeReferenceMask* reference) {
     return render_pixels(target, center, dab, color, selection, stop, false, reference);
+}
+bool stroke_differs(const Raster& source, const Raster& output, Rect dirty) {
+    // A changed pixel in the newest row proves that the stroke is not
+    // empty. A provisional tail can also retract to the source, in which
+    // case compare the full logical raster to preserve undo semantics.
+    if (dirty.height > 0 && dirty.width > 0) {
+        const auto end = std::min(std::int64_t(dirty.x) + dirty.width, std::int64_t(output.width));
+        for (int x = std::max(0, dirty.x); x < end; ++x)
+            if (source.pixel(x, dirty.y) != output.pixel(x, dirty.y))
+                return true;
+    }
+    return !source.same_pixels(output);
 }
 RasterStrokePixelResult stroke_coverage_pixels(Raster& target, Point center, const RasterStrokeDab& dab,
                                                const std::optional<RasterSelection>& selection, int selection_pitch,

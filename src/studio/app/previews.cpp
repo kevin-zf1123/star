@@ -24,6 +24,7 @@ std::string volume(std::size_t n, std::uint64_t bytes) {
 }
 }  // namespace
 void App::configure_cache() {
+    composition.clear();
     paint_history.reset();
     auto policy = preferences_.cache_policy;
     // Test/portable settings use their own cache, separate from daily work.
@@ -443,7 +444,7 @@ void App::update_previews() {
         if (used > retained) {
             std::vector<Cached*> victims;
             for (auto& [id, c] : cache)
-                if (c.picture && !pinned(id))
+                if (c.picture && !pinned(id) && id != composition.retain)
                     victims.push_back(&c);
             std::ranges::sort(victims, {}, &Cached::used);
             for (auto* c : victims) {

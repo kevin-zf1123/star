@@ -37,6 +37,25 @@ Json read_index(const fs::path& file, Bytes& original) {
     check(root.at("version") == 1 && root.at("projects").is_object());
     return root;
 }
+std::vector<fs::path> source_files(const fs::path& path, std::error_code& ec) {
+    std::vector<fs::path> files;
+    const auto type = fs::symlink_status(path);
+    if (fs::is_directory(type)) {
+        for (fs::recursive_directory_iterator entry(path, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && entry != end; entry.increment(ec)) {
+            const auto& file = entry->path();
+            const bool hidden = utf8(file.filename()).starts_with('.');
+            if (hidden || entry.depth() >= 8)
+                entry.disable_recursion_pending();
+            if (!hidden && image_extension(file) && fs::is_regular_file(entry->symlink_status()))
+                files.push_back(file);
+        }
+        std::ranges::sort(files);
+    } else if (image_extension(path) && fs::is_regular_file(type)) {
+        files.push_back(path);
+    }
+    return files;
+}
 bool one_of(std::string_view text, std::string_view suffixes) {
     while (!suffixes.empty()) {
         const auto last = suffixes.find_first_of(",; \t");
@@ -130,6 +149,34 @@ FilmStage StageCatalog::classify(const fs::path& path, const std::array<std::str
         return FilmStage::Animation;
     return FilmStage::Key;
 }
+fs::path StageCatalog::keep_source(const fs::path& source, const fs::path& destination) {
+    const auto name = source.filename();
+    if (name.empty() || name == "." || name == "..")
+        throw std::invalid_argument("reference.unsupported");
+    // Pick exactly the same visible images as the indexer. Folder structure
+    // matters for role detection, including folders named LO and Inbetween.
+    std::error_code ec;
+    const auto files = source_files(source, ec);
+    if (ec)
+        throw std::system_error(ec);
+    if (files.empty())
+        throw std::invalid_argument("browser.no_files");
+    fs::create_directories(destination.parent_path());
+    if (!fs::create_directory(destination))
+        throw std::runtime_error("picture.noAccess");
+    try {
+        const auto stored = destination / name;
+        for (const auto& input : files) {
+            const auto path = input == source ? stored : stored / input.lexically_relative(source);
+            fs::create_directories(path.parent_path());
+            fs::copy_file(input, path);
+        }
+        return stored;
+    } catch (...) {
+        fs::remove_all(destination, ec);
+        throw;
+    }
+}
 StageCatalog StageCatalog::scan(std::vector<StageLink> links, const std::array<std::string, 3>& suffixes) {
     StageCatalog out;
     out.links = std::move(links);
@@ -139,27 +186,9 @@ StageCatalog StageCatalog::scan(std::vector<StageLink> links, const std::array<s
         try {
             auto access = resolve(item.file, item.bookmark);
             const auto& path = access.file;
-            std::vector<fs::path> files;
-            if (fs::is_directory(fs::symlink_status(path))) {
-                std::error_code ec;
-                for (fs::recursive_directory_iterator entry(path, fs::directory_options::skip_permission_denied, ec),
-                     end;
-                     entry != end; entry.increment(ec)) {
-                    if (ec)
-                        break;
-                    const auto& file = entry->path();
-                    auto hidden = utf8(file.filename()).starts_with('.');
-                    if (hidden || entry.depth() >= 8)
-                        entry.disable_recursion_pending();
-                    if (!hidden && image_extension(file) && fs::is_regular_file(entry->symlink_status()))
-                        files.push_back(file);
-                }
-                std::ranges::sort(files);
-                if (ec)
-                    out.unavailable.push_back(utf8(path.filename()));
-            } else if (image_extension(path) && fs::is_regular_file(fs::symlink_status(path)))
-                files.push_back(path);
-            if (files.empty())
+            std::error_code ec;
+            auto files = source_files(path, ec);
+            if (ec || files.empty())
                 out.unavailable.push_back(utf8(path.filename()));
             for (const auto& file : files) {
                 if (!existing.insert(file).second)

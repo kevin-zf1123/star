@@ -108,6 +108,9 @@ struct Subtool {
     const ToolRecipe* original() const;
     const ToolRecipe* output() const;
     Tool target() const;
+    // A missing tip cannot be substituted. A locked, hidden or unsuitable
+    // drawing target affects use, never the choice of a configured tool.
+    bool selectable() const { return target() != Tool::Ink || bool(options.ink_style); }
     void configure(const ToolRecipe&, Form);
     void restore_output();
 };
@@ -119,6 +122,18 @@ struct AutoAction {
 struct ShortcutImport {
     std::size_t commands{}, tools{}, conflicts{}, unavailable{};
 };
+struct ToolSymbol {
+    std::optional<Tool> icon;
+    std::optional<unsigned> background;
+    bool operator==(const ToolSymbol&) const = default;
+};
+struct ShortcutPosition {
+    std::size_t category{3};
+    std::string name, subtool, scope;
+    std::set<std::string> expanded, collapsed;
+    float scroll{};
+    bool operator==(const ShortcutPosition&) const = default;
+};
 struct InputProfile {
     bool imported{}, command_alt{}, command_control{};
     unsigned flags{};
@@ -127,6 +142,13 @@ struct InputProfile {
     unsigned rotate_mask{2}, zoom_out_mask{4}, shift_ink_mask{2}, track_scroll_mask{2}, range_mask{2};
     unsigned transform_frame_mask{}, transform_points_mask{}, transform_ring_mask{};
     std::vector<Binding> menu, tools;
+    // Toolbox identity comes from its original shelf and group. Reparenting
+    // the box keeps tool IDs, brush assets and shortcut targets untouched.
+    std::map<std::string, std::string, std::less<>> box_parent, custom_classes, last_choice;
+    std::map<std::string, ToolSymbol, std::less<>> tool_symbols;
+    std::optional<ShortcutPosition> shortcuts;
+    std::string parent_of(Tool, std::string_view name = {}) const;
+    void populate_tool_bindings();
     std::vector<ModifierRule> rules;
     // A background brush import may append while a property control
     // is holding a reference to a parameter of the current tool.
@@ -203,6 +225,8 @@ struct InputEditor {
     std::size_t category{3}, chosen{}, target{}, source_tool{}, source_slot{};
     Tool editing_group{Tool::Pen};
     std::string editing_subtool, tool_name, search_text, applied_search;
+    std::string command_query;
+    bool searching_commands{}, focus_query{};
     StrokeOptions tool_options;
     std::set<std::string> new_brushes, edited_slots;
     // A backup opened from this editor remains a draft until the user exits.
@@ -235,6 +259,11 @@ bool action_allowed(std::string_view);
 unsigned native_key(ui::Key);
 unsigned tool_tag(Tool);
 std::string tool_code(Tool);
+std::string toolbox_id(Tool owner, std::string_view name = {});
+std::optional<Tool> toolbox_owner(std::string_view id);
+std::string toolbox_title(std::string_view id);
+std::string class_key(std::string_view family);
+bool palette_binding(std::string_view id);
 std::optional<Tool> native_tool(unsigned tag);
 std::optional<Tool> native_tool(std::string_view code);
 }  // namespace retas::studio

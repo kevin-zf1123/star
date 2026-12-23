@@ -645,6 +645,9 @@ void App::show_home() {
         motion_stop();
     clear_cursor();
     liquid.ring.reset();
+    liquid.tap.reset();
+    liquid.recalled = 0;
+    liquid.reveal_contact.reset();
     liquid.menu = false;
     close_popup_panel();
     if (project_serial)
@@ -758,7 +761,7 @@ void App::home_page(Box b) {
         action(21005, Glyph::Back, "home.back", [this] { continue_project(); }, true);
     action(21002, Glyph::New, "cut.new", [this] { new_dialog(); }, !project_serial);
     action(21013, Glyph::File, "cut.single", [this] { cut_page(CutPage::Single); });
-    action(HomeClipboard, Glyph::Duplicate, "picture.fromClipboard", [this] { new_from_clipboard(); });
+    action(HomeClipboard, Glyph::PasteImage, "picture.fromClipboard", [this] { new_from_clipboard(); });
     action(21003, Glyph::File, "key_manager.open_file", [this] { pick_file(false); });
 #ifdef __ANDROID__
     action(21004, Glyph::Folder, "cut.local", [this] { cut_page(CutPage::Local); });

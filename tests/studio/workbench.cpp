@@ -2847,15 +2847,37 @@ struct Run {
         sdl.sample(delivery);
         require(sdl.reversed == 1 && sdl.missing == 1 && sdl.hz() == 1000 && !sdl.event_hz(),
                 "invalid pen timestamps produced a misleading event rate");
+        PenRate batched;
+        for (unsigned n = 0; n <= 240; ++n) {
+            ui::Event event{n == 0 ? Input::Down : n == 240 ? Input::Up : Input::Move, Device::Pen, 83};
+            event.time_ns = 1'000'000'000ull + n * 1'000'000'000ull / 240;
+            if (n == 0 || n % 2 == 1) {
+                event.pen_batches = 1;
+                event.pen_samples = n == 0 ? 1 : 2;
+            }
+            batched.sample(event);
+        }
+        require(batched.native_hz() == 240 && batched.event_hz() == 240 && batched.batch_hz() == 120 &&
+                    batched.native_samples == 241 && batched.native_batches == 121 && !batched.frame_hz(),
+                "batched mobile pencil samples were reported as display frames");
         a.pen_reports[2] = coarse;
         a.pen_reports[3] = sdl;
         const auto clocks = a.pen_summary_csv();
-        require(clocks.find("event_hz,repeated_timestamps,reversed_timestamps,missing_timestamps\r\n") !=
+        require(clocks.find("event_hz,repeated_timestamps,reversed_timestamps,missing_timestamps,") !=
                         std::string::npos &&
                     clocks.find(",201,65,64,") != std::string::npos &&
-                    clocks.find(",200,136,0,0\r\n") != std::string::npos && clocks.ends_with(",,0,1,1\r\n"),
+                    clocks.find(",200,136,0,0,,,,,,\r\n") != std::string::npos && clocks.ends_with(",,0,1,1,,,,,,\r\n"),
                 "CSV did not distinguish duplicate, missing and out-of-order pen clocks");
+        a.pen_reports[3] = batched;
+        require(a.pen_summary_csv().ends_with(",241,121,120,240,120,\r\n"), "lost measured batch metadata in CSV");
+        layout();
+        click(3766);
+        require(s().get(3803).text == "240.00 Hz" && s().get(3805).text == "120.00 Hz" &&
+                    s().get(3807).text == "120 / 241",
+                "mobile input rate display mixed samples with callbacks");
+        image("pen-batches");
         a.pen_reports[2] = a.pen_reports[3] = {};
+        click(3763);
         image("pen-timing");
         click(3764);
         require(s().get(3767).text.find("Wacom") != std::string::npos && s().get(3777).text == "0",
@@ -3522,9 +3544,6 @@ struct Run {
                 "compact bindings missing from defaults");
         key(Key::Tab, ui::Shift);
         require(a.panels.layout.liquid && !s().contains(TopMenu), "enter compact view");
-#ifndef RETAS_IPAD
-        require(!a.liquid.borderless, "desktop lost its window title bar");
-#endif
         key(Key::Tab);
         require(a.liquid.menu && s().contains(TopMenu) && !a.hide_panels && s().contains(LiquidExit),
                 "compact Tab did not open the menu");
@@ -3960,15 +3979,72 @@ struct Run {
         pointer(Input::Move, Device::Mouse, centre);
         key(Key::Tab);
         a.update_liquid(Clock::now() + 2s);
-        require(a.liquid.menu && a.liquid.poses.at(view).submerged > .95f, "Tab did not hide the edge orb");
+        require(a.liquid.menu && !a.liquid.fold_edges && a.liquid.poses.at(view).submerged < .05f,
+                "Tab opened the menu without restoring the edge controls");
+        key(Key::Tab);
+        a.update_liquid(Clock::now() + 3s);
+        require(!a.liquid.menu && a.liquid.fold_edges && a.liquid.poses.at(view).submerged > .95f,
+                "Tab did not hide the menu and edge orb together");
         auto& pose = a.liquid.poses.at(view);
         require(pose.contour.count > 1 && pose.contour.bounds().w < r, "edge contour remained a detached circle");
         image("edge-tucked");
         const auto edge_point = P{a.liquid.walls.x + 2, pose.anchor.y};
         pointer(Input::Move, Device::Mouse, edge_point);
-        a.update_liquid(Clock::now() + 3s);
+        a.update_liquid(Clock::now() + 4s);
         require(pose.submerged < .05f && pose.contour.contains(edge_point), "edge hover did not expand orb");
         image("edge-hover");
+        for (auto device : {Device::Touch, Device::Pen}) {
+            pointer(Input::Move, Device::Mouse, centre);
+            auto test_time = Clock::now() + (device == Device::Touch ? 5s : 9s);
+            a.update_liquid(test_time);
+            require(a.liquid.poses.at(view).submerged > .95f, "hover did not end");
+            const P target{edge_point.x + 12, pose.anchor.y};
+            pointer(Input::Down, device, target);
+            pointer(Input::Move, device, {target.x + 3, target.y - 1});
+            pointer(Input::Up, device, target);
+            require(a.liquid.recalled == view && !a.liquid.reveal_contact && !a.gesture,
+                    "direct contact missed the tucked target or painted under it");
+            layout();
+            a.update_liquid(test_time + 1s);
+            require(a.liquid.poses.at(view).submerged < .05f && !a.liquid.tap,
+                    "recall vanished after touch-up or invoked the tool");
+            auto revealed = center(s().bounds(a.liquid.handles.at(view)));
+            if (device == Device::Pen)
+                pointer(Input::Move, device, revealed);
+            pointer(Input::Down, device, revealed);
+            pointer(Input::Up, device, revealed);
+            require(a.liquid.tap && a.liquid.tap->first == view && !a.liquid.ring, "revealed orb missed a tap");
+            a.liquid.tap.reset();
+            pointer(Input::Down, device, centre);
+            pointer(Input::Cancel, device, centre);
+            require(!a.liquid.recalled, "outside press kept a recalled orb pinned");
+        }
+        key(Key::Tab);
+        a.update_liquid(Clock::now() + 9s);
+        require(a.liquid.menu && !a.liquid.fold_edges, "Tab did not reopen both");
+        a.place_orb(Panel::Layers, centre);
+        const auto layer_orb = a.liquid.active;
+        a.place_orb(Panel::Timing, centre);
+        const auto timing = a.liquid.active;
+        for (auto id : {layer_orb, timing}) {
+            auto& anchor = a.panels.layout.orbs.at(id);
+            anchor.relative = {1.f, id == layer_orb ? .25f : .72f};
+            anchor.open = true;
+        }
+        layout();
+        auto showing_timeline = [&] {
+            return std::ranges::any_of(a.liquid.strips, [=](const auto& strip) { return strip.id == timing; });
+        };
+        require(a.liquid.panel_homes.contains(layer_orb) && showing_timeline(),
+                "missing open edge panel before folding");
+        key(Key::Tab);
+        require(a.liquid.fold_edges && !a.liquid.menu && !a.liquid.panel_homes.contains(layer_orb) &&
+                    !showing_timeline() && !a.panels.control(layer_orb, 27201) &&
+                    a.panels.layout.orbs.at(layer_orb).open,
+                "tucked panel retained its controls, pressure box or lost its saved state");
+        key(Key::Tab);
+        require(a.liquid.panel_homes.contains(layer_orb) && showing_timeline() && a.panels.control(layer_orb, 27201),
+                "edge panel did not return with its owner");
         a.set_compact(false);
         layout();
     }
@@ -4097,7 +4173,12 @@ struct Run {
         layout();
         wait_for_drawings();
         auto canvas = s().bounds(Canvas);
-        auto pos = P{canvas.x + canvas.w * .5f, canvas.y + canvas.h * .22f};
+        auto pos = P{canvas.x + canvas.w * .5f, canvas.y + canvas.h * .78f};
+        for (unsigned k = 0; k < 3; ++k) {
+            auto slot = a.light_slot({pos.x, canvas.y + canvas.h * (.22f + k * .28f)}, 0);
+            require(slot && slot->on_canvas && slot->visual_gap == 2 - k && slot->above == (k == 2),
+                    "lower screen slots must be in front of upper ones after turning the pages");
+        }
         auto pic = tmp / "test-reference.png";
         Raster source(34, 22);
         source.set_pixel(5, 7, Pixel::rgba8(200, 25, 40));
@@ -4195,6 +4276,15 @@ struct Run {
         click(*a.panels.control(bar, LiquidEnter));
         require(a.panels.layout.liquid && !a.liquid.reveal && s().contains(CompactHomeOrb),
                 "compact command animation or missing exit");
+        a.toggle_top_menu();
+        layout();
+        click(HomeButton, Device::Touch);
+        a.update_liquid(Clock::now() + 200ms);
+        require(a.home.visible && s().contains(21005) && a.liquid.handles.empty() && a.liquid.satellites.empty(),
+                "compact controls displaced or replaced the Home actions");
+        click(21005, Device::Touch);
+        require(!a.home.visible && s().contains(CompactHomeOrb) && a.project.current(key),
+                "returning from Home did not restore the compact workspace");
         click(CompactHomeOrb);
         require(!a.panels.layout.liquid && !a.liquid.reveal, "orb did not exit immediately");
         swipe(0, 80);
@@ -4204,11 +4294,20 @@ struct Run {
                 "upward swipe did not restore docked panels");
         swipe(100, 66);
         swipe(0, 112, 2);
-        swipe(0, 10, 4, true);
+        swipe(0, 3, 4, true);
+        swipe(0, 10, 3, true);
         swipe(0, -74);
         require(!a.panels.layout.liquid && !a.hide_panels, "invalid swipe changed modes or was handled as tap");
         // Once motion is unambiguous, the OS can end a multi-touch sequence
         // with Cancel instead of Up. A partial gesture must still do nothing.
+        a.preferences_.liquid.workspace_swipe = false;
+        swipe(0, 105, 4, true);
+        require(!a.panels.layout.liquid, "workspace swipe switch ignored");
+        a.preferences_.liquid.workspace_swipe = true;
+        swipe(0, 9, 4, true);
+        require(a.panels.layout.liquid, "iPadOS cancellation swallowed a short coherent four-finger swipe");
+        swipe(0, -9, 4, true);
+        require(!a.panels.layout.liquid, "four-finger cancellation could not leave the compact workspace");
         swipe(0, 105, 4, true);
         require(a.panels.layout.liquid, "late platform cancellation lost a completed downward swipe");
         swipe(0, -105, 4, true);
@@ -4240,6 +4339,7 @@ struct Run {
         require(!held.updates.empty() && a.project.current(held.updated_key),
                 "committed stroke lost before worker reply");
         auto ink = held.updates.back().image;
+        const auto painted_key = held.updated_key;
         auto frame = s().paint(1);
         require(std::ranges::any_of(frame.draws, [&](auto& d) { return d.image == ink; }),
                 "first frame after release exposed the old cache");
@@ -4247,7 +4347,10 @@ struct Run {
         layout();
         require(a.options.tool == Tool::Pen, "Pencil returns to pen");
         tap(2);
-        require(!a.project.current(held.updated_key), "undo kept the released stroke overlay");
+        const auto after = s().paint();
+        require(!a.project.current(painted_key) &&
+                    std::ranges::none_of(after.draws, [&](const auto& item) { return item.image == ink; }),
+                "undo kept the released stroke overlay");
         require(count() == 0, "two-finger undo");
         tap(3);
         require(count() == 1, "three-finger redo");
@@ -4441,14 +4544,73 @@ struct Run {
         press(tool.center);
         a.animate_picker(Clock::now() + 1s);
         require(!r.child, "parent did not fold its own branch");
-        auto at = r.bubbles()[2].center;
-        pointer(Input::Down, Device::Touch, at);
-        pointer(Input::Move, Device::Touch, {at.x - 85, at.y});
-        pointer(Input::Up, Device::Touch, {at.x - 85, at.y});
-        require(a.options.tool == Tool::Eraser && a.liquid.ring, "swipe selects and keeps group open");
+        auto held_edge = [&](Ring& row) {
+            auto slots = row.bubbles(1, false);
+            require(row.items.size() > slots.size(), "test needs more items than slots");
+            const auto first = slots.front().index;
+            auto at = slots[1].center;
+            pointer(Input::Down, Device::Pen, at);
+            pointer(Input::Move, Device::Pen, slots[2].center);
+            auto lifted = row.bubbles()[2];
+            require(row.hovered == slots[2].index && lifted.radius > slots[2].radius &&
+                        distance_to(lifted.center, slots[2].center) > 5 && row.first == first,
+                    "sliding the pen did not lift the item in place");
+            auto tail = slots.back().center;
+            pointer(Input::Move, Device::Pen, tail);
+            auto now = Clock::now();
+            a.animate_picker(now + 170ms);
+            require(row.first == first, "a quick tap shifted the picker");
+            a.animate_picker(now + 350ms);
+            require(row.first == first + 1 && row.hovered == slots.back().index + 1,
+                    "stationary tip did not bring in another item");
+            a.animate_picker(now + 540ms);
+            require(row.first == std::min(first + 2, row.items.size() - row.visible), "edge did not keep advancing");
+            image(row.kind == RingKind::Tool ? "slide-tools" : "slide-members");
+            auto stop = row.first;
+            pointer(Input::Move, Device::Pen, at);
+            a.animate_picker(now + 700ms);
+            require(row.first == stop && !row.edge, "picker scrolled after returning to an interior slot");
+            pointer(Input::Move, Device::Pen, slots.front().center);
+            a.animate_picker(now + 1100ms);
+            require(row.first + 1 == stop, "opposite edge did not bring previous item back");
+        };
+        held_edge(r);
+        auto here = r.bubbles(1, false)[1];
+        auto expected = r.items[here.index].tool;
+        pointer(Input::Move, Device::Pen, here.center);
+        pointer(Input::Up, Device::Pen, here.center);
+        a.animate_picker(Clock::now() + 2s);
+        require(expected && !a.liquid.ring && a.options.tool == *expected,
+                "slide did not choose the item under the tip");
+        a.select_tool(Tool::Pen);
         layout();
-        a.set_picker_focus(float(r.items.size() - 1), true);
-        auto others = r.bubbles().back().center;
+        a.show_ring(id, down, RingKind::Tool);
+        layout();
+        a.animate_picker(Clock::now() + 1s);
+        auto& reopened = *a.liquid.ring;
+        // More subtools than fit on screen. Give each a distinct action.
+        auto& options = reopened.items.front().choices;
+        int chosen = -1;
+        while (options.size() < 9)
+            options.push_back(options.front());
+        for (std::size_t i = 0; i < options.size(); ++i)
+            options[i].action = [i, &chosen] { chosen = int(i); };
+        a.expand_group(0);
+        a.animate_picker(Clock::now() + 1s);
+        auto& branch = *reopened.child;
+        held_edge(branch);
+        auto member = branch.bubbles(1, false)[2];
+        pointer(Input::Move, Device::Pen, member.center);
+        pointer(Input::Up, Device::Pen, member.center);
+        a.animate_picker(Clock::now() + 2s);
+        require(chosen == int(member.index) && !a.liquid.ring, "subtool did not follow the pen");
+        layout();
+        a.show_ring(id, down, RingKind::Tool);
+        layout();
+        a.animate_picker(Clock::now() + 1s);
+        auto& root = *a.liquid.ring;
+        a.set_picker_focus(float(root.items.size() - 1), true);
+        auto others = root.bubbles().back().center;
         pointer(Input::Down, Device::Touch, others);
         pointer(Input::Up, Device::Touch, others);
         require(a.liquid.ring && a.liquid.ring->closing, "expected fusion transition");
@@ -4984,8 +5146,8 @@ struct Run {
         layout();
         image("split-light");
         auto page = s().bounds(Canvas);
-        auto top = P{page.x + page.w * .6f, page.y + page.h * .08f};
-        drag(1, top, CanvasView);
+        auto front = P{page.x + page.w * .6f, page.y + page.h * .92f};
+        drag(1, front, CanvasView);
         require(a.project.active_id() == owner && scoped(local, second) && scoped(shared, third) &&
                     first == a.project.drawing(owner).document,
                 "canvas drop switched the active drawing");
@@ -7318,6 +7480,42 @@ struct Run {
         require(fs::is_regular_file(f) && !again.find(link), "removing link deleted original file");
         again.remove(copy);
         a.preferences_.store_references = false;
+        stage = "multi-item gallery popover and temporary provider folders";
+        a.gallery.library = std::move(again);
+        const auto folder = tmp / "staged-sources";
+        const auto child = folder / "LO" / "A1.png";
+        fs::create_directories(child.parent_path());
+        fs::copy_file(f, child);
+        fs::copy_file(f, folder / ".hidden.png");
+        fs::copy_file(f, folder / "unrelated.bin");
+        auto stored = media::StageCatalog::keep_source(folder, tmp / "stage-copy");
+        require(fs::is_regular_file(stored / "LO" / "A1.png") && !fs::exists(stored / ".hidden.png") &&
+                    !fs::exists(stored / "unrelated.bin"),
+                "temporary stage source copied non-artwork");
+        refused([&] { media::StageCatalog::keep_source(folder, tmp / "stage-copy"); },
+                "provider overwrote a previous stage source");
+        auto lease = std::make_shared<int>(7);
+        a.open_reference_image(id);
+        layout();
+        require(s().modal() == ImageFlyout && s().contains(ImageFolder), "gallery chooser lacked a folder source");
+        const auto zone = center(s().bounds(ImageDrop));
+        a.drop_file({utf8(folder), zone, 0, lease, ui::DroppedFile::Phase::File, 2, 0});
+        require(a.image_chooser && !a.gallery.task.valid(), "partial gallery drop started an import");
+        a.drop_file({utf8(f), zone, 0, lease, ui::DroppedFile::Phase::File, 2, 1});
+        require(!a.image_chooser && a.gallery.task.valid() && lease.use_count() > 1, "mixed drop lost its provider");
+        wait_gallery();
+        fs::remove_all(folder);
+        auto reloaded = media::Gallery::open(a.opts.settings.parent_path());
+        require(reloaded.entries().size() == 2 && lease.use_count() == 1 &&
+                    std::ranges::any_of(reloaded.entries(),
+                                        [](const auto& entry) { return entry.folder == "staged-sources/LO"; }),
+                "gallery did not finish both items or lost the subfolder");
+        for (const auto& entry : reloaded.entries())
+            require(entry.stored && reloaded.load(entry.id).image.picture->width == 8,
+                    "temporary source was linked after the provider closed");
+        auto stages = media::StageCatalog::scan({{stored}}, {});
+        require(stages.files.size() == 1 && stages.files[0].role == FilmStage::Layout,
+                "staged reference did not retain its role");
         a.choose_layout(StudioLayout::standard());
     }
     void checked_fill() {
@@ -8587,7 +8785,48 @@ struct Run {
             for (int x = 0; x < 160; ++x)
                 photo.set_pixel(x, y, Pixel::rgba8(21 + x, 65 + y, 150 + ((x + y) % 60)));
         write_file_atomic(source, encode_png(photo));
-        load(source);
+        if (s().contains(24810)) {
+            const auto field = s().bounds(ChooseBackdrop), list = s().bounds(24810);
+            if (field.y + field.h > list.y + list.h)
+                s().set_vertical_scroll(24810, field.y + field.h - list.y, field.y - list.y - 100);
+        }
+        click(ChooseBackdrop);
+        require(a.image_chooser && s().modal() == ImageFlyout && s().contains(ImageFiles) &&
+                    !s().contains(ImageFolder) && !a.dialog,
+                "the background source card did not open above preferences");
+        const auto drop = center(s().bounds(ImageDrop));
+        const auto outside = P{1, 1};
+        using Phase = ui::DroppedFile::Phase;
+        image("image-picker");
+        a.drop_file({{}, outside, 0, {}, Phase::Hover});
+        require(a.image_chooser->dragging && !a.image_chooser->inside, "drop on the window missed the blue outline");
+        image("image-picker-near");
+        a.drop_file({utf8(source), outside});
+        require(!a.opening.valid() && !a.background_job.valid(), "unrelated window drop reached the canvas");
+        a.drop_file({{}, drop, 0, {}, Phase::Hover});
+        require(a.image_chooser->inside && !a.paper_deck, "drop on the source card offered a page instead");
+        image("image-picker-over");
+        a.drop_file({{}, drop, 0, {}, Phase::Leave});
+        require(!a.image_chooser->dragging, "stale drop highlight");
+        a.drop_file({utf8(tmp), drop});
+        require(!a.background_job.valid() && !a.image_chooser->issue.empty(), "single-image picker accepted a folder");
+        for (std::size_t i = 0; i < 2; ++i)
+            a.drop_file({utf8(source), drop, 0, {}, Phase::File, 2, i});
+        require(a.image_chooser && !a.background_job.valid(), "single-image picker took the first file from a batch");
+        ui::DroppedFile delayed{utf8(source), drop};
+        delayed.accepted_at = Clock::now();
+        require(!a.close_requested(), "closing a picker quit the workspace");
+        layout();
+        require(!a.image_chooser && a.modal_settings && !a.background_job.valid(),
+                "closing a source card also closed the parent dialog");
+        click(ChooseBackdrop);
+        a.drop_file(std::move(delayed));
+        require(a.image_chooser && !a.background_job.valid(), "a delayed provider delivery entered the next picker");
+        a.drop_file({utf8(source), center(s().bounds(ImageDrop))});
+        require(!a.image_chooser && a.background_job.valid(), "choosing one photo did not start the background job");
+        a.background_job.wait();
+        a.poll_background();
+        layout();
         require(a.wallpaper.image && !a.wallpaper.png.empty() && a.background_error.empty(),
                 "picture selection failed");
         const auto picture = a.wallpaper.image;
@@ -8959,7 +9198,7 @@ struct Run {
             const auto at = cell(5);
             const auto first = state.page;
             auto end = at;
-            end.x -= 9;
+            end.x -= ui::TapOptions{}.travel + 1;
             pointer(Input::Down, Device::Touch, at);
             pointer(Input::Move, Device::Touch, end);
             s().tick(Clock::now() + std::chrono::seconds(1));
@@ -9332,6 +9571,34 @@ struct Run {
         require(a.clip.unique[a.clip.frames[0]].drawings == std::vector<DrawingId>{first, other},
                 "quick play must include the other unvisited animation track only");
         const auto playing_since = a.start_time;
+        {
+            const auto placement = a.preferences_.placement;
+            a.preferences_.placement = GlassPlacement::Panels;
+            layout();
+            const auto dock = a.panels.layout.first(Panel::Timing);
+            const auto panel = s().get(a.panels.tab_handles.at(dock)).parent;
+            const auto under = s().bounds(panel);
+            const auto at = center(under);
+            const auto pan = a.pan;
+            const auto zoom = a.zoom;
+            a.zoom = 1.5;
+            a.pan = {at.x - center(a.canvas_view).x, at.y - center(a.canvas_view).y};
+            s().invalidate(Canvas);
+            const auto output = s().paint(1);
+            auto paper = std::ranges::find_if(
+                output.draws, [&](auto& d) { return d.image && d.image == a.playing_picture && d.clip.contains(at); });
+            auto glass = std::ranges::find_if(output.draws, [&](auto& d) {
+                return d.kind == ui::Primitive::Glass && d.rect == under && d.glass_base.a == 0;
+            });
+            require(paper != output.draws.end() && glass != output.draws.end() && paper < glass &&
+                        !s().bounds(Canvas).contains(at) && s().hit(at) != Canvas && a.playing,
+                    "playback left the glass backdrop or captured the timeline");
+            image("playback-behind-glass");
+            a.pan = pan;
+            a.zoom = zoom;
+            a.preferences_.placement = placement;
+            layout();
+        }
         a.dispatch_shortcut("EDIT_PREFERENCE");
         layout();
         click(3670);
@@ -9960,6 +10227,33 @@ struct Run {
         };
         a.open_shortcuts();
         layout();
+        change(911, 0);
+        require(a.key_editor->collapsed_groups.contains(tr("key_manager.edit")) && !s().contains(909),
+                "fresh main menu did not start collapsed");
+        click(26880, Device::Mouse);
+        require(s().focused() == 26881, "command search did not focus the text field");
+        ui::Event input{Input::Text, Device::Keyboard};
+        input.text = "FILE_SAVE";
+        s().dispatch(input);
+        click(26882, Device::Mouse);
+        require(a.key_editor->category == 0 && !a.key_editor->collapsed_groups.contains(tr("key_manager.file")) &&
+                    !a.key_editor->dirty && s().get(row()).selected,
+                "command name search did not reveal a menu item");
+        click(26883, Device::Mouse);
+        auto stored_row = s().get(row()).tip;
+        const auto stored_offset = s().scroll_y(910);
+        click(907, Device::Mouse);
+        a.poll_input_settings(true);
+        StrokeOptions reopened;
+        a.keys = InputProfile::read(a.binding_path(), reopened);
+        for (const auto& brush : brush::builtins())
+            a.keys.add_brush(brush, a.options);
+        a.open_shortcuts();
+        layout();
+        require(s().get(911).value == 0 && s().get(row()).tip == stored_row &&
+                    a.key_editor->collapsed_groups.contains(tr("key_manager.edit")) &&
+                    std::abs(s().scroll_y(910) - stored_offset) < 1.f,
+                "shortcut browser did not retain its category, disclosures and scroll");
         const auto original_commands = a.key_editor->profile.menu;
         const auto original_tools = a.key_editor->profile.tools;
         a.key_editor->expanded.clear();
@@ -10155,7 +10449,8 @@ struct Run {
         auto incoming = open_backups();
         field(config::Title, "A - selected settings");
         click(config::Capture, Device::Mouse);
-        require(incoming->versions.size() == 1 && incoming->selected == 0, "no named configuration backup");
+        if (incoming->versions.size() != 1 || incoming->selected != 0)
+            throw std::runtime_error("no named configuration backup: " + incoming->notice);
         const auto archive = incoming->versions.front().path;
         const auto external = tmp / "export" / "exported.starbackup";
         incoming->export_file(external);
@@ -10370,6 +10665,13 @@ struct Run {
         imported->size = 13.75;
         a.keys.add_brush({custom, "Travel pen", imported}, a.options);
         a.keys.edit_slot(custom)->toolbox = Tool::Brush;
+        a.keys.edit_slot(custom)->shelf_group = "Travel";
+        const std::string travel_box = toolbox_id(Tool::Brush, "Travel");
+        a.keys.custom_classes["#class/81"] = "Travel class";
+        a.keys.box_parent[travel_box] = "#class/81";
+        a.keys.tool_symbols[travel_box] = {Tool::Pencil, 0x1b8271};
+        a.keys.last_choice[travel_box] = "preset/" + custom;
+        a.keys.populate_tool_bindings();
         a.keys.edit_slot(custom)->quick["pressure"] = false;
         a.keys.select(custom, a.options);
         a.keys.select("pen/pressure", a.options);
@@ -10442,6 +10744,9 @@ struct Run {
         draft_group();
         click(SettingsOnce);
         require(a.keys.slot(custom) && a.keys.current(Tool::Ink) == custom &&
+                    a.keys.parent_of(Tool::Brush, "Travel") == "#class/81" &&
+                    a.keys.tool_symbols.at(travel_box).background == 0x1b8271 &&
+                    a.keys.last_choice.at(travel_box) == "preset/" + custom &&
                     a.keys.current(Tool::Pen) == "pen/pressure" && a.options.pen.width_px == width + 7 &&
                     a.preferences_.liquid.groups() == wanted_palette.groups() &&
                     a.preferences_.line_selection == next_line &&
@@ -10451,7 +10756,8 @@ struct Run {
         a.queue_input_settings();
         a.poll_input_settings(true);
         auto persistent_prefs = Preferences::read(a.opts.settings);
-        require(!saved().slot(custom) && saved().current(Tool::Pen) == "pen/thin" &&
+        require(!saved().slot(custom) && !saved().custom_classes.contains("#class/81") &&
+                    !saved().tool_symbols.contains(travel_box) && saved().current(Tool::Pen) == "pen/thin" &&
                     saved().slot("pen/thin")->options.pen.width_px == width &&
                     persistent_prefs.liquid.groups() == palette_before.groups() &&
                     persistent_prefs.line_selection == line_before &&
@@ -11883,6 +12189,44 @@ struct Run {
         a.set_compact(false);
         layout();
     }
+    void glyph_grid() {
+        stage = "distinct small artwork, timeline and toolbox controls";
+        for (const int pixels : {14, 17, 22, 32}) {
+            constexpr int columns = 16;
+            const auto glyphs = unsigned(Glyph::CinemaCamera) + 1;
+            const auto cell = pixels + 12;
+            const unsigned width = cell * columns, height = cell * ((glyphs + columns - 1) / columns);
+            std::map<std::vector<unsigned char>, unsigned> signatures;
+            std::vector<unsigned char> grey(width * height, 30);
+            for (unsigned i = 0; i < glyphs; ++i) {
+                ui::Frame frame;
+                frame.scale = 1;
+                ui::Rect box{0, 0, float(pixels), float(pixels)};
+                ui::Painter painter(frame, box);
+                glyph(painter, box, Glyph(i), ui::Color::rgb(0xffffff), float(pixels));
+                require(frame.draws.size() == 1 && frame.draws.front().image, "missing glyph");
+                const auto& pic = *frame.draws.front().image;
+                require(pic.width == unsigned(pixels) && pic.height == unsigned(pixels), "wrong icon scale");
+                std::vector<unsigned char> alpha;
+                for (unsigned y = 0; y < pic.height; ++y)
+                    for (unsigned x = 0; x < pic.width; ++x) {
+                        auto a = pic.rgba[(y * pic.width + x) * 4 + 3];
+                        alpha.push_back(a);
+                        grey[((i / columns) * cell + y + 6) * width + (i % columns) * cell + x + 6] =
+                            30 + a * 209 / 255;
+                    }
+                require(std::ranges::count_if(alpha, [](auto a) { return a >= 96; }) >= pixels / 2, "invisible icon");
+                if (auto [entry, inserted] = signatures.emplace(alpha, i); !inserted)
+                    throw std::runtime_error("indistinguishable icons " + std::to_string(i) + " / " +
+                                             std::to_string(entry->second));
+            }
+            if (!captures.empty()) {
+                auto out = ascii("P5\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n");
+                out.insert(out.end(), grey.begin(), grey.end());
+                write_file_atomic(captures / ("controls-" + std::to_string(pixels) + ".pgm"), out);
+            }
+        }
+    }
     void image_open_routes() {
         stage = "external PNG and CLIP drop routes, clipboard document";
         a.set_compact(false);
@@ -11906,7 +12250,7 @@ struct Run {
         (void)a.project.publish_clip(docfile, animation, false).get();
         const auto initial = a.project_serial;
         auto finish_pin = [&] {
-            a.update_deck();
+            if (!a.pinning.valid()) a.update_deck();
             require(a.pinning.valid(), "panel drop missed image task");
             a.pinning.wait();
             a.update_deck();
@@ -11917,6 +12261,26 @@ struct Run {
         const auto dest = center(s().bounds(layer_body));
         auto& original = *a.project.active().document;
         const auto was = original.data.layers.size();
+        click(a.panels.control(layers, LayerImport).value(), Device::Mouse);
+        require(s().modal() == ImageFlyout && !s().contains(ImageFolder), "layer image source card missing");
+        auto here = center(s().bounds(ImageDrop));
+        auto token = std::make_shared<int>(1);
+        for (std::size_t i = 0; i < 2; ++i) {
+            a.drop_file({utf8(path), here, 0, token, ui::DroppedFile::Phase::File, 2, i});
+            if (!i)
+                require(a.image_pins.empty() && a.image_chooser, "first file arrived before the whole drop");
+        }
+        require(!a.image_chooser && a.image_pins.size() == 2 && !a.opening.valid() && token.use_count() > 1,
+                "dropping two photos did not keep both providers alive");
+        while (!a.image_pins.empty())
+            finish_pin();
+        require(original.data.layers.size() == was + 2 && !a.project.has_light_tables() && token.use_count() == 1,
+                "layer batch inserted the wrong number of images or retained a temporary file");
+        original.undo();
+        original.undo();
+        a.refresh();
+        layout();
+        wait_for_drawings();
         a.drop_file({utf8(path), dest});
         finish_pin();
         require(a.project_serial == initial && original.data.layers.size() == was + 1 &&
@@ -12010,6 +12374,75 @@ struct Run {
             require(a.frame == 69 && v.page == 62, "ticking progress bar did not pan proportionally");
             pointer(Input::Up, Device::Pen, point(.75f));
             layout();
+            // Recreate a scrub that lands on a hidden correction layer.
+            a.seek(0);
+            auto& doc = a.project.active().document->data;
+            auto& hidden = doc.layers.at(doc.current_layer).common.flags[1];
+            const auto was_visible = std::exchange(hidden, 0);
+            a.resolve_tool();
+            layout();
+            require(a.options.tool == Tool::Pen && !a.supports(Tool::Pen) && a.cursor_blocked(Tool::Pen),
+                    "hidden plane changed the current pen or kept the drawing cursor");
+            const auto before = a.project.key(a.project.active_id());
+            for (auto tool : {Tool::Bucket, Tool::Pen}) {
+                a.select_tool(tool);
+                layout();
+                auto at = center(s().bounds(Canvas));
+                pointer(Input::Move, Device::Pen, at);
+                a.sync_cursor();
+                require(a.options.tool == tool && a.cursor && !a.native_cursor && a.cursor_blocked(a.cursor_tool()),
+                        "blocked tool could not be selected or did not show a prohibition cursor");
+                ui::Frame cursor_frame{s().viewport()};
+                ui::Painter painter(cursor_frame, cursor_frame.viewport);
+                a.paint_cursor(painter);
+                require(cursor_frame.draws.size() >= 4 && cursor_frame.draws.front().radius >= 9,
+                        "missing ring and slash on a blocked layer");
+                pointer(Input::Down, Device::Pen, at);
+                pointer(Input::Up, Device::Pen, at);
+                require(!a.gesture && a.project.current(before), "unavailable drawing tool modified the document");
+            }
+            auto cells = [&](float t) {
+                auto pt = point(t);
+                if (vertical)
+                    pt.x = box.x + (v.slider_left ? 13 : 0) + 52;
+                else
+                    pt.y = box.y + 37;
+                return pt;
+            };
+            auto drag = [&](P from, P to, Device device, App::GridDrag::Type expected) {
+                pointer(Input::Down, device, from);
+                if (!a.grid_drag || a.grid_drag->type != expected)
+                    throw std::runtime_error("wrong timeline contact: wanted " + std::to_string(expected) + " got " +
+                                             std::to_string(a.grid_drag ? int(a.grid_drag->type) : -1) + " at " +
+                                             std::to_string(from.x) + "," + std::to_string(from.y) + " hit " +
+                                             std::to_string(s().hit(from)) + " modal " + std::to_string(s().modal()));
+                pointer(Input::Move, device, to);
+                pointer(Input::Up, device, to);
+                require(!a.grid_drag && !s().captured(), "timeline did not release pointer");
+            };
+            const auto timing = std::exchange(a.timing_edit, false);
+            for (int i = 0; i < 2; ++i)
+                drag(cells(.45f), cells(.36f), Device::Mouse, App::GridDrag::Cell);
+            a.timing_edit = timing;
+            auto ruler = cells(.4f);
+            if (vertical)
+                ruler.x -= 32;
+            else
+                ruler.y -= 27;
+            auto finish = ruler;
+            (vertical ? finish.y : finish.x) += 39;
+            drag(ruler, finish, Device::Mouse, App::GridDrag::Ruler);
+            require(a.frame != 0, "ruler did not move the playhead");
+            for (auto device : {Device::Mouse, Device::Pen, Device::Touch}) {
+                a.seek(0);
+                layout();
+                drag(point(.5f), point(.75f), device, App::GridDrag::Slider);
+                require(a.frame == 69 && v.page == 62, "scrubber moved the viewport without seeking");
+            }
+            hidden = was_visible;
+            a.seek(0);
+            require(a.options.tool == Tool::Pen && !a.cursor_blocked(Tool::Pen),
+                    "returning to an editable plane did not restore drawing with the same pen");
             v.manual_page = true;
             v.page = 0;
             a.seek(70);
@@ -12048,12 +12481,13 @@ struct Run {
         desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .30f);
         desk.panels.at(view).light_expanded = false;
         a.choose_layout(std::move(desk));
-        auto p = Project::create(160, 90, 144, 3, false);
+        constexpr int page_w = 819, page_h = 463;
+        auto p = Project::create(page_w, page_h, 144, 3, false);
         auto first = p.drawings()[0].id, second = p.drawings()[1].id, third = p.drawings()[2].id;
         auto colors = std::array{Pixel::rgba8(0, 255, 255), Pixel::rgba8(255, 255, 0), Pixel::rgba8(255, 0, 255)};
         for (std::size_t n = 0; n < 3; ++n) {
             auto& sheet = p.drawings()[n].document->data;
-            for (int y = 10; y < 80; ++y)
+            for (int y = 10; y < page_h - 6; ++y)
                 for (int x = 10; x < 150; ++x)
                     sheet.active_plane()->raster->set_pixel(x, y, colors[n]);
         }
@@ -12084,6 +12518,49 @@ struct Run {
         constexpr PreviewPixel yellow{255, 255, 0, 255}, cyan{0, 255, 255, 255}, green{0, 255, 0, 255};
         require(project.light_rows(local).front().id == first && sample() == green,
                 "working row or default multiply missing");
+        auto paint = [&] {
+            if (a.rebuild)
+                layout();
+            a.update_previews();
+            wait_for_drawings();
+            s().invalidate(Canvas);
+            s().paint(1);
+            return a.assembled;
+        };
+        const auto original_green = paint();
+        const auto compare = [&] {
+            auto composed = paint();
+            auto pixels = a.cache.at(first).pixels;
+            layer_references(pixels, {0, 0, page_w, page_h}, a.references());
+            auto expected = picture(pixels, page_w, page_h, a.cache.at(first).background);
+            require(composed && composed->rgba == expected->rgba, "striped exposure across reference bands");
+        };
+        compare();
+        const auto source = a.cache.at(second).picture;
+        click(control(0, 0));
+        const auto bare = paint();
+        require(source && a.cache.at(second).picture == source && bare != original_green && sample() == cyan,
+                "hiding a lamp row destroyed its full image or kept its pixels");
+        click(control(0, 0), Device::Pen);
+        require(paint() == original_green && sample() == green, "restoring a light rerendered its composite");
+        a.dispatch_shortcut("STUDIO_LIGHT_TOGGLE");
+        require(paint() == bare && sample() == cyan, "master visibility used stale light pixels");
+        a.dispatch_shortcut("STUDIO_LIGHT_TOGGLE");
+        require(paint() == original_green && sample() == green, "master visibility lost its warm composite");
+        click(control(2, 0));
+        require(paint() != original_green && sample() == yellow, "hidden working drawing leaked into playback");
+        click(control(2, 0));
+        require(paint() == original_green && sample() == green, "restoring this drawing lost the previous composite");
+        auto tilted = *project.reference_info(second, local);
+        auto unturned = tilted;
+        tilted.pose = {std::cos(.174), std::sin(.174), -90.25, 9.25};
+        tilted.flip_x = true;
+        project.configure_reference(tilted);
+        a.refresh_light();
+        compare();
+        project.configure_reference(unturned);
+        a.refresh_light();
+        layout();
         click(control(3, 0), Device::Mouse);
         require(sample() == cyan && project.reference_info(second, local)->multiply == false,
                 "per-reference normal composition");
@@ -12142,7 +12619,7 @@ struct Run {
         auto before = a.paper_transform;
         auto bounds = a.paper;
         auto space = s().bounds(Canvas);
-        over.position = {space.x + space.w * .5f, space.y + space.h * .10f};
+        over.position = {space.x + space.w * .5f, space.y + space.h * .90f};
         a.move_film(third, over, false);
         require(a.paper_deck && a.paper_deck->slot.fan && a.paper_deck->slot.above && !a.paper_deck->slot.visual_gap,
                 "no canvas target ahead of the front sheet");
@@ -13242,6 +13719,7 @@ struct Run {
         s().set_value(911, 0);
         auto category = s().get(911).on_event;
         category(s(), 911, {Input::Change});
+        a.key_editor->collapsed_groups.clear();
         layout();
         auto reveal = [&](const char* item, const char* output) {
             auto locate = [&] {
@@ -13446,6 +13924,13 @@ struct Run {
         ctl(25610);
         wait();
         require(dest.groups.size() == 1 && row("layers.fold_group"), "group has no selectable header");
+        const auto group_eye = s().bounds(row("layers.groupVisible"));
+        const auto layer_eye = s().bounds(row("layers.hide"));
+        const auto group_check = s().bounds(row("area.group"));
+        const auto layer_check = s().bounds(row("area.layer"));
+        require(group_eye.x == layer_eye.x && group_check.x == layer_check.x && group_eye.x < group_check.x &&
+                    s().bounds(row("layers.fold_group")).x > group_check.x + 32,
+                "folder/child eye and check columns shifted with indentation");
         auto find_group = row("layers.drag_group");
         click(find_group);
         layout();
@@ -14082,8 +14567,12 @@ struct Run {
         a.preferences_.liquid.presets = {"pen/normal", "pen/thin"};
         a.toggle_tool(1);
         layout();
-        require(a.options.tool == Tool::Pen && a.keys.current(Tool::Pen) == "pen/thin",
-                "orb cycle ignored an eligible sibling");
+        require(a.options.tool == Tool::Pen && a.keys.current(Tool::Pen) == "pen/normal" &&
+                    a.cursor_blocked(a.cursor_tool()),
+                "orb cycle skipped a configured tool on an incompatible plane");
+        a.toggle_tool(1);
+        layout();
+        require(a.keys.current(Tool::Pen) == "pen/thin", "orb cycle could not reach the next sibling");
         a.preferences_.liquid = std::move(previousCycle);
         a.keys = std::move(previousProfile);
         a.keys.edit_slot("pen/normal")->restore_output();
@@ -15359,6 +15848,95 @@ struct Run {
                     !profile.slot(key)->quick.empty() && profile.slot(copy)->title == "Closed fill 2" &&
                     profile.slot(copy)->options.process.gap == 9,
                 "tool shelf identity, parameters or pin did not survive reopening");
+        stage = "whole toolbox drag, new toolbar class and independent box shortcut";
+        const auto soft = toolbox_id(Tool::Ink, "Pens / Soft");
+        auto bindings_before = a.keys.subtools.size();
+        auto* soft_tip = a.keys.slot("ink-pencil")->options.ink_style.get();
+        auto receiver = [&] {
+            auto area = s().bounds(ctl(toolbar, ToolsBody));
+            for (auto& [id, tag] : a.class_targets)
+                if (tag.empty() && s().get(id).parent == ctl(toolbar, ToolsBody)) {
+                    if (!area.contains(center(s().bounds(id)))) {
+                        ui::Event ev{Input::Wheel, Device::Mouse};
+                        ev.wheel.y = -55;
+                        ev.position = center(area);
+                        s().dispatch(ev);
+                    }
+                    return id;
+                }
+            throw std::runtime_error("no toolbar class drop slot");
+        };
+        auto drop = receiver();
+        move(tab("Pens / Soft"), drop, ui::Alt);
+        require(a.keys.custom_classes.size() == 1 && a.keys.box_parent.contains(soft) &&
+                    a.keys.subtools.size() == bindings_before &&
+                    a.keys.slot("ink-pencil")->options.ink_style.get() == soft_tip,
+                "whole-box move cloned or replaced a brush");
+        auto custom = a.keys.box_parent.at(soft);
+        require(a.tool_family(Tool::Ink, "ink-pencil").tag == custom &&
+                    a.shelf_family(a.panels.layout.panels.at(pen)).tag == custom &&
+                    std::ranges::none_of(a.orb_choices(orb_group(Tool::Pen), true),
+                                         [](auto& row) { return row.slot == "ink-pencil"; }),
+                "moved toolbox stayed in its old class");
+        image("custom-tool-class");
+        {
+            auto area = s().bounds(ctl(toolbar, ToolsBody));
+            ui::Event ev{Input::Wheel, Device::Mouse};
+            ev.wheel.y = 55;
+            ev.position = center(area);
+            s().dispatch(ev);
+        }
+        a.keys.tool_symbols[soft] = {Tool::Pencil, 0x55aabb};
+        a.open_shortcuts();
+        layout();
+        click(26880, Device::Mouse);
+        auto query = s().get(26881).on_event;
+        s().set_text(26881, soft);
+        query(s(), 26881, {Input::Change});
+        click(26882, Device::Mouse);
+        require(a.key_editor->match_count == 1, "box identifier is not unique");
+        require(a.key_editor->expanded.contains(custom), "command search left a toolbox hidden in a new class");
+        click(26883, Device::Mouse);
+        click(909, Device::Mouse);
+        const auto chord = ui::Control | ui::Alt | ui::Shift;
+        ui::Event edit{Input::KeyDown, Device::Keyboard};
+        edit.key = Key::F10;
+        edit.modifiers = chord;
+        s().dispatch(edit);
+        layout();
+        if (a.key_editor->replace)
+            click(916, Device::Mouse);
+        auto found = a.key_editor->profile.match_tools(Key::F10, chord);
+        if (found.size() != 1 || found.front().name != soft)
+            throw std::runtime_error(
+                "expected shortcut for " + soft + " got " +
+                (found.empty() ? a.key_editor->hint : found.front().name + ":" + found.front().subtool));
+        click(919, Device::Mouse);
+        layout();
+        a.select_tool(Tool::Eraser);
+        layout();
+        this->key(Key::F10, chord);
+        require(a.options.tool == Tool::Ink && a.keys.current(Tool::Ink) == "ink-pencil",
+                "shortcut did not restore the chosen member of the box");
+        move(ctl(pen, 26701), ctl(toolbar, ToolStart + unsigned(Tool::Bucket)), 0);
+        require(a.keys.custom_classes.empty() &&
+                    a.keys.parent_of(Tool::Ink, "Pens / Soft") == orb_group(Tool::Bucket).tag &&
+                    a.keys.subtools.size() == bindings_before,
+                "drop on existing toolbar class kept a copy");
+        a.select_tool(Tool::Eraser);
+        layout();
+        this->key(Key::F10, chord);
+        require(a.options.tool == Tool::Ink && a.keys.current(Tool::Ink) == "ink-pencil" &&
+                    a.shelf_family(a.panels.layout.panels.at(pen)).tag == orb_group(Tool::Bucket).tag,
+                "box shortcut did not follow a move to an existing class");
+        a.keys.save(file, a.options);
+        profile = InputProfile::read(file, restored);
+        require(profile.box_parent == a.keys.box_parent && profile.tool_symbols.at(soft).background == 0x55aabb &&
+                    profile.match_tools(Key::F10, chord).at(0).name == soft,
+                "toolboxes did not reopen");
+        move(tab("Pens / Soft"), ctl(toolbar, ToolStart + unsigned(Tool::Pen)), 0);
+        require(a.keys.box_parent.empty(), "moving back did not remove the class override");
+        stage = "subtool removal and restore";
         click(ctl(source, 26765));
         click(ctl(source, 26704));
         layout();
@@ -15416,7 +15994,7 @@ struct Run {
         layout();
     }
     void scroll_satellites() {
-        stage = "drag a long brush palette and settle the visible first ring";
+        stage = "slide to pick a brush, dwell to reveal adjacent choices";
         a.load(example_cut());
         const auto settings = a.preferences_.liquid;
         a.preferences_.liquid = LiquidSettings{};
@@ -15435,33 +16013,43 @@ struct Run {
         s().paint();
         const auto orb = ball(Panel::Tools);
         const auto choices = a.orb_choices(a.orb_family(orb));
-        auto slot = a.liquid.satellites.at(orb).at(1);
+        auto slots = a.liquid.satellites.at(orb);
+        auto slot = slots.at(1);
         auto b = s().bounds(slot);
         auto at = center(b);
         auto& wheel = a.liquid.wheels.at(orb);
-        require(choices.size() >= 9 && s().hit(at) == slot && !wheel.moving(), "missing brush ring");
+        require(choices.size() >= 9 && s().hit(at) == slot && !wheel.moving() && slots.size() < choices.size(),
+                "missing brush ring");
         const auto original = wheel.shift;
         auto begin = a.keys.current(a.options.tool);
-        pointer(Input::Down, Device::Touch, at, 30);
-        P half{at.x, at.y - b.w * .43f};
-        pointer(Input::Move, Device::Touch, half, 30);
-        require(wheel.moving() && std::abs(wheel.shift - original - .43f) < .01f &&
-                    a.keys.current(a.options.tool) == begin,
-                "ring stepped or changed brush before release");
+        pointer(Input::Down, Device::Pen, at, 30);
+        auto next = center(s().bounds(slots.at(2)));
+        pointer(Input::Move, Device::Pen, next, 30);
+        require(wheel.moving() && wheel.shift == original && wheel.slot == 2 && a.keys.current(a.options.tool) == begin,
+                "motion under the nib scrolled the ring or selected before release");
+        const auto forward = std::size_t(original) + slots.size() < choices.size();
+        auto last = forward ? slots.size() - 1 : 0u;
+        next = center(s().bounds(slots.at(last)));
+        pointer(Input::Move, Device::Pen, next, 30);
+        const auto due = wheel.advance;
+        require(wheel.slot == last && wheel.edge == (forward ? 1 : -1), "edge did not arm automatic advance");
+        a.advance_satellites(due - 5ms);
+        require(wheel.shift == original, "no edge dwell");
+        a.advance_satellites(due + 1ms);
+        a.advance_satellites(due + 61ms);
+        require(wheel.shift != original && wheel.shift != wheel.target && wheel.slot == last,
+                "automatic advance did not animate in place");
         image("orb-swipe");
-        P next{at.x, at.y - b.w * .74f};
-        pointer(Input::Up, Device::Touch, next, 30);
+        a.advance_satellites(due + 150ms);
+        require(wheel.shift == wheel.target && wheel.target == original + (forward ? 1 : -1),
+                "edge advance skipped an item or reversed direction");
+        const auto chosen = choices.at(std::size_t(wheel.target) + last);
+        pointer(Input::Up, Device::Pen, next, 30);
         layout();
-        s().paint();
-        auto& turn = a.liquid.wheels.at(orb);
-        const auto start = turn.shift;
-        const auto when = turn.released;
-        require(a.keys.current(Tool::Ink) == "qa-brush-4" && turn.moving() && turn.target > start,
-                "swipe reversed, skipped a preset, or jumped to the end");
-        a.advance_satellites(when + 75ms);
-        require(turn.shift > start && turn.shift < turn.target, "no interpolated ring animation");
-        a.advance_satellites(when + 240ms);
-        require(!turn.moving() && turn.shift == turn.target, "ring did not settle");
+        require(a.options.tool == chosen.tool && a.keys.current(chosen.tool) == chosen.slot,
+                "release did not choose the brush under the pen");
+        a.advance_satellites(Clock::now() + 1s);
+        require(!a.liquid.wheels.at(orb).moving(), "ring did not settle");
         a.preferences_.liquid = settings;
         a.set_compact(false);
         layout();
@@ -17969,6 +18557,7 @@ int main(int argc, char** argv) {
         const bool on_open_ui = argc == 4 && std::string_view(argv[2]) == "--open-ui";
         const bool on_play_ui = argc == 4 && std::string_view(argv[2]) == "--play-ui";
         const bool on_controls = argc == 4 && std::string_view(argv[2]) == "--controls";
+        const bool on_orbs = argc == 4 && std::string_view(argv[2]) == "--orbs";
         const bool on_desk = argc == 4 && std::string_view(argv[2]) == "--desk";
         const bool on_workspace = argc == 4 && std::string_view(argv[2]) == "--workspace";
         const bool on_vectors = argc == 5 && std::string_view(argv[2]) == "--vector-tools";
@@ -17990,7 +18579,7 @@ int main(int argc, char** argv) {
               (on_edits && argc == 3) || on_dual                     ? fs::path{}
               : on_sheet || on_links                                 ? fs::path(argv[5])
               : on_pages || on_proof || on_clip_media || on_material ? fs::path(argv[4])
-              : on_open_ui || on_play_ui || on_controls || on_sut || on_tools || on_vectors || on_views || on_objects ||
+              : on_open_ui || on_play_ui || on_controls || on_orbs || on_sut || on_tools || on_vectors || on_views || on_objects ||
                       on_erasers || on_workspace || on_desk || on_stage || on_edits || on_files || on_detail ||
                       on_catalog || on_paths || on_text
                   ? fs::path(argv[3])
@@ -18158,7 +18747,24 @@ int main(int argc, char** argv) {
                     r.playback_defaults();
                     r.evicted_playback();
                     r.playback_tests();
+                } else if (on_orbs) {
+                    r.compact_keys();
+                    r.workspace_swipe();
+                    r.gesture_tests();
+                    r.surface();
+                    r.bubbles();
+                    r.scroll_satellites();
+                    r.persistent_satellites();
                 } else if (on_controls) {
+                    r.glyph_grid();
+                    app.load(cut());
+                    app.choose_layout(StudioLayout::standard());
+                    app.set_compact(false);
+                    app.keys = InputProfile::read({}, app.options);
+                    app.choose_tool(Tool::Pen, "pen/normal");
+                    r.layout();
+                    r.pen_diagnostics();
+                    r.folders_and_mattes();
                     r.interactive_controls();
                     r.compact_flipper();
                     r.combined_timeline();

@@ -307,7 +307,7 @@ void App::apply_version_assignment() {
         if (draft.source == Source::File) {
             if (draft.file.empty())
                 throw std::invalid_argument("versions.invalid");
-            import_version(0, draft.owner, draft.stage, draft.file);
+            import_version(0, draft.owner, draft.stage, draft.file, draft.lease);
             revisions.assignment.reset();
             message(tr("versions.importing"));
             return;
@@ -451,14 +451,11 @@ void App::version_assignment_dialog(Box viewport) {
         button(
             28411, body, {third + 6, y, third, 32}, tr("versions.import"),
             [this, change] {
-                if (dialog)
-                    return;
-                dialog = true;
-                window->open_file([this, change, serial = project_serial](std::string path) {
-                    dialog = false;
-                    if (serial != project_serial || !revisions.assignment || path.empty())
+                choose_image(PickContent::Image, [this, change](auto file, auto lease, bool) {
+                    if (!revisions.assignment)
                         return;
-                    revisions.assignment->file = path_of(path);
+                    revisions.assignment->file = std::move(file);
+                    revisions.assignment->lease = std::move(lease);
                     change(Source::File);
                 });
             },

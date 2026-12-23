@@ -209,7 +209,8 @@ void App::extension_panel(Box v) {
 }
 void App::pen_reports_page(Box r) {
     const auto& stroke = pen_reports.at(pen_report);
-    label(3761, Dlg, {22, 59, r.w - 330, 29}, tr("pen.last_four"), 14);
+    if (r.w >= 440)
+        label(3761, Dlg, {22, 59, r.w - 330, 29}, tr("pen.last_four"), 14);
     button(
         24801, Dlg, {r.w - 297, 59, 131, 29}, tr("pen.export_csv"),
         [this] {
@@ -246,7 +247,8 @@ void App::pen_reports_page(Box r) {
     const float tab_width = (r.w - 38) / float(pen_reports.size());
     for (std::size_t i = 0; i < pen_reports.size(); ++i) {
         auto& record = pen_reports[i];
-        auto rate = record.event_hz() ? number(record.event_hz()) + " Hz" : "—";
+        const auto hz = record.native_batches ? record.native_hz() : record.event_hz();
+        auto rate = hz ? number(hz) + " Hz" : "—";
         button(
             3763 + i, Dlg, {22 + float(i) * tab_width, 96, tab_width - 6, 32}, std::to_string(i + 1) + "   " + rate,
             [this, i] {
@@ -261,12 +263,15 @@ void App::pen_reports_page(Box r) {
     if (stroke.hz())
         source += "   ·   " + tr("pen.timestamp_rate") + " " + number(stroke.hz()) + " Hz";
     label(3767, Dlg, {22, 132, r.w - 44, 28}, source, 13);
-    const auto width = (r.w - 44) / 4;
+    constexpr Id report = 38010;
+    const unsigned columns = r.w < 540 ? 2 : 4;
+    const float width = (r.w - 48) / columns;
+    put({report, Dlg, Kind::Group, {22, 159, r.w - 34, std::max(40.f, r.h - 220)}});
     auto metric = [&](unsigned index, const char* name, std::string value) {
-        const float x = 22 + width * (index % 4);
-        const float y = 160 + 41.f * (index / 4);
-        label(3770 + 2 * index, Dlg, {x, y, width - 4, 20}, tr(name), 12);
-        label(3771 + 2 * index, Dlg, {x, y + 18, width - 4, 22}, std::move(value), 14);
+        const float x = width * (index % columns);
+        const float y = 41.f * (index / columns);
+        label(3770 + 2 * index, report, {x, y, width - 4, 20}, tr(name), 12);
+        label(3771 + 2 * index, report, {x, y + 18, width - 4, 22}, std::move(value), 14);
     };
     auto pair = [](auto a, auto b) { return std::to_string(a) + " / " + std::to_string(b); };
     auto ms = [&](double value) { return number(value) + " ms"; };
@@ -286,8 +291,16 @@ void App::pen_reports_page(Box r) {
     metric(13, "pen.first_frame", stroke.ink_frames ? ms(stroke.first_ink_ms) : "—");
     metric(14, "pen.max_ink", stroke.ink_frames ? ms(stroke.max_ink_ms) : "—");
     metric(15, "pen.ink_frames", std::to_string(stroke.ink_frames));
-    label(3768, Dlg, {22, 322, r.w - 44, 21}, tr("pen.info"), 12);
-    label(3769, Dlg, {22, 343, r.w - 44, 20}, tr("pen.source_note"), 12);
+    auto hz = [&](double rate) { return rate ? number(rate) + " Hz" : "—"; };
+    metric(16, "pen.nativeRate", hz(stroke.native_hz()));
+    metric(17, "pen.batchRate", hz(stroke.batch_hz()));
+    metric(18, "pen.history",
+           stroke.native_batches ? pair(stroke.native_samples - stroke.native_batches, stroke.native_samples) : "—");
+    metric(19, "pen.presentationRate", hz(stroke.frame_hz()));
+    const float footer = 41.f * (20 / columns);
+    label(3768, report, {0, footer, r.w - 47, 21}, tr(stroke.native_batches ? "pen.batchNote" : "pen.info"), 12);
+    label(3769, report, {0, footer + 21, r.w - 47, 20}, tr("pen.source_note"), 12);
+    scene().set_vertical_scroll(report, footer + 43, 0, 41);
 }
 bool App::apply_autosave_interval() {
     if (!interval_edit)
@@ -317,7 +330,7 @@ void App::preferences(Box v) {
                     settings_page == 7                        ? 602.f
                     : settings_page == 8                      ? 509.f
                     : settings_page == 5                      ? 570.f
-                    : settings_page == 2 && !show_pen_reports ? 512.f
+                    : settings_page == 2                      ? (show_pen_reports ? 474.f : 512.f)
                     : settings_page == 0                      ? 473.f
                                                               : 425.f);
     Widget modal{Dlg, 0, Kind::Modal, r, 20};
@@ -428,18 +441,32 @@ void App::preferences(Box v) {
             label(dynamic_id++, body, {0, y, col - 6, 32}, name, 13);
         };
         auto field = [&](float y) { return Box{col, y, content - col, 32}; };
-        heading(0, tr("display.line_mode"));
-        dropdown(3696, body, field(0), {tr("display.native"), tr("display.smooth")}, preferences_.canvas_antialias,
+        float lines = 0;
+#ifdef RETAS_MOBILE
+        label(dynamic_id++, body, {0, 0, content - 78, 34}, tr("display.lockOrientation"), 14);
+        glass_toggle(
+            LockOrientation, body, {content - 68, 0, 68, 34}, "", appearance.lock_orientation,
+            [this] {
+                appearance.lock_orientation = !appearance.lock_orientation;
+                poll_display();
+                rebuild = true;
+            },
+            true, tr("display.lockOrientation"));
+        label(dynamic_id++, body, {0, 35, content, 24}, tr("display.lockHint"), 12);
+        lines = 63;
+#endif
+        heading(lines, tr("display.line_mode"));
+        dropdown(3696, body, field(lines), {tr("display.native"), tr("display.smooth")}, preferences_.canvas_antialias,
                  [this](auto i) { set_canvas_antialias(i != 0); });
-        label(3697, body, {0, 34, content, 24}, tr("display.preview_only"), 12);
-        heading(62, tr("shadow.auto_short"));
-        dropdown(3698, body, field(62), {tr("dialogs.off"), tr("dialogs.on")}, preferences_.auto_shadow,
+        label(3697, body, {0, lines + 34, content, 24}, tr("display.preview_only"), 12);
+        heading(lines + 62, tr("shadow.auto_short"));
+        dropdown(3698, body, field(lines + 62), {tr("dialogs.off"), tr("dialogs.on")}, preferences_.auto_shadow,
                  [this](auto i) {
                      if (bool(i) != preferences_.auto_shadow)
                          toggle_shadow_sync();
                  });
-        label(3699, body, {0, 96, content, 24}, tr("shadow.auto"), 12);
-        heading(124, tr("shadow.clickTool"));
+        label(3699, body, {0, lines + 96, content, 24}, tr("shadow.auto"), 12);
+        heading(lines + 124, tr("shadow.clickTool"));
         std::vector<std::string> labels{tr("dialogs.off"), tool_name(Tool::Bucket)};
         std::vector<std::string> choices{"", tool_code(Tool::Bucket)};
         for (const auto& slot : keys.subtools) {
@@ -467,9 +494,9 @@ void App::preferences(Box v) {
         }
         const auto choice = std::size_t(selection - choices.begin());
         dropdown(
-            15728, body, field(124), std::move(labels), choice,
+            15728, body, field(lines + 124), std::move(labels), choice,
             [this, choices = std::move(choices)](auto n) { preferences_.shadow_tool = choices.at(n); }, true);
-        Widget sample{3780, body, Kind::Canvas, {0, 163, content, 101}};
+        Widget sample{3780, body, Kind::Canvas, {0, lines + 163, content, 101}};
         sample.paint = [this](ui::Painter& p, Box box) {
             auto palette = ui::palette(scene().theme());
             paint_background(p, box);
@@ -488,7 +515,7 @@ void App::preferences(Box v) {
                    tr(preferences_.canvas_antialias ? "display.smooth" : "display.native"), palette.ink, 12);
         };
         put(std::move(sample));
-        const float glass_top = workspace_appearance_controls(body, 273, content) + 5;
+        const float glass_top = workspace_appearance_controls(body, lines + 273, content) + 5;
         label(24816, body, {0, glass_top, content - 108, 30}, tr("dialogs.glass"), 16);
         heading(glass_top + 40, tr("dialogs.apply_to"));
         dropdown(343, body, field(glass_top + 40),
@@ -804,6 +831,11 @@ void App::new_dialog() {
     cut_page(CutPage::Create);
 }
 bool App::close_requested() {
+    if (image_chooser) {
+        if (!dialog)
+            close_image_chooser();
+        return false;
+    }
     if (brush_book.picker) {
         brush_book.picker.reset();
         rebuild = true;

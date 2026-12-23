@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "tool_palette.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -261,13 +262,13 @@ void App::shelf_drop(const OrbTool& item, const OrbGroup& target, std::size_t ga
             liquid.last_member.erase(previous);
     }
     liquid.last_member[target.tag] = moved;
-    if (supports(*slot))
+    if (slot->selectable())
         choose_tool(slot->tool, id);
     queue_input_settings();
     panels.changed = rebuild = true;
     if (!opts.settings.empty() && !settings_error)
         preferences_.save(opts.settings);
-    message(tr(copy ? "shelf.copied" : "shelf.moved") + "  " + tr(target.title));
+    message(tr(copy ? "shelf.copied" : "shelf.moved") + "  " + target.label());
 }
 
 void App::rename_shelf_item(const OrbTool& item, std::string name, bool create) {
@@ -344,7 +345,7 @@ void App::rename_shelf_item(const OrbTool& item, std::string name, bool create) 
         write_brush_override(slot->as_preset());
         brush_book.save();
     }
-    if (create && supports(*slot))
+    if (create && slot->selectable())
         choose_tool(slot->tool, id);
     queue_input_settings();
     panels.changed = rebuild = true;
@@ -387,7 +388,7 @@ void App::remove_shelf_item(const OrbTool& item) {
     if (auto next = keys.current(type); !next.empty())
         keys.project(next, options);
     if (active) {
-        if (!keys.current(type).empty() && supports(type))
+        if (!keys.current(type).empty() && tool_choice(type))
             select_tool(type);
         else {
             options.tool = drawing_tool();
@@ -422,7 +423,7 @@ void App::subtool_panel(Box bounds) {
             // One tab per visible toolbox within a class. An imported CSP
             // brush can share a tab with a native pen without changing engine.
             const auto title = name.empty() ? box_title(owner) : name;
-            const auto key = (drawing ? "pen" : category.tag) + "/" + title;
+            const auto key = toolbox_id(owner, name);
             auto found = std::ranges::find(tabs, key, &Tab::key);
             if (found == tabs.end()) {
                 tabs.push_back({{owner, name}, title, key, {}});
@@ -437,7 +438,7 @@ void App::subtool_panel(Box bounds) {
     } else
         add_family(category);
     if (tabs.empty())
-        tabs.push_back({{category.tools.front(), {}}, tr(category.title), category.tag, {}});
+        tabs.push_back({{category.tools.front(), {}}, category.label(), category.tag, {}});
     auto active = OrbTool{options.tool, std::string(keys.current(options.tool)), {}}.key();
     const bool follow = state.shelf_seen != active;
     state.shelf_seen = active;
@@ -471,10 +472,28 @@ void App::subtool_panel(Box bounds) {
     auto tag = family.tag;
     const bool pinned = !state.toolbox.empty();
     const bool full = w >= 158;
-    if (full && (h >= 139 || tabs.size() == 1))
-        label(groupChoice, PanelScroll, {9, 3, w - 104, 29}, tr(drawing ? "brush.unified" : category.title), 12);
+    if (full && (h >= 139 || tabs.size() == 1)) {
+        Widget header{groupChoice, PanelScroll, Kind::Button, {5, 3, w - 98, 29}};
+        header.plain = true;
+        header.tip = header.accessible_name = drawing ? tr("brush.unified") : category.label();
+        header.paint = [this, title = header.tip](auto& p, Box r) {
+            auto color = ui::palette(scene().theme()).ink;
+            glyph(p, {r.x, r.y, 14, r.h}, Drag, color, 12);
+            p.text({r.x + 17, r.y, r.w - 18, r.h}, title, color, 12);
+        };
+        toolbox_handle(header, tab->box);
+        put(std::move(header));
+    } else {
+        // Keep the current toolbox draggable when only a selector fits.
+        Widget handle{groupChoice, PanelScroll, Kind::Button, {4, 3, 25, 29}};
+        handle.plain = true;
+        handle.tip = handle.accessible_name = tab->title;
+        handle.paint = [this](auto& p, Box r) { glyph(p, r, Drag, ui::palette(scene().theme()).ink, 15); };
+        toolbox_handle(handle, tab->box);
+        put(std::move(handle));
+    }
     button(
-        26706, PanelScroll, {full ? w - 88 : 5.f, 3, 48, 29}, "CSP",
+        26706, PanelScroll, {full ? w - 88 : 31.f, 3, full ? 48.f : std::min(48.f, w - 68), 29}, "CSP",
         [this, tag, drawing] { open_local_tools(drawing ? "pen" : tag); }, false,
         brush_book.ready && !brush_book.importer_busy() && !brush_book.protected_file && !input_error,
         tr("shelf.local"));
@@ -489,7 +508,7 @@ void App::subtool_panel(Box bounds) {
         pinned, true, 16);
     auto target = [this, view](Id local, const ShelfBox& box, std::size_t gap = end_of_list) {
         auto id = *panels.control(view, local);
-        shelf_targets[id] = {id, &orb_group(box.owner), gap, false, box};
+        shelf_targets[id] = {id, &palette_group(keys.parent_of(box.owner, box.name), box.owner), gap, false, box};
     };
     float top = 36;
     if (tabs.size() > 1) {
@@ -527,7 +546,7 @@ void App::subtool_panel(Box bounds) {
             }
             const bool inline_tab = h < 139 && full;
             dropdown(
-                shelfTabs, PanelScroll, {5, inline_tab ? 3.f : top, inline_tab ? w - 98 : w - 10, 29},
+                shelfTabs, PanelScroll, {inline_tab ? 32.f : 5.f, inline_tab ? 3.f : top, inline_tab ? w - 124 : w - 10, 29},
                 std::move(titles), tab - tabs.begin(),
                 [choose, members = std::move(members)](std::size_t i) { choose(members.at(i)); }, true);
             if (!inline_tab)
@@ -543,16 +562,18 @@ void App::subtool_panel(Box bounds) {
                 control.selected = selected;
                 control.radius = 4;
                 control.tip = control.accessible_name = t.title;
-                control.paint = [this, name = t.title, icon = symbol(t.box.owner), selected](auto& p, Box r) {
+                control.paint = [this, name = t.title, icon = symbol(t.box.owner), selected,
+                                 style = mark_for(keys, t.key)](auto& p, Box r) {
                     auto c = ui::palette(scene().theme());
                     auto ink = selected ? c.on_accent : c.ink;
-                    glyph(p, {r.x + 3, r.y, 22, r.h}, icon, ink, 16);
+                    tool_mark(p, {r.x + 3, r.y, 22, r.h}, style, icon, ink, 16);
                     p.text({r.x + 26, r.y, r.w - 29, r.h}, name, ink, 12);
                 };
                 control.on_event = [choose, member = preferred(t)](auto&, Id, const ui::Event& e) {
                     if (e.type == ui::Input::Action)
                         choose(member);
                 };
+                toolbox_handle(control, t.box);
                 put(std::move(control));
                 target(id, t.box);
             }
@@ -568,7 +589,7 @@ void App::subtool_panel(Box bounds) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         const auto* slot = keys.slot(row.slot);
-        const bool enabled = slot ? supports(*slot) : supports(row.tool);
+        const bool enabled = slot ? slot->selectable() : bool(tool_choice(row.tool));
         const bool selected = state.shelf_item == row.key();
         const bool is_active = active == row.key();
         const bool sample = (slot && ((slot->owns_tip() && slot->options.ink_style && slot->target() == Tool::Ink) ||
@@ -584,6 +605,7 @@ void App::subtool_panel(Box bounds) {
             }
         Widget button{local, pane, Kind::Button, {1, y, w - 19, pitch - 2}};
         button.plain = true;
+        button.context_menu = true;
         button.selected = selected;
         button.accessible_name = title;
         button.tip = title + "  ·  " + (enabled ? hint : tr("toolIO.inactive"));
@@ -619,13 +641,16 @@ void App::subtool_panel(Box bounds) {
                     }
                 }
                 top += b.h - 22;
-                p.text({b.x + 8, top, b.w - 33, 21}, row.title, ink, 12, ui::Align::Right);
+                const auto style = mark_for(keys, row.key());
+                if (style.icon || style.background)
+                    tool_mark(p, {b.x + 5, top, 20, 20}, style, symbol(row.tool), ink, 14);
+                p.text({b.x + 27, top, b.w - 53, 21}, row.title, ink, 12, ui::Align::Right);
                 glyph(p, {b.x + b.w - 21, top, 20, 21}, Drag, ink, 12);
                 if (!selected)
                     p.box({b.x + 2, b.y + b.h - 1, b.w - 4, 1}, c.edge);
             } else {
                 auto line = Box{b.x + 4, top, 24, b.y + b.h - top};
-                glyph(p, line, symbol(entry ? entry->target() : row.tool), ink, 15);
+                tool_mark(p, line, mark_for(keys, row.key()), symbol(entry ? entry->target() : row.tool), ink, 15);
                 p.text({b.x + 31, top, b.w - 54, line.h}, title, ink, 12, ui::Align::Left);
                 glyph(p, {b.x + b.w - 21, b.y, 20, b.h}, Drag, ink, 13);
             }
@@ -640,6 +665,11 @@ void App::subtool_panel(Box bounds) {
                                                                                         const ui::Event& e) {
             using enum ui::Input;
             auto& [down, moved] = *press;
+            if (e.type == Context) {
+                auto* preset = keys.slot(row.slot);
+                tool_symbol_menu(id, e.position, row.key(), preset ? preset->target() : row.tool);
+                return;
+            }
             if (e.type == Down) {
                 auto rect = s.bounds(id);
                 bool grip = e.position.x >= rect.x + rect.w - 31;
@@ -685,6 +715,13 @@ void App::subtool_panel(Box bounds) {
                             ++shelf_hover.gap;
                             shelf_hover.below = true;
                         }
+                    }
+                } else if (auto group = class_targets.find(hit);
+                           group != class_targets.end() && keys.custom_classes.contains(group->second)) {
+                    if (auto member = palette_choice(group->second)) {
+                        const auto* slot = keys.slot(member->slot);
+                        const auto box = slot ? ShelfBox{slot->shelf(), slot->shelf_group} : ShelfBox{member->tool, {}};
+                        shelf_hover = {hit, &palette_group(group->second, box.owner), end_of_list, false, box};
                     }
                 } else {
                     for (auto& [v, panel] : panels.layout.panels) {
@@ -788,10 +825,10 @@ void App::subtool_panel(Box bounds) {
     action(0, Add, "shelf.new", [edit] { edit(true, false); }, !input_error);
     action(
         1, Duplicate, "shelf.duplicate",
-        [this, item, tag] { shelf_drop(item, orb_group(tag, item.tool), end_of_list, true); },
+        [this, item, tag] { shelf_drop(item, palette_group(tag, item.tool), end_of_list, true); },
         !rows.empty() && !input_error);
     action(
-        2, Folder, "shelf.import", [this, box = tab->box] { import_brushes(box); }, brush_book.ready && !input_error);
+        2, ImportIn, "shelf.import", [this, box = tab->box] { import_brushes(box); }, brush_book.ready && !input_error);
     action(3, Pencil, "shelf.rename", [edit] { edit(false, false); }, !rows.empty() && !input_error);
     action(
         4, Wrench, "shelf.details",
@@ -805,7 +842,7 @@ void App::subtool_panel(Box bounds) {
         !rows.empty());
     action(5, Remove, "shelf.remove", [edit] { edit(false, true); }, !item.slot.empty() && !input_error);
     action(
-        6, SaveAs, "shelf.export", [this, item] { export_subtool(item); },
+        6, ExportOut, "shelf.export", [this, item] { export_subtool(item); },
         !rows.empty() && !dialog && !brush_book.exporting.valid() &&
             (keys.slot(item.slot) || native_output(item.tool)));
 }

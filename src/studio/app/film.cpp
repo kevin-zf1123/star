@@ -145,7 +145,7 @@ void App::film(Rect b) {
         if (tab_space >= 71) {
             tab_space -= 28;
             icon(
-                FilmSizeMenu, PanelScroll, {tab_space, 0, 26, 24}, Glyph::Sliders, tr("display.filmSize"),
+                FilmSizeMenu, PanelScroll, {tab_space, 0, 26, 24}, Glyph::ReelSize, tr("display.filmSize"),
                 [this, view] {
                     auto id = panels.control(view, FilmSizeMenu).value();
                     auto box = scene().bounds(id);
@@ -169,7 +169,7 @@ void App::film(Rect b) {
         if (tab_space >= 89) {
             tab_space -= 29;
             icon(
-                27801, PanelScroll, {tab_space, 0, 27, 24}, Glyph::Link, tr("versions.title"),
+                27801, PanelScroll, {tab_space, 0, 27, 24}, Glyph::VersionTree, tr("versions.title"),
                 [this] { show_versions(); }, false, !motion, 16);
         }
         if (tab_space / tabs >= 46) {

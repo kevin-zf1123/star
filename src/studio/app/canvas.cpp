@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../../canvas/parallel.hpp"
 #include "eraser_options.hpp"
 #include "vector_target.hpp"
 #include "retas/numeric.hpp"
@@ -19,9 +20,9 @@ std::optional<PreviewPixel> paper_background(const Project& project, std::option
     return PreviewPixel{std::uint8_t(rgb[0] >> 24), std::uint8_t(rgb[1] >> 24), std::uint8_t(rgb[2] >> 24),
                         std::uint8_t((paper->opacity * 255 + 128) / 256)};
 }
-ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::optional<PreviewPixel> bg, int x, int y) {
-    auto result = std::make_shared<ui::Image>(w, h);
-    result->color_space = 1;
+namespace {
+void display_rows(std::span<const PreviewPixel> pixels, std::span<std::uint8_t> output, int w, int h,
+                  std::optional<PreviewPixel> bg, int x, int y) {
     if (bg && bg->a < 255) {
         // This checkerboard belongs to the view. The cached drawing and the
         // pixels sent to the export codecs retain their original alpha.
@@ -29,7 +30,7 @@ ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::opt
             return over(Pixel::rgba8(n, n, n), Pixel::rgba8(bg->r, bg->g, bg->b, bg->a));
         };
         const Pixel squares[]{shade(242), shade(213)};
-        auto* out = result->rgba.data();
+        auto* out = output.data();
         for (int j = 0; j < h; ++j)
             for (int i = 0; i < w; ++i) {
                 const auto p =
@@ -40,14 +41,54 @@ ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::opt
                 *out++ = 255;
             }
     } else
-        display_rgba(pixels, result->rgba, bg);
+        display_rgba(pixels, output, bg);
+}
+
+// References read immutable, full-size caches. Compose contiguous bands in
+// page coordinates so a rotated reference, a track and the checkerboard
+// sample exactly the same pixels on either side of a band boundary.
+ui::Picture light_picture(std::span<const PreviewPixel> source, int w, int h, std::optional<PreviewPixel> bg,
+                          std::span<const ReferenceView> refs, unsigned threads) {
+    auto result = std::make_shared<ui::Image>(w, h);
+    result->color_space = 1;
+    const auto size = std::size_t(w) * h;
+    if (!source.empty() && source.size() != size)
+        throw std::invalid_argument("Invalid drawing surface");
+    const auto rows = std::max(1, 65536 / w);
+    const auto bands = 1 + (h - 1) / rows;
+    const auto tasks = threads ? std::min<unsigned>(threads, bands) : unsigned(bands);
+    auto render = [&](std::size_t first) {
+        std::vector<PreviewPixel> pixels;
+        for (auto band = first; band < unsigned(bands); band += tasks) {
+            const int y = int(band) * rows;
+            const int height = std::min(rows, h - y);
+            const auto offset = std::size_t(y) * w;
+            const auto count = std::size_t(height) * w;
+            if (source.empty())
+                pixels.assign(count, PreviewPixel{});
+            else {
+                auto region = source.subspan(offset, count);
+                pixels.assign(region.begin(), region.end());
+            }
+            layer_references(pixels, {0, y, w, height}, refs);
+            display_rows(pixels, std::span(result->rgba).subspan(4 * offset, 4 * count), w, height, bg, 0, y);
+        }
+    };
+    canvas::parallel_tiles(tasks, size >= 262144, {}, render);
+    return result;
+}
+}  // namespace
+ui::Picture picture(std::span<const PreviewPixel> pixels, int w, int h, std::optional<PreviewPixel> bg, int x, int y) {
+    auto result = std::make_shared<ui::Image>(w, h);
+    result->color_space = 1;
+    display_rows(pixels, result->rgba, w, h, bg, x, y);
     return result;
 }
 ui::Rect fit(ui::Rect region, float width, float height) {
     const float s = std::min(region.w / width, region.h / height);
     return {region.x + (region.w - width * s) / 2, region.y + (region.h - height * s) / 2, width * s, height * s};
 }
-void App::cancel() {
+void App::cancel(bool repaint) {
     discard_slider();
     if (inspection && inspection->drag)
         inspection.reset();
@@ -69,7 +110,7 @@ void App::cancel() {
     stroke_tiles.clear();
     patch.reset();
     dragging = false;
-    if (window && scene().contains(Canvas))
+    if (repaint && window && scene().contains(Canvas))
         scene().invalidate(Canvas);
 }
 std::optional<DrawingId> App::adjacent(int direction) const {
@@ -348,14 +389,14 @@ double App::owner_dpi() const {
     return d.layers.at(d.current_layer).common.resolution;
 }
 void App::position_paper(ui::Rect viewport) {
-    if (!project.active_id() ||
-        (project.blank() && other_exposures().empty() && !background_plate() && !media_underlay()) ||
-        viewport.empty()) {
+    const bool playback = motion && playing_picture && visible_motion_frame;
+    if (viewport.empty() || (!playback && (!project.active_id() || (project.blank() && other_exposures().empty() &&
+                                                                    !background_plate() && !media_underlay())))) {
         paper = {};
         return;
     }
-    const auto& base = project.active().document->data.base;
-    const auto width = base.width(), height = base.height();
+    const auto width = playback ? clip.width : project.active().document->data.base.width();
+    const auto height = playback ? clip.height : project.active().document->data.base.height();
     auto stage = viewport.inset(std::min({22.f, viewport.w / 4, viewport.h / 4}));
     const bool portrait_swap = orientation_turns % 2 != 0;
     const auto fit_scale = std::min(double(stage.w) / (portrait_swap ? height : width),
@@ -464,6 +505,8 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
                 ? tr(closed_tabs.contains(project.active_id()) ? "tabs.reopen" : "canvas.blank_or_unassigned_exposure")
                 : tr("canvas.no_drawings_are_linked_to_this_timing_sheet"),
             colors.secondary, 15, ui::Align::Center);
+        if (cursor && cursor_blocked(cursor_tool()))
+            paint_cursor(painter);
         return;
     }
     auto& current = project.active();
@@ -511,20 +554,42 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     std::vector<CompositeSource> next{{blank ? project.key(current.id) : it->second.key, blank ? 0 : 100}};
     for (const auto& ref : refs)
         next.push_back({ref.owner, ref.options.effective_opacity_percent, ref.blend, ref.pose, ref.flip_x, ref.flip_y,
-                        ref.high_quality, ref.options.mode, ref.options.monotone_color, ref.warp, ref.track});
-    if (composition != next) {
-        if (!blank && refs.empty() && !media_underlay())
-            assembled = it->second.picture;
-        else {
+                        ref.high_quality, ref.options.mode, ref.options.monotone_color, ref.warp, ref.track,
+                        ref.options.see_through});
+    if (composition.sources != next) {
+        // Only an explicit visibility toggle admits a second image. The
+        // ordered keys include the exact drawing revisions and transforms.
+        // Timing, media, paper and rendering changes clear both entries.
+        const bool switching = composition.switching && assembled && !blank && !composition.sources.empty() &&
+                               composition.sources.front() == next.front() && frames &&
+                               assembled->rgba.size() <= opts.cache_bytes.value_or(frames->limits().film) / 2;
+        ui::Picture next_image;
+        if (switching && composition.other_sources == next)
+            next_image = composition.other;
+        else if (!media_underlay()) {
+            if (!blank && refs.empty())
+                next_image = it->second.picture;
+            else
+                next_image = light_picture(blank ? std::span<const PreviewPixel>{} : std::span(it->second.pixels),
+                                           width, height, blank ? paper_background(project) : it->second.background,
+                                           refs, opts.threads);
+        } else {
             auto output = blank ? std::vector<PreviewPixel>(std::size_t(width) * height) : it->second.pixels;
             layer_references(output, {0, 0, width, height}, refs);
             apply_media(output, {0, 0, width, height});
-            assembled = picture(output, width, height, blank ? paper_background(project) : it->second.background);
+            next_image = picture(output, width, height, blank ? paper_background(project) : it->second.background);
         }
+        if (switching) {
+            composition.other_sources = std::move(composition.sources);
+            composition.other = std::move(assembled);
+        } else
+            composition.clear();
+        assembled = std::move(next_image);
         if (!blank && project.current(it->second.updated_key))
             preview_paint_history(it->second, refs);
-        composition = std::move(next);
+        composition.sources = std::move(next);
     }
+    composition.switching = false;
     if (flipping) {
         paint_deck(painter, viewport);
         return;
@@ -1106,7 +1171,7 @@ void App::pointer(const ui::Event& raw_event) {
         if (routed && routed->target() == effective_tool && multiple_vectors(effective_tool, routed->options.process) &&
             !pick_vector_owner(effective_tool, doc, scale, *routed))
             return;
-        if (!supports_output(effective_tool, keys.slot(contact_subtool))) {
+        if (!supports_output(effective_tool, routed && routed->target() == effective_tool ? routed : nullptr)) {
             message(tr("canvas.this_drawing_or_plane_does_not_support") + tool_name(effective_tool));
             return;
         }
@@ -1438,10 +1503,21 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
     // Commit this contact before taking a save snapshot. The deferred queue
     // can immediately switch the active cel or return from a light-table flip.
     const auto save_request = std::exchange(contact_save, ContactSave::None);
-    cancel();
-    refresh();
-    message(result.changed ? tr("canvas.applied") + project.active().name : tr("canvas.no_change_to_the_drawing"),
-            !result.changed);
+    // The published tiles already cover the final tip. Let the normal
+    // layout pass refresh panels after the ink has had a chance to submit.
+    const bool painted = reporting_pen && result.changed && result.patch && !result.patch->tiles.empty() &&
+                         !pending_return && deferred.empty() && save_request == ContactSave::None;
+    cancel(!painted);
+    refresh(true, !painted);
+    if (painted && !panels.layout.liquid) {
+        // Layout already owes the panels a refresh. Updating the status label
+        // here can invalidate every overlapping glass panel before the last
+        // brush tiles have reached the GPU.
+        status = tr("canvas.applied") + project.active().name;
+    } else {
+        message(result.changed ? tr("canvas.applied") + project.active().name : tr("canvas.no_change_to_the_drawing"),
+                !result.changed);
+    }
     if (save_request != ContactSave::None) {
         try {
             if (save_request == ContactSave::All)

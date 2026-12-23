@@ -1372,10 +1372,31 @@ void App::time_grid(Box b) {
         // Capture navigation before dispatching to a row, lock button,
         // media clip, camera, ruler or scrubber. Keep ownership on release
         // even if Space was released first.
-        if (e.type == ui::Input::Down && (e.button == 2 || pan_tool(*this, surface_modifiers(e.modifiers)))) {
-            s.cancel_context_press();
-            media_drag.reset();
+        const bool direct =
+            e.device == ui::Device::Touch || e.device == ui::Device::Pen || e.device == ui::Device::Eraser;
+        // Direct contacts on the narrow scrubber keep their destination
+        // until release. A tap in a cel still seeks with Hand selected.
+        // Explicit navigation chords and the middle button pan anywhere.
+        const bool scrub =
+            grid.slider.contains(pt) || (direct && grid.slider.inset(-4).contains(pt) &&
+                                         (grid.portrait ? pt.y >= grid.slider.y : pt.x >= grid.slider.x));
+        const auto modifiers = surface_modifiers(e.modifiers);
+        const bool hand = pan_tool(*this, modifiers);
+        const bool direct_seek =
+            (direct || e.clicks >= 2) && !modifiers && e.type == ui::Input::Down &&
+            (scrub || grid.ruler.contains(pt) ||
+             (grid.cells.contains(pt) &&
+              stage_listing().lines.at(std::min(rows - 1, v.track_page + grid.row_at(pt, v.pan))).kind ==
+                  StageKind::Artwork));
+        if (e.type == ui::Input::Down) {
+            // A new contact cannot inherit a drag from a grid that was
+            // rebuilt, moved between surfaces or cancelled by the OS.
+            grid_drag.reset();
             row_drag.reset();
+            media_drag.reset();
+        }
+        if (e.type == ui::Input::Down && (e.button == 2 || (hand && !direct_seek))) {
+            s.claim_drag();
             auto& pan = grid_drag.emplace(GridDrag{});
             pan.type = GridDrag::Hand;
             pan.view = view;
@@ -1535,7 +1556,7 @@ void App::time_grid(Box b) {
                 seek_timeline(row, frame);
                 return;
             }
-            if (grid.cells.contains(pt) && stage.kind != StageKind::Artwork) {
+            if (!scrub && grid.cells.contains(pt) && stage.kind != StageKind::Artwork) {
                 if (!stage.id) {
                     select_stage(id, e.position);
                     return;
@@ -1585,14 +1606,15 @@ void App::time_grid(Box b) {
             g.clone = bool(surface_modifiers(e.modifiers) & keys.clone_mask);
             g.multiple = bool(surface_modifiers(e.modifiers) & keys.select_mask);
             g.extend = bool(surface_modifiers(e.modifiers) & keys.range_mask);
-            if (grid.ruler.contains(pt))
-                g.type = GridDrag::Ruler;
-            else if (grid.slider.contains(pt))
-                g.type = GridDrag::Slider;
-            else if (grid.cells.contains(pt)) {
+            if (scrub || grid.ruler.contains(pt)) {
+                g.type = scrub ? GridDrag::Slider : GridDrag::Ruler;
+                s.claim_drag();
+            } else if (grid.cells.contains(pt)) {
                 const auto mask = surface_modifiers(e.modifiers);
                 const bool selected = g.bank == bank && timeline_selection.contains({g.track, g.frame});
-                g.type = !g.clone && e.device == ui::Device::Touch && !selected ? GridDrag::Pan : GridDrag::Cell;
+                g.type = (direct_seek && hand) || (!g.clone && e.device == ui::Device::Touch && !selected)
+                             ? GridDrag::Pan
+                             : GridDrag::Cell;
                 if (g.type == GridDrag::Cell) {
                     focus_bank(g.bank, g.track);
                     if (auto hit = trim_hit(*this, grid, v, pt, e.device, mask, line, g.frame)) {
@@ -1618,6 +1640,8 @@ void App::time_grid(Box b) {
         // click's travel tolerance. Allow a one-frame trim at a real edge.
         const auto threshold = g.edge && e.device == ui::Device::Mouse
                                    ? std::min(ui::drag_threshold(e.device), grid.frame_step * .75f)
+                               : e.device == ui::Device::Touch && (g.type == GridDrag::Pan || g.type == GridDrag::Cell)
+                                   ? ui::TapOptions{}.travel
                                    : ui::drag_threshold(e.device);
         if (!g.moved && std::hypot(delta.x, delta.y) > threshold) {
             g.moved = true;
@@ -2166,7 +2190,7 @@ void App::timeline(Box b) {
             [this] { cycle_reference(1); }, false, true, 15);
     }
     icon(
-        214, PanelScroll, {settings, 0, 26, 29}, Glyph::Sliders, tr("timeline.set_playback_range_and_tracks"),
+        214, PanelScroll, {settings, 0, 26, 29}, Glyph::TimelineSettings, tr("timeline.set_playback_range_and_tracks"),
         [this, view] {
             active_timeline = view;
             open_motion_options();

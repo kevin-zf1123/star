@@ -111,6 +111,7 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"quickFit", "touch.fit"},
                                                           {"clipboard", "touch.clipboard"},
                                                           {"swipeToDraft", "draft.swipe"},
+                                                          {"workspaceSwipe", "touch.workspace"},
                                                           {"draftAction", "draft.policy"},
                                                           {"rapid", "touch.repeat"},
                                                           {"reduceMotion", "touch.reduce"},

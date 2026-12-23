@@ -15,6 +15,7 @@ struct VersionAssignment {
     fs::path file;
     std::optional<Placement> cell;
     std::string error;
+    std::shared_ptr<void> lease;
 };
 struct VersionView {
     bool sources{}, follow{true}, layer_list{}, editing{}, confirm{};

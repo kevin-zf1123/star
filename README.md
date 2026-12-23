@@ -38,7 +38,7 @@ The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows
 
 ### Use a prebuilt SDK
 
-The Studio preset uses spiderUI 0.5.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
+The Studio preset uses spiderUI 0.6.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
 
 ```sh
 export STUDIO_SDK_PREFIX=/absolute/path/to/installed/sdk
@@ -49,7 +49,7 @@ build/studio/STAR --demo
 
 On macOS, open `build/studio/STAR.app` for the development launcher. It includes the render worker and the extension host and uses the build machine's runtime libraries. On Windows use a 64-bit developer shell, set `STUDIO_SDK_PREFIX` to the SDK prefix and make the target runtime DLLs available. On Linux select an SDL video driver supported by the current session. The [Studio guide](docs/studio.md) covers files, input, project checks and extensions.
 
-[PhotoSpider](cmake/PhotoSpider.cmake) is a pinned submodule. The build selects the storage code and the image operators used by the canvas. It needs no separate PhotoSpider installation. The paired [spiderUI headers and binary](docs/architecture.md) must include the same widget layout, floating controls and dropdown input support.
+[PhotoSpider](cmake/PhotoSpider.cmake) is a pinned submodule. The build selects the storage code and the image operators used by the canvas. It needs no separate PhotoSpider installation. Use matching [spiderUI headers and binaries](docs/architecture.md) for the window interface, event data and frame callbacks. The mobile build script prepares the matching SDL pen adapter. On Android, package its Java classes and native library together.
 
 The SDK prefix can be a CMake list of installation directories. Studio uses spiderUI for text shaping and SDL3 for score audio. The renderer draws source artwork on the CPU. Motion playback can combine and reduce rendered tracks on the GPU.
 

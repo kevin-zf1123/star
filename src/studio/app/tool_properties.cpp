@@ -385,7 +385,7 @@ void App::property_defaults(Id view, Box b) {
         icon(26813, PropertyBody, {b.x + b.w - 67, b.y, 31, b.h}, Glyph::Sliders, tr("shelf.quick"),
              [this] { show_panel(Panel::Properties); });
     icon(
-        26816, PropertyBody, {b.x + b.w - 32, b.y, 31, b.h}, Glyph::SaveAs, tr("shelf.export"),
+        26816, PropertyBody, {b.x + b.w - 32, b.y, 31, b.h}, Glyph::ExportOut, tr("shelf.export"),
         [this] { export_subtool({options.tool, std::string(keys.current(options.tool)), {}}); }, false,
         editable && !dialog && !brush_book.exporting.valid(), 16);
 }

@@ -126,7 +126,7 @@ struct LiquidSettings {
     TouchPolicy touch{TouchPolicy::PenOnly};
     FingerTaps taps{FingerTaps::UndoRedo};
     DraftAction draft{DraftAction::Switch};
-    bool draft_swipe{true};
+    bool draft_swipe{true}, workspace_swipe{true};
     PencilTap pencil{PencilTap::PenEraser};
     bool rotate{true}, quick_fit{true}, clipboard{true}, rapid{}, reduce_motion{};
     PageReturn page_return{PageReturn::Sequential};

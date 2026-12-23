@@ -278,7 +278,7 @@ void App::initialize_window(ui::Window& win) {
             home.version.hover(false);
         if (workspace_swipe(event))
             return true;
-        if (modifier_contact(event))
+        if (edge_contact(event) || modifier_contact(event))
             return true;
         // Native hosts can route key-up straight to a popup or text field
         // if it gained focus while the user held a drawing modifier.
@@ -419,7 +419,9 @@ void App::load(Project incoming, bool recent_position) {
     liquid.contact.reset();
     liquid.tap.reset();
     liquid.ring.reset();
-    liquid.menu = liquid.settings = false;
+    liquid.menu = liquid.settings = liquid.fold_edges = false;
+    liquid.recalled = 0;
+    liquid.reveal_contact.reset();
     liquid.navigation.reset();
     liquid.before_fit.reset();
     liquid.pending_pencil = false;
@@ -604,7 +606,7 @@ void App::open(fs::path path, std::shared_ptr<void> lease) {
     if (ascii_lower(utf8(path.extension())) == ".sut") {
         if (!project_serial && !home.visible)
             show_home();
-        queue_brush_import(std::move(path));
+        queue_brush_import(std::move(path), std::move(lease));
         return;
     }
     if (auto ext = path.extension().string(); ext == ".rcc" || ext == ".RCC" || ext == ".ccf" || ext == ".CCF") {
@@ -722,7 +724,7 @@ void App::update_caption() {
         last_caption = std::move(next);
     }
 }
-void App::refresh(bool layout_again) {
+void App::refresh(bool layout_again, bool repaint) {
     visible_previews_dirty = true;
     // Remember a settled playback position even if the host later suspends
     // the app. Do not serialize the recent list on every scrub or pen packet.
@@ -744,7 +746,7 @@ void App::refresh(bool layout_again) {
         update_caption();
     }
     rebuild |= layout_again;
-    if (scene().contains(Canvas))
+    if (repaint && scene().contains(Canvas))
         scene().invalidate(Canvas);
 }
 std::string App::pen_summary_csv() const {
@@ -755,7 +757,8 @@ std::string App::pen_summary_csv() const {
            "events,timestamps,hz,queued,consumed,insertions,timer_stamps,sequence_gaps,max_input_interval_ms,"
            "max_delivery_ms,max_queue_ms,max_batch_ms,frames,max_frame_interval_ms,max_submission_ms,"
            "max_drawable_wait_ms,ink_frames,first_ink_ms,max_packet_to_submit_ms,"
-           "event_hz,repeated_timestamps,reversed_timestamps,missing_timestamps\r\n";
+           "event_hz,repeated_timestamps,reversed_timestamps,missing_timestamps,"
+           "native_samples,native_batches,history_samples,native_hz,batch_hz,presentation_hz\r\n";
     for (std::size_t i = 0; i < pen_reports.size(); ++i) {
         const auto& p = pen_reports[i];
         if (!p.events)
@@ -797,12 +800,33 @@ std::string App::pen_summary_csv() const {
         out << ',';
         if (p.event_hz())
             out << p.event_hz();
-        out << ',' << p.repeated << ',' << p.reversed << ',' << p.missing << "\r\n";
+        out << ',' << p.repeated << ',' << p.reversed << ',' << p.missing << ',';
+        if (p.native_batches)
+            out << p.native_samples << ',' << p.native_batches << ',' << (p.native_samples - p.native_batches);
+        else
+            out << ",,";
+        for (const double rate : {p.native_hz(), p.batch_hz(), p.frame_hz()}) {
+            out << ',';
+            if (rate)
+                out << rate;
+        }
+        out << "\r\n";
     }
     return out.str();
 }
 
 void App::idle() {
+    // Publish completed pen work before polling galleries, thumbnails,
+    // movies or file scans. An idle pass with no new ink still services
+    // those queues, as does a release with deferred actions.
+    if (gesture && reporting_pen && computed_packets < submitted_packets && deferred.empty()) {
+        const auto previous = computed_packets;
+        preview_gesture();
+        if (computed_packets > previous && (gesture || trace_completed)) {
+            sync_cursor();
+            return;
+        }
+    }
     poll_display();
     poll_blur();
     poll_canvas_size();
@@ -832,6 +856,10 @@ void App::idle() {
     if (home.visible && scene().contains(HomeVersion::brand) &&
         home.version.advance(Clock::now(), preferences_.liquid.reduce_motion))
         scene().invalidate(HomeVersion::brand);
+#ifdef __ANDROID__
+    if (picker_workspace)
+        poll_image_selection();
+#endif
     poll_background();
     poll_shelf_samples();
     if (!gesture && !scene().captured() && !shortcuts_open && !configuration)

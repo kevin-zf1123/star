@@ -7,16 +7,20 @@ namespace retas::studio {
 void App::select_reference() {
     if (checking.valid() || opening.valid() || dialog || gesture)
         return;
-    dialog = true;
-    window->open_file([this](std::string file) {
-        dialog = false;
-        if (file.empty())
+    choose_image(PickContent::Images, [this](fs::path path, auto lease, bool) {
+        const auto ext = ascii_lower(utf8(path.extension()));
+        if ((ext == ".cel" || ext == ".dga") && !lease && !checking.valid()) {
+            check_references(std::move(path));
             return;
-        try {
-            check_references(path_of(file));
-        } catch (const std::exception& e) {
-            message(tr(e.what()));
         }
+        if (!project.active_id() || project.blank())
+            return;
+        LightSlot slot{project.active_id(), selected_light};
+        if (slot.scope == ReferenceScope::Drawing)
+            slot.gap = project.working_sheet().above;
+        else
+            slot.gap = project.references(slot.scope).size();
+        drop_picture(slot, {utf8(path.filename()), {}, path}, {}, std::move(lease));
     });
 }
 void App::check_references(fs::path add) {

@@ -2,6 +2,8 @@
 #include <SDL3/SDL_main.h>
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>
+#include "../../platform/android.hpp"
+#include <cmath>
 #include <cstdlib>
 #endif
 #else
@@ -86,8 +88,8 @@ int App::run() {
 #ifdef RETAS_IPAD
     w.suppress_metal_hud = true;
 #endif
-#if defined(__APPLE__) && !defined(RETAS_IPAD)
-    w.center_title = true;
+#ifndef RETAS_MOBILE
+    w.client_frame = true;
 #endif
     w.low_latency = true;
     w.width = opts.width;
@@ -109,6 +111,14 @@ int App::run() {
             show_home();
     };
     cb.layout = [this](auto&) { rebuild = true; };
+    cb.live_resize = [this](auto&) {
+        if (!gesture && !dragging && !helper_drag && !scene().captured() && !translations().language().empty()) {
+            if (scene().popup())
+                scene().dismiss();
+            rebuild = false;
+            layout();
+        }
+    };
     cb.idle = [this](auto&) { idle(); };
     cb.next_tick = [this] {
         return motion && playing && visible_motion_frame && *visible_motion_frame == motion_frame
@@ -204,7 +214,11 @@ int App::run() {
         }
         prepare_frame(frame, id, changed);
     };
-    cb.presented = [this](auto&, const auto&) {
+    cb.presented = [this](auto&, [[maybe_unused]] const auto& frame) {
+#ifdef __ANDROID__
+        android::window_presented(int(std::lround(frame.viewport.w * frame.scale)),
+                                  int(std::lround(frame.viewport.h * frame.scale)), appearance.lock_orientation);
+#endif
         if (canvas_surface(0))
             frame_presented();
         if (diagnostics::enabled() || opts.startup_check) {
@@ -239,6 +253,7 @@ int App::run() {
 #if defined(RETAS_STUDIO_NAVIGATION_BENCH)
 int benchmark_navigation(const Options&);
 int benchmark_ink(Options, bool stream);
+int benchmark_pen(Options, fs::path);
 #endif
 int start(std::span<const std::string> args) {
     bool flat_panels = false, foreground = false, isolated = false;
@@ -276,6 +291,8 @@ int start(std::span<const std::string> args) {
             return benchmark_ink(std::move(o), arg == "--benchmark-stream");
         if (arg == "--benchmark-navigation")
             return benchmark_navigation(o);
+        if (arg == "--benchmark-pen")
+            return benchmark_pen(std::move(o), path_of(value()));
 #endif
         if (arg == "--help") {
             std::cout

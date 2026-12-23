@@ -43,6 +43,21 @@ struct Frame {
 };
 }  // namespace
 
+void window_presented(int width, int height, bool lock_orientation) noexcept {
+    try {
+        Frame frame;
+        auto* e = frame.env;
+        auto host = static_cast<jobject>(SDL_GetAndroidActivity());
+        frame.check(host);
+        auto call = e->GetMethodID(e->GetObjectClass(host), "windowPresented", "(IIZ)V");
+        frame.check(call);
+        e->CallVoidMethod(host, call, jint(width), jint(height), jboolean(lock_orientation));
+        frame.check();
+    } catch (...) {
+        // The Activity may already be going away. The Java surface also
+        // completes pending callbacks on destruction.
+    }
+}
 std::uint64_t clipboard_revision() {
     Frame frame;
     auto* e = frame.env;
@@ -83,6 +98,43 @@ std::vector<std::int32_t> clipboard_bitmap(std::string_view uri) {
     frame.check();
     return result;
 }
+void image_target(std::string_view path, float left, float top, float right, float bottom, bool multiple, bool folders,
+                  bool images) {
+    Frame frame;
+    auto* e = frame.env;
+    auto host = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(host && path.size() <= std::size_t(INT32_MAX));
+    auto call = e->GetMethodID(e->GetObjectClass(host), "imageTarget", "([BFFFFZZZ)V");
+    frame.check(call);
+    auto bytes = e->NewByteArray(jsize(path.size()));
+    frame.check(bytes);
+    if (!path.empty())
+        e->SetByteArrayRegion(bytes, 0, jsize(path.size()), reinterpret_cast<const jbyte*>(path.data()));
+    frame.check();
+    e->CallVoidMethod(host, call, bytes, jfloat(left), jfloat(top), jfloat(right), jfloat(bottom), jboolean(multiple),
+                      jboolean(folders), jboolean(images));
+    frame.check();
+}
+void choose_images(int source) {
+    Frame frame;
+    auto* e = frame.env;
+    auto host = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(host);
+    auto call = e->GetMethodID(e->GetObjectClass(host), "chooseImages", "(I)V");
+    frame.check(call);
+    e->CallVoidMethod(host, call, jint(source));
+    frame.check();
+}
+std::optional<std::string> picked_images() {
+    Frame frame;
+    auto* e = frame.env;
+    auto host = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(host);
+    auto call = e->GetMethodID(e->GetObjectClass(host), "pickedImages", "()[B");
+    frame.check(call);
+    return frame.text(static_cast<jbyteArray>(e->CallObjectMethod(host, call)));
+}
+
 void choose_csp_folder(bool materials, std::string_view language) {
     Frame frame;
     auto* env = frame.env;

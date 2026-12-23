@@ -175,7 +175,12 @@ void App::print_dialog(ui::Rect canvas) {
             close();
         });
     });
-    label(21800, Dlg, {18, 10, w - 36, 32}, tr(editor.preview ? "key_manager.print" : "key_manager.page_setup"), 18);
+    Widget printer_icon{dynamic_id++, Dlg, Kind::Group, {15, 10, 28, 32}};
+    printer_icon.paint = [this](auto& p, auto r) {
+        glyph(p, r, Glyph::PrintSheet, ui::palette(scene().theme()).ink, 20);
+    };
+    put(std::move(printer_icon));
+    label(21800, Dlg, {48, 10, w - 90, 32}, tr(editor.preview ? "key_manager.print" : "key_manager.page_setup"), 18);
     auto col = (w - 44) / 2;
     button(
         21801, Dlg, {18, 52, col, 32}, tr("print.artwork"),

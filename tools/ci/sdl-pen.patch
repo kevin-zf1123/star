@@ -247,7 +247,7 @@
 -    public static native void onNativePen(int penId, int device_type, int button, int action, float x, float y, float p);
 +                                            float y, float p, long timeNs);
 +    // STAR: one device timestamp for position, pressure, buttons and the edge.
-+    public static native void onNativePen(int penId, int device_type, int button, int action, float x, float y, float p, long timeNs);
++    public static native void onNativePen(int penId, int device_type, int button, int action, float x, float y, float p, long timeNs, int batchSize);
      public static native void onNativeAccel(float x, float y, float z);
      public static native void onNativeClipboardChanged();
      public static native void onNativeSurfaceCreated();
@@ -268,13 +268,13 @@
 
 -                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
 +                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p,
-+                                SDLSurface.sampleTimeNs(event, -1)); // STAR pen input
++                                SDLSurface.sampleTimeNs(event, -1), 0); // STAR pen input
                          consumed = true;
                          break;
                  }
 --- a/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
 +++ b/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
-@@ -257,6 +257,15 @@
+@@ -257,6 +257,36 @@
          }
      }
 
@@ -287,10 +287,31 @@
 +        return (h < 0 ? event.getEventTime() : event.getHistoricalEventTime(h)) * 1000000L;
 +    }
 +
++    // STAR: one delivery may contain several measured positions. Keep
++    // their native timestamps and pressure, including a final batch at Up.
++    private static void penSamples(MotionEvent event, int i, int action, boolean historyOnly) {
++        final int id = event.getPointerId(i);
++        final int deviceType = SDLActivity.getMotionListener().getPenDeviceType(event.getDevice());
++        final boolean erasing = event.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER;
++        int buttons = (event.getButtonState() >> 4) | (erasing ? 1 << 30 : 1);
++        if ((event.getButtonState() & MotionEvent.BUTTON_TERTIARY) != 0) buttons |= 0x08;
++        final int history = (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP ||
++                action == MotionEvent.ACTION_POINTER_UP) ? event.getHistorySize() : 0;
++        final int count = history + (historyOnly ? 0 : 1);
++        for (int h = 0; h < count; ++h) {
++            final boolean now = h == history;
++            SDLActivity.onNativePen(id, deviceType, buttons, now ? action : MotionEvent.ACTION_MOVE,
++                    now ? event.getX(i) : event.getHistoricalX(i, h),
++                    now ? event.getY(i) : event.getHistoricalY(i, h),
++                    Math.min(1.0f, now ? event.getPressure(i) : event.getHistoricalPressure(i, h)),
++                    sampleTimeNs(event, now ? -1 : h), h == 0 ? count : 0);
++        }
++    }
++
      // Touch events
      @Override
      public boolean onTouch(View v, MotionEvent event) {
-@@ -268,8 +277,35 @@
+@@ -268,8 +298,49 @@
          int i = 0;
          float x,y,p;
 
@@ -299,6 +320,20 @@
 +        if (edge)
              i = event.getActionIndex();
 +
++        // Ask for prompt delivery just for pen streams. Devices may still
++        // batch input, so never make this request a substitute for history.
++        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
++            final int tool = event.getToolType(i);
++            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER)
++                v.requestUnbufferedDispatch(event);
++        }
++        if (edge && event.getHistorySize() > 0) {
++            for (int other = 0; other < pointerCount; ++other) {
++                final int tool = event.getToolType(other);
++                if (other != i && (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER))
++                    penSamples(event, other, MotionEvent.ACTION_MOVE, true);
++            }
++        }
 +        // Keep each historical multi-finger sample together. Flush contacts
 +        // that remain on the screen before changing the pointer count.
 +        if (action == MotionEvent.ACTION_MOVE || edge) {
@@ -327,24 +362,31 @@
 
          do {
              int toolType = event.getToolType(i);
-@@ -304,7 +340,15 @@
-                     buttonState |= 0x08;
-                 }
+@@ -289,22 +360,6 @@
 
+             } else if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+-                pointerId = event.getPointerId(i);
+-                x = event.getX(i);
+-                y = event.getY(i);
+-                p = event.getPressure(i);
+-                if (p > 1.0f) {
+-                    // may be larger than 1.0f on some devices
+-                    // see the documentation of getPressure(i)
+-                    p = 1.0f;
+-                }
+-
+-                // BUTTON_STYLUS_PRIMARY is 2^5, so shift by 4, and apply SDL_PEN_INPUT_DOWN/SDL_PEN_INPUT_ERASER_TIP
+-                int buttonState = (event.getButtonState() >> 4) | (1 << (toolType == MotionEvent.TOOL_TYPE_STYLUS ? 0 : 30));
+-                if ((event.getButtonState() & MotionEvent.BUTTON_TERTIARY) != 0) {
+-                    buttonState |= 0x08;
+-                }
+-
 -                SDLActivity.onNativePen(pointerId, SDLActivity.getMotionListener().getPenDeviceType(event.getDevice()), buttonState, action, x, y, p);
-+                final int deviceType = SDLActivity.getMotionListener().getPenDeviceType(event.getDevice());
-+                if (action == MotionEvent.ACTION_MOVE) {
-+                    for (int h = 0; h < event.getHistorySize(); ++h) {
-+                        SDLActivity.onNativePen(pointerId, deviceType, buttonState, MotionEvent.ACTION_MOVE,
-+                                event.getHistoricalX(i, h), event.getHistoricalY(i, h),
-+                                Math.min(1.0f, event.getHistoricalPressure(i, h)), sampleTimeNs(event, h));
-+                    }
-+                }
-+                SDLActivity.onNativePen(pointerId, deviceType, buttonState, action, x, y, p, sampleTimeNs(event, -1));
++                penSamples(event, i, action, false);
              } else { // MotionEvent.TOOL_TYPE_FINGER or MotionEvent.TOOL_TYPE_UNKNOWN
                  pointerId = event.getPointerId(i);
                  x = getNormalizedX(event.getX(i));
-@@ -316,11 +360,11 @@
+@@ -316,11 +371,11 @@
                      p = 1.0f;
                  }
 
@@ -374,7 +416,7 @@
  JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
      JNIEnv *env, jclass jcls,
 -    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p);
-+    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns);
++    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns, jint batch_size);
 
  JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeAccel)(
      JNIEnv *env, jclass jcls,
@@ -389,7 +431,7 @@
      { "onNativePinchEnd", "()V", SDL_JAVA_INTERFACE(onNativePinchEnd) },
      { "onNativeMouse", "(IIFFZ)V", SDL_JAVA_INTERFACE(onNativeMouse) },
 -    { "onNativePen", "(IIIIFFF)V", SDL_JAVA_INTERFACE(onNativePen) },
-+    { "onNativePen", "(IIIIFFFJ)V", SDL_JAVA_INTERFACE(onNativePen) },
++    { "onNativePen", "(IIIIFFFJI)V", SDL_JAVA_INTERFACE(onNativePen) },
      { "onNativeAccel", "(FFF)V", SDL_JAVA_INTERFACE(onNativeAccel) },
      { "onNativeClipboardChanged", "()V", SDL_JAVA_INTERFACE(onNativeClipboardChanged) },
      { "nativeLowMemory", "()V", SDL_JAVA_INTERFACE(nativeLowMemory) },
@@ -412,13 +454,13 @@
  JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
      JNIEnv *env, jclass jcls,
 -    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p)
-+    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns)
++    jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p, jlong time_ns, jint batch_size)
  {
      SDL_LockMutex(Android_ActivityMutex);
 
 -    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p);
 +    // STAR: forward the acquisition time, not the JNI dispatch time.
-+    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p, (Uint64)time_ns);
++    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p, (Uint64)time_ns, batch_size);
 
      SDL_UnlockMutex(Android_ActivityMutex);
  }
@@ -490,23 +532,25 @@
  #include "SDL_androidvideo.h"
 
 -extern void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p);
-+extern void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns); // STAR pen input
++extern void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns, int batch_size); // STAR pen input
 --- a/src/video/android/SDL_androidpen.c
 +++ b/src/video/android/SDL_androidpen.c
-@@ -23,6 +23,7 @@
+@@ -23,7 +23,9 @@
  #ifdef SDL_VIDEO_DRIVER_ANDROID
 
  #include "SDL_androidpen.h"
 +#include "../../timer/SDL_timer_c.h"
  #include "../../events/SDL_pen_c.h"
++#include "../../events/STAR_pen_batch.h"
  #include "../../core/android/SDL_android.h"
 
-@@ -34,11 +35,14 @@
+ #define ACTION_DOWN   0
+@@ -34,11 +36,14 @@
  #define ACTION_HOVER_ENTER  9
  #define ACTION_HOVER_EXIT   10
 
 -void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p)
-+void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns)
++void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p, Uint64 time_ns, int batch_size)
  {
      if (!window) {
          return;
@@ -517,7 +561,7 @@
 
      // pointer index starts from zero.
      pen_id_in++;
-@@ -52,15 +56,15 @@
+@@ -52,15 +57,17 @@
          peninfo.num_buttons = 2;
          peninfo.subtype = SDL_PEN_TYPE_PEN;
          peninfo.device_type = device_type;
@@ -531,12 +575,14 @@
 
 -    SDL_SendPenMotion(0, pen, window, x, y);
 -    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, p);
++    if (action != ACTION_CANCEL)
++        STAR_PenBatch(window, pen, batch_size);
 +    SDL_SendPenMotion(timestamp, pen, window, x, y);
 +    SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_PRESSURE, p);
      // TODO: add more axis
 
      SDL_PenInputFlags current = SDL_GetPenStatus(pen, NULL, 0);
-@@ -69,7 +73,7 @@
+@@ -69,7 +76,7 @@
          for (Uint8 i = 1; i <= 5; ++i) {
              Uint8 mask = (1 << i);
              if (diff & mask) {
@@ -545,7 +591,7 @@
              }
          }
      }
-@@ -78,22 +82,22 @@
+@@ -78,22 +85,22 @@
      // we don't compare tip flags above because MotionEvent.getButtonState doesn't return stylus tip/eraser state.
      switch (action) {
      case ACTION_HOVER_ENTER:

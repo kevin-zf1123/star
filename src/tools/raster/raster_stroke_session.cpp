@@ -354,7 +354,7 @@ RasterStrokeSessionResult RasterStrokeSession::advance(Point point, double press
             result.changed = copied.changed;
             result.dirty = copied.dirty;
         }
-        const bool net_changed = !source_.same_pixels(staged);
+        const bool net_changed = result.changed ? stroke_differs(source_, staged, result.dirty) : changed_;
         static_assert(std::is_nothrow_move_assignable_v<Raster>);
         scratch_ = std::move(staged);
         coverage_ = std::move(coverage);

@@ -24,8 +24,9 @@ enum class RingKind { Panel, Orb, Tool, Subtool, Add, Color, Clipboard, Timing, 
 struct OrbGroup {
     std::string tag;
     Glyph icon;
-    const char* title;
+    std::string title;
     std::vector<Tool> tools;
+    std::string label() const;
 };
 struct OrbTool {
     Tool tool;
@@ -46,6 +47,7 @@ struct RingItem {
     std::optional<unsigned> color;
     std::vector<RingItem> choices;
     std::string slot;
+    std::optional<unsigned> background;
 };
 struct Bubble {
     std::size_t index{};
@@ -56,20 +58,23 @@ struct Ring {
     RingKind kind{};
     ui::Id view{};
     ui::Point center{}, pointer{}, origin{}, axis{}, inward{}, down{};
-    float pitch{}, focus{}, base_focus{}, progress{}, extent{}, nub_radius{};
-    bool closing{}, scrolling{}, pressed{}, origin_held{};
-    Clock::time_point started{};
+    float pitch{}, focus{}, progress{}, extent{}, nub_radius{};
+    bool closing{}, pressed{}, slid{}, opened_on_hold{};
+    Clock::time_point started{}, hover_since{}, step_due{}, shifted{};
+    std::size_t first{};
+    int edge{}, last_step{};
+    float slide{};
     std::unique_ptr<Ring> child;
     std::size_t parent_index{};
     std::optional<std::size_t> next_child;
     float first_offset{};
     bool child_input{};
-    std::optional<std::size_t> pressed_item;
     std::function<void()> next;
     std::size_t visible{}, color_page{};
     float expansion{};
-    std::vector<Bubble> bubbles(float open = 1) const;
-    std::optional<std::size_t> hit(ui::Point) const;
+    void center_focus();
+    std::vector<Bubble> bubbles(float open = 1, bool decorate = true) const;
+    std::optional<std::size_t> hit(ui::Point, bool extend = false) const;
     ui::Rect damage() const;
     float radius{};
     std::vector<RingItem> items;
@@ -113,14 +118,14 @@ struct SwitchView {
     ui::Id widget{};
 };
 struct SatelliteMotion {
-    float start{}, shift{}, from{}, target{};
-    ui::Point press{};
+    float shift{}, from{}, target{};
     ui::Id capture{}, overlay{};
     std::string group;
-    Clock::time_point released{};
+    Clock::time_point released{}, advance{};
     std::size_t count{};
-    bool scrolling{};
-    bool moving() const { return scrolling || released != Clock::time_point{}; }
+    std::optional<std::size_t> slot;
+    int edge{};
+    bool moving() const { return capture || released != Clock::time_point{}; }
 };
 struct ModifierPad {
     struct Key {
@@ -188,6 +193,12 @@ struct LiquidUI {
     };
     std::map<ui::Id, Flight> flights;
     bool fold_edges{};
+    ui::Id recalled{};
+    std::optional<std::pair<ui::Device, std::uint64_t>> reveal_contact;
+    bool tucked(ui::Id view) const {
+        auto i = poses.find(view);
+        return fold_edges && i != poses.end() && i->second.submerged >= .25f && view != recalled;
+    }
     ui::Rect walls{};
     std::map<ui::Id, ui::Id> handles;
     std::map<ui::Id, ui::Id> arcs;
@@ -221,7 +232,8 @@ struct LiquidUI {
 ui::Point orb_point(ui::Rect safe, const OrbPlacement&);
 ui::Rect orb_bounds(ui::Rect safe, const OrbPlacement&);
 std::vector<ui::Rect> satellite_bounds(ui::Rect safe, const OrbPlacement&, std::size_t count,
-                                       std::optional<float> direction = {}, const StudioLayout* workspace = nullptr);
+                                       std::optional<float> direction = {}, const StudioLayout* workspace = nullptr,
+                                       const LiquidUI* live = nullptr);
 ui::DockEdge snap_edge(ui::Rect safe, ui::Point position);
 ui::Rect orb_timeline_bounds(ui::Rect safe, const OrbPlacement&);
 }  // namespace retas::studio

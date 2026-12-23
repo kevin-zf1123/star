@@ -110,6 +110,8 @@ void PenRate::sample(const ui::Event& e) {
     if (e.type != Down && e.type != Move && e.type != PenAxis && e.type != Up)
         return;
     ++events;
+    native_samples += e.pen_samples;
+    native_batches += e.pen_batches;
     if (e.pen_vendor) {
         vendor = e.pen_vendor;
         product = e.pen_product;
@@ -177,6 +179,8 @@ void App::frame_presented() {
             if (p.ink_received == submitted->packet)
                 p.ink_received = {};
         }
+        if (!p.presentations)
+            p.first_present = now;
         p.last_present = now;
         ++p.presentations;
         p.max_drawable = std::max(p.max_drawable, window->drawable_wait_ms());
@@ -281,6 +285,28 @@ Tool App::cursor_tool() const {
         (current == Tool::Pen || current == Tool::Ink || current == Tool::Brush || current == Tool::Pencil))
         return keys.target(Tool::Eraser);
     return current;
+}
+bool App::cursor_blocked(Tool t) const {
+    if (gesture || dragging || helper_drag || free_transform || canvas_size || hover_picker || t == Tool::Hand ||
+        t == Tool::Rotate || t == Tool::Zoom || t == Tool::Dropper)
+        return false;
+    auto owner = options.tool;
+    std::string_view subtool;
+    if (pointer_event.device == ui::Device::Eraser)
+        owner = Tool::Eraser;
+    else if (const auto* rule = modifier_rule(contact_modifiers(pointer_event.modifiers))) {
+        if (rule->action == DragZoom || rule->action == DragRotate || rule->action == BrushSize)
+            return false;
+        if (auto temporary = native_tool(rule->action)) {
+            owner = *temporary;
+            subtool = rule->target;
+        }
+    } else if (transparent_ink && t == keys.target(Tool::Eraser))
+        owner = Tool::Eraser;
+    auto* preset = keys.slot(subtool.empty() ? keys.current(owner) : subtool);
+    if (preset && preset->target() == t)
+        return !supports(*preset);
+    return !supports_output(t);
 }
 float App::cursor_size(Tool t) {
     if (!project.active_id() || paper.empty())
@@ -505,7 +531,7 @@ void App::sync_cursor() {
         return;
     auto& s = scene();
     if (transform_owns_input(pointer_event) || !s.contains(Canvas) || s.modal() || s.popup() ||
-        !canvas_view.contains(*cursor) || motion || xview.open || !project.active_id() || project.blank() ||
+        !canvas_view.contains(*cursor) || motion || xview.open ||
         (!s.captured() && s.hit(*cursor, s.surface_of(Canvas)) != Canvas)) {
         clear_cursor();
         return;
@@ -513,7 +539,8 @@ void App::sync_cursor() {
     auto t = cursor_tool();
     auto style = preferences_.cursors.shape[category(t)];
     const bool sizing = size_preview.until != Clock::time_point{} || navigation == Navigation::Resize;
-    if (!sizing && preferences_.cursors.platform && style == CursorShape::Arrow &&
+    const bool blocked = !sizing && cursor_blocked(t);
+    if (!sizing && !blocked && preferences_.cursors.platform && style == CursorShape::Arrow &&
         !(preferences_.cursors.hide_drawing && (gesture || helper_drag))) {
         const auto& tip = triangle(preferences_.cursors.direction);
         window->pointer_visible(true);
@@ -540,7 +567,7 @@ void App::sync_cursor() {
     if (gesture && computed_packets < submitted_packets && !s.dirty(s.surface_of(Canvas)) &&
         (t == Tool::Pen || t == Tool::Ink || t == Tool::Eraser || t == Tool::Brush || t == Tool::Pencil))
         return;
-    float extent = style >= CursorShape::Size ? std::max(23.f, cursor_size(t) * .5f + 6) : 23;
+    float extent = !blocked && style >= CursorShape::Size ? std::max(23.f, cursor_size(t) * .5f + 6) : 23;
     if (sizing)
         extent = std::max(extent,
                           104.f + float(size_preview.width * paper.w / project.active().document->data.base.width()));
@@ -565,6 +592,18 @@ void App::paint_cursor(ui::Painter& p) {
     if (pref.hide_drawing && (gesture || helper_drag))
         return;
     auto t = cursor_tool();
+    if (cursor_blocked(t)) {
+        const auto at = *cursor;
+        // A contrasting keyline keeps the prohibition mark visible on ink
+        // and paper, including when the normal pointer is a platform arrow.
+        for (int pass : {0, 1}) {
+            auto c = ui::Color::rgb(pass ? 0x24272e : 0xffffff);
+            const float r = pass ? 10.f : 11.f;
+            p.box({at.x - r, at.y - r, 2 * r, 2 * r}, {0, 0, 0, 0}, r, c, pass ? 2.f : 4.f);
+            p.line({at.x - 6.4f, at.y - 6.4f}, {at.x + 6.4f, at.y + 6.4f}, c, pass ? 2.f : 4.f);
+        }
+        return;
+    }
     auto style = pref.shape[category(t)];
     if (style == Hidden)
         return;

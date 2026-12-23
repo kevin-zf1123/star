@@ -10,6 +10,9 @@
 #include <numeric>
 #include <thread>
 #include <utility>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 namespace retas::studio {
 namespace {
@@ -350,6 +353,9 @@ struct StrokeQueue::Worker {
         display_cv.notify_one();
     }
     void display_loop(std::stop_token stop) {
+#ifdef __APPLE__
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         while (!stop.stop_requested()) {
             std::shared_ptr<Stream> stream;
             std::optional<DisplayJob> frame;
@@ -401,6 +407,11 @@ struct StrokeQueue::Worker {
         cv.notify_one();
     }
     void run(std::stop_token stop) {
+#ifdef __APPLE__
+        // The main thread waits for this work to show a new pen sample.
+        // The spatial index and asset scans keep their normal priority.
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         auto sampler = std::make_shared<WarpSampler>(true);
         for (;;) {
             std::shared_ptr<Stream> stream;

@@ -1212,27 +1212,23 @@ void App::file_workspace(Rect b) {
     else
         button(FileSplit, FileArea, {w - 82, 4, 76, 32}, split_tip, split, v.split);
     const auto edge = toolbar > 4 ? w - 6 : w - split_width - 10;
-    icon(FileReload, FileArea, {edge - 31, toolbar, 31, 32}, Glyph::Reset, tr("files.reload"), [this] {
+    icon(FileReload, FileArea, {edge - 31, toolbar, 31, 32}, Glyph::Refresh, tr("files.reload"), [this] {
         file_view.dirty = file_view.second.dirty = true;
         file_view.status.clear();
         rebuild = true;
     });
     auto pick = [this] {
-        if (dialog)
-            return;
-        dialog = true;
-        window->open_file([this, serial = project_serial, dir = file_view.current().directory](std::string path) {
-            dialog = false;
-            if (!path.empty() && serial == project_serial)
-                import_file_item(dir, path_of(path));
-        });
+        const auto dir = file_view.current().directory;
+        choose_image(
+            dir.is_absolute() ? PickContent::FilesAndFolders : PickContent::Files,
+            [this, dir](auto file, auto lease, bool) { import_file_item(dir, std::move(file), std::move(lease)); });
     };
     const auto add = w >= 635 ? 102.f : 32.f;
     if (add > 32)
         button(FileChoose, FileArea, {edge - add - 36, toolbar, add, 32}, tr("files.import"), pick);
     else
-        icon(FileChoose, FileArea, {edge - add - 36, toolbar, add, 32}, Glyph::Add, tr("files.import"), pick);
-    icon(FileNew, FileArea, {edge - add - 72, toolbar, 32, 32}, Glyph::Folder, tr("files.new_folder"), [this] {
+        icon(FileChoose, FileArea, {edge - add - 36, toolbar, add, 32}, Glyph::ImportIn, tr("files.import"), pick);
+    icon(FileNew, FileArea, {edge - add - 72, toolbar, 32, 32}, Glyph::NewFolder, tr("files.new_folder"), [this] {
         file_view.edit.clear();
         file_view.error.clear();
         file_view.editor = Edit::Folder;
@@ -1249,7 +1245,7 @@ void App::file_workspace(Rect b) {
             false, canRename);
     else
         icon(
-            FileRename, FileArea, {edge - add - 144, toolbar, 32, 32}, Glyph::Pencil, tr("files.rename"),
+            FileRename, FileArea, {edge - add - 144, toolbar, 32, 32}, Glyph::RenameItem, tr("files.rename"),
             [this] { rename_files(); }, false, canRename);
     if (v.split) {
         Widget divider{dynamic_id++, FileArea, Kind::Group, {grid.width + 2, grid.top, 1, grid.height}};
@@ -1298,7 +1294,7 @@ void App::file_workspace(Rect b) {
             if (unlink_width > 40)
                 button(FileUnlink, FileArea, link, tr("files.unlink"), unlink, false, enabled, tr("files.unlink_hint"));
             else
-                icon(FileUnlink, FileArea, link, Glyph::Link, tr("files.unlink"), unlink, false, enabled);
+                icon(FileUnlink, FileArea, link, Glyph::BreakLink, tr("files.unlink"), unlink, false, enabled);
         }
         button(
             FileOpen, FileArea, {w - half - 6, y + 24, half, 30}, tr(folder ? "files.enter" : "files.view"),

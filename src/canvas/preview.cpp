@@ -2013,9 +2013,18 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
                 if (!layer.planes[p].common.flags[1])
                     continue;
                 auto item = mapped_plane(layer.planes[p]);
-                if (options.retain_edit_buffers && layer.planes[p].raster && layer.planes[p].raster->can_edit() &&
-                    item.raster && item.raster->can_edit() && !item.text_masks)
-                    scene->raster_slots.emplace(std::pair{i, p}, scene->sources.size());
+                // A line plane keeps its native bit grid. The source already
+                // holds the sampling pitch, density and ink, so edits need
+                // only replace its tiles, just like a color raster.
+                const auto& grid = layer.planes[p].raster;
+                if (options.retain_edit_buffers && grid && item.raster && !item.text_masks) {
+                    const bool binary = grid->depth == 1 && item.raster->depth == 1 &&
+                                        grid->width == item.raster->width && grid->height == item.raster->height &&
+                                        grid->resolution == item.raster->resolution && grid->color_order == 0 &&
+                                        item.raster->color_order == 0 && item.scale > 0;
+                    if (binary || (grid->can_edit() && item.raster->can_edit()))
+                        scene->raster_slots.emplace(std::pair{i, p}, scene->sources.size());
+                }
                 scene->sources.push_back(std::move(item));
             }
         if (!cached && !options.retain_edit_buffers && (layer.family & 0x20000000u) && !options.plane_mode &&

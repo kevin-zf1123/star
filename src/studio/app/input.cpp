@@ -1093,7 +1093,44 @@ InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bo
         return b.name == "LIGHTTABLEPALETTE_HIDEALL" || b.name == "LIGHTTABLEPALETTE_SHOWALL";
     });
     read(j.at("tools"), p.tools);
-    std::erase_if(p.tools, [](const auto& b) { return !native_tool(b.name); });
+    std::erase_if(p.tools, [](const auto& b) { return !native_tool(b.name) && !palette_binding(b.name); });
+    if (auto item = j.find("palette"); item != j.end()) {
+        const auto& palette = *item;
+        auto load = [&](auto& table, const char* key) {
+            if (palette.contains(key))
+                palette.at(key).get_to(table);
+        };
+        load(p.custom_classes, "classes");
+        std::erase_if(p.custom_classes,
+                      [](const auto& row) { return !row.first.starts_with("#class/") || row.second.empty(); });
+        load(p.box_parent, "parent");
+        std::erase_if(p.box_parent, [&](const auto& row) {
+            return !toolbox_owner(row.first) ||
+                   (row.second.starts_with("#class/") && !p.custom_classes.contains(row.second));
+        });
+        load(p.last_choice, "choice");
+        if (palette.contains("symbols"))
+            for (auto& [key, value] : palette.at("symbols").items()) {
+                ToolSymbol style;
+                style.icon = native_tool(value.value("icon", std::string{}));
+                if (value.contains("background"))
+                    style.background = value.at("background").get<unsigned>() & 0xffffff;
+                if (style.icon || style.background)
+                    p.tool_symbols.emplace(key, style);
+            }
+    }
+    std::erase_if(p.tools,
+                  [&](const auto& b) { return b.name.starts_with("#class/") && !p.custom_classes.contains(b.name); });
+    if (auto item = j.find("shortcutView"); item != j.end()) {
+        auto& view = p.shortcuts.emplace();
+        view.category = std::min(item->value("category", 3u), 4u);
+        view.name = item->value("name", std::string{});
+        view.subtool = item->value("subtool", std::string{});
+        view.scope = item->value("scope", std::string{});
+        view.scroll = std::clamp(item->value("scroll", 0.f), 0.f, 1.e7f);
+        view.expanded = item->value("expanded", std::set<std::string>{});
+        view.collapsed = item->value("collapsed", std::set<std::string>{});
+    }
     if (!complete) {
         read(defaults.at("workbench"), p.menu);
         if (p.command_control)
@@ -1453,6 +1490,24 @@ std::string InputProfile::encoded(const StrokeOptions& options) const {
     };
     put("commands", menu);
     put("tools", tools);
+    auto& palette = j["palette"] = Json::object();
+    palette["classes"] = custom_classes;
+    palette["parent"] = box_parent;
+    palette["choice"] = last_choice;
+    auto& symbols = palette["symbols"] = Json::object();
+    for (const auto& [id, style] : tool_symbols) {
+        if (style.icon)
+            symbols[id]["icon"] = tool_code(*style.icon);
+        if (style.background)
+            symbols[id]["background"] = *style.background;
+    }
+    if (shortcuts)
+        j["shortcutView"] = {{"category", shortcuts->category},  {"name", shortcuts->name},
+                             {"subtool", shortcuts->subtool},    {"scope", shortcuts->scope},
+                             {"scroll", shortcuts->scroll},      {"expanded", shortcuts->expanded},
+                             {"collapsed", shortcuts->collapsed}};
+    else
+        j.erase("shortcutView");
     j["actions"] = Json::array();
     for (auto& action : actions)
         j["actions"].push_back({{"id", action.id}, {"title", action.title}, {"steps", action.steps}});

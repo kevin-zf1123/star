@@ -10,6 +10,9 @@ import android.provider.OpenableColumns;
 import android.util.AtomicFile;
 import android.util.Log;
 import android.widget.Toast;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.WindowManager;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -79,9 +82,141 @@ public final class StarActivity extends SDLActivity {
     private final Map<Integer, Boolean> pending = new HashMap<>();
     private final Map<String, FileObserver> exports = new HashMap<>();
 
+    // SurfaceView can otherwise stretch the previous buffer while Vulkan
+    // recreates the swapchain. Finish the system redraw from the first
+    // correctly sized frame, without blocking the main looper on SDL.
+    private final class Redraw implements SurfaceHolder.Callback2 {
+        private volatile Runnable pending;
+        private int width, height;
+        @Override public void surfaceCreated(SurfaceHolder holder) {}
+        @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+            width = w;
+            height = h;
+        }
+        @Override public void surfaceDestroyed(SurfaceHolder holder) { finish(pending); }
+        @Override public void surfaceRedrawNeeded(SurfaceHolder holder) {}
+        @Override public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable done) {
+            finish(pending);
+            pending = done;
+            // Cover cold startup, a hidden Activity and a lost graphics device.
+            getWindow().getDecorView().postDelayed(() -> finish(done), 1000);
+        }
+        private void finish(Runnable done) {
+            if (done == null || done != pending) return;
+            pending = null;
+            done.run();
+        }
+        void submitted(int w, int h) {
+            Runnable done = pending;
+            if (done == null) return;
+            runOnUiThread(() -> {
+                if (width == w && height == h) finish(done);
+            });
+        }
+    }
+    // Retain a single, unscaled view of the previous surface during a
+    // quarter turn. SurfaceView itself can stretch its last buffer before
+    // the Vulkan swapchain receives the new extent.
+    private final class RotationCover extends android.view.View {
+        final android.graphics.Bitmap pixels;
+        final int angle;
+        boolean copied;
+        RotationCover(int width, int height, int angle) {
+            super(StarActivity.this);
+            this.angle = angle;
+            pixels = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            if (!copied) return;
+            canvas.drawColor(0xff1a1b20);
+            canvas.translate(getWidth() * .5f, getHeight() * .5f);
+            canvas.rotate(angle);
+            canvas.drawBitmap(pixels, -pixels.getWidth() * .5f, -pixels.getHeight() * .5f, null);
+        }
+        void release() {
+            if (rotationCover == this) rotationCover = null;
+            if (mLayout != null && getParent() == mLayout) mLayout.removeView(this);
+        }
+    }
+    private volatile RotationCover rotationCover;
+    private int surfaceRotation;
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        int rotation = SDLActivity.getCurrentRotation();
+        int delta = surfaceRotation - rotation;
+        surfaceRotation = rotation;
+        if (orientationLocked && mSurface instanceof SurfaceView && delta % 180 != 0 && mLayout != null) {
+            SurfaceView surface = (SurfaceView)mSurface;
+            int width = surface.getWidth(), height = surface.getHeight();
+            if (width > 0 && height > 0 && surface.getHolder().getSurface().isValid()) {
+                if (rotationCover != null) rotationCover.release();
+                try {
+                    RotationCover cover = new RotationCover(width, height, delta);
+                    rotationCover = cover;
+                    mLayout.addView(cover, -1, -1);
+                    mLayout.getViewTreeObserver().addOnPreDrawListener(
+                        new android.view.ViewTreeObserver.OnPreDrawListener() {
+                            @Override public boolean onPreDraw() {
+                                if (rotationCover == cover && !cover.copied) return false;
+                                mLayout.getViewTreeObserver().removeOnPreDrawListener(this);
+                                return true;
+                            }
+                        });
+                    android.view.PixelCopy.request(surface, cover.pixels, result -> {
+                        if (rotationCover != cover) return;
+                        if (result == android.view.PixelCopy.SUCCESS) {
+                            cover.copied = true;
+                            cover.invalidate();
+                        } else cover.release();
+                    }, new android.os.Handler(getMainLooper()));
+                    cover.postDelayed(cover::release, 1500);
+                } catch (RuntimeException | OutOfMemoryError failure) {
+                    if (rotationCover != null) rotationCover.release();
+                }
+            }
+        }
+        super.onConfigurationChanged(config);
+        // A display rotation is also possible without an accelerometer.
+        if (mSurface != null && mCurrentRotation != rotation) {
+            mCurrentRotation = rotation;
+            SDLActivity.onNativeRotationChanged(rotation);
+        }
+    }
+    private final Redraw redraw = new Redraw();
+    private volatile boolean orientationLocked;
+    public void windowPresented(int width, int height, boolean locked) {
+        redraw.submitted(width, height);
+        RotationCover cover = rotationCover;
+        if (cover != null && (width != cover.pixels.getWidth() || height != cover.pixels.getHeight())) {
+            runOnUiThread(() -> {
+                if (cover == rotationCover && width == redraw.width && height == redraw.height)
+                    cover.postOnAnimation(() -> cover.postOnAnimation(cover::release));
+            });
+        }
+        if (orientationLocked == locked) return;
+        orientationLocked = locked;
+        runOnUiThread(() -> {
+            WindowManager.LayoutParams layout = getWindow().getAttributes();
+            layout.rotationAnimation = orientationLocked ? WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+                                                          : WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS;
+            getWindow().setAttributes(layout);
+        });
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        surfaceRotation = SDLActivity.getCurrentRotation();
+        if (mSurface != null) {
+            ((SurfaceView)mSurface).getHolder().addCallback(redraw);
+            mSurface.setOnDragListener((view, event) -> {
+                ImageTarget target = imageTarget;
+                return target != null && target.drag(view, event);
+            });
+        }
+        WindowManager.LayoutParams layout = getWindow().getAttributes();
+        layout.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS;
+        getWindow().setAttributes(layout);
         // STAR's async catalog loader expects ordinary files in a stable directory.
         for (String locale : new String[]{"zh-Hans", "ja", "en"}) {
             String resource = "locales/" + locale + ".msgpack";
@@ -302,12 +437,215 @@ public final class StarActivity extends SDLActivity {
         }
     }
 
+    // Files and the system photo picker grant read access only to the chosen
+    // items. Copy into the current card's leased directory off the UI thread.
+    private static final int PICK_IMAGES = 0x5356;
+    private final class ImageTarget {
+        final File base;
+        final boolean multiple, folders, images;
+        volatile android.graphics.RectF area;
+        private volatile boolean loading;
+        private String state;
+        ImageTarget(File folder, boolean multi, boolean dirs, boolean pictures) {
+            base = folder;
+            multiple = multi;
+            folders = dirs;
+            images = pictures;
+        }
+        synchronized void location(String text) {
+            if (!loading) state = text;
+        }
+        synchronized void finish(String text) {
+            loading = true;
+            state = text;
+        }
+        synchronized byte[] poll() {
+            String event = state;
+            if (event == null) return null;
+            state = null;
+            if (event.startsWith("[")) loading = false;
+            return event.getBytes(StandardCharsets.UTF_8);
+        }
+        boolean drag(android.view.View view, android.view.DragEvent event) {
+            boolean over = area.contains(event.getX()/Math.max(1,view.getWidth()),
+                                         event.getY()/Math.max(1,view.getHeight()));
+            switch (event.getAction()) {
+                case android.view.DragEvent.ACTION_DRAG_STARTED:
+                    if (event.getClipDescription() == null || loading) return false;
+                    location("enter");
+                    return true;
+                case android.view.DragEvent.ACTION_DRAG_ENTERED:
+                case android.view.DragEvent.ACTION_DRAG_LOCATION:
+                    location(over ? "over" : "enter");
+                    return true;
+                case android.view.DragEvent.ACTION_DRAG_EXITED:
+                case android.view.DragEvent.ACTION_DRAG_ENDED:
+                    location("leave");
+                    return true;
+                case android.view.DragEvent.ACTION_DROP:
+                    if (!over || event.getClipData() == null || loading) return false;
+                    var grant = requestDragAndDropPermissions(event);
+                    receive(event.getClipData(), grant);
+                    return true;
+                default: return false;
+            }
+        }
+        void receive(android.content.ClipData clip, android.view.DragAndDropPermissions grant) {
+            finish("loading");
+            new Thread(() -> {
+                var result = new org.json.JSONArray();
+                try {
+                    if (clip == null || clip.getItemCount() == 0) {
+                        finish("[]");
+                        return;
+                    }
+                    // Reject the entire drop before opening any provider stream.
+                    if (!multiple && clip.getItemCount() > 1) {
+                        finish("[\"\",\"\"]");
+                        return;
+                    }
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        try {
+                            if (uri == null || !"content".equals(uri.getScheme()))
+                                throw new IOException("Missing provider URI");
+                            File group = Files.createTempDirectory(base.toPath(), "in-").toFile();
+                            if (DocumentsContract.isTreeUri(uri) ||
+                                DocumentsContract.Document.MIME_TYPE_DIR.equals(getContentResolver().getType(uri))) {
+                                String id = DocumentsContract.isTreeUri(uri) ? DocumentsContract.getTreeDocumentId(uri)
+                                                                            : DocumentsContract.getDocumentId(uri);
+                                Uri root = DocumentsContract.isTreeUri(uri) ?
+                                    DocumentsContract.buildDocumentUriUsingTree(uri, id) : uri;
+                                File dir = new File(group, filename(root));
+                                Files.createDirectory(dir.toPath());
+                                if (folders) importTree(uri, id, dir);
+                                result.put(dir.getAbsolutePath());
+                            } else {
+                                String name = filename(uri);
+                                if (name.indexOf('.') < 0) {
+                                    String type = getContentResolver().getType(uri);
+                                    String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+                                    if (ext != null && ext.matches("[a-zA-Z0-9]+")) name += "." + ext;
+                                }
+                                File file = new File(group, name);
+                                readInto(uri, file);
+                                result.put(file.getAbsolutePath());
+                            }
+                        } catch (IOException | RuntimeException failure) {
+                            result.put("");
+                        }
+                    }
+                    finish(result.toString());
+                } finally {
+                    if (grant != null) grant.release();
+                }
+            }, "STAR image import").start();
+        }
+        void readInto(Uri item, File destination) throws IOException {
+            if (!destination.createNewFile()) throw new IOException("Duplicate provider item");
+            try (InputStream in = getContentResolver().openInputStream(item);
+                 OutputStream out = new FileOutputStream(destination)) {
+                copy(in, out);
+            }
+        }
+        void importTree(Uri tree, String root, File folder) throws IOException {
+            var seen = new java.util.HashSet<String>();
+            var work = new java.util.ArrayDeque<android.util.Pair<String, File>>();
+            work.add(android.util.Pair.create(root, folder));
+            String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, OpenableColumns.DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE};
+            boolean viaTree = DocumentsContract.isTreeUri(tree);
+            while (!work.isEmpty()) {
+                var parent = work.remove();
+                if (!seen.add(parent.first)) throw new IOException("Cycle in provider folder");
+                Uri children = viaTree ? DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent.first)
+                                       : DocumentsContract.buildChildDocumentsUri(tree.getAuthority(), parent.first);
+                try (Cursor c = getContentResolver().query(children, columns, null, null, null)) {
+                    if (c == null) throw new IOException("Cannot list folder");
+                    while (c.moveToNext()) {
+                        String id = c.getString(0), name = checkedName(c.getString(1));
+                        String mime = c.getString(2);
+                        File target = new File(parent.second, name);
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                            Files.createDirectory(target.toPath());
+                            work.add(android.util.Pair.create(id, target));
+                        } else if (!images || (mime != null && mime.startsWith("image/")) ||
+                                name.matches("(?i).+\\.(clip|cel|dga|psd|psb|tga|tiff?|jpe?g|png|bmp|dib|exr|heif|heic|webp|avif|gif|jp2|jxl|sgi|pic|rla)")) {
+                            Uri child = viaTree ? DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                                                : DocumentsContract.buildDocumentUri(tree.getAuthority(), id);
+                            readInto(child, target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private volatile ImageTarget imageTarget;
+    private ImageTarget requestedImages;
+    public void imageTarget(byte[] root, float left, float top, float right, float bottom,
+                            boolean multiple, boolean folders, boolean images) {
+        if (root.length == 0) {
+            imageTarget = null;
+            return;
+        }
+        File folder = new File(new String(root, StandardCharsets.UTF_8));
+        ImageTarget current = imageTarget;
+        if (current == null || !folder.equals(current.base))
+            current = new ImageTarget(folder, multiple, folders, images);
+        current.area = new android.graphics.RectF(left, top, right, bottom);
+        imageTarget = current;
+    }
+    public byte[] pickedImages() {
+        ImageTarget target = imageTarget;
+        return target == null ? null : target.poll();
+    }
+    public void chooseImages(int kind) {
+        ImageTarget target = imageTarget;
+        if (target == null) throw new IllegalStateException("Missing image target");
+        runOnUiThread(() -> {
+            if (target != imageTarget) return;
+            requestedImages = target;
+            try {
+                Intent pick;
+                if (kind == 2) {
+                    pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                } else if (kind == 0 && android.os.Build.VERSION.SDK_INT >= 33) {
+                    pick = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+                    if (target.multiple) pick.putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX,
+                            android.provider.MediaStore.getPickImagesMaxLimit());
+                } else {
+                    pick = new Intent(kind == 0 ? Intent.ACTION_GET_CONTENT : Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(kind == 0 ? "image/*" : "*/*")
+                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, target.multiple);
+                }
+                super.startActivityForResult(pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), PICK_IMAGES);
+            } catch (android.content.ActivityNotFoundException missing) {
+                try {
+                    super.startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT)
+                        .setType(kind == 0 ? "image/*" : "*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, target.multiple), PICK_IMAGES);
+                } catch (RuntimeException unavailable) {
+                    target.finish("[\"\"]");
+                    requestedImages = null;
+                }
+            } catch (RuntimeException unavailable) {
+                target.finish("[\"\"]");
+                requestedImages = null;
+            }
+        });
+    }
+
+    private static String checkedName(String name) throws IOException {
+        if (name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..") &&
+            name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0) return name;
+        throw new IOException("Invalid provider name");
+    }
+
     private String filename(Uri uri) throws IOException {
         try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst() && !c.isNull(0)) {
-                String name = c.getString(0);
-                if (!name.isEmpty() && !name.equals(".") && !name.equals("..") &&
-                    name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0) return name;
+                return checkedName(c.getString(0));
             }
         }
         throw new IOException("Invalid document name");
@@ -357,6 +695,18 @@ public final class StarActivity extends SDLActivity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         Uri uri = data == null ? null : data.getData();
+        if (code == PICK_IMAGES) {
+            ImageTarget target = requestedImages;
+            requestedImages = null;
+            if (target != null && target == imageTarget) {
+                android.content.ClipData items = result == RESULT_OK && data != null ? data.getClipData() : null;
+                if (result == RESULT_OK && items == null && uri != null)
+                    items = android.content.ClipData.newRawUri("", uri);
+                if (items == null) target.finish("[]");
+                else target.receive(items, null);
+            }
+            return;
+        }
         if (code == CSP_DIRECTORY) {
             if (result != RESULT_OK || uri == null || !"content".equals(uri.getScheme())) {
                 cspSelection = new byte[0];

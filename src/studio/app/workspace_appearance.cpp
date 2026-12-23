@@ -63,12 +63,12 @@ bool WorkspaceAppearance::managed_image(std::string_view name) {
            name.substr(0, split).find_first_not_of("0123456789") == name.npos &&
            name.substr(split + 1).find_first_not_of("0123456789") == name.npos;
 }
-void App::load_background(fs::path path, bool restoring) {
+void App::load_background(fs::path path, bool restoring, std::shared_ptr<void> lease) {
     if (path.empty() || background_job.valid())
         return;
     background_error.clear();
     auto wake = window->waker();
-    background_job = std::async(std::launch::async, [file = std::move(path), restoring, wake] {
+    background_job = std::async(std::launch::async, [file = std::move(path), restoring, wake, lease = std::move(lease)] {
         try {
             if (restoring && !fs::is_regular_file(fs::symlink_status(file)))
                 throw std::runtime_error("reference.missing");
@@ -229,28 +229,14 @@ float App::workspace_appearance_controls(ui::Id body, float y, float width) {
     const bool loading = background_job.valid();
     const auto col = std::min(171.f, width * .4f);
     const auto field = width - col;
-#ifdef RETAS_MOBILE
-    button(
-        LockOrientation, body, {0, y, width, 32}, tr("display.lockOrientation"),
-        [this] {
-            appearance.lock_orientation = !appearance.lock_orientation;
-            poll_display();
-            rebuild = true;
-        },
-        appearance.lock_orientation, true, tr("display.lockHint"));
-    y += 38;
-#endif
     label(dynamic_id++, body, {0, y, col - 4, 32}, tr("display.wallpaper"), 13);
     button(
         ChooseBackdrop, body, {col, y, field - 76, 32}, tr(loading ? "display.loading" : "display.choose"),
         [this] {
             if (dialog || background_job.valid())
                 return;
-            dialog = true;
-            window->open_file([this](std::string file) {
-                dialog = false;
-                if (!file.empty())
-                    load_background(fs::absolute(path_of(file)));
+            choose_image(PickContent::Image, [this](auto file, auto lease, bool) {
+                load_background(fs::absolute(file), false, std::move(lease));
             });
         },
         false, !loading, appearance.name);

@@ -443,8 +443,6 @@ void App::layer_command(std::string_view command) {
         const auto insert = data.layers[i].family == 0x40001000 ? i : i + 1;
         doc.insert_layer(insert, make_layer(data.base, {}), tr("layers.new_raster"));
         resolve_tool();
-        if (options.tool == Tool::Hand && !supports(preferred_tools[std::size_t(mode)]) && supports(Tool::Ink))
-            select_tool(Tool::Ink);
         refresh();
         message(tr("layers.raster_ready") + std::to_string(insert + 1) + ".1");
         return;
@@ -679,7 +677,7 @@ void App::layer_panel(Box b) {
     else if (data.active_plane() && width >= 72)
         appearance_controls(width, y, edit);
     const bool roomy = width >= 196;
-    const float step = std::min(35.f, (width - 3) / (roomy ? 8 : 6));
+    const float step = std::min(35.f, std::max(1.f, (width - 3) / (roomy ? 9 : 7)));
     float x = 4;
     auto action = [&](Id id, Glyph image, const char* text, const char* cmd, bool enabled = true) {
         icon(
@@ -688,6 +686,10 @@ void App::layer_panel(Box b) {
         x += step;
     };
     action(15710, Glyph::Add, "layers.new", "CEL_LAYER_NEW");
+    icon(
+        LayerImport, 27200, {x, y, step, 31}, Glyph::ImportIn, tr("picture.addLayer"), [this] { pick_layer_images(); },
+        false, edit, 17);
+    x += step;
     icon(
         27205, 27200, {x, y, step, 31}, Glyph::Folder, tr("layers.empty_group"),
         [this, view] {
@@ -705,7 +707,7 @@ void App::layer_panel(Box b) {
         false, edit, 17);
     x += step;
     action(15711, Glyph::Layers, "layers.properties", "STUDIO_LAYER");
-    action(15712, Glyph::Sliders, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
+    action(15712, Glyph::PlaneStack, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
     action(15713, Glyph::Duplicate, "layers.copy_plane", "STUDIO_COPY_PLANE", document.can_copy_current_plane());
     if (roomy) {
         action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP",
@@ -744,10 +746,10 @@ void App::layer_panel(Box b) {
             [this] { request_shadow(true); }, false, edit && vectors && !shadows.contains(project.active_id()),
             tr("shadow.hint"));
         icon(
-            15725, 27200, {span + 9, y, 32, 29}, Glyph::Link, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
+            15725, 27200, {span + 9, y, 32, 29}, Glyph::ShadeAuto, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
             preferences_.auto_shadow, true, 16);
         icon(
-            15726, 27200, {span + 45, y, 32, 29}, Glyph::Bucket, tr("shadow.new"),
+            15726, 27200, {span + 45, y, 32, 29}, Glyph::ShadowLayer, tr("shadow.new"),
             [this] { layer_command("STUDIO_NEW_SHADOW"); }, false,
             edit && data.dga && !data.unrestored_external_content &&
                 std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
@@ -837,9 +839,16 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
     };
     float y = 2;
     const float eye = std::min(30.f, width * .2f);
-    auto visibility = [&](std::size_t i, std::optional<std::size_t> j, bool on, float height, float x) {
+    // Indent the artwork names only. Every row shares the same two
+    // leading columns, even inside nested folders and on narrow panels.
+    const float mark = std::min(24.f, width * .15f);
+    const float check_x = 3 + eye + 1;
+    const float content = check_x + mark + 2;
+    const float disclosure = std::min(25.f, width * .17f);
+    const float fold_x = width - disclosure;
+    auto visibility = [&](std::size_t i, std::optional<std::size_t> j, bool on, float height) {
         icon(
-            dynamic_id++, 27201, {x, y, eye, height}, on ? Glyph::Eye : Glyph::EyeOff,
+            dynamic_id++, 27201, {3, y, eye, height}, on ? Glyph::Eye : Glyph::EyeOff,
             tr(on ? "layers.hide" : "layers.show"),
             [this, i, j, on, ready] {
                 if (!ready())
@@ -854,7 +863,8 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
     folders::Tree tree(data);
     auto visit = [&](auto&& self, folders::Id parent, unsigned depth) -> void {
         const auto& members = tree.at(parent).children;
-        const float indent = std::min(width * .25f, 12.f * depth);
+        const float indent = std::min({width * .25f, 12.f * depth, std::max(0.f, fold_x - content - 60)});
+        const float left = content + indent;
         for (std::size_t pos = members.size(); pos-- > 0;) {
             auto entry = members[pos];
             if (entry.folder) {
@@ -864,7 +874,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 const bool closed = state.folded_groups.contains(id);
                 stack->entries.push_back({entry, parent, pos, f.children.size(), y, y + 32});
                 icon(
-                    dynamic_id++, 27201, {3 + indent, y, eye, 30}, group.visible ? Glyph::Eye : Glyph::EyeOff,
+                    dynamic_id++, 27201, {3, y, eye, 30}, group.visible ? Glyph::Eye : Glyph::EyeOff,
                     tr("layers.groupVisible"),
                     [this, id, ready] {
                         if (!ready())
@@ -873,9 +883,8 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         refresh();
                     },
                     false, edit, 16);
-                auto left = 3 + indent + eye;
                 icon(
-                    dynamic_id++, 27201, {left, y, 24, 30}, closed ? Glyph::Expand : Glyph::Down,
+                    dynamic_id++, 27201, {fold_x, y, disclosure, 30}, closed ? Glyph::Expand : Glyph::Down,
                     tr(closed ? "layers.expand_group" : "layers.fold_group"),
                     [this, id, view] {
                         auto& folded = panels.layout.panels.at(view).folded_groups;
@@ -884,18 +893,16 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         rebuild = true;
                     },
                     false, true, 14);
-                left += 25;
                 const auto marked = checked_art().groups.contains(id);
                 icon(
-                    dynamic_id++, 27201, {left, y, 23, 30}, marked ? Glyph::Check : Glyph::Rectangle, tr("area.group"),
+                    dynamic_id++, 27201, {check_x, y, mark, 30}, marked ? Glyph::Check : Glyph::Rectangle, tr("area.group"),
                     [this, id, ready] {
                         if (ready())
                             toggle_group(id);
                     },
                     marked, edit, 14);
-                left += 24;
                 auto name = folder_title(group);
-                Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, width - left), 30}};
+                Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, fold_x - left), 30}};
                 folder.selected = state.editing_group == id;
                 folder.accessible_name = name;
                 folder.tip = tr("layers.drag_group");
@@ -939,12 +946,10 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             const float row_height = std::max(23.f, 29.f * appearance.layer_size / 100);
             stack->entries.push_back({entry, parent, pos, 0, y, y + row_height + 1});
             const auto title = layer_title(i);
-            const auto start = 3 + indent;
-            visibility(i, {}, bool(l.common.flags[1]), row_height, start);
-            auto left = start + eye;
+            visibility(i, {}, bool(l.common.flags[1]), row_height);
             if (foldable) {
                 icon(
-                    dynamic_id++, 27201, {left, y, 23, row_height}, folded ? Glyph::Expand : Glyph::Down,
+                    dynamic_id++, 27201, {fold_x, y, disclosure, row_height}, folded ? Glyph::Expand : Glyph::Down,
                     tr(folded ? "layers.expand_planes" : "layers.fold_planes"),
                     [this, view, uid] {
                         auto& set = panels.layout.panels.at(view).folded_layers;
@@ -953,19 +958,16 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         rebuild = true;
                     },
                     false, true, 13);
-                left += 23;
             }
-            const auto mark = std::min(24.f, width * .13f);
             const bool checked = checked_art().layers.contains(uid);
             icon(
-                dynamic_id++, 27201, {left, y, mark, row_height}, checked ? Glyph::Check : Glyph::Rectangle,
+                dynamic_id++, 27201, {check_x, y, mark, row_height}, checked ? Glyph::Check : Glyph::Rectangle,
                 tr("area.layer"),
                 [this, i, ready] {
                     if (ready())
                         toggle_art(i, {});
                 },
                 checked, edit && !l.opaque, 14);
-            left += mark + 2;
             auto line = title + (l.common.flags[0] ? tr("palettes.locked") : "");
             if (l.common.opacity != 100)
                 line += "  " + std::to_string(l.common.opacity) + "%";
@@ -981,15 +983,16 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 if (rename)
                     layer_command("STUDIO_LAYER");
             };
-            const bool rename = width - left >= 124;
+            const float right = foldable ? fold_x : width;
+            const bool rename = right - left >= 124;
             if (rename)
                 icon(
-                    dynamic_id++, 27201, {width - 26, y, 26, row_height}, Glyph::Pencil, tr("layers.rename"),
+                    dynamic_id++, 27201, {right - 26, y, 26, row_height}, Glyph::RenameItem, tr("layers.rename"),
                     [edit_layer] { edit_layer(true); }, false, edit && !l.opaque, 14);
             Widget owner{dynamic_id++,
                          27201,
                          Kind::Button,
-                         {left, y, std::max(1.f, width - left - (rename ? 27 : 0)), row_height}};
+                         {left, y, std::max(1.f, right - left - (rename ? 27 : 0)), row_height}};
             owner.plain = true;
             owner.accessible_name = line;
             owner.tip = tr("layers.drag_owner");
@@ -1044,13 +1047,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             rows->lanes[i + 1] = {port, {y}, false};
             for (std::size_t j = l.planes.size(); j-- > 0;) {
                 const auto& plane = l.planes[j];
-                const float child = std::min(width * .29f, start + 13);
+                const float child = left + std::clamp(width - left - 60, 0.f, 13.f);
                 std::string name = plane_title(i, j);
                 float height = std::max(22.f, (compact ? 28.f : 35.f) * appearance.layer_size / 100);
-                visibility(i, j, bool(plane.common.flags[1]), height, child);
+                visibility(i, j, bool(plane.common.flags[1]), height);
                 const bool marked = checked || checked_art().planes.contains({uid, plane.common.runtime_identity});
                 icon(
-                    dynamic_id++, 27201, {child + eye + 1, y, mark, height}, marked ? Glyph::Check : Glyph::Rectangle,
+                    dynamic_id++, 27201, {check_x, y, mark, height}, marked ? Glyph::Check : Glyph::Rectangle,
                     tr("area.plane"),
                     [this, i, j, ready] {
                         if (ready())
@@ -1060,7 +1063,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 Widget w{dynamic_id++,
                          27201,
                          Kind::Button,
-                         {child + eye + mark + 3, y, std::max(1.f, width - child - eye - mark - 3), height}};
+                         {child, y, std::max(1.f, width - child), height}};
                 w.plain = true;
                 w.selected = int(i) == data.current_layer && int(j) == l.current_plane;
                 auto index = std::to_string(i + 1) + "." + std::to_string(j + 1);

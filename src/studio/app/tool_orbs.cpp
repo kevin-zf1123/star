@@ -19,19 +19,19 @@ const OrbGroup families[] = {
      {Tool::Rectangle, Tool::Wand, Tool::Trace, Tool::SelectLine, Tool::Transform, Tool::Object}},
     {"fill", Glyph::Bucket, "cursor.fill", {Tool::Bucket, Tool::Dropper, Tool::Dust}},
     {"move", Glyph::Move, "liquid.move_group", {Tool::Move, Tool::LightMove}},
-    {"mix", Glyph::Brush, "studioTools.mix", {Tool::Mix}},
-    {"liquify", Glyph::Push, "studioTools.liquify", {Tool::Liquify}},
-    {"fillRegion", Glyph::Bucket, "studioTools.fillRegion", {Tool::FillRegion}},
-    {"gradient", Glyph::Palette, "studioTools.gradient", {Tool::Gradient}},
+    {"mix", Glyph::ColorMix, "studioTools.mix", {Tool::Mix}},
+    {"liquify", Glyph::Liquify, "studioTools.liquify", {Tool::Liquify}},
+    {"fillRegion", Glyph::FillArea, "studioTools.fillRegion", {Tool::FillRegion}},
+    {"gradient", Glyph::GradientRamp, "studioTools.gradient", {Tool::Gradient}},
     {"selectRegion", Glyph::Lasso, "studioTools.selectRegion", {Tool::SelectRegion}},
     {"ruler", Glyph::Ruler, "studioTools.ruler", {Tool::Ruler}},
-    {"clone", Glyph::Duplicate, "studioTools.clone", {Tool::Clone}},
-    {"dot", Glyph::Grid, "studioTools.dot", {Tool::Dot}},
-    {"figures", Glyph::Shape, "studioTools.figures", {Tool::Figure}},
-    {"comic", Glyph::Grid, "studioTools.comic", {Tool::Comic}},
-    {"effects", Glyph::Line, "studioTools.effects", {Tool::Effects}},
-    {"redraw", Glyph::Curve, "studioTools.redraw", {Tool::Redraw}},
-    {"pickLayer", Glyph::Layers, "studioTools.pickLayer", {Tool::LayerPick}},
+    {"clone", Glyph::Stamp, "studioTools.clone", {Tool::Clone}},
+    {"dot", Glyph::PixelPen, "studioTools.dot", {Tool::Dot}},
+    {"figures", Glyph::FigureTools, "studioTools.figures", {Tool::Figure}},
+    {"comic", Glyph::SpeechBubble, "studioTools.comic", {Tool::Comic}},
+    {"effects", Glyph::Starburst, "studioTools.effects", {Tool::Effects}},
+    {"redraw", Glyph::Retrace, "studioTools.redraw", {Tool::Redraw}},
+    {"pickLayer", Glyph::PickLayer, "studioTools.pickLayer", {Tool::LayerPick}},
     {"hand", Glyph::Pan, "liquid.view_group", {Tool::Hand, Tool::Zoom, Tool::Rotate}},
 };
 template <class T, class Key> void ordered(std::vector<T>& values, const std::vector<std::string>& ids, Key key) {
@@ -72,24 +72,25 @@ std::vector<const OrbGroup*> orb_groups(const LiquidSettings& preferences) {
 }
 const OrbGroup& App::tool_family(Tool t, std::string_view preset) const {
     auto* slot = keys.slot(preset.empty() ? keys.current(t) : preset);
-    return orb_group(slot && slot->tool == t ? slot->shelf() : t);
+    auto owner = slot && slot->tool == t ? slot->shelf() : t;
+    return palette_group(keys.parent_of(owner, slot ? slot->shelf_group : std::string_view{}), owner);
 }
 const OrbGroup& App::shelf_family(const PanelView& view) const {
-    return view.toolbox.empty() ? tool_family(options.tool) : orb_group(view.toolbox, options.tool);
+    return view.toolbox.empty() ? tool_family(options.tool) : palette_group(view.toolbox, options.tool);
 }
 const OrbGroup& App::orb_family(Id id) const {
     auto f = panels.layout.orbs.find(id);
     if (f == panels.layout.orbs.end())
         return tool_family(options.tool);
     if (!f->second.tool_group.empty())
-        return orb_group(f->second.tool_group, options.tool);
+        return palette_group(f->second.tool_group, options.tool);
     // A fixed ball is a separate selector. Keep the main brush reachable
     // while a hand or line correction from another ball is active.
     const auto& selected = tool_family(options.tool);
     if (!liquid.unpinned_group.empty() && std::ranges::any_of(panels.layout.orbs, [&](const auto& entry) {
             return entry.second.tool_group == selected.tag;
         }))
-        return orb_group(liquid.unpinned_group, options.tool);
+        return palette_group(liquid.unpinned_group, options.tool);
     return selected;
 }
 std::vector<OrbTool> App::orb_choices(const OrbGroup& group, bool all) const {
@@ -99,12 +100,18 @@ std::vector<OrbTool> App::orb_choices(const OrbGroup& group, bool all) const {
     std::set<Tool> registered;
     for (auto& preset : keys.subtools)
         registered.insert(preset.tool);
-    for (auto tool : group.tools) {
+    auto owners = group.tools;
+    for (const auto& [id, parent] : keys.box_parent)
+        if (parent == group.tag)
+            if (auto owner = toolbox_owner(id); owner && std::ranges::find(owners, *owner) == owners.end())
+                owners.push_back(*owner);
+    for (auto tool : owners) {
         for (const auto& preset : keys.subtools)
-            if (preset.shelf() == tool && (all || supports(preset)))
+            if (preset.shelf() == tool && (all || preset.selectable()) &&
+                keys.parent_of(tool, preset.shelf_group) == group.tag)
                 items.push_back({preset.tool, preset.id, display_title(preset.title)});
-        if (!registered.contains(tool) && native_output(tool) && tool != Tool::Ink && (all || supports(tool)) &&
-            !keys.removed_defaults.contains(native_output(tool)->id))
+        if (!registered.contains(tool) && native_output(tool) && tool != Tool::Ink && (all || tool_choice(tool)) &&
+            !keys.removed_defaults.contains(native_output(tool)->id) && keys.parent_of(tool) == group.tag)
             items.push_back({tool, {}, tool_name(tool)});
     }
     auto order = preferences_.liquid.child_order.find(group.tag);
@@ -128,7 +135,7 @@ std::vector<OrbTool> App::orb_choices(const OrbGroup& group, bool all) const {
 OrbTool App::orb_member(const OrbGroup& group) const {
     auto selected = orb_choices(group);
     if (selected.empty())
-        return {group.tools.front(), {}, tr(group.title)};
+        return {group.tools.front(), {}, group.label()};
     auto lookup = [&](Tool t, std::string_view id) -> const OrbTool* {
         for (auto& item : selected)
             if (item.tool == t && item.slot == id)
@@ -160,13 +167,13 @@ Tool App::last_brush() const {
     if (options.tool == Tool::Pen || options.tool == Tool::Ink || options.tool == Tool::Pencil ||
         options.tool == Tool::Brush)
         return options.tool;
-    if (liquid.last_brush && supports(*liquid.last_brush))
+    if (liquid.last_brush && tool_choice(*liquid.last_brush))
         return *liquid.last_brush;
-    if (options.erase_ink && supports(Tool::Ink))
+    if (options.erase_ink && tool_choice(Tool::Ink))
         return Tool::Ink;
-    if (supports(Tool::Pen))
+    if (tool_choice(Tool::Pen))
         return Tool::Pen;
-    if (supports(Tool::Ink))
+    if (tool_choice(Tool::Ink))
         return Tool::Ink;
     return Tool::Brush;
 }
@@ -193,11 +200,11 @@ void App::pin_orb(const OrbGroup& group, ui::Point at) {
 }
 void App::order_orbs(float w, float h) {
     auto& prefs = preferences_.liquid;
-    auto groups = orb_groups(prefs);
+    auto groups = palette_groups();
     std::vector<std::string> titles{tr("orb.groups"), tr("orb.cycle")};
     std::vector<std::string> keys_list{"", "cycle"};
     for (auto* group : groups) {
-        titles.emplace_back(tr(group->title));
+        titles.emplace_back(group->label());
         keys_list.push_back(group->tag);
     }
     auto selected = std::ranges::find(keys_list, liquid.order_group);
@@ -218,7 +225,7 @@ void App::order_orbs(float w, float h) {
     if (group_page) {
         for (auto* family : groups) {
             ids.push_back(family->tag);
-            names.push_back(tr(family->title));
+            names.push_back(family->label());
             icons.push_back(family->icon);
         }
     } else if (cycle) {
@@ -233,7 +240,7 @@ void App::order_orbs(float w, float h) {
             icons.push_back(slot ? symbol(slot->tool) : tool ? symbol(*tool) : Glyph::Info);
         }
     } else {
-        for (const auto& member : orb_choices(orb_group(liquid.order_group, options.tool), true)) {
+        for (const auto& member : orb_choices(palette_group(liquid.order_group, options.tool), true)) {
             ids.push_back(member.key());
             icons.push_back(symbol(member.tool));
             names.push_back(member.title);

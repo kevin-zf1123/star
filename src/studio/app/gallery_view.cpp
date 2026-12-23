@@ -238,40 +238,18 @@ void App::poll_gallery() {
     g.process();
     rebuild = true;
 }
-void App::open_reference_photos(ui::Id view) {
-    if (dialog || !panels.layout.panels.contains(view))
-        return;
-    dialog = true;
-    window->open_photos([this, view, serial = project_serial](std::vector<ui::PickedPhoto> photos) {
-        dialog = false;
-        if (serial != project_serial || !panels.layout.panels.contains(view) ||
-            panels.layout.panels.at(view).kind != Panel::Subview || photos.empty())
-            return;
-        const auto& group = browsers[view].group;
-        const auto folder = group.starts_with("album/") ? group.substr(6) : std::string{};
-        std::size_t failed{};
-        for (auto& photo : photos) {
-            auto path = path_of(photo.path);
-            if (photo.path.empty() || !media::image_extension(path)) {
-                ++failed;
-                continue;
-            }
-            gallery.request({GalleryView::Import, view, 0, std::move(path), true, std::move(photo.temporary), folder});
-        }
-        message(failed ? tr("browser.photo_failed") + std::to_string(failed) : tr("reference.loading"));
-        rebuild = true;
-    });
-}
 void App::open_reference_image(ui::Id view, std::uint64_t replace) {
-    if (dialog || !panels.layout.panels.contains(view))
+    if (!panels.layout.panels.contains(view))
         return;
-    dialog = true;
-    window->open_file([this, view, replace](std::string name) {
-        dialog = false;
-        if (name.empty() || !panels.layout.panels.contains(view))
-            return;
-        import_reference_image(view, path_of(name), replace, {});
-    });
+    choose_image(replace ? PickContent::Image : PickContent::Gallery,
+                 [this, view, replace](auto path, auto lease, bool folder) {
+                     if (!panels.layout.panels.contains(view))
+                         return;
+                     if (folder)
+                         import_reference_folder(view, std::move(path), std::move(lease));
+                     else
+                         import_reference_image(view, std::move(path), replace, std::move(lease));
+                 });
 }
 void App::import_reference_image(ui::Id view, fs::path file, std::uint64_t replace, std::shared_ptr<void> lease) {
     if (!panels.layout.panels.contains(view) || !media::image_extension(file)) {
@@ -304,6 +282,12 @@ void App::import_reference_folder(ui::Id view, fs::path path, std::shared_ptr<vo
     rebuild = true;
 }
 void App::drop_file(ui::DroppedFile file) {
+    if (file.accepted_at != Clock::time_point{} && file.accepted_at < drop_target_since)
+        return;
+    if (image_chooser) {
+        chooser_drop(std::move(file));
+        return;
+    }
     if (file.phase != ui::DroppedFile::Phase::File) {
         if (!dialog && !home.visible)
             accept_light_drop(file);

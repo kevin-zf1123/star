@@ -153,8 +153,20 @@ struct Exercise {
             break;
         case -5: {
             const auto usage = app.preview_usage();
+            // The five 320x180 samples fit at native size. Which additional
+            // downsampled images are resident depends on which rows have painted.
+            std::size_t thumbnail_bytes = 5 * 320 * 180 * 4;
+            for (const auto& [_, entry] : app.cache) {
+                require(entry.thumb && entry.thumb->width == 320 && entry.thumb->height == 180,
+                        "thumbnail lost resolution for a small drawing");
+                for (const auto& [variant, image] : entry.sizes) {
+                    require(image && image->width <= variant.second && image->height <= variant.second,
+                            "oversized preview in a smaller film cell");
+                    thumbnail_bytes += std::size_t(image->width) * image->height * 4;
+                }
+            }
             require(usage.full == 2 && usage.thumbnails == 5 && !usage.errors &&
-                        usage.full_bytes == 2 * 320 * 180 * 8 && usage.thumbnail_bytes == 5 * 184 * 103 * 4,
+                        usage.full_bytes == 2 * 320 * 180 * 8 && usage.thumbnail_bytes == thumbnail_bytes,
                     "light table, thumbnail or preview byte accounting");
             click(Progress);
             break;
@@ -291,7 +303,13 @@ struct Exercise {
             break;
         case 17:
             require(app.vertical && s.bounds(Timeline).h > s.bounds(Timeline).w, "vertical strip");
-            click(108);
+            // A vertical timeline can leave room only for the settings,
+            // workspace and compact buttons. The menu keeps Extensions.
+            if (s.contains(108))
+                click(108);
+            else
+                app.menu_action("EDIT_PLUGIN_MANAGER");
+            require(app.modal_plugins, "extension manager did not open");
             break;
         case 18:
             click(ModalStart + 2);

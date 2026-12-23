@@ -1044,7 +1044,7 @@ ui::Rect App::pager_home(Id view) const {
         const float y = at.y < liquid.free.y + liquid.free.h / 2 ? 1.f : -1.f;
         const float x = at.x < liquid.free.x + liquid.free.w / 2 ? 1.f : -1.f;
         float reach = parent.radius;
-        for (auto r : satellite_bounds(liquid.free, parent, 2, {}, &desk))
+        for (auto r : satellite_bounds(liquid.free, parent, 2, {}, &desk, &liquid))
             reach = std::max(reach, (r.x + r.w * .5f - at.x) * x + r.w * .5f);
         const float extent = std::max(length, depth);
         middle = {at.x + x * (reach + extent * .5f + 9), at.y + y * 46.f};

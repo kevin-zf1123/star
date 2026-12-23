@@ -1,0 +1,127 @@
+--- a/src/video/uikit/SDL_uikitpen.h
++++ b/src/video/uikit/SDL_uikitpen.h
+@@ -27,6 +27,7 @@
+
+ extern bool UIKit_InitPen(SDL_VideoDevice *_this);
+ extern void UIKit_HandlePenMotion(SDL_uikitview *view, UITouch *pencil);
++extern void UIKit_HandlePencilBatch(SDL_uikitview *view, UITouch *touch, UIEvent *event, UITouchPhase phase);
+ extern void UIKit_HandlePenPress(SDL_uikitview *view, UITouch *pencil);
+ extern void UIKit_HandlePenRelease(SDL_uikitview *view, UITouch *pencil);
+
+--- a/src/video/uikit/SDL_uikitpen.m
++++ b/src/video/uikit/SDL_uikitpen.m
+@@ -27,6 +27,7 @@
+ #include "SDL_uikitwindow.h"
+
+ #include "../../events/SDL_pen_c.h"
++#include "../../events/STAR_pen_batch.h"
+
+ // Fix build errors when using an older SDK by defining these selectors
+ #if !defined(SDL_PLATFORM_TVOS)
+@@ -101,7 +102,7 @@
+         const float radians_to_degrees = 180.0f / SDL_PI_F;
+
+         // Normalize force to 0.0f ... 1.0f range.
+-        const float pressure = force / maximumPossibleForce;
++        const float pressure = maximumPossibleForce > 0 ? SDL_clamp(force / maximumPossibleForce, 0.0f, 1.0f) : 0.0f;
+
+         // azimuthAngleInView is in radians, with 0 being the pen's back end pointing due east on the screen when the
+         // tip is touching the screen, and negative when heading north from there, positive to the south.
+@@ -124,7 +125,7 @@
+         // rotation is in radians, and only available on a later iOS.
+         const float rotation = rollAngle * radians_to_degrees;  // !!! FIXME: this might need adjustment, I don't have a pencil that supports it.
+
+-        if (force == 0.0f && (SDL_GetPenStatus(penId, NULL, 0) & SDL_PEN_INPUT_DOWN)) {
++        if (nstimestamp == 0 && force == 0.0f && (SDL_GetPenStatus(penId, NULL, 0) & SDL_PEN_INPUT_DOWN)) {
+             // The first hover as the pen is being released has a stale position, so ignore it
+             return;
+         }
+@@ -180,7 +181,7 @@
+ #endif
+
+     SDL_Window *window = [view getSDLWindow];
+-    const CGPoint point = [pencil locationInView:view];
++    const CGPoint point = [pencil preciseLocationInView:view];
+
+     // zOffset is zero here; if you're here, you're touching.
+     UIKit_HandlePenAxes(window, [pencil timestamp], 0.0f, &point, [pencil force], [pencil maximumPossibleForce], [pencil azimuthAngleInView:view], [pencil altitudeAngle], rollAngle);
+@@ -211,6 +212,31 @@
+     }
+ }
+
++// STAR: the final item in a nonempty UIKit batch represents touch itself.
++// Use each measured sample's own force, axes, timestamp and precise location.
++// Predicted touches must never enter a saved stroke or an input-rate report.
++void UIKit_HandlePencilBatch(SDL_uikitview *view, UITouch *touch, UIEvent *event, UITouchPhase phase)
++{
++    NSArray<UITouch *> *samples = [event coalescedTouchesForTouch:touch];
++    const NSUInteger count = samples.count ? samples.count : 1;
++    SDL_Window *window = [view getSDLWindow];
++    const SDL_PenID pen = UIKit_AddPenIfNecesary(window);
++    if (!pen) {
++        return;
++    }
++    STAR_PenBatch(window, pen, (int)count);
++    for (NSUInteger i = 0; i < count; ++i) {
++        UITouch *sample = samples.count ? samples[i] : touch;
++        if (phase == UITouchPhaseBegan && i == 0) {
++            UIKit_HandlePenPress(view, sample);
++        } else if (phase == UITouchPhaseEnded && i + 1 == count) {
++            UIKit_HandlePenRelease(view, sample);
++        } else {
++            UIKit_HandlePenMotion(view, sample);
++        }
++    }
++}
++
+ void UIKit_QuitPen(SDL_VideoDevice *_this)
+ {
+     if (apple_pencil_id) {
+--- a/src/video/uikit/SDL_uikitview.m
++++ b/src/video/uikit/SDL_uikitview.m
+@@ -335,7 +335,7 @@
+ #if !defined(SDL_PLATFORM_TVOS)
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+-                [self pencilPressed:touch];
++                UIKit_HandlePencilBatch(self, touch, event, UITouchPhaseBegan);
+                 continue;
+             }
+         }
+@@ -371,7 +371,7 @@
+ #if !defined(SDL_PLATFORM_TVOS)
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+-                [self pencilReleased:touch];
++                UIKit_HandlePencilBatch(self, touch, event, UITouchPhaseEnded);
+                 continue;
+             }
+         }
+@@ -441,7 +441,7 @@
+ #if !defined(SDL_PLATFORM_TVOS)
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+-                [self pencilMoving:touch];
++                UIKit_HandlePencilBatch(self, touch, event, UITouchPhaseMoved);
+                 continue;
+             }
+         }
+--- a/src/video/uikit/SDL_uikitevents.m
++++ b/src/video/uikit/SDL_uikitevents.m
+@@ -135,9 +135,15 @@
+     Uint64 timestamp = (Uint64)(nsTimestamp * SDL_NS_PER_SECOND);
+     Uint64 now = SDL_GetTicksNS();
+
++    if (nsTimestamp <= 0) {
++        return now;
++    }
+     if (!timestamp_offset) {
+-        timestamp_offset = (now - timestamp);
++        // STAR: calibrate with the uptime clock, never the first touch.
++        // Otherwise every later point in a cold-start batch is in the future.
++        const Uint64 uptime = (Uint64)(NSProcessInfo.processInfo.systemUptime * SDL_NS_PER_SECOND);
++        timestamp_offset = (now - uptime);
+     }
+     timestamp += timestamp_offset;
+
+     if (timestamp > now) {

@@ -8,6 +8,11 @@
 #include <string_view>
 
 namespace retas::android {
+void window_presented(int width, int height, bool lock_orientation) noexcept;
+void image_target(std::string_view path, float left = 0, float top = 0, float right = 0, float bottom = 0,
+                  bool multiple = false, bool folders = false, bool images = true);
+void choose_images(int source);
+std::optional<std::string> picked_images();
 std::uint64_t clipboard_revision();
 std::optional<std::string> clipboard_uri();
 std::vector<std::int32_t> clipboard_bitmap(std::string_view);

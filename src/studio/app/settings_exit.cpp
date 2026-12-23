@@ -62,8 +62,9 @@ auto environment_fields(auto& p) {
 }
 auto compact_fields(auto& p) {
     auto& l = p.liquid;
-    return std::tie(l.subtools, l.touch, l.taps, l.draft, l.draft_swipe, l.pencil, l.rotate, l.quick_fit, l.clipboard,
-                    l.rapid, l.reduce_motion, l.group_order, l.child_order, l.tools, l.presets);
+    return std::tie(l.subtools, l.touch, l.taps, l.draft, l.draft_swipe, l.workspace_swipe, l.pencil, l.rotate,
+                    l.quick_fit, l.clipboard, l.rapid, l.reduce_motion, l.group_order, l.child_order, l.tools,
+                    l.presets);
 }
 auto tool_fields(auto& p) {
     return std::tie(p.line_selection, p.slide_fill, p.fill_over, p.bucket, p.normalize_sut_multiply);

@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "droplet_optics.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -37,12 +38,12 @@ Arcs geometry(const App& app, ui::Id view) {
     auto& desk = app.panels.layout;
     const auto it = app.liquid.satellites.find(view);
     const auto count = it == app.liquid.satellites.end() ? app.orb_children(view).size() : it->second.size();
-    for (auto box : satellite_bounds(app.liquid.free, app.displayed_orb(view), count, pose.direction, &desk)) {
+    for (auto box : satellite_bounds(app.liquid.free, app.displayed_orb(view), count, pose.direction, &desk, &app.liquid)) {
         const auto d = std::hypot(box.x + box.w * .5f - pose.anchor.x, box.y + box.h * .5f - pose.anchor.y);
         arcs.radius = std::max(arcs.radius, d + box.w * .5f);
     }
     for (auto& [id, orb] : app.panels.layout.orbs) {
-        if (id == view || id == desk.standard_pager)
+        if (id == view || id == desk.standard_pager || app.liquid.tucked(id))
             continue;
         auto other = orb_point(app.liquid.safe, orb);
         auto distance = std::hypot(other.x - pose.anchor.x, other.y - pose.anchor.y);
@@ -292,8 +293,7 @@ void App::pen_arcs(ui::Id view, int& z) {
             auto tint = c.panel;
             tint.a = .68f;
             if (preferences_.placement != GlassPlacement::Off) {
-                auto lens = scene().glass();
-                lens.bevel = std::min(lens.bevel, 12.f);
+                auto lens = droplet_glass(scene().glass(), 12);
                 p.glass_shape(path, tint, lens);
             } else
                 p.shape(path, c.panel, c.edge, 1);

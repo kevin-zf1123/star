@@ -194,7 +194,7 @@ void App::single_paper_controls(Id body, float w) {
         cut.paper.remove_pending = false;
         cut.error.clear();
     };
-    icon(import_presets, body, {w - 2 * action, 44, action, 35}, Glyph::Folder, tr("paper.import"), [this, store, run] {
+    icon(import_presets, body, {w - 2 * action, 44, action, 35}, Glyph::ImportIn, tr("paper.import"), [this, store, run] {
         if (dialog)
             return;
         dialog = true;
@@ -223,7 +223,7 @@ void App::single_paper_controls(Id body, float w) {
             });
         });
     });
-    icon(export_preset, body, {w - action, 44, action, 35}, Glyph::SaveAs, tr("paper.export"), [this, save_as, run] {
+    icon(export_preset, body, {w - action, 44, action, 35}, Glyph::ExportOut, tr("paper.export"), [this, save_as, run] {
         if (dialog)
             return;
         run([&] {

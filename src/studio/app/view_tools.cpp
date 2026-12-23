@@ -195,7 +195,7 @@ void App::pick_move(ui::Point doc, bool initial, bool release) {
         const bool filtered = view_config.output == Output::PickFiltered;
         if (!active && !filtered) {
             // The visible image can include the light table and other tracks.
-            if (assembled && !composition.empty() && composition.front().key == state.drawing)
+            if (assembled && !composition.sources.empty() && composition.sources.front().key == state.drawing)
                 state.screen = assembled;
             else if (auto it = cache.find(state.drawing.id); it != cache.end() && it->second.key == state.drawing)
                 state.screen = it->second.picture;

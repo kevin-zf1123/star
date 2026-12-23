@@ -782,23 +782,6 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
         match != list->end())
         selected = std::size_t(match - list->begin());
     const float bottom = b.h - 31;
-#ifdef RETAS_IPAD
-    // Camera roll and Files are distinct, immediately reachable sources on iPad.
-    auto sources = [this, view, bottom](ui::Id open, float left, float step) {
-        auto file = [this, view] { open_reference_image(view); };
-        auto photos = [this, view] { open_reference_photos(view); };
-        const Rect first{left, bottom, step - 2, 28}, second{left + step, bottom, step - 2, 28};
-        if (step >= 58) {
-            button(open, PanelScroll, first, tr("browser.files"), file, false, true, tr("reference.open"));
-            button(BrowserPhotos, PanelScroll, second, tr("browser.photos"), photos, false, true,
-                   tr("browser.photo_tip"));
-        } else {
-            icon(open, PanelScroll, first, Glyph::Folder, tr("browser.files"), file);
-            icon(BrowserPhotos, PanelScroll, second, Glyph::Photo, tr("browser.photos"), photos);
-        }
-        return left + 2 * step;
-    };
-#endif
     auto organize = [this, view] {
         auto owner = panels.control(view, BrowserOrganize).value();
         auto rect = scene().bounds(owner);
@@ -847,7 +830,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             dropdown(BrowserFolders, PanelScroll, {34, 33, std::max(1.f, width - 93), 27}, names, group,
                      [this, view, keys = std::move(keys)](std::size_t i) { browse_group(view, keys.at(i)); });
             icon(
-                BrowserImport, PanelScroll, {b.w - 33, 33, 27, 27}, Glyph::Folder, tr("browser.import_folder"),
+                BrowserImport, PanelScroll, {b.w - 33, 33, 27, 27}, Glyph::ImportIn, tr("browser.import_folder"),
                 [this, view] { open_reference_folder(view); }, false, true, 16);
         }
         Rect region{5, 64, width, std::max(1.f, b.h - 99)};
@@ -1051,14 +1034,10 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             put(std::move(grid));
             browser_images.grids[view] = {host, panels.control(view, BrowserGrid).value(), list, cols, row, edge};
         }
-#ifdef RETAS_IPAD
-        const float group_x = sources(BrowserOpen, 4, b.w >= 242 ? 62.f : std::min(34.f, (b.w - 68) / 2));
-#else
         icon(
-            BrowserOpen, PanelScroll, {5, bottom, 28, 27}, Glyph::Add, tr("reference.open"),
+            BrowserOpen, PanelScroll, {5, bottom, 28, 27}, Glyph::ImportIn, tr("reference.open"),
             [this, view] { open_reference_image(view); }, false, true, 16);
         const float group_x = 36;
-#endif
         icon(BrowserOrganize, PanelScroll, {group_x, bottom, 28, 27}, Glyph::Layout, tr("browser.organize"), organize,
              false, true, 16);
         const bool local = b.w > group_x + 111;
@@ -1148,13 +1127,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
     if (!controls)
         return false;
     float x = 3;
-#ifdef RETAS_IPAD
-    const float step = std::min(32.f, (b.w - 6) / 5);
-    const float source_width = b.w >= 272 ? 62.f : step;
-    const float trailing = 2 * source_width + 2 * step + 4;
-#else
     constexpr float step = 28, trailing = 90;
-#endif
     auto action = [&](Id id, Glyph glyph, const char* key, auto fn, bool active = false, bool enabled = true) {
         icon(id, PanelScroll, {x, bottom, step - 2, 27}, glyph, tr(key), fn, active, enabled, 15);
         x += step;
@@ -1190,11 +1163,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                    [this, view] { open_reference_image(view); });
         x += width + 5;
     }
-#ifdef RETAS_IPAD
-    x = sources(843, x, source_width);
-#else
     action(843, Glyph::Add, "reference.open", [this, view] { open_reference_image(view); });
-#endif
     action(
         845, Glyph::Dropper, "reference.pick",
         [this, view] {

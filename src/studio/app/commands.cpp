@@ -157,14 +157,17 @@ std::optional<std::string_view> App::tool_choice(Tool group, std::string_view id
         // A named binding is exact, even when the group's last member used
         // a different output. A missing tip must never paint a substitute.
         auto* slot = keys.slot(id);
-        if (slot && slot->tool == group && supports(*slot))
+        if (slot && slot->tool == group && slot->selectable())
             return slot->id;
         return std::nullopt;
     }
-    if (supports(group))
+    if (auto* selected = keys.slot(keys.current(group))) {
+        if (selected->selectable())
+            return std::string_view{};
+    } else if (group != Tool::Ink || options.ink_style)
         return std::string_view{};
     for (auto& item : keys.subtools)
-        if (item.tool == group && supports(item))
+        if (item.tool == group && item.selectable())
             return item.id;
     return std::nullopt;
 }
@@ -264,14 +267,8 @@ Tool App::drawing_tool() const {
     return tool_choice(Tool::Pen) ? Tool::Pen : Tool::Ink;
 }
 void App::resolve_tool() {
-    const auto preferred = preferred_tools[std::size_t(mode)];
-    if (supports(preferred))
-        options.tool = preferred;
-    else
-        options.tool = supports(Tool::Pen)      ? Tool::Pen
-                       : supports(Tool::Brush)  ? Tool::Brush
-                       : supports(Tool::Bucket) ? Tool::Bucket
-                                                : Tool::Hand;
+    options.tool = preferred_tools[std::size_t(mode)];
+    cursor_dirty = true;
 }
 void App::mode_change(Mode next) {
     cancel();
@@ -314,12 +311,18 @@ void App::select_tool(Tool next) {
         liquid.unpinned_group = group.tag;
     else if (!fixed(tool_family(options.tool)))
         liquid.unpinned_group = tool_family(options.tool).tag;
-    liquid.last_member[group.tag] = {next, std::string(keys.current(next)), {}};
+    auto& last = liquid.last_member[group.tag];
+    last = {next, std::string(keys.current(next)), {}};
+    const auto* selected = keys.slot(last.slot);
+    keys.last_choice[class_key(group.tag)] = last.key();
+    keys.last_choice[toolbox_id(selected ? selected->shelf() : next,
+                                selected ? std::string_view(selected->shelf_group) : std::string_view{})] = last.key();
     if (keys.target(next) == Tool::Liquify) {
         if (auto slot = keys.slot(keys.current(next)); slot && slot->options.process.gpu)
             strokes.warm_liquify();
     }
     options.tool = preferred_tools[std::size_t(mode)] = next;
+    cursor_dirty = true;
     if (keys.target(next) != Tool::Object)
         object_edit.reset();
     if (auto* slot = keys.slot(keys.current(next));
@@ -327,9 +330,9 @@ void App::select_tool(Tool next) {
         project.active().document->grid.enabled = true;
     if (!options.live_antialias)
         strokes.warm_fill(project, keys.target(next), options.process);
-    if (keys.target(next) == Tool::Transform && keys.transform_mode == 4)
+    if (keys.target(next) == Tool::Transform && keys.transform_mode == 4 && supports(next))
         begin_transform(false);
-    if (keys.target(next) == Tool::LightMove)
+    if (keys.target(next) == Tool::LightMove && supports(next))
         begin_transform(true);
     if (layer_move_tool())
         if (auto target = layer_move_target())

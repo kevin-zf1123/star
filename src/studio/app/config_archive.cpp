@@ -97,6 +97,11 @@ void validate_input(const Json& source) {
     check(source.value("editableBindings", false) && menu.is_array() && tools.is_array() &&
           menu.size() + tools.size() <= 16384 && source.at("subtools").size() <= 4096 &&
           source.at("modifierManager").at("rules").size() <= 8192 && source.at("actions").size() <= 1024);
+    if (auto palette = source.find("palette"); palette != source.end()) {
+        check(palette->is_object());
+        for (const auto& [key, value] : palette->items())
+            check(value.is_object() && value.size() <= 16384);
+    }
     for (auto* list : {&menu, &tools})
         for (auto& b : *list)
             check(b.is_array() && b.size() == 5 && b[0].is_string() &&
@@ -249,7 +254,7 @@ void create_version(const fs::path& path, const Values& values, Kind kind) {
                            {"commands", Json::array()},
                            {"actions", Json::array()},
                            {"modifierManager", {{"flags", 0}, {"rules", Json::array()}}}};
-            for (auto field : {"tools", "subtools", "presets", "selectionTools", "removedDefaults"})
+            for (auto field : {"tools", "subtools", "presets", "selectionTools", "removedDefaults", "palette"})
                 if (input.contains(field))
                     scoped[field] = std::move(input.at(field));
             for (auto& rule : input.at("modifierManager").at("rules"))

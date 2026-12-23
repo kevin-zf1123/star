@@ -198,8 +198,17 @@ void validate_keys(Values& values) {
         }
         p.selected.try_emplace(slot.tool, slot.id);
     }
+    for (const auto& [id, parent] : p.box_parent) {
+        if (!toolbox_owner(id) || (parent.starts_with("#class/") && !p.custom_classes.contains(parent)))
+            throw std::invalid_argument("backup.dependency");
+    }
+    std::erase_if(p.tools, [&](const auto& b) {
+        return !b.key && b.name.starts_with("#class/") && !p.custom_classes.contains(b.name);
+    });
+    p.populate_tool_bindings();
     for (const auto& b : p.tools)
-        if (!b.subtool.empty() && !p.slot(b.subtool))
+        if ((!b.subtool.empty() && !p.slot(b.subtool)) ||
+            (b.name.starts_with("#class/") && !p.custom_classes.contains(b.name)))
             throw std::invalid_argument("backup.dependency");
     for (const auto& r : p.rules)
         if ((!r.subtool.empty() && !p.slot(r.subtool)) || (!r.target.empty() && !p.slot(r.target)))

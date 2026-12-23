@@ -130,7 +130,9 @@ std::string App::memory_text() const {
 }
 void App::sample_memory() {
     const auto now = Clock::now();
-    if (now < memory_tick || (!scene().contains(MemoryUsage) && panels.all(task_status).empty()))
+    // Updating the memory label can rasterize new text and invalidate the
+    // glass behind the entire strip. Sample after the stroke has settled.
+    if (gesture || now < memory_tick || (!scene().contains(MemoryUsage) && panels.all(task_status).empty()))
         return;
     memory_tick = now + std::chrono::seconds(1);
     usage = process_memory();

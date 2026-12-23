@@ -30,6 +30,8 @@ struct StageCatalog {
     std::optional<StagePage> exposure(std::size_t file, std::size_t lane, std::size_t frame, unsigned fps = 0) const;
     static std::vector<StageLink> read_links(const fs::path& folder, const fs::path& cut);
     static void save_links(const fs::path& folder, const fs::path& cut, std::span<const StageLink>);
+    // Temporary provider files must survive the lifetime of the chooser.
+    static fs::path keep_source(const fs::path& source, const fs::path& destination);
     static StageCatalog scan(std::vector<StageLink>, const std::array<std::string, 3>& suffixes);
     static FilmStage classify(const fs::path&, const std::array<std::string, 3>& suffixes);
     static spiderui::Picture load(const Access&, std::int64_t layer);

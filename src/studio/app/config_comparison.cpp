@@ -165,7 +165,7 @@ void compare_shortcuts(Comparison& d, bool tools_only, bool with_groups) {
         auto section = id.tool ? tr(tools_only ? "backup.tool_shortcuts" : "key_manager.tools_2")
                                : command_section({id.name, 0, 0, id.scope});
         const bool available =
-            exists || id.name.starts_with("AUTO_") ||
+            exists || id.name.starts_with("AUTO_") || (with_groups && id.tool && palette_binding(id.name)) ||
             (id.tool && !id.subtool.empty() && a.slot(id.subtool) && (with_groups || !a.slot(id.subtool)->owns_tip()));
         Row row{Area::Input,
                 tools_only ? Kind::Tools : Kind::Shortcuts,
@@ -545,7 +545,7 @@ void Comparison::stage(Manager& m) {
             issue.solutions.push_back(tr("backup.assign") + title);
         }
         issue.key = signature.dump();
-        problem.cycle = std::ranges::all_of(list, [](const Target& t) { return t.tool && native_tool(t.name); });
+        problem.cycle = std::ranges::all_of(list, [](const Target& t) { return t.tool && (native_tool(t.name).has_value() || palette_binding(t.name)); });
         if (problem.cycle)
             issue.solutions.push_back(tr("key_manager.share_and_cycle"));
         issue.solutions.push_back(tr("backup.skip_conflict"));

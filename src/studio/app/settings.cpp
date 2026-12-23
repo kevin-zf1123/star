@@ -272,6 +272,7 @@ Preferences config::decode_preferences(const Json& j) {
         options.quick_fit = l.value("quickFit", true);
         options.clipboard = l.value("clipboard", true);
         options.draft_swipe = l.value("swipeToDraft", true);
+        options.workspace_swipe = l.value("workspaceSwipe", true);
         const auto action = l.value("draftAction", std::string("switch"));
         options.draft = action == "layer"   ? DraftAction::Layer
                         : action == "track" ? DraftAction::Track
@@ -657,6 +658,7 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     l["quickFit"] = p.liquid.quick_fit;
     l["clipboard"] = p.liquid.clipboard;
     l["swipeToDraft"] = p.liquid.draft_swipe;
+    l["workspaceSwipe"] = p.liquid.workspace_swipe;
     l["draftAction"] = p.liquid.draft == DraftAction::Layer   ? "layer"
                        : p.liquid.draft == DraftAction::Track ? "track"
                                                               : "switch";

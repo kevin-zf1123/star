@@ -60,12 +60,15 @@ def fetch(name, directory):
     return destination
 
 
-def pen_sdl(source, directory):
-    """Keep the pinned archive pristine and build the JNI and native sides together."""
-    patch = Path(__file__).with_name("sdl-pen.patch").resolve()
+def pen_sdl(source, directory, *, pencil=False):
+    """Keep the pinned archive pristine and build each native input adapter with SDL."""
+    patch = Path(__file__).with_name("sdl-pencil.patch" if pencil else "sdl-pen.patch").resolve()
     target = directory / ("pen-" + source.name)
     marker = target / ".star-pen.patch"
-    if marker.is_file() and marker.read_bytes() == patch.read_bytes():
+    events = patch.with_name("sdl-pen-batch.h")
+    header = target / "src/events/STAR_pen_batch.h"
+    if (marker.is_file() and marker.read_bytes() == patch.read_bytes()
+            and header.is_file() and header.read_bytes() == events.read_bytes()):
         return target
     # A copy also works for source distributions without a .git directory.
     # Stop git from treating the SDK build directory as part of a parent checkout.
@@ -73,6 +76,7 @@ def pen_sdl(source, directory):
     shutil.copytree(source, target, dirs_exist_ok=True, copy_function=shutil.copy)
     run("git", "apply", "--no-index", patch, cwd=target,
         env={**os.environ, "GIT_CEILING_DIRECTORIES": str(directory.resolve())})
+    shutil.copyfile(events, header)
     shutil.copyfile(patch, marker)
     return target
 
@@ -160,8 +164,8 @@ class SDK:
                 run(sys.executable, UI / "tools/prepare_simulator_sdl.py", self.sdl, simulated)
             self.sdl = simulated
         shared_sdl = self.windows or self.android
-        if shared_sdl:
-            self.sdl = pen_sdl(self.sdl, self.deps)
+        if shared_sdl or self.ios:
+            self.sdl = pen_sdl(self.sdl, self.deps, pencil=self.ios)
         flags = ["-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_INSTALL=ON",
                  "-DSDL_SHARED=" + ("ON" if shared_sdl else "OFF"),
                  "-DSDL_STATIC=" + ("OFF" if shared_sdl else "ON")]
@@ -169,7 +173,7 @@ class SDK:
             flags += ["-DSDL_OPENGL=OFF", "-DSDL_OPENGLES=OFF", "-DSDL_METAL=ON"]
         else:
             flags += ["-DSDL_VULKAN=ON"]
-        self.install("sdl-pen" if shared_sdl else "sdl", self.sdl, *flags)
+        self.install("sdl-pen" if shared_sdl or self.ios else "sdl", self.sdl, *flags)
         self.libs = []
         if self.windows:
             self.libs += [f"-DFETCHCONTENT_SOURCE_DIR_STAR_COMPILER_RT={self.compiler_rt}"]
@@ -241,5 +245,5 @@ class SDK:
             "This software is based in part on the work of the Independent JPEG Group.\n"
             "SQLite is in the public domain. See https://sqlite.org/copyright.html\n"
             + ("SDL Metal is adapted for the Apple2 simulator GPU.\n" if self.simulator else "")
-            + ("STAR adapts SDL pen input to retain sample history and timestamps.\n" if shared_sdl else ""),
+            + ("STAR adapts SDL pen input to retain sample history and timestamps.\n" if shared_sdl or self.ios else ""),
             encoding="utf-8")

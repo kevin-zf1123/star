@@ -231,6 +231,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/picture_browser.cpp
   src/studio/app/browser_rules.cpp
   src/studio/app/gallery_view.cpp
+  src/studio/app/image_chooser.cpp
   src/studio/app/gallery_organizer.cpp
   src/studio/app/subview.cpp
   src/studio/app/replace.cpp
@@ -246,6 +247,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/pen_controls.cpp
   src/studio/app/subtools.cpp
   src/studio/app/tool_orbs.cpp
+  src/studio/app/tool_palette.cpp
   src/studio/app/gradient_options.cpp
   src/studio/app/arc_tool.cpp
   src/studio/app/lettering_tool.cpp
@@ -363,8 +365,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.55" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "55" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.56" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "56" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -458,7 +460,9 @@ endif()
 set_target_properties(retas_studio_frontend RetasStudio PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
 option(RETAS_STUDIO_NAVIGATION_BENCH "Enable the developer-only viewport timing command" OFF)
 if(RETAS_STUDIO_NAVIGATION_BENCH)
-  target_sources(RetasStudio PRIVATE tests/studio/navigation_bench.cpp tests/studio/ink_bench.cpp)
+  target_sources(RetasStudio PRIVATE tests/studio/navigation_bench.cpp tests/studio/ink_bench.cpp
+                                     tests/studio/pen_latency.cpp)
+  target_link_libraries(RetasStudio PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json)
   target_compile_definitions(RetasStudio PRIVATE RETAS_STUDIO_NAVIGATION_BENCH=1)
 endif()
 target_link_libraries(RetasStudio PRIVATE retas_studio_frontend)

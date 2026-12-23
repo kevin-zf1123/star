@@ -2132,6 +2132,68 @@ void fixed_trace_ink() {
                 drawn.color.g == std::uint16_t(color >> 16) && drawn.color.b == std::uint16_t(color >> 32),
             "fixed plane retained a different brush color");
 }
+void fine_grid_tiles() {
+    constexpr int width = 176, height = 87;
+    for (auto family : {0x12000200u, 0x14002000u})
+        for (auto tool : {Tool::Pen, Tool::Ink, Tool::Eraser}) {
+            auto project = Project::create(width, height, 200, 1);
+            auto& doc = *project.active().document;
+            auto l = make_layer(doc.data.base, {});
+            l.family = family;
+            l.common.depth = 1;
+            l.common.opacity = family == 0x14002000 ? 50 : 100;
+            l.common.x = -3;
+            l.common.y = 2;
+            l.planes = {make_plane(l, 0x11220001, ascii("Red"), 0xffff00000000ffffull), make_plane(l, 0x11210001)};
+            l.planes[0].common.flags[2] = 1;
+            doc.data.layers = {std::move(l)};
+            doc.data.current_layer = 0;
+            auto& target = *doc.data.active_plane()->raster;
+            require(target.depth == 1 && target.width == width * 8, "fine grid setup");
+            StrokeOptions options;
+            options.tool = tool;
+            options.tablet = true;
+            options.pen.sampling = false;
+            options.pen.width_px = options.eraser.width_px = 5;
+            options.pen.pressure = false;
+            auto style = std::make_shared<brush::Style>();
+            style->size = 6;
+            options.ink_style = style;
+            options.ink_title = "Fine grid";
+            auto point = [](int i) {
+                return VectorBrushStrokeSample{{10. + 6 * i, 38. + 12 * std::sin(.41 * i)}, .83};
+            };
+            if (tool == Tool::Eraser) {
+                auto ink = options;
+                ink.tool = Tool::Pen;
+                Gesture prior(project, ink, point(0));
+                for (int i = 1; i < 24; ++i)
+                    prior.feed(point(i));
+                require(prior.finish(point(24)), "fine grid eraser setup");
+            }
+            const auto initial = doc.data;
+            auto surface = std::make_shared<StrokeSurface>();
+            PreviewOptions display;
+            display.retain_edit_buffers = true;
+            surface->base = std::make_shared<PreviewScene>(initial, nullptr, nullptr, display);
+            Gesture live(project, options, point(0), {}, surface), full(project, options, point(0));
+            for (int i = 1; i < 24; ++i) {
+                live.feed(point(i));
+                full.feed(point(i));
+                if (i % 5)
+                    continue;
+                auto part = live.preview(), reference = full.preview();
+                require(part && reference && !part->tiles.empty(), "fine grid must publish incremental preview tiles");
+                same_coverage(initial, *part, *reference);
+            }
+            std::optional<Patch> final;
+            require(live.finish(point(24), &final) && final && !final->tiles.empty(), "fine grid commit has no tiles");
+            const Rect page{0, 0, width, height};
+            same_coverage(initial, *final, Patch{page, PreviewScene(doc.data).render_layers(page).pixels()});
+            doc.undo();
+            require(doc.data.active_plane()->raster->same_pixels(*initial.active_plane()->raster), "fine grid undo");
+        }
+}
 void raster_tiles() {
     constexpr int w = 564, h = 313;
     for (int variant = 0; variant < 3; ++variant) {
@@ -2261,6 +2323,7 @@ int main(int argc, char** argv) {
         material_bitmaps();
         raster();
         raster_tiles();
+        fine_grid_tiles();
         fixed_trace_ink();
         adjust();
         correction_ranges();

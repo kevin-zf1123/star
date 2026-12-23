@@ -12,6 +12,10 @@ using ui::Widget;
 using Box = ui::Rect;
 constexpr Id body = 901, findKey = 905, recorder = 909, keyList = 910, feedback = 908, nextMatch = 958;
 std::string title(const InputProfile& keys, const Binding& b) {
+    if (toolbox_owner(b.name))
+        return toolbox_title(b.name);
+    if (auto item = keys.custom_classes.find(b.name); item != keys.custom_classes.end())
+        return item->second;
     if (b.name == "WINDOW_BATCH")
         return tr("key_manager.batch");
     if (b.name == "STUDIO_BATCH_LINES")
@@ -328,49 +332,91 @@ std::size_t menu_category(const Binding& b) {
         return 1;
     return 0;
 }
-bool has_pen_group(const InputProfile& profile) {
-    return std::ranges::any_of(profile.tools,
-                               [](const Binding& b) { return b.subtool.empty() && native_tool(b.name) == Tool::Pen; });
+struct ToolPathRow {
+    std::string group, box;
+    unsigned depth{};
+    std::string key() const { return depth ? box : group; }
+};
+ToolPathRow tool_path(const InputProfile& p, const Binding& b) {
+    if (auto* slot = b.subtool.empty() ? nullptr : p.slot(b.subtool)) {
+        auto owner = slot->shelf();
+        return {class_key(p.parent_of(owner, slot->shelf_group)), toolbox_id(owner, slot->shelf_group), 2};
+    }
+    if (auto owner = toolbox_owner(b.name))
+        return {class_key(p.parent_of(*owner, std::string_view(b.name).substr(10))), b.name, 1};
+    if (auto tool = native_tool(b.name); tool && class_key(orb_group(*tool).tag) != b.name)
+        return {class_key(p.parent_of(*tool)), toolbox_id(*tool), 1};
+    return {b.name, {}, 0};
+}
+std::string tool_label(const InputProfile& p, const Binding& binding, const ToolPathRow& path) {
+    if (path.depth == 2)
+        if (auto* sub = p.slot(binding.subtool))
+            return display_title(sub->title);
+    if (path.depth == 1)
+        return toolbox_title(path.box);
+    if (auto custom = p.custom_classes.find(binding.name); custom != p.custom_classes.end())
+        return custom->second;
+    if (auto owner = native_tool(binding.name))
+        return orb_group(*owner).label();
+    return title(p, binding);
+}
+void reveal_tool(InputEditor& e, const Binding& binding) {
+    const auto path = tool_path(e.profile, binding);
+    if (path.depth)
+        e.expanded.insert(path.group);
+    if (path.depth == 2)
+        e.expanded.insert(path.box);
 }
 std::vector<std::size_t> visible(const InputEditor& e) {
-    const auto& entries = tool_category(e.category) ? e.profile.tools : e.profile.menu;
-    const bool join = tool_category(e.category) && has_pen_group(e.profile);
     std::vector<std::size_t> items;
-    std::set<std::string> groups;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        const auto& b = entries[i];
-        if (tool_category(e.category)) {
-            if (!b.subtool.empty() || (join && native_tool(b.name) == Tool::Ink))
-                continue;
-            if (!groups.insert(b.name).second)
-                continue;
-            for (std::size_t n = i; n < entries.size(); ++n)
-                if (entries[n].name == b.name && entries[n].subtool.empty())
-                    items.push_back(n);
-            if (e.expanded.contains(b.name)) {
-                for (std::size_t n = 0; n < entries.size(); ++n)
-                    if (entries[n].name == b.name && !entries[n].subtool.empty())
-                        items.push_back(n);
-                // Preserve the material-only binding as a shortcut target
-                // inside the same tool group, including older user profiles.
-                if (join && native_tool(b.name) == Tool::Pen)
-                    for (std::size_t n = 0; n < entries.size(); ++n)
-                        if (native_tool(entries[n].name) == Tool::Ink)
-                            items.push_back(n);
+    if (tool_category(e.category)) {
+        struct Branch {
+            std::vector<std::size_t> headings;
+            std::vector<std::string> children;
+            std::vector<std::size_t> members;
+        };
+        std::map<std::string, Branch> tree;
+        std::vector<std::string> roots;
+        const auto& rows = e.profile.tools;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto path = tool_path(e.profile, rows[i]);
+            if (path.depth == 2) {
+                tree[path.box].members.push_back(i);
+            } else {
+                auto& headings = tree[path.key()].headings;
+                if (headings.empty()) {
+                    if (!path.depth)
+                        roots.push_back(path.group);
+                    else
+                        tree[path.group].children.push_back(path.box);
+                }
+                headings.push_back(i);
             }
-        } else if (e.category == menu_category(b))
-            items.push_back(i);
-    }
-    if (!tool_category(e.category)) {
+        }
+        for (const auto& group : roots) {
+            const auto& row = tree.at(group);
+            items.insert(items.end(), row.headings.begin(), row.headings.end());
+            if (!e.expanded.contains(group))
+                continue;
+            for (const auto& box : row.children) {
+                const auto& branch = tree.at(box);
+                items.insert(items.end(), branch.headings.begin(), branch.headings.end());
+                if (e.expanded.contains(box))
+                    items.insert(items.end(), branch.members.begin(), branch.members.end());
+            }
+        }
+    } else {
+        const auto& entries = e.profile.menu;
         std::vector<std::string> labels;
         std::map<std::string, std::vector<std::size_t>> grouped;
-        for (auto index : items) {
-            auto group = section(entries[index]);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (menu_category(entries[i]) != e.category)
+                continue;
+            auto group = section(entries[i]);
             if (!grouped.contains(group))
                 labels.push_back(group);
-            grouped[group].push_back(index);
+            grouped[group].push_back(i);
         }
-        items.clear();
         for (auto& name : labels)
             items.insert(items.end(), grouped[name].begin(), grouped[name].end());
     }
@@ -389,18 +435,27 @@ void find_shortcut(InputEditor& e, unsigned key, unsigned mods, std::size_t next
         std::size_t category, index;
     };
     std::vector<Match> matches;
+    const bool by_name = !key && e.searching_commands;
+    auto query = ascii_lower(e.command_query);
     auto collect = [&](const auto& bindings, bool tools) {
         for (std::size_t i = 0; i < bindings.size(); ++i) {
             const auto& b = bindings[i];
-            if (b.key == key && b.modifiers == mods)
-                matches.push_back({tools ? 3 : menu_category(b), i});
+            if (by_name) {
+                if (query.empty())
+                    continue;
+                auto label = tools ? tool_label(profile, b, tool_path(profile, b)) : title(profile, b);
+                if (ascii_lower(label + " " + b.name + " " + b.subtool).find(query) == std::string::npos)
+                    continue;
+            } else if (b.key != key || b.modifiers != mods)
+                continue;
+            matches.push_back({tools ? 3 : menu_category(b), i});
         }
     };
     collect(profile.menu, false);
     collect(profile.tools, true);
-    e.hint = profile.describe(key, mods) + "    ·    ";
+    e.hint = (by_name ? e.command_query : profile.describe(key, mods)) + "    ·    ";
     if (matches.empty()) {
-        e.hint += tr("input.unassigned");
+        e.hint += tr(by_name ? "keys.noMatch" : "input.unassigned");
         return;
     }
     next %= matches.size();
@@ -409,10 +464,7 @@ void find_shortcut(InputEditor& e, unsigned key, unsigned mods, std::size_t next
     const bool tool = tool_category(category);
     const auto& b = (tool ? profile.tools : profile.menu).at(index);
     if (tool) {
-        if (native_tool(b.name) == Tool::Ink && has_pen_group(profile))
-            e.expanded.insert(tool_code(Tool::Pen));
-        else if (!b.subtool.empty())
-            e.expanded.insert(b.name);
+        reveal_tool(e, b);
     } else {
         const auto group = section(b);
         e.collapsed_groups.erase(group);
@@ -628,6 +680,10 @@ InputProfile App::persistent_input(const InputProfile& live) const {
     if (temporary_input->groups) {
         result.selected = before.selected;
         result.removed_defaults = before.removed_defaults;
+        result.box_parent = before.box_parent;
+        result.custom_classes = before.custom_classes;
+        result.last_choice = before.last_choice;
+        result.tool_symbols = before.tool_symbols;
         config::order_slots(result, before);
     }
     for (auto& [tool, id] : result.selected)
@@ -716,10 +772,16 @@ void App::open_shortcuts(bool modifiers) {
     e.editing_subtool = keys.current(options.tool);
     e.tool_options = options;
     e.profile = keys;
+    e.profile.populate_tool_bindings();
+    for (const auto& b : keys.menu)
+        if (menu_category(b) == 0)
+            e.collapsed_groups.insert(section(b));
     e.expanded.insert(tool_code(options.tool));
     e.expanded.insert(tool_code(Tool::Pen));
-    auto items = visible(e);
     const auto selected = keys.current(options.tool);
+    if (auto preset = keys.slot(selected))
+        reveal_tool(e, {tool_code(preset->tool), 0, 0, {}, preset->id});
+    auto items = visible(e);
     for (std::size_t i = 0; i < items.size(); ++i)
         if (const auto& b = e.profile.tools.at(items[i]);
             b.name == tool_code(options.tool) &&
@@ -728,6 +790,20 @@ void App::open_shortcuts(bool modifiers) {
             e.scroll = i > 1 ? float(i - 1) * 29 : 0;
             break;
         }
+    if (keys.shortcuts) {
+        const auto& last = *keys.shortcuts;
+        e.category = last.category;
+        e.expanded = last.expanded;
+        e.collapsed_groups = last.collapsed;
+        e.scroll = last.scroll;
+        auto rows = visible(e);
+        const auto& list = tool_category(e.category) ? e.profile.tools : e.profile.menu;
+        auto match = std::ranges::find_if(rows, [&](auto i) {
+            const auto& b = list.at(i);
+            return b.name == last.name && b.subtool == last.subtool && b.scope == last.scope;
+        });
+        e.chosen = match == rows.end() ? 0 : std::size_t(match - rows.begin());
+    }
     auto slots = std::ranges::find(e.profile.subtools, keys.current(options.tool), &Subtool::id);
     if (slots != e.profile.subtools.end())
         e.source_slot = std::size_t(slots - e.profile.subtools.begin());
@@ -740,7 +816,30 @@ void App::open_shortcuts(bool modifiers) {
     shortcuts_open = rebuild = true;
     show_modifiers = modifiers;
 }
+void App::remember_shortcut_view() {
+    if (!key_editor || key_editor->target || key_editor->editing_action || !scene().contains(keyList))
+        return;
+    auto& e = *key_editor;
+    ShortcutPosition last;
+    last.category = e.category;
+    last.scroll = scene().scroll_y(keyList);
+    last.expanded = e.expanded;
+    last.collapsed = e.collapsed_groups;
+    auto items = visible(e);
+    if (e.chosen < items.size()) {
+        const auto& b = (tool_category(e.category) ? e.profile.tools : e.profile.menu)[items[e.chosen]];
+        last.name = b.name;
+        last.subtool = b.subtool;
+        last.scope = b.scope;
+    }
+    e.profile.shortcuts = last;
+    if (keys.shortcuts != last) {
+        keys.shortcuts = std::move(last);
+        queue_input_settings();
+    }
+}
 void App::commit_bindings(bool persist) {
+    remember_shortcut_view();
     auto remember = input_checkpoint(EditKind::Bindings, persist);
     auto& edit = *key_editor;
     auto next = edit.profile;
@@ -805,6 +904,7 @@ void App::commit_bindings(bool persist) {
         remember();
 }
 void App::exit_bindings(std::function<void()> after) {
+    remember_shortcut_view();
     if (!key_editor)
         return;
     auto& e = *key_editor;
@@ -850,6 +950,8 @@ bool App::key_capture(const ui::Event& e) {
     if (e.type == Input::WindowBlur || (e.type == Input::KeyUp && e.key == Key::Space))
         edit.space_down = false;
     if (e.type != Input::KeyDown || dialog || scene().modal() != Dlg || scene().popup() || !scene().contains(body))
+        return false;
+    if (auto field = scene().focused(); field && scene().get(field).kind == ui::Kind::TextField)
         return false;
     auto& p = edit.profile;
     unsigned pressed = 0;
@@ -932,25 +1034,30 @@ void App::key_manager(Id parent, Box b) {
     Widget rows{keyList, parent, Kind::Panel, {4, 4, w, b.h - 84}};
     rows.radius = 5;
     put(rows);
-    const bool joined = tool_category(e.category) && has_pen_group(p);
+    std::set<std::string> parents;
+    if (tool_category(e.category))
+        for (const auto& binding : p.tools) {
+            const auto path = tool_path(p, binding);
+            if (path.depth)
+                parents.insert(path.group);
+            if (path.depth == 2)
+                parents.insert(path.box);
+        }
     const float rowHeight = 29;
     float cursor = 0;
     std::string previous_group;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& binding = list.at(items.at(i));
-        const bool material = joined && native_tool(binding.name) == Tool::Ink;
-        const bool pen = joined && native_tool(binding.name) == Tool::Pen;
-        const bool child = !binding.subtool.empty() || material;
-        const bool expandable =
-            tool_category(e.category) && !child && std::ranges::any_of(list, [&](const Binding& b) {
-                return (b.name == binding.name && !b.subtool.empty()) || (pen && native_tool(b.name) == Tool::Ink);
-            });
+        const bool tools = tool_category(e.category);
+        const auto path = tools ? tool_path(p, binding) : ToolPathRow{};
+        const bool expandable = tools && path.depth < 2 && parents.contains(path.key());
         if (!tool_category(e.category)) {
             auto group = section(binding);
             bool collapsed = e.collapsed_groups.contains(group);
             if (group != previous_group) {
                 Widget head{dynamic_id++, keyList, Kind::Button, {1, cursor, w - 12, rowHeight - 1}};
                 head.plain = true;
+                head.accessible_name = group;
                 head.radius = 5;
                 head.paint = [this, group, collapsed](auto& p, Box r) {
                     auto c = ui::palette(scene().theme());
@@ -965,12 +1072,14 @@ void App::key_manager(Id parent, Box b) {
                         p.line({x, y + 2}, {x + 4, y - 2}, c.ink, 1.4f);
                     }
                 };
-                head.on_event = [this, group, reset](auto& s, auto, const auto& ev) {
+                head.on_event = [this, group, reset, i](auto& s, auto, const auto& ev) {
                     if (ev.type == ui::Input::Action) {
                         auto& edit = *key_editor;
                         edit.scroll = s.scroll_y(keyList);
                         if (!edit.collapsed_groups.erase(group))
                             edit.collapsed_groups.insert(group);
+                        else
+                            edit.chosen = i;
                         reset();
                     }
                 };
@@ -988,20 +1097,16 @@ void App::key_manager(Id parent, Box b) {
             e.scroll = std::max(0.f, y - (height - rowHeight) / 2);
             e.reveal = false;
         }
-        const auto margin = child ? 36.f : 24.f;
+        const auto margin = 24.f + path.depth * 19.f;
         const auto id = dynamic_id++;
         Widget row{id, keyList, Kind::Button, {1, y, w - 12, rowHeight - 1}};
         row.plain = true;
         row.selected = i == e.chosen;
         row.radius = 4;
-        const auto* preset = binding.subtool.empty() ? nullptr : p.slot(binding.subtool);
-        auto text = preset                     ? display_title(preset->title)
-                    : !binding.subtool.empty() ? binding.subtool
-                    : material                 ? tr("brush.last_material")
-                    : pen                      ? tr("brush.unified")
-                                               : title(p, binding);
+        auto text = tools ? tool_label(p, binding, path) : title(p, binding);
         auto key = binding.key ? p.describe(binding.key, binding.modifiers) : std::string{};
         row.tip = text + "   " + key;
+        row.accessible_name = tools ? tr(path.depth == 0 ? "keys.class" : path.depth == 1 ? "keys.box" : "key_manager.sub_tool") + " · " + text : text;
         row.paint = [this, text, key, margin, on = row.selected](auto& p, Box r) {
             const auto c = ui::palette(scene().theme());
             const auto ink = on ? c.on_accent : c.ink;
@@ -1034,9 +1139,9 @@ void App::key_manager(Id parent, Box b) {
         };
         put(std::move(row));
         if (expandable) {
-            auto tag = binding.name;
+            auto tag = path.key();
             auto opened = e.expanded.contains(tag);
-            Widget toggle{dynamic_id++, keyList, Kind::Button, {2, y + 2, 21, rowHeight - 4}};
+            Widget toggle{dynamic_id++, keyList, Kind::Button, {margin - 22, y + 2, 21, rowHeight - 4}};
             toggle.plain = true;
             toggle.tip = opened ? tr("key_manager.collapse_sub_tools") : tr("key_manager.expand_sub_tools");
             toggle.paint = [this, opened, on = i == e.chosen](auto& p, Box r) {
@@ -1066,6 +1171,13 @@ void App::key_manager(Id parent, Box b) {
     }
     scene().set_vertical_scroll(keyList, cursor, e.scroll, rowHeight);
     auto& current = chosen(e);
+    // A collapsed category has no actionable selection. In particular a
+    // hidden first binding must never be edited by a key pressed here.
+    if (!tool_category(e.category) && e.collapsed_groups.contains(section(current))) {
+        if (e.category == 0)
+            label(913, parent, {14, b.h - 68, w - 20, 30}, tr("keys.expandFirst"), 12);
+        return;
+    }
     const float x = w + 11;
     auto start = [this, reset](ShortcutCapture mode) {
         auto& edit = *key_editor;
@@ -1115,7 +1227,7 @@ void App::key_manager(Id parent, Box b) {
             true);
         auto linked = conflicts(e);
         const bool grouped = tool_category(e.category) &&
-                             std::ranges::all_of(linked, [](auto b) { return native_tool(b->name).has_value(); });
+                             std::ranges::all_of(linked, [](auto b) { return native_tool(b->name).has_value() || palette_binding(b->name); });
         if (grouped)
             button(917, parent, {x, 166, actions - 3, 30}, tr("key_manager.share_and_cycle"), [this] {
                 record(*key_editor);
@@ -1526,16 +1638,49 @@ void App::shortcut_panel(Box screen) {
           : show_modifiers ? tr("key_manager.modifier_keys")
                            : tr("key_manager.keyboard_shortcuts"),
           16, ui::Align::Center);
-    if (e.target != 3)
+    const bool command_search = e.searching_commands && !e.target && !e.editing_action;
+    if (e.target != 3 && !command_search && left >= 315)
         label(903, Dlg, {18, 48, 74, 30}, tr("key_manager.category"), 13);
-    if (!show_modifiers && e.target == 0) {
+    if (command_search) {
+        auto find = [this] {
+            auto& edit = *key_editor;
+            find_shortcut(edit, 0, 0, edit.match_number);
+            rebuild = true;
+        };
+        const float go = left < 320 ? 46.f : 94.f;
+        Widget field{26881, Dlg, Kind::TextField, {14, 47, left - go - 50, 32}, 0, e.command_query};
+        field.tip = field.accessible_name = tr("keys.commandQuery");
+        field.on_event = [this, find](auto& s, Id field, const ui::Event& event) {
+            if (event.type == ui::Input::Change) {
+                auto& edit = *key_editor;
+                edit.command_query = s.get(field).text;
+                edit.reset_capture();
+                s.set_text(26882, tr("toolIO.find"));
+            } else if (event.type == ui::Input::Action ||
+                       (event.type == ui::Input::KeyDown && event.key == ui::Key::Return && !event.repeat))
+                find();
+        };
+        put(std::move(field));
+        if (std::exchange(e.focus_query, false))
+            scene().focus(26881);
+        const auto counter = std::to_string(e.match_number) + "/" + std::to_string(e.match_count);
+        button(26882, Dlg, {left - go - 31, 47, go, 32}, e.match_count > 1 ? counter + " ›" : tr("toolIO.find"), find,
+               false, !e.listening() && !e.replace);
+        icon(26883, Dlg, {left - 27, 47, 32, 32}, Glyph::Close, tr("settings.close"), [this] {
+            key_editor->searching_commands = false;
+            key_editor->reset_capture();
+            rebuild = true;
+        });
+    } else if (!show_modifiers && e.target == 0) {
         const bool searching = e.capture == ShortcutCapture::Find;
         const bool more = e.match_count > 1 && !e.editing_action;
         const float findWidth = left < 354 ? 32 : left < 448 ? 105 : 131;
-        const float findX = left - 2 - findWidth;
+        const float searchWidth = left < 478 ? 32.f : 98.f;
+        const float findX = left - 7 - searchWidth - findWidth;
         const float nextWidth = more ? (left < 330 ? 38 : 72) : 0;
         const float end = e.editing_action ? left + 12 : findX - 8 - (more ? nextWidth + 8 : 0);
-        dropdown(911, Dlg, {92, 47, std::clamp(end - 92, 24.f, 290.f), 31},
+        const float dx = left < 315 ? 14.f : 92.f;
+        dropdown(911, Dlg, {dx, 47, std::clamp(end - dx, 24.f, 290.f), 31},
                  {tr("key_manager.main_menu"), tr("key_manager.pop_up_panels"), tr("key_manager.tool_options"),
                   tr("key_manager.tools_2"), tr("key_manager.auto_actions")},
                  e.category, [this](auto n) {
@@ -1560,8 +1705,21 @@ void App::shortcut_panel(Box screen) {
                     edit.capture = ShortcutCapture::Find;
                 rebuild = true;
             };
+            auto commands = [this] {
+                auto& edit = *key_editor;
+                if (scene().contains(keyList))
+                    edit.scroll = scene().scroll_y(keyList);
+                edit.reset_capture();
+                edit.searching_commands = edit.focus_query = true;
+                rebuild = true;
+            };
+            if (searchWidth == 32)
+                icon(26880, Dlg, {left - searchWidth, 47, searchWidth, 31}, Glyph::SearchText, tr("keys.commandSearch"),
+                     commands);
+            else
+                button(26880, Dlg, {left - searchWidth, 47, searchWidth, 31}, tr("keys.commandSearch"), commands);
             if (findWidth == 32)
-                icon(findKey, Dlg, {findX, 47, 32, 31}, Glyph::Zoom, tr("key_manager.find"), find, searching);
+                icon(findKey, Dlg, {findX, 47, 32, 31}, Glyph::Keyboard, tr("key_manager.find"), find, searching);
             else
                 button(findKey, Dlg, {findX, 47, findWidth, 31},
                        tr(searching ? "key_manager.press_keys" : "key_manager.find"), find, searching, true,
@@ -1581,6 +1739,7 @@ void App::shortcut_panel(Box screen) {
         }
     }
     auto switch_page = [this](int target) {
+        remember_shortcut_view();
         auto& e = *key_editor;
         e.target = target;
         show_modifiers = target == 1;
@@ -1685,6 +1844,10 @@ void App::shortcut_panel(Box screen) {
             edit.target = page;
             edit.tool_options = options;
             edit.profile = std::move(original);
+            edit.profile.populate_tool_bindings();
+            for (auto& b : edit.profile.menu)
+                if (!menu_category(b))
+                    edit.collapsed_groups.insert(section(b));
             edit.edited_slots.insert("");
             for (const auto& slot : keys.subtools)
                 edit.edited_slots.insert(slot.id);

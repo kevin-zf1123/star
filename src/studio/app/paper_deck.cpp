@@ -23,10 +23,10 @@ constexpr std::size_t max_fanned = 9;
 std::size_t slot_at(Rect r, Point p, std::size_t count) {
     if (!count || r.h <= 0)
         return 0;
-    // The top and bottom of the fan are easy end targets, even when
-    // there are many registrations and only a slice of the fan is visible.
+    // The sheets turn down toward the artist. The lowest gap in the
+    // fan is the first row of the unturned light-table list.
     float v = std::clamp(((p.y - r.y) / r.h - .13f) / .72f, 0.f, 1.f);
-    return std::min(count, std::size_t(std::floor(v * (count + 1))));
+    return count - std::min(count, std::size_t(std::floor(v * (count + 1))));
 }
 bool paint_back(const Layer& l, NativePreferenceEncoding enc) {
     if (l.family == 0x10040000)
@@ -396,7 +396,7 @@ void App::paint_deck(ui::Painter& p, Rect host) {
     auto position = [&](std::size_t i) {
         const float depth = float(i - first) - float(count - 1) * .5f;
         const float separate = i >= gap ? .5f : -.5f;
-        return Rect{base.x + fan * depth * std::min(4.f, w * .012f), base.y + fan * (depth * step + separate * opening),
+        return Rect{base.x + fan * depth * std::min(4.f, w * .012f), base.y - fan * (depth * step + separate * opening),
                     w, h};
     };
     // The first row is closest to the artist. Paint from back to front
@@ -438,10 +438,10 @@ void App::paint_deck(ui::Painter& p, Rect host) {
         const auto found = std::ranges::find(project.drawings(), id, &Drawing::id);
         return found == project.drawings().end() ? std::string{} : found->name;
     };
-    // Put a target above the nearest sheet as well as below the last one.
+    // Labels, the opening and hit testing all mirror the same physical gap.
     const float pitch = stage.h * .72f / float(n + 1);
     const float height = std::min(30.f, std::max(16.f, pitch - 3));
-    const auto layout_y = [&](std::size_t index) { return stage.y + stage.h * .13f + pitch * (float(index) + .5f); };
+    const auto layout_y = [&](std::size_t index) { return stage.y + stage.h * .13f + pitch * (float(n - index) + .5f); };
     auto accent = colors.accent;
     accent.a *= fan;
     if (hint.settled)
@@ -449,7 +449,7 @@ void App::paint_deck(ui::Painter& p, Rect host) {
     const float spacing = std::max(pitch, height + 3);
     const auto anchor = std::clamp(layout_y(gap), zone.y + height * .5f, zone.y + zone.h - height * .5f);
     for (std::size_t i = first; i <= first + count; ++i) {
-        const float y = anchor + (float(i) - float(gap)) * spacing;
+        const float y = anchor + (float(gap) - float(i)) * spacing;
         if (y < zone.y + height * .5f || y > zone.y + zone.h - height * .5f)
             continue;
         const bool active = i == gap;
@@ -462,11 +462,11 @@ void App::paint_deck(ui::Painter& p, Rect host) {
         ink.a *= fan;
         paint.text(band.inset(3), label, ink, 11, ui::Align::Center);
     }
-    const auto top = position(first), bottom = position(first + count - 1);
-    float insert = gap == first           ? top.y - 5
-                   : gap == first + count ? bottom.y + bottom.h + 5
-                                          : position(gap - 1).y + h + opening * .5f * fan;
-    auto x = gap == first ? top.x : position(gap - 1).x;
+    const auto front = position(first), back = position(first + count - 1);
+    const float insert = gap == first           ? front.y + front.h + 5
+                         : gap == first + count ? back.y - 5
+                                                : (position(gap - 1).y + position(gap).y) * .5f;
+    auto x = gap == first ? front.x : position(gap - 1).x;
     paint.line({zone.x + rail, anchor}, {x, insert}, accent, 1.4f);
     paint.line({x, insert}, {x + w, insert}, accent, 2.6f);
     const float badge_w = std::min(w, 160.f);
@@ -486,6 +486,20 @@ void App::paint_deck(ui::Painter& p, Rect host) {
         badge.w -= 31;
     }
     paint.text(badge.inset(2), hint.title, ink, 11, ui::Align::Center);
+}
+void App::pick_layer_images() {
+    if (!project.editable() || motion)
+        return;
+    choose_image(PickContent::Images, [this, owner = project.active_id()](fs::path file, auto lease, bool) {
+        if (project.active_id() != owner || !project.editable())
+            return;
+        image_pins.push_back({project_serial, LightSlot{owner}, utf8(file.filename()),
+                              [file = std::move(file), lease = std::move(lease)] {
+                                  return ImagePin{{}, media::reference_document(file)};
+                              },
+                              true});
+        message(tr("reference.loading"));
+    });
 }
 void App::insert_picture_layer(DrawingId owner, const std::string& name, const DocumentData& data) {
     if (project.active_id() != owner || !project.editable() || !data.active_plane() || !data.active_plane()->raster)

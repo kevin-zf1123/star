@@ -1,3 +1,30 @@
+STAR 0.5.56
+
+Pen input and drawing
+- Reduce pen latency on vector, RGB and 8× 1-bit drawing and correction layers. Update changed tiles, including the pixels uncovered when a stroke tip moves.
+- Read measured Pencil points between UIKit callbacks and preserve historical pen points on Android. Show point rate, callback rate, history counts and presentation rate separately in pen diagnostics and CSV exports.
+- Keep the chosen brush or fill tool on a hidden or locked layer. A circle with a slash marks a surface that cannot accept the tool.
+- Align the visibility and selection columns for layers, groups and planes. Move the expansion control to the right.
+
+Light table and playback
+- Reuse the current and previous light-table composites when toggling visibility. Compose large stills in parallel bands.
+- In the page fan, drop lower on screen to insert closer to the viewer. The nearest sheet stays at the top of the light-table list.
+- Keep playback visible through docked glass panels. Let the ruler and scrubber keep a drag after panning the timeline or moving across cells.
+
+Tools and shortcuts
+- Drag a toolbox onto another tool class to move it, or onto the new-class target on the toolbar. Keep its shortcuts and last tool.
+- Assign shortcuts to a tool class, a toolbox or a single tool. Search commands by name and restore the last row, scroll position and expanded groups. Menu categories start collapsed.
+- Change tool symbols and their background colors. Distinguish following the Xsheet from pinning a panel, animation cels from movies, and import from export.
+- Type in text fields with a hardware keyboard on iPad without firing drawing shortcuts.
+
+Workspace
+- Use the full desktop window in both layouts. Approach the upper-left corner on macOS or upper-right corner on other desktops for glass window buttons. Reflow panels during live resizing.
+- Find Lock canvas orientation at the top of Display on mobile. Preserve the last frame at its original proportions during rotation and keep Android menus inside the safe area.
+- Swipe down with four fingers for Compact and up to return. Tab and four-finger taps show or hide the top menu, edge orbs and their panels together. Tap an edge with a finger or pen to reveal a control.
+- Slide through both levels of orb choices. The pointed item grows and the list advances while the pointer stays at an edge. Release to select.
+- Keep the workspace active when returning from Compact to Home during an orb animation.
+- Choose an image from Photos or Files on mobile. Drop files or folders on the highlighted popover where supported. Single-image targets reject multiple items before importing.
+
 STAR 0.5.55
 
 Files and pictures

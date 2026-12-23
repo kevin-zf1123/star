@@ -11,7 +11,10 @@ final class RSUITests: XCTestCase {
         case save = 104, undo = 105, redo = 106, settings = 109, export = 192
         case openColor = 3550, cancelColor = 13028, proof = 13011, preview = 13018
         case workspace = 14503, subview = 21, subDrawings = 20800, subPictures = 20802
-        case photos = 23211, referenceFiles = 23210, pictureGrid = 23209
+        case referenceFiles = 23210, pictureGrid = 23209
+        case imageFiles = 32502, photos = 32503, imageFolder = 32504, closeImages = 32505
+        case backdrop = 28900, commandSearch = 26880, commandQuery = 26881
+        case layerName = 15602
         case trackOverlays = 20606, trackClose = 25001, trackReset = 25002
         case firstTrackOpacity = 25102, firstTrackFull = 25104, firstTrackMono = 25105
         case firstTrackHalf = 25106, firstTrackTint = 25107, redTint = 25010
@@ -480,21 +483,71 @@ final class RSUITests: XCTestCase {
         detail.lifetime = .keepAlways
         add(detail)
         ready(.subPictures).tap()
-        XCTAssertTrue(ready(.photos).isHittable)
         if !item(.referenceFiles).exists { ready(.pictureGrid).tap() }
-        XCTAssertTrue(ready(.referenceFiles).isHittable)
+        ready(.referenceFiles).tap()
+        XCTAssertTrue(ready(.photos).isHittable)
+        XCTAssertTrue(ready(.imageFiles).isHittable)
+        XCTAssertTrue(ready(.imageFolder).isHittable)
         let sources = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         sources.name = "Files and Photos in subview"
         sources.lifetime = .keepAlways
         add(sources)
         ready(.photos).tap()
         let cancel = app.buttons.matching(NSPredicate(format:
-            "label IN %@", ["Cancel","Close","取消","关闭","キャンセル","閉じる"])).firstMatch
+            "NOT (identifier BEGINSWITH 'spiderui.') AND label IN %@",
+            ["Cancel", "Close", "取消", "关闭", "キャンセル", "閉じる"])).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 5))
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(ready(.photos).wait(for: \.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(ready(.photos).wait(for: \.isHittable, toEqual: true, timeout: 5))
+        ready(.closeImages).tap()
+        ready(.referenceFiles)
+    }
+
+    func testBackgroundTakesOneImage() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        menu()
+        ready(.settings).tap()
+        ready(.display).tap()
+        ready(.backdrop).tap()
+        XCTAssertTrue(ready(.photos).isHittable)
+        XCTAssertTrue(ready(.imageFiles).isHittable)
+        XCTAssertFalse(item(.imageFolder).exists)
+        ready(.closeImages).tap()
+        XCTAssertTrue(ready(.backdrop).isHittable)
+    }
+
+    func testHardwareKeysInEditors() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        for rename in [false, true] {
+            app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+            app.launch()
+            ready(.compactExit).tap()
+            if rename {
+                app.buttons["Rename"].firstMatch.tap()
+                ready(.layerName).tap()
+            } else {
+                let button = app.buttons["Shortcuts & modifiers"].firstMatch
+                (button.exists ? button : app.buttons["Shortcuts"].firstMatch).tap()
+                ready(.commandSearch).tap()
+            }
+            let edit = ready(rename ? .layerName : .commandQuery)
+            XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 3))
+            edit.typeKey("a", modifierFlags: .command)
+            for letter in ["b", "p", "z", "e", "r", "3"] {
+                edit.typeKey(letter, modifierFlags: [])
+            }
+            XCTAssertEqual(edit.value as? String, "bpzer3")
+            edit.typeKey(.leftArrow, modifierFlags: [])
+            edit.typeKey("x", modifierFlags: [])
+            XCTAssertEqual(edit.value as? String, "bpzerx3")
+            app.terminate()
+        }
     }
 
     func testVisiblePlaybackCanBeReleased() throws {
@@ -738,7 +791,13 @@ final class RSUITests: XCTestCase {
         start(true)
         ready(.settings).tap()
         ready(.display).tap()
-        XCTAssertTrue(ready(.linePreview).isHittable)
+        let preview = ready(.linePreview)
+        XCTAssertTrue(preview.isHittable)
+        if !item(.frost).exists || !item(.frost).isHittable {
+            let zone = preview.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                .withOffset(CGVector(dx: -54, dy: 287))
+            zone.press(forDuration: 0.08, thenDragTo: zone.withOffset(CGVector(dx: 0, dy: -256)))
+        }
         XCTAssertTrue(ready(.glassScope).isHittable)
         ready(.frost).coordinate(withNormalizedOffset: CGVector(dx: 0.37, dy: 0.5)).tap()
         ready(.penPage).tap()

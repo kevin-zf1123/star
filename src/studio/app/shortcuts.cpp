@@ -576,9 +576,11 @@ bool App::dispatch_shortcut(std::string_view name) {
     else if (name == "STUDIO_LIGHT_TOGGLE" || name == "LIGHTTABLEPALETTE_HIDEALL" ||
              name == "LIGHTTABLEPALETTE_SHOWALL") {
         // Line-check and return-to-pen macros set a fixed state even when run twice.
-        light_hidden = name == "STUDIO_LIGHT_TOGGLE" ? !light_hidden : name == "LIGHTTABLEPALETTE_HIDEALL";
-        autosave.check_edit = true;
-        refresh_light();
+        const bool hide = name == "STUDIO_LIGHT_TOGGLE" ? !light_hidden : name == "LIGHTTABLEPALETTE_HIDEALL";
+        if (hide != light_hidden) {
+            light_hidden = hide;
+            refresh_light(0);
+        }
     } else if (name == "LIGHTTABLEPALETTE_REGIST_SEQUENCEIMAGE")
         register_neighbors();
     else if (name == "LIGHTTABLEPALETTE_SETTING")
@@ -766,9 +768,17 @@ bool App::profile_key(const ui::Event& e) {
     auto tools = keys.match_tools(key, e.modifiers);
     // The unqualified pen shortcut and the pen icon restore the same
     // preset. Named subtools retain their own engine and binding.
-    for (auto& b : tools)
-        if (b.subtool.empty() && native_tool(b.name) == Tool::Pen)
-            b.name = tool_code(drawing_tool());
+    for (auto& b : tools) {
+        if (!b.subtool.empty())
+            continue;
+        if (palette_binding(b.name) || !keys.box_parent.empty() || native_tool(b.name) == Tool::Pen) {
+            if (auto pick = palette_choice(b.name)) {
+                b.name = tool_code(pick->tool);
+                b.subtool = std::move(pick->slot);
+            } else if (palette_binding(b.name) || !keys.box_parent.empty())
+                b.name.clear();
+        }
+    }
     std::erase_if(tools, [this](auto& b) {
         auto t = native_tool(b.name);
         return !t || !tool_choice(*t, b.subtool);

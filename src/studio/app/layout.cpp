@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "tool_palette.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -122,7 +123,7 @@ void App::put(Widget widget) {
     if (building_properties && collect_property(widget))
         return;
     if ((wallpaper.image && appearance.opacity) ||
-        (!active_view && !home.visible && !file_view.open && !xview.open && !motion && !panels.layout.liquid))
+        (!active_view && !home.visible && !file_view.open && !xview.open && !panels.layout.liquid))
         widget.glass_on_background = false;
     const auto view = panels.building;
     const auto local = widget.id;
@@ -298,16 +299,17 @@ void App::place_control(const Control& c, Id& id, Id parent, float& y, float wid
 void App::pick_file(bool directory) {
     if (dialog || opening.valid())
         return;
+    if (!directory) {
+        choose_image(PickContent::Document,
+                     [this](auto file, auto lease, bool) { open(std::move(file), std::move(lease)); });
+        return;
+    }
     dialog = true;
-    auto selected = [this](std::string path) {
+    window->open_folder([this](std::string path) {
         dialog = false;
         if (!path.empty())
             open(path_of(path));
-    };
-    if (directory)
-        window->open_folder(std::move(selected));
-    else
-        window->open_file(std::move(selected));
+    });
 }
 void App::header(Box b) {
     const auto w = b.w, h = b.h;
@@ -388,7 +390,7 @@ void App::header(Box b) {
             [this] { menu_action("EDIT_REDO"); }, false, !motion && (grid ? grid->can_redo() : can_replay(true)));
         if (shadow_button)
             icon(
-                15727, history, pos(2), Glyph::Bucket, tr("shadow.new"), [this] { layer_command("STUDIO_NEW_SHADOW"); },
+                15727, history, pos(2), Glyph::ShadowLayer, tr("shadow.new"), [this] { layer_command("STUDIO_NEW_SHADOW"); },
                 false,
                 d && d->data.dga && !d->data.unrestored_external_content && !motion && !grid &&
                     std::ranges::find(d->data.layers, 0x10040000u, &Layer::family) == d->data.layers.end());
@@ -437,35 +439,55 @@ void App::tools(Box b) {
     auto selected_box = selected ? selected->shelf() : options.tool;
     if (selected_box == Tool::Ink || selected_box == Tool::Pencil || selected_box == Tool::Brush)
         selected_box = Tool::Pen;
-    std::array<bool, unsigned(Tool::Last) + 1> available{}, present{};
-    for (auto& item : keys.subtools) {
-        present[unsigned(item.tool)] = true;
-        auto& on = available[unsigned(item.shelf())];
-        on = on || supports(item);
-    }
-    for (unsigned n = 0; n < present.size(); ++n)
-        if (!present[n]) {
-            auto* output = native_output(Tool(n));
-            if (output && !keys.removed_defaults.contains(output->id))
-                available[n] = available[n] || supports(Tool(n));
-        }
-    auto tool = [&](Tool t) {
-        auto hint = tool_name(t);
-        auto key = keys.shortcut(t);
-        if (!key.empty())
-            hint += "    " + key;
-        icon(
-            ToolStart + unsigned(t), ToolsBody, next(), symbol(t), hint, [this, t] { select_shelf(t); },
-            selected_box == t, available[unsigned(t)], step * .59f);
+    const auto selected_class = class_key(tool_family(options.tool).tag);
+    const auto view = panels.building;
+    auto entry = [&](Id local, Tool owner, const OrbGroup& family, std::string hint, bool active, bool custom) {
+        const auto root = class_key(family.tag);
+        const auto token = custom ? root : tool_code(owner);
+        const auto key = std::ranges::find_if(
+            keys.tools, [&](const auto& b) { return b.subtool.empty() && b.name == token && b.key; });
+        if (key != keys.tools.end())
+            hint += "    " + keys.describe(key->key, key->modifiers);
+        const auto style = mark_for(keys, token);
+        Widget button{local, ToolsBody, Kind::Button, next()};
+        button.tip = button.accessible_name = std::move(hint);
+        button.plain = button.context_menu = true;
+        button.radius = step * .5f;
+        button.selected = active;
+        button.paint = [this, style, owner, active, local, view](ui::Painter& p, Box box) {
+            const auto c = ui::palette(scene().theme());
+            tool_mark(p, box, style, symbol(owner), active ? c.on_accent : c.ink, box.w * .59f);
+            if (auto id = panels.control(view, local); id && shelf_hover.target == *id)
+                p.box(box.inset(1), ui::Color::rgb(0, 0), 6, c.accent, 2);
+        };
+        button.on_event = [this, owner, token, custom](ui::Scene&, Id id, const ui::Event& e) {
+            if (e.type == ui::Input::Context)
+                tool_symbol_menu(id, e.position, token, owner);
+            if (e.type == ui::Input::Action) {
+                if (custom || !keys.box_parent.empty())
+                    select_palette(token);
+                else
+                    select_shelf(owner);
+            }
+        };
+        put(std::move(button));
+        class_targets[*panels.control(view, local)] = family.tag;
     };
-    icon(
-        ToolStart + unsigned(Tool::Pen), ToolsBody, next(), Glyph::Pen, tr("brush.unified"),
-        [this] { select_shelf(Tool::Pen); }, selected_box == Tool::Pen,
-        available[unsigned(Tool::Pen)] || available[unsigned(Tool::Ink)] || available[unsigned(Tool::Pencil)] ||
-            available[unsigned(Tool::Brush)],
-        step * .59f);
-
-    // A plane can disable a tool but must not move the other controls.
+    auto tool = [&](Tool t) {
+        const auto& family = orb_group(t);
+        if (t != family.tools.front() && keys.parent_of(t) != family.tag)
+            return;
+        const bool chosen =
+            class_key(family.tag) == selected_class &&
+            (selected_box == t || (t == family.tools.front() && orb_group(selected_box).tag != family.tag));
+        entry(ToolStart + unsigned(t), t, family, t == Tool::Pen ? tr("brush.unified") : tool_name(t), chosen, false);
+    };
+    tool(Tool::Pen);
+    for (auto& [id, name] : keys.custom_classes) {
+        const auto& group = palette_group(id, Tool::Pen);
+        entry(dynamic_id++, group.tools.front(), group, name, selected_class == id, true);
+    }
+    // Keep the palette stable across changes of layer or cel.
     tool(Tool::Eraser);
     tool(Tool::Bucket);
     tool(Tool::LightMove);
@@ -504,6 +526,22 @@ void App::tools(Box b) {
     tool(Tool::Comic);
     tool(Tool::Effects);
     tool(Tool::Redraw);
+    auto receiver = dynamic_id++;
+    Widget add{receiver, ToolsBody, Kind::Canvas, next()};
+    add.tip = add.accessible_name = tr("shelf.detachHint");
+    add.paint = [this, receiver, view](ui::Painter& p, Box r) {
+        const auto theme = ui::palette(scene().theme());
+        auto selected = moving_box && panels.control(view, receiver) == shelf_hover.target;
+        const auto c = selected ? theme.accent : theme.secondary;
+        p.box(r.inset(3), ui::Color::rgb(0, 0), 6, c, selected ? 2 : 1);
+        glyph(p, r, Glyph::Add, c, r.w * .47f);
+    };
+    add.on_event = [this](auto&, auto, const auto& event) {
+        if (event.type == ui::Input::Down)
+            message(tr("shelf.detachHint"));
+    };
+    put(std::move(add));
+    class_targets[*panels.control(view, receiver)] = {};
     divider();
     icon(113, ToolsBody, next(), Glyph::Fit, tr("key_manager.fit_to_window"), [this] { reset_view(); });
     icon(
@@ -637,12 +675,13 @@ void App::document_panel(Box b) {
         position_paper(b);
     Widget canvas{Canvas, 0, Kind::Canvas, b};
     const bool extend = !document_parent && !active_view && !panels.floating && !panels.layout.liquid && !hide_panels &&
-                        !motion && !panels.host.empty();
+                        !panels.host.empty();
     if (extend) {
         canvas.z = -3;
         canvas.paint_extent = panels.host;
     }
     canvas.accepts_trackpad = true;
+    canvas.local_contact_damage = true;
     canvas.accessible_name = tr("touch.paper");
     if (!paper.empty()) {
         auto visible = paper_transform.bounds(paper);
@@ -768,6 +807,8 @@ void App::layout() {
     film_hints.clear();
     capture_file_scrolls();
     detach_reference_views();
+    class_targets.clear();
+    moving_box.reset();
     shelf_targets.clear();
     shelf_hover = {};
     sample_queue.clear();
@@ -782,6 +823,24 @@ void App::layout() {
         home.scroll = s.scroll_y(21011);
     dynamic_id = DynamicStart;
     s.clear();
+    // Scene IDs can be reused for menus on Home or controls in the
+    // regular workspace. Retire all per-layout bindings with their scene,
+    // even when the next layout will not build any compact controls.
+    liquid.handles.clear();
+    liquid.pages.handles.clear();
+    liquid.panel_frames.clear();
+    for (auto& [view, _] : liquid.panel_homes)
+        if (!panels.layout.orbs.contains(view) || !panels.layout.orbs.at(view).open)
+            liquid.windows.forget(view);
+    liquid.panel_homes.clear();
+    liquid.strips.clear();
+    liquid.resizing = 0;
+    liquid.satellites.clear();
+    liquid.modifiers.controls.clear();
+    liquid.modifiers.overlay = 0;
+    for (auto& [_, wheel] : liquid.wheels)
+        wheel.overlay = 0;
+    liquid.arcs.clear();
     for (auto& [_, w] : liquid.switches)
         w->widget = 0;
 #ifdef RETAS_MOBILE
@@ -815,8 +874,14 @@ void App::layout() {
     const float menu_height = home.visible || (panels.layout.liquid ? liquid.menu : !hide_panels) ? 29.f : 0.f;
 #endif
     const auto area = workspace_area(v, window->safe_area(), menu_height);
-    liquid.walls = area.safe;
-    liquid.safe = area.safe.inset(12);
+#ifdef RETAS_MOBILE
+    // Use the same inset snapshot as the menu bar, including after a rotation.
+    s.set_popup_area(area.content.empty() ? area.safe : area.content);
+#endif
+    // Draw the rim all the way to the physical window edge. Popup lists
+    // and the menu bar still use their inset layout and do not cover cutouts.
+    liquid.walls = panels.layout.liquid && !home.visible ? v : area.safe;
+    liquid.safe = liquid.walls.inset(12);
     if (!home.visible && panels.layout.liquid && menu_height) {
         liquid.safe.y += menu_height;
         liquid.safe.h -= menu_height;
@@ -1037,5 +1102,7 @@ void App::layout() {
         settings_overlay(v);
     if (choosing_color)
         color_chooser(v);
+    if (image_chooser)
+        image_chooser_panel();
 }
 }  // namespace retas::studio

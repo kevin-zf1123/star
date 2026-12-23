@@ -179,7 +179,7 @@ void App::poll_brushes() {
             keys.select(shelf.factory.front().id, options);
         if (!shelf.restore.empty()) {
             auto slot = keys.slot(shelf.restore);
-            if (slot && slot->options.ink_style && supports(*slot))
+            if (slot && slot->options.ink_style && slot->selectable())
                 choose_tool(slot->tool, slot->id);
             shelf.restore.clear();
         }
@@ -265,7 +265,7 @@ void App::poll_brushes() {
                 shelf.dirty = !shelf.path.empty();
                 if (!brush_editor || !brush_editor->dirty) {
                     const auto* preset = keys.slot(id);
-                    if ((shelf.importing_box || !shelf.importing_shelf.empty()) && preset && supports(*preset) &&
+                    if ((shelf.importing_box || !shelf.importing_shelf.empty()) && preset && preset->selectable() &&
                         !gesture && !helper_drag && !home.visible && !motion && !scene().modal())
                         choose_tool(preset->tool, id);
                     else
@@ -340,7 +340,7 @@ void App::poll_brushes() {
                     const bool editing = bool(brush_editor);
                     if (editing)
                         close_brushes();
-                    if (supports(slot) && !home.visible && !motion && (editing || !scene().modal()))
+                    if (slot.selectable() && !home.visible && !motion && (editing || !scene().modal()))
                         choose_tool(group, chosen);
                     else
                         keys.select(chosen, options);
@@ -528,7 +528,7 @@ void App::register_brush(bool clone) {
             item->registered_points = item->options.process.point_input;
         }
     keys.select(id, options);
-    if (auto* slot = keys.slot(id); slot && supports(*slot))
+    if (auto* slot = keys.slot(id); slot && slot->selectable())
         select_tool(slot->tool);
     if (!opts.settings.empty() && !input_error)
         write_input_settings(keys, options);

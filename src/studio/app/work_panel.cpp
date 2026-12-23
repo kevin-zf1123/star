@@ -580,7 +580,7 @@ void App::work_panel(Rect b) {
         20204, PanelScroll, {x + w - 96, 2, 29, 28}, Glyph::Folder, tr("inspector.link_ats"),
         [this] { import_sheet_file(true); }, false, free);
     icon(
-        20205, PanelScroll, {x + w - 65, 2, 29, 28}, Glyph::SaveAs, tr("sheet_panels.save_ats_copy"),
+        20205, PanelScroll, {x + w - 65, 2, 29, 28}, Glyph::ExportOut, tr("sheet_panels.save_ats_copy"),
         [this, view] {
             if (dialog)
                 return;
@@ -593,7 +593,7 @@ void App::work_panel(Rect b) {
         },
         false, free);
     icon(
-        20213, PanelScroll, {x + w - 34, 2, 29, 28}, Glyph::History, tr("work.reload"),
+        20213, PanelScroll, {x + w - 34, 2, 29, 28}, Glyph::Refresh, tr("work.reload"),
         [this] {
             project.attach_production(project.production_path());
             for (auto& [_, p] : panels.layout.panels)

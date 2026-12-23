@@ -1,6 +1,7 @@
 #pragma once
 #include "retas/raster_stroke_pixels.hpp"
 namespace retas {
+bool stroke_differs(const Raster& source, const Raster& output, Rect dirty);
 RasterStrokePixelResult stroke_coverage_pixels(Raster&, Point, const RasterStrokeDab&,
                                                const std::optional<RasterSelection>&, int selection_pitch,
                                                std::stop_token, const RasterStrokeReferenceMask*);
