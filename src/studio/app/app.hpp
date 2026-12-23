@@ -201,6 +201,7 @@ struct Preferences {
     fs::path csp_tools, csp_materials;
     bool implicit_canvas{};
     bool physical_width{}, live_antialias{true}, auto_shadow{true}, canvas_antialias{true};
+    std::string shadow_tool{"BKT "};
     bool paper_guides{true};
     HistoryOptions history;
     ReferenceControls reference_controls;
@@ -788,6 +789,7 @@ struct App : ProjectSession {
     void begin_plane(const Layer&);
     static bool plane_properties_available(const Document&);
     void layer_command(std::string_view command);
+    void choose_shadow_tool();
     std::string layer_title(std::size_t) const;
     std::string plane_title(std::size_t, std::size_t) const;
     void close_cut();
@@ -1023,7 +1025,7 @@ struct App : ProjectSession {
     std::optional<TemporaryInput> temporary_input;
     InputProfile persistent_input(const InputProfile&) const;
     std::string contact_subtool;
-    unsigned selection_contact_mask{};
+    unsigned selection_contact_action{};
     unsigned mouse_modifiers{};
     std::optional<Clock::time_point> input_save_due;
     std::future<void> input_save;
@@ -1032,6 +1034,14 @@ struct App : ProjectSession {
     void write_input_settings(const InputProfile&, const StrokeOptions&, bool save_bindings = false);
     void publish_input(const InputProfile&, const StrokeOptions&);
     fs::path binding_path() const;
+    struct RotateShortcut {
+        ui::Key key;
+        unsigned modifiers;
+        Tool family;
+        std::string slot;
+        Clock::time_point time;
+    };
+    std::optional<RotateShortcut> rotate_shortcut;
     void open_shortcuts(bool modifiers = false);
     void choose_tool(Tool, std::string_view subtool);
     void key_manager(ui::Id, ui::Rect);
@@ -1043,7 +1053,7 @@ struct App : ProjectSession {
     void option_command(std::string_view);
     void popup_panel(ui::Rect);
     void close_popup_panel();
-    void show_popup_panel(Panel);
+    void show_popup_panel(Panel, std::optional<ui::Point> center = {});
     void panel_contents(Panel, ui::Rect);
     ui::Rect popup_rect{};
     ui::Id popup_view{};
@@ -1082,6 +1092,12 @@ struct App : ProjectSession {
     bool shortcuts_open{}, show_modifiers{};
 
     bool space_held{};
+    struct PlaybackPress {
+        Clock::time_point down;
+        std::uint64_t stamp{};
+        std::string command;
+    };
+    std::optional<PlaybackPress> space_playback;
     ui::Affine paper_transform;
     std::optional<std::string> edit_draft;
     std::optional<DrawingId> paging_source, preview_source;
@@ -1125,6 +1141,8 @@ struct App : ProjectSession {
     void timeline_menu(ui::Id, ui::Id, const ui::Event&, std::size_t, std::size_t);
     void timeline_action(std::string_view, std::size_t row, std::size_t f);
     void timeline_controls(ui::Id, ui::Id, ui::Rect);
+    void follow_playhead(PanelView&, std::size_t, std::size_t, std::size_t, std::size_t);
+    void change_paper_color(unsigned);
     void timeline_span(ui::Id, std::size_t);
     void timeline_zoom_changed(ui::Id, std::size_t);
     mutable StageListing stage_cache;
@@ -1169,7 +1187,7 @@ struct App : ProjectSession {
     unsigned& earlier_ink{project.light_display().earlier};
     unsigned& later_ink{project.light_display().later};
     struct GridDrag {
-        enum Type { Ruler, Slider, Pan, Cell } type{};
+        enum Type { Ruler, Slider, Pan, Cell, Hand } type{};
         ui::Point start{};
         std::size_t page{}, row{}, track{}, frame{};
         bool moved{}, multiple{}, extend{}, clone{};
@@ -1199,6 +1217,24 @@ struct App : ProjectSession {
     void seek_timeline(std::size_t row, std::size_t f);
     void linked_timeline(ui::Rect);
     std::optional<GridDrag> grid_drag;
+    struct RowDrag {
+        ui::Id control{}, view{};
+        std::uint64_t project{}, epoch{};
+        std::size_t timeline{}, origin{}, gap{};
+        StageId source{};
+        ui::Point press{}, pointer{};
+        bool moved{};
+        Clock::time_point scroll{};
+    };
+    std::optional<RowDrag> row_drag;
+    TrackKey display_key(const StageNode&) const;
+    bool preview_ordered() const;
+    bool mixed_timeline() const;
+    void move_display_row(StageId, std::size_t);
+    void reset_display_order();
+    bool track_eye(const StageLine&, bool toggle = false);
+    void store_track(const TrackKey&, const TrackAppearance&, bool save);
+    void scroll_display_row(Clock::time_point);
     void scroll_playhead(Clock::time_point);
     std::optional<std::size_t> displaying_exposure, displayed_exposure;
     struct PlaybackProbe {
@@ -1253,6 +1289,7 @@ struct App : ProjectSession {
     bool separate_background() const;
     void timeline_background_button(ui::Id, ui::Rect);
     TrackAppearance video_appearance(const MediaClip&) const;
+    std::span<const MediaClip> preview_media() const;
     struct TrackPopover {
         ui::Id view{};
         bool from_settings{};
@@ -1307,7 +1344,8 @@ struct App : ProjectSession {
         ui::Id surface{};
         ui::Rect area{};
         ui::Point cursor{};
-        bool on_canvas{};
+        bool on_canvas{}, above{}, fan{};
+        std::size_t visual_gap{};
     };
     struct PaperDeck {
         std::uint64_t serial{};
@@ -1318,6 +1356,10 @@ struct App : ProjectSession {
         ui::Picture image;
         Clock::time_point started{}, ended{}, last{};
         std::vector<DrawingId> pages;
+        ui::Rect original;
+        ui::Affine transform;
+        float release_progress{};
+        bool settled{};
     };
     struct DeckPage {
         DrawingKey key;
@@ -1332,6 +1374,7 @@ struct App : ProjectSession {
         LightSlot slot;
         std::string title;
         std::function<ImagePin()> read;
+        bool layer{};
     };
     std::optional<PaperDeck> paper_deck;
     std::map<DrawingId, DeckPage> page_faces;
@@ -1391,6 +1434,22 @@ struct App : ProjectSession {
     std::size_t scrub_origin{};
     std::vector<std::size_t> scrub_exposures;
     ProcessSettings view_config;
+    // Visual-only slider edits. Saving and undo always see the settled document.
+    struct SliderPreview {
+        ui::Id control{};
+        std::uint64_t serial{};
+        DrawingKey owner;
+        std::stop_source stop;
+        std::function<void(DocumentData&)> pending;
+        std::optional<GridState> grid;
+        std::optional<RenderedArea> patch;
+    };
+    std::shared_ptr<SliderPreview> slider_preview;
+    std::future<std::pair<std::shared_ptr<SliderPreview>, PreviewImage>> slider_job;
+    void preview_slider(ui::Id, std::function<void(DocumentData&)> edit = {});
+    void discard_slider();
+    void poll_slider();
+    void bind_opacity(ui::Widget&, std::uint64_t folder, std::function<void(unsigned)> apply, bool percent = false);
     struct TonePreview;
     std::shared_ptr<TonePreview> tone_preview;
     std::future<void> tone_job;
@@ -1441,6 +1500,8 @@ struct App : ProjectSession {
     double start_width{}, preview_width{};
     ui::Point brush_resize_origin(double scale);
     double brush_width(Tool, double scale);
+    std::string width_caption(Tool, double pixels, double scale);
+    bool has_pen_arcs();
     void set_brush_width(Tool, double pixels, double scale);
     void pen_arcs(ui::Id, int& z);
     ui::Rect arc_bounds(ui::Id) const;
@@ -1493,11 +1554,17 @@ struct App : ProjectSession {
         unsigned modifiers{};
     };
     std::optional<ResizeHover> resize_hover;
-    std::optional<ui::Axis> resize_cursor;
+    struct ResizeArrow {
+        ui::Axis axis;
+        bool diagonal;
+        ResizeArrow(ui::Axis axis, bool diagonal = false) : axis(axis), diagonal(diagonal) {}
+        bool operator==(const ResizeArrow&) const = default;
+    };
+    std::optional<ResizeArrow> resize_cursor;
     void resize_input(ui::Id control, ui::Id view, const ui::Event&);
-    std::optional<ui::Axis> resize_direction();
+    std::optional<ResizeArrow> resize_direction();
     std::optional<ui::Axis> timeline_resize_direction(const ResizeHover&);
-    void set_resize_cursor(std::optional<ui::Axis>);
+    void set_resize_cursor(std::optional<ResizeArrow>);
     ui::Rect cursor_area{};
     struct SizePreview {
         Clock::time_point until{};
@@ -1586,7 +1653,6 @@ struct App : ProjectSession {
     void paint_selection_tools(ui::Painter&);
     void selection_options(Tool, float, float&);
     void line_selection_options(float width, float& y);
-    void selection_modifier_options(float width, float& y);
     struct LineHighlight;
     std::shared_ptr<LineHighlight> line_highlight;
     void paint_line_highlight(ui::Painter&);
@@ -1792,7 +1858,9 @@ struct App : ProjectSession {
     void switch_language(std::string);
     int run();
     void load(Project, bool recent_position = false);
-    void open(fs::path);
+    void open(fs::path, std::shared_ptr<void> lease = {});
+    void new_from_clipboard();
+    void insert_picture_layer(DrawingId, const std::string&, const DocumentData&);
     void request(DrawingId, bool urgent, bool thumbnail_only = false);
     ui::Picture preview_hint(DrawingId, bool content = false, unsigned edge = 0);
     struct LayerTiles {
@@ -1830,6 +1898,8 @@ struct App : ProjectSession {
     void layout();
     void position_paper(ui::Rect);
     void paint(ui::Painter&, ui::Rect);
+    void start_view(const ui::Event&, const ModifierRule*);
+    void move_view(const ui::Event&);
     void pointer(const ui::Event&);
     void cancel();
     void close_drawing();
@@ -2094,11 +2164,11 @@ struct App : ProjectSession {
     bool media_ready() const;
     void media_tick();
     void apply_media(std::span<PreviewPixel>, Rect, std::span<const MediaClip> tracks);
-    void apply_media(std::span<PreviewPixel> pixels, Rect region) {
-        apply_media(pixels, region, project.media().tracks());
-    }
+    void apply_media(std::span<PreviewPixel> pixels, Rect region) { apply_media(pixels, region, preview_media()); }
     void paint_footage(ui::Painter&, int width, int height);
     void motion_toggle();
+    void start_clock();
+    void pause_at(std::optional<std::size_t>);
     void motion_stop();
     void motion_tick();
     void motion_start(bool play = true, std::optional<PlaybackPreset> preset = {},
@@ -2121,6 +2191,7 @@ struct App : ProjectSession {
     void cycle_reference(int);
     bool edit_command(std::string_view);
     std::shared_ptr<const SelectionCopyPacket> clipboard;
+    std::uint64_t clipboard_at_copy{};
     bool show_selection{true};
     struct Alignment {
         DrawingId target{};
@@ -2308,6 +2379,9 @@ enum : ui::Id {
     FileExternalRight = 23755,
     FileProject = 23756,
     HomeFiles = 23757,
+    HomeClipboard = 23758,
+    TimelinePaper = 23759,
+    TimelinePaperLabel = 23760,
     SheetCancelExposure = 15041,
     ChooseBackdrop = 28900,
     ClearBackdrop = 28901,
@@ -2405,6 +2479,7 @@ enum : ui::Id {
     TrackFlyoutMasterValue,
     TrackFlyoutBackground,
     TrackFlyoutSwatches,
+    TrackRestoreOrder,
     TrackFlyoutRow = 25100,
     TrackFlyoutStride = 10,
     TimeStart = 100000,
@@ -2486,6 +2561,7 @@ enum : ui::Id {
     StageGraph,
     StageRevert,
     StageRedo,
+    StageApplyCamera,
     StageValue = 35800,
     DynamicStart = ui::Id{1} << 32,
     BrowserShelfHost = 31180,

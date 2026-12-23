@@ -33,9 +33,15 @@ Use **Animation Paper Settings** when creating a cut or from **Edit** to set the
 
 Choose **Edit > Change Canvas Size** for one drawing or **Resize All Cels** for the editable cels in a cut. Drag an edge or corner, drag inside the boundary to move it, or type dimensions and choose a fixed anchor. Hold Space and drag to pan. Press Enter to apply or Escape to cancel. The commands have no default shortcuts. Cels in one CLIP share a canvas. Resizing changes the boundary without scaling the drawing. On editable native layers, expanding the boundary can reveal content beyond the edge.
 
+Open a JPEG, PNG or TIFF to start an editable RGB drawing. Save the drawing to a new file to keep the source intact. PSD files retain supported pixel layers, groups, visibility, opacity, clipping and masks. STAR reports effects that require raster previews. Choose **File > New from clipboard** to put the copied image above a locked white paper layer at the copied size.
+
+Drop an external image or CLIP on the main canvas to open it. Drop it on **Layers** to insert the composite as an editable raster layer, or on the **Light table** to register it as a reference. Dragging from the gallery or filmstrip still offers the light-table stack on the canvas.
+
 On the desktop, open a `.star` or `.zip` project, a cut folder, a root MN6 file or its SXF. Opening a particular sheet selects it when a folder contains several sheets. STAR skips links, hidden directories and nested cuts. Registered artwork can have a leading dot, as in `BG/.bg.jpg` or `Layout/.lo.jpg`. A directly selected CEL or DGA opens on its own. Registered JPEG, PNG, BMP, TGA and TIFF images are read-only when their decoders are available. The filmstrip uses CF06 positions and the exposure resolver uses registered numbers before file-name inference.
 
 Open a `.clip` from **File** to edit a still or a set of animation timelines. STAR follows the saved timeline order and resolves each cel by name within its animation folder. If the saved selection is a group, STAR looks for a visible animation track in that group. A held exposure reuses the same drawing. A blank clears that track while other visible tracks and footage continue. Light table snapshots and movie posters do not appear as extra drawings.
+
+Use **File > Add timeline** or the plus sign in the timeline header to start animating a CLIP still. STAR exposes the original drawing on frame 1. When opening an animation template, STAR reads clipping layers together with the native timeline. A clipped layer keeps the alpha of its base.
 
 Each drawing layer in a CSP cel appears separately in the layer panel, in the original stacking order. For example, you can hide the red layer while leaving the blue one visible. Different line colors within a single vector layer can still occupy separate planes of that layer.
 
@@ -144,7 +150,7 @@ The **Xsheet** tab replaces the drawing area with key-animation and inbetween co
 
 An orange dot marks an unmatched number. Opening that drawing offers a candidate list by default. Inspect the thumbnail and confirm a drawing from the same track or expand the search to the cut. The mapping applies to all uses of this label on the same track and bank. Save the project to preserve the link in `.sxf.retas.msgpack`. The SXF numbers and CF06 records remain intact. A blank has no candidate. During playback an unresolved exposure produces a diagonal warning instead of prompting for a choice.
 
-Choose playback settings to select tracks from either bank, the first and last frame, and looping. The motion check captures unsaved drawings and timing at launch. It prepares each distinct combination once. During playback the factory bindings use Space to pause or resume, Left/Right to step exposures, Shift + Left/Right to step frames, Return to toggle the timeline and Escape to stop. Escape or a double-click on the preview returns to the last displayed frame, including a held frame.
+Choose playback settings to select tracks from either bank, the first and last frame, and looping. The motion check captures unsaved drawings and timing at launch. It prepares each distinct combination once. Pause to edit the frame that actually reached the screen, including the exact frame within a hold. During playback you can pan, zoom and rotate with the trackpad or your configured temporary tools. Use Left/Right to step exposures, Shift + Left/Right to step frames and Return to toggle the timeline. Escape or a double-click on the preview also returns to editing.
 
 A motion check starts at the playhead within the selected range by default. The back-paint option includes existing back paint and shadow planes. To deliver a preview, choose **Export motion preview**. The default is the whole sheet without sound. You can use the current range and include a reference soundtrack.
 
@@ -204,11 +210,14 @@ On the inbetween timeline, select a hold and click the stage selector or the arr
 
 Click the track selector in the timeline or choose **Show tracks**. Use **Folders** for the layer hierarchy or **Roles** for key animation, inbetweens, supervisor, chief supervisor, direction, layout and other stages. Check a group or expand it to pick tracks. The right column lists only selected tracks. Remove one with × and click **Apply**. **Reset** restores the default selection. With both banks selected, STAR composites the key tracks and multiplies that result over the inbetweens. Track visibility, tint and opacity affect drawing and motion checks. Finished output follows the authored sheet.
 
-- The scrubber moves the playhead and the viewport together. With 21 frames and 11 visible, dragging to the middle shows frames 6–16 with the playhead on 11. Drag the playhead past either edge to continue scrolling. Use the zoom slider, type a visible frame count and press Return, or pinch on the timeline. Slider zoom follows the playhead as you drag.
+- The scrubber moves the playhead and the viewport together. Horizontal and vertical compact timelines follow the frame while scrubbing, stepping or playing. With 21 frames and 11 visible, dragging to the middle shows frames 6–16 with the playhead on 11. Drag the playhead past either edge to continue scrolling. Use the zoom slider, type a visible frame count and press Return, or pinch on the timeline. Slider zoom follows the playhead as you drag.
 - Toggle **View** on a timeline to play its visible interval. Turn it off to restore the manual interval. The ruler marks the effective endpoints. When the switch is on, the scrubber can still move the viewport past the previous manual endpoints. Each timeline remembers its switch. Hiding the timeline and resuming playback keeps the range and current frame. The playback dialog shows the effective start and end in both fields. Editing an endpoint switches back to manual playback with the other displayed endpoint intact. Toggling **View** off in the dialog restores the previous manual pair, including unsaved edits. Cancel discards the draft.
 - Select cells, then press **Option + I** and **Option + O** on Apple keyboards or **Alt + I** and **Alt + O** elsewhere. These set the first or last frame of the selection and turn off visible-range playback. The canvas keeps its own shortcuts. Right-click or hold a cell to set either end or choose **New drawing here**.
 - In a single bank, **All tracks** shows other exposed drawings and reference videos behind the active drawing. The adjacent slider controls their opacity. **Solo** hides them. In a CLIP document, **BG** toggles stationary layers and videos together. Use timeline options to toggle thumbnails. Select playback tracks in the motion-check settings independently.
-- Open **Track overlays** from the layers icon. Use the eye, opacity and color mode on each drawing or video row. With the master at 50% and the row at 40%, STAR shows 20% of that track’s original opacity. **Full** keeps the original colors, **Mono** uses the chosen tint and **Half** mixes the tint with the source. Choose a swatch or **Use ink**. STAR remembers the settings locally for each timeline and bank. In a single bank, these overrides apply to the other tracks on the canvas only.
+- Click the eye on a drawing or video row to change its preview visibility. In **Track overlays**, set color mode and opacity. A 50% master and a 40% row give 20% of the original opacity. **Full** preserves color, **Mono** applies a tint and **Half** mixes the tint with the source. STAR remembers these choices locally for each timeline and bank.
+- Drag a track label to change the preview order among siblings. Moving a folder moves its children together. **Track overlays > Xsheet order** restores the original order and keeps the visibility and color settings. The canvas and motion check follow the preview order. The Xsheet and finished drawing export retain their authored order.
+- Choose **Paper color** below the timeline to change the background for the project. STAR saves it in project metadata or in the native CLIP paper layer. Individual DGA files keep their original contents.
+- Use the Hand tool or hold Space to pan from a track name, video strip, ruler or empty part of the grid. You can also drag with the middle mouse button.
 - Save a frame range, set of tracks and loop option to one of ten **Quick playback** slots. Calling an empty or incompatible slot opens its settings. A slot with a saved range plays that range independently of the current viewport.
 
 ### Group tracks and animate a camera
@@ -269,7 +278,7 @@ Use **Sort and filter gallery** to order by filename, date created or date modif
 
 Open a CLIP, PSD or PSB in **Image** and select **Composite** above the picture to expand the layer tree. Use a disclosure arrow to open a group. Choose its name to preview its visible contents or select a single layer to view it in isolation, including a hidden one. Selecting an animation folder uses its saved exposure. Select a different cel inside the folder to inspect it without changing the project playhead. Choose **Composite** to restore the whole image.
 
-When the CLIP has timelines, choose one above the picture and drag the frame slider. Click **Show tracks** to filter by folder, role or individual track. A reference has its own playhead and selection. Existing paper stays behind the composite even when every track is unchecked.
+When the CLIP has timelines, choose one above the picture and drag the frame slider. In **Show tracks**, filter by folder, role or individual track. Turn off **Apply camera** to see the full canvas with the track animation intact. Each sub view has its own playhead, filter and camera switch. Existing paper stays behind the composite even when every track is unchecked.
 
 The thumbnail grid can use a saved preview. Opening a CLIP image renders the full canvas from its embedded artwork, including supported masks and clipping groups. **Saved preview** indicates that an unsupported document required the embedded preview instead. This operation leaves external movies closed. Other supported sources include DGA, CEL, TGA, JPEG and PNG. Depending on the platform, the decoders also support RGB and CMYK TIFF, OpenEXR, HEIF, AVIF and WebP.
 
@@ -295,6 +304,8 @@ Use the orientation button in a floating timeline or filmstrip header to switch 
 
 Drag a divider between panels to adjust the layout. The pointer shows a left-right arrow for column widths and an up-down arrow for row heights. It keeps that direction until you release the divider.
 
+Move past the drag threshold before dragging a panel or reordering a row. The thresholds are 5 logical points for a mouse, 7 for touch and 9 for a pen tip or eraser. While the panel scrolls, dropdowns passing under the pointer keep their values. Pause for more than 280 ms to start a new scroll over a dropdown.
+
 Pin a floating panel from its header menu to keep it visible when Tab hides the rest of the workspace. Unpin it to follow the other panels. A panel shortcut can expand a collapsed floating view.
 
 Duplicate views share artwork, tools, colors and timing. They can have different positions, tabs, density and channel models. **Workspace layouts** saves named arrangements. Studio also records the current arrangement after changes. Text, menus and tool captions switch between Simplified Chinese, Japanese and English in preferences. Save settings to retain the language.
@@ -303,7 +314,7 @@ On macOS, **Command + Shift + Option + K** opens the shortcut editor in the supp
 
 Click **Find shortcut** and press a key combination. STAR searches the open draft across all five categories, expands the parent group and scrolls to the matching row. A key can have several uses. For example, Right Arrow can have separate assignments during playback and on the Xsheet. Click the match counter to visit the next one. Double-click a command, tool or preset to add a shortcut alongside its existing assignments. **Edit shortcut** replaces the selected binding.
 
-The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. The latter only applies during a motion check. Holding Space for a temporary tool while drawing does not start playback.
+The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. On an animation canvas a Space tap starts or pauses playback when you release the key within half a second. Holding it longer or using a temporary tool cancels the tap. A custom binding for Space takes precedence.
 
 Expand the combined pen group to see native and material presets together. The group shortcut restores the last pen used, just like the toolbar icon. A shortcut for an individual preset selects that preset directly. Existing material-only bindings remain available in the same list.
 
@@ -319,7 +330,7 @@ Click **Import Stylos**, choose `shortcut.rac` and review the counts before acce
 | Previous and next drawing | Left and Right | Comma and period, or Left and Right |
 | Undo and redo | Ctrl + Z and Ctrl + Shift + Z | Ctrl + Z and Ctrl + Shift + Z |
 | Start playback | Ctrl + M | Ctrl + Command + M |
-| Pause or resume during playback | Space | Space |
+| Play or pause on release | Space | Space |
 | Playback settings | Ctrl + Shift + M | Ctrl + Shift + M |
 | Save drawing, Save As | Ctrl + S and Ctrl + Shift + S | Ctrl + S and Ctrl + Shift + S |
 
@@ -358,15 +369,15 @@ An **All settings** backup also contains preferences and the workspace backgroun
 
 ## Compact mode on iPad and Android
 
-On iPad and Android, swipe down with four fingers to enter compact mode. Release to switch. Swipe up with four fingers or tap the **Return to full workspace** orb to leave. Only the downward gesture animates the switch. **Reduce motion** skips the effect. The toolbar button and **Shift + Tab** switch immediately.
+On iPad and Android, swipe down with four fingers to enter compact mode. Swipe up with four fingers or tap **Return to full workspace** to leave. The switch takes effect as soon as the swipe is recognized. Only the downward swipe animates the transition. **Reduce motion** skips the effect. The toolbar button and **Shift + Tab** switch immediately.
 
-In compact mode, tap with four fingers to toggle the top menu. It stays open for repeated undo, redo and drawing switches. Tap the canvas or retract the menu to hide it. A long press on a navigator orb also leads to the top-menu command. **Project** contains save, export and close controls.
+Tap with four fingers or press **Tab** to toggle both the top menu and the edge orbs. The menu stays open as you draw and change cels. Flick an orb toward an edge to dock it. When the orb retracts, move the pointer toward its position on the edge to reveal it. Drag the rim to resize and the center to move. The double arrow shows the resize direction.
 
 - The large orb represents a tool group. Tap or swipe the first ring to choose a subtool. Long-press the main orb to change groups. The final **…** opens panel commands. Tapping back from the eraser restores the last brush, including material presets.
-- In **Orbs & gestures**, pin extra tool groups and order the groups, members and tap cycle independently. Drag the inner brush arc for size and the outer arc for opacity.
+- In **Orbs & gestures**, pin tool groups and set the tap cycle. The inner arc adjusts size and the outer arc adjusts opacity or strength when the tool supports it. Hover or drag to read the value in the tool’s own units. Erasers, curves and other tools with physical widths support 0.01 mm steps.
 - **Modifier orb** has four keys around the keyboard button. Hold a key while drawing. Slide onto the other keys with the same finger, or start dragging one key and tap additional keys with a second finger. Release the dragging finger to release the chord. If neither finger drags, you can release each key separately. Tap the keyboard button to edit the bindings. Space only acts as a modifier. The orb uses Command and Option on Apple devices, Ctrl and Alt elsewhere.
 - Hold on the canvas to add an orb at the contact. Drag the center to move an orb or its rim to resize. Long-press a panel header to add its orb. Use **Add orb** for another view. Drag the timeline orb toward an edge to expand it with a gap. A horizontal flick selects a horizontal edge, a vertical flick selects a side. An expanding panel moves other floating panels and orbs out of its way when space permits. Retracting it lets them return to their anchors. On a narrow side panel the scope and zoom controls share a separate row.
-- The color orb opens the ring. Register or remove the active color and switch between hues and favorites.
+- Open the color ring to manage favorites. Tap the center for the color wheel. Use the header button to switch between the wheel and palette in place.
 - Palm rejection reserves drawing for the pen. Fingers still operate the UI, pan, pinch and rotate. A quick inward pinch fits the paper. A quick spread restores the prior view. Two and three finger taps undo and redo, or move between drawings if configured. Swipe up with three fingers for a quick draft or down for clipboard actions.
 - Apple Pencil double-tap switches pen and eraser by default. The setting also allows the configured cycle or no action. A toggle during a stroke waits for release. With all touch disabled, use a pen or mouse to restore touch input.
 - With Sidecar, enable Apple Pencil double-tap in the Mac’s display settings. Direct multi-finger input requires macOS 27 and iPadOS 27 or later. On Android, a pen that reports side buttons can use a double-click of the primary button for the same toggle. The secondary button opens the tool panel.
@@ -377,7 +388,7 @@ Choose **Panels > Cel flipper** in the standard workspace. In compact mode, long
 
 Flick along the strip to switch drawings. Swipe across it to find the corresponding stage at the current sheet frame. Turn on **Switch only this exposure** to stay on the inbetween track and change just the displayed version for the hold.
 
-Slowly drag the thumbnails and keep a finger down while drawing with the pen. The edit belongs to the drawing under the centre thumbnail. After the stroke ends, the flipper steps from the release point to the starting drawing. For example, drag from 3 to 8 and back to 6. Releasing at 6 shows 5, 4 and 3. Tap the grip to choose **Return directly** or **Stay here**.
+Drag slowly and hold the flipper while drawing. The edit belongs to the center thumbnail. Normally, releasing steps back to the starting drawing after the stroke finishes. Pause on a different cel for one second to keep it. A yellow outline marks the choice. Moving again clears it and restarts the timer. This applies to both the timeline and the light-table flipper. Tap the header for **Choose track** or a different return policy. Choosing a track keeps the current frame.
 
 In **Flipping & revision suffixes**, enter the suffixes for correction, chief correction and direction, separated by commas. A trailing retake R or r is separate from the stage. For example, with `ss` set for chief correction, `A2_ss_R` still belongs to that stage. **Multiply background** can follow the frame or use the chosen background.
 
@@ -395,7 +406,7 @@ Choose **View > Camera frames, crop guides and peg holes** to show or hide the p
 
 In a selection tool's properties, **Vector lines** controls which parts of a drawing or correction line are selected. **Only parts inside** cuts at the selection boundary. **Whole lines that touch** includes a crossing line from end to end. **Fully enclosed lines** excludes it. Switch modes after drawing a marquee or lasso to see the highlighted lines change without redrawing the selection. Move, transform, copy, cut and delete use that choice. Deleting ink on a translucent correction layer preserves the paper colour and opacity.
 
-For a tool whose output creates a selection, set **While holding** in the selection properties. For example, set Option or Alt to **Toggle add/subtract**. Hold the key before putting the pen down. The chosen operation lasts for that gesture. Releasing the key restores the preset for the next selection.
+In **Modifier keys**, choose a tool or subtool with selection output. Set the held key to replace, add, subtract, intersect or toggle add/subtract. Hold the key before putting the pen down. The selection mode stays fixed through the gesture and returns to the preset for the next selection.
 
 **Ctrl + V** pastes onto a new plane when copying one vector drawing plane to a compatible layer. Other artwork goes onto new layers. **Ctrl + Shift + V** pastes directly onto the active plane. Pasting onto a fixed-color drawing plane uses the destination ink. Each paste takes one undo. The factory Apple profile also accepts Command in place of Ctrl.
 
@@ -408,6 +419,8 @@ For a fixed ratio, select **Settings > Brushes > Size steps > Exponential steps*
 The layer panel selects a plane. Use its eye icon to change visibility. Double-click a fixed-color line plane to choose a color directly or apply the current drawing color. Undo restores the prior color. A frame guide at 2.1 carries no paint surface. Use **New raster layer** to add one. Drawing with a compatible material pen on a vector plane keeps that plane selected. View mirroring, zoom and light-table placement leave the drawing unchanged.
 
 Use **New plane** to add a trace color, including yellow, cyan or a custom swatch. Saving a swatch adds a choice for the next plane. Drag rows to reorder layers, or drag planes inside their layer. **Apply to shadow** creates the first boundary from visible drawing lines. With synchronisation on, completing a vector stroke refreshes the unlocked boundary in the background. Existing paint remains separate.
+
+Choose **New shadow guide layer** on the command bar. Selecting that layer activates the bucket by default. In **Display > Tool on shadow selection**, choose another subtool or turn off automatic switching. On a shadow guide, the plane picker selects the favorite closest to the sampled color. On fixed-color vector planes, new strokes store the plane color in both the line geometry and the brush record.
 
 When creating a vector drawing layer, choose **Last used** or **From layer**. Keep the main line and add, recolor, remove or reorder trace planes. The swatch controls also let you register a custom color or remove it from the palette.
 
@@ -495,7 +508,7 @@ Choose a control point subtool on an editable vector plane. Tap a span to add a 
 
 The connection, width, smoothing and pinch tools keep separate settings in each copy. Use **Pair nearby endpoints** when a single sweep should connect several pairs. You can simplify after connecting. With pinch enabled, the radius is measured along the line. The pressure option varies the affected length.
 
-Enable **Correct joins** to fit a cubic Bézier curve over both ends. **Correction distance** sets how far along each original stroke the fit may change the line. Increase **End weight** to favor the original shape near the two outer ends. STAR removes overlapping tips and inserts editable points along the fit.
+Enable **Correct joins** to fit a smooth cubic curve between near-aligned tips. The tool fits the sides of a sharp V separately and keeps a T junction on the intersected line. **Correction distance** limits the length adjusted on each stroke. Increase **End weight** to favor the original shape at the outer ends. STAR removes overlapping tips and inserts editable points along the fit.
 
 After erasing the middle of a material stroke, cover both cut ends with **Connect lines**. Set the gap large enough to reach both ends. The surviving parts keep their pressure and tilt information. Keep the brush attachment with the DGA when moving it to another STAR installation. The DGA also contains the editable native curves.
 
@@ -518,7 +531,9 @@ For a freeform gradient, draw two differently colored boundaries without antiali
 
 The layer label colors the row. A fixed-color trace plane starts with its line color as the label. **Monochrome layer color** uses CIELAB lightness (L\*, D50) after combining all visible planes. Black maps to the chosen tint and white stays white. It preserves opacity and the original plane colors. Turn it off to see the original colors again. The reference, draft, layer lock and transparency lock controls are independent. A draft stays available while drawing and is omitted from a motion check. Hover over the blending mode or label and turn the mouse wheel, or swipe the closed selector with a finger or pen. Open the list to choose directly.
 
-The toolbar stays above the scrolling rows. Collapse a folder or a vector layer to hide its children. A single ordinary raster plane shares its layer row. Open the row settings to rename a layer. Use **New empty folder** and drag items into it, or group adjacent unlocked layers and folders at the same level. Dragging with Option or Alt copies a supported item. **Pass through** lets the members blend with artwork below the folder. A different blend mode combines the members first. **Merge down** produces a raster. **Transfer** also keeps an empty upper layer.
+The frontmost trace plane appears first. Drag a row toward the top to move it in front. The toolbar stays above the scrolling rows. Collapse a folder or a vector layer to hide its children. A single ordinary raster plane shares its layer row. Open the row settings to rename a layer. Use **New empty folder** and drag items into it, or group adjacent unlocked layers and folders at the same level. Dragging with Option or Alt copies a supported item. **Pass through** lets the members blend with artwork below the folder. A different blend mode combines the members first. **Merge down** produces a raster. **Transfer** also keeps an empty upper layer.
+
+Drag a layer or folder opacity slider to preview the change on the canvas. Releasing the slider creates one undo step. Inside Layer properties, **OK** applies the preview and **Cancel** restores the original. Hiding the drawing layer keeps the shadow button in place.
 
 New raster and vector correction layers cycle through cyan, pink and yellow paper at 50% opacity. The paper is part of the correction layer.
 
@@ -535,6 +550,8 @@ For **Liquify**, choose the editing plane, the current layer, selected layers or
 Open **Brushes > Pen pressure** or **Tilt calibration** in preferences. **Auto-switch** follows the tablet over the test pad. Plugging in a device while the panel is open refreshes the list. Choosing an entry manually locks the selection until you re-enable automatic switching. **Apply** saves the edited curves and side-button choices from the current visit. **Cancel** discards the edits. A recognised model uses its own response, then a vendor curve if present, then the generic curve. The device list and the availability of a driver version depend on the operating system.
 
 Test the pen end and side buttons over the pad. **Eraser · Driver setting** honours the reported eraser. A driver that sends a bare side button can use the hold options. Press it before touching down to erase for that contact. A side button mapped to a keyboard key by the driver follows the keyboard binding. A dash beside barrel rotation indicates that the event supplied no usable rotation information.
+
+Double-tap with the pen tip when using Rotate to reset the angle. **Reset rotation on double shortcut press** is also on by default. Two presses of the Rotate shortcut within half a second reset the rotation.
 
 Switching between visible, unlocked vector drawing layers reuses coverage tiles for the current drawing in both antialiased and pixel views. The line index follows the selected layer. Showing a hidden layer changes the composite and requires a new preview. These edit buffers belong to the active drawing.
 
@@ -575,6 +592,8 @@ After you release a handle, STAR prepares the current transform in the backgroun
 
 Set these keys under **Key mapping**. A handle or rim has priority when hit. Elsewhere a configured temporary action still works. Panning leaves the transformation open. An editing gesture on transformed artwork commits the transformation first, so the two edits can be undone separately.
 
+For a project on a network volume, save explicitly to publish your edits. Automatic recovery can keep a local checkpoint without writing back to the share.
+
 When saving, STAR captures the current revision for background encoding. A stroke added during a write belongs to the next save. If another program edited the original, compare the versions before replacing it. **Export PNG** uses the [standard image output](native-image-output-contract.md) at 32 bits per pixel. It excludes selection, shadow guides, the light table and UI effects. A visible correction layer can supply the background color. The drawing and its saved state stay intact. Choose a new filename.
 
 **Settings > Workspace > DGA minimum width** affects the previews embedded in a DGA save. Automatic mode reads the original full-page tag, then checks the original drawing before edits. It renders with the minimum width off. If the decoded pixels differ, it tries the native minimum. The second choice requires equality for every embedded image. The default remains off when both settings work, when neither works or when there is no usable preview. The first save performs this work on its background thread. Further saves reuse that drawing’s setting. Choosing an explicit value skips the comparison. This preference changes neither editable widths nor PNG output.
@@ -600,13 +619,15 @@ Use the eye in the panel toolbar or **Ctrl + T** to toggle all light-table refer
 
 The upper light-table list belongs to the active drawing. It includes references that follow the sheet. The lower list is shared across drawings. Choose one reference or all and drag horizontally over the opacity value. Use the registration controls for neighboring drawings and the settings for initial opacity, falloff and how to handle existing references. Extra onion-skin slots are available on the timeline.
 
-Drag thumbnails to reorder references or move them between the drawing and shared sections. Check the rows to transform together. The eye controls visibility independently. **Multiply light-table references** is on by default.
+The nearest sheet is at the top of the list. Drag **Current cel** to position it among the references. Its row stays in the list and has independent visibility, **Half** and opacity controls. Each drawing remembers its own settings. New references start behind the current cel. The multiply button on a reference row overrides the default for that sheet. Multiply is on by default. Check references to transform them together.
 
-Drag a cel, gallery image or file onto the canvas, Layers or the light table. As the sheets curl, aim for the gap with the names of the two neighboring drawings. Release to insert the reference. The first gap places it immediately behind the active page. On drawings with back paint, the reversed side shows that paint as the sheet turns.
+Drag a cel or gallery image from STAR onto the canvas or Layers. The canvas shrinks before the sheets fan out. Choose **In front** to place the new sheet above the nearest sheet, or aim between two named sheets. Dropping or cancelling restores the original view. Dragging directly onto the light-table panel shows only an insertion line. You can also move a reference between the drawing and shared sections.
 
 Select a reference and choose **Mono** or **Halftone** in the expanded toolbar. Click the colour chip beside the mode to preview a tint with the wheel, sliders, swatches or a six-digit RGB value. **OK** applies it to that reference. **Cancel** restores the previous view. Returning to full colour keeps the chosen tint for the next switch. The drawing colour and other references stay unchanged.
 
 Turn on **Show all** in the panel or flipper to keep other references visible while flipping, including number-key paging. The drawing at the front is displayed at 100%. The starting drawing joins the other references in the background. Each reference keeps its own tint and opacity. Turn the option off for one drawing at a time. With numeric paging enabled in **Key mapping**, the first number selects the starting drawing and the rest select references.
+
+CLIP stores the shared and per-cel light tables with native layer identifiers. The order, current sheet, opacity, visibility and placement travel with the document. STAR stores additional settings such as per-reference Multiply in the same file. Other editors may discard these settings on save.
 
 Save the project to retain the light table, reference transforms, onion-skin colors and registered offsets with the sheet. Personal panel arrangements and gesture choices stay in application settings.
 

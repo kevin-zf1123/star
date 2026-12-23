@@ -242,7 +242,10 @@ void App::poll_shadows(ProjectSession& s) {
                         if (front) {
                             composition.clear();
                             if (active) {
-                                resolve_tool();
+                                // A background boundary refresh must not undo the user's
+                                // layer-specific bucket choice or a later manual switch.
+                                if (!supports(options.tool))
+                                    resolve_tool();
                                 refresh();
                             } else
                                 request(update.id, false);

@@ -358,7 +358,7 @@ void App::sheet_grid(Id parent, Box rect) {
             return;
         auto& d = *x.drag;
         float dx = at.x - d.start.x, dy = at.y - d.start.y;
-        d.moved |= std::hypot(dx, dy) > 5;
+        d.moved |= std::hypot(dx, dy) > ui::drag_threshold(e.device);
         if (d.moved && e.device == ui::Device::Touch)
             s.cancel_context_press();
         if (d.handle)
@@ -437,10 +437,11 @@ void App::sheet_workspace(Box area) {
         const auto add = [this] { cut_page(CutPage::Timeline); };
         const bool ready = project.can_add_timeline() && !motion && !writing() && !cut.job.valid();
         if (area.w >= width + 138)
-            button(TimelineCreate, SheetCanvas, {width + 12, 6, 120, 34}, tr("timing.newPage"), add, false, ready);
+            button(TimelineCreate, SheetCanvas, {width + 12, 6, 120, 34},
+                   tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), add, false, ready);
         else
-            icon(TimelineCreate, SheetCanvas, {width + 10, 6, 34, 34}, Glyph::Add, tr("timing.newPage"), add, false,
-                 ready);
+            icon(TimelineCreate, SheetCanvas, {width + 10, 6, 34, 34}, Glyph::Add,
+                 tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), add, false, ready);
         sheet_image_view(0, SheetCanvas, {6, 45, area.w - 12, area.h - 51});
         return;
     }

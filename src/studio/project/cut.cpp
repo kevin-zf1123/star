@@ -14,6 +14,34 @@
 
 namespace retas::studio {
 namespace {
+void append_paper(DocumentData& data, unsigned color) {
+    if (std::uint64_t(data.base.width()) * data.base.height() > capacity::section / 4)
+        throw std::invalid_argument("Invalid paper size");
+    LayerCreateOptions options;
+    options.name = ascii("Paper");
+    auto base = make_layer(data.base, options);
+    base.common.flags[0] = 1;
+    base.common.flags[2] = 0;
+    auto& plane = base.planes.front();
+    auto& image = *plane.raster;
+    // A plain native paper is a locked bottom layer. All uniform tiles
+    // can share their immutable bytes until a user unlocks and paints it.
+    auto block = std::make_shared<Bytes>(image.tile_bytes());
+    for (std::size_t i = 0; i < block->size(); i += 4) {
+        (*block)[i] = std::uint8_t(color);
+        (*block)[i + 1] = std::uint8_t(color >> 8);
+        (*block)[i + 2] = std::uint8_t(color >> 16);
+        (*block)[i + 3] = 255;
+    }
+    for (int y = 0; y < image.height; y += Raster::tile_side)
+        for (int x = 0; x < image.width; x += Raster::tile_side)
+            image.tiles.emplace(TileCoord{x / Raster::tile_side, y / Raster::tile_side}, block);
+    plane.pixels_changed = true;
+    data.layers.insert(data.layers.begin(), std::move(base));
+    ++data.current_layer;
+    for (auto& group : data.groups)
+        ++group.gap;
+}
 std::string wire(std::string_view text, NativePreferenceEncoding encoding) {
     auto b = encode_native_preference_text(text, encoding);
     return std::string(b.begin(), b.end());
@@ -110,6 +138,10 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
         item.number = "1";
         item.position = 1;
         item.document->mark_recovered();
+        if (book.light_table) {
+            p.restore_light(*book.light_table, {{"film/still", item.id}});
+            p.stored_light_ = p.light_version();
+        }
         return p;
     }
     if (book.tracks.empty() || book.tracks.size() > score_max_layers)
@@ -152,6 +184,7 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
     }
     std::set<std::string> assigned;
     DrawingId selected_film{};
+    std::map<std::string, DrawingId> light_ids;
     std::map<std::string, std::size_t> preferred;
     for (std::size_t i = 0; i < book.tracks.size(); ++i) {
         const auto& track = book.tracks[i];
@@ -212,6 +245,8 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
             if (track.name != name)
                 drawing.clip_track = track.name;
             drawing.position = ++position;
+            if (!item.light_key.empty())
+                light_ids.emplace(item.light_key, drawing.id);
             drawing.document->mark_recovered();
             if (int(index) == scores.at(book.selected).general.current_layer && (!selected_film || item.current))
                 selected_film = drawing.id;
@@ -263,6 +298,10 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
     if (selected_film)
         p.active_ = selected_film;
     p.seek(ScoreBank::Derived, current.current_layer, current.current_frame);
+    if (book.light_table) {
+        p.restore_light(*book.light_table, std::move(light_ids));
+        p.stored_light_ = p.light_version();
+    }
     return p;
 }
 Project Project::create_single(const CutSpec& spec, OpenOptions options) {
@@ -332,31 +371,7 @@ Project Project::create_single(const CutSpec& spec, OpenOptions options) {
         data.layers.back().common.flags[2] = 1;
     }
     if (spec.paper.separate_layer && spec.paper.rgb) {
-        if (std::uint64_t(spec.width) * spec.height > capacity::section / 4)
-            throw std::invalid_argument("Invalid paper size");
-        LayerCreateOptions options;
-        options.name = ascii("Paper");
-        auto base = make_layer(data.base, options);
-        base.common.flags[0] = 1;
-        base.common.flags[2] = 0;
-        auto& plane = base.planes.front();
-        auto& image = *plane.raster;
-        const auto color = *spec.paper.rgb;
-        // A plain native paper is a locked bottom layer. All uniform tiles
-        // can share their immutable bytes until a user unlocks and paints it.
-        auto block = std::make_shared<Bytes>(image.tile_bytes());
-        for (std::size_t i = 0; i < block->size(); i += 4) {
-            (*block)[i] = std::uint8_t(color);
-            (*block)[i + 1] = std::uint8_t(color >> 8);
-            (*block)[i + 2] = std::uint8_t(color >> 16);
-            (*block)[i + 3] = 255;
-        }
-        for (int y = 0; y < image.height; y += Raster::tile_side)
-            for (int x = 0; x < image.width; x += Raster::tile_side)
-                image.tiles.emplace(TileCoord{x / Raster::tile_side, y / Raster::tile_side}, block);
-        plane.pixels_changed = true;
-        data.layers.insert(data.layers.begin(), std::move(base));
-        ++data.current_layer;
+        append_paper(data, *spec.paper.rgb);
         out.clip_paper_.reset();
     }
     out.append(std::move(data), {}, out.cut_name_ + (spec.vector ? ".dga" : ".cel"));
@@ -365,6 +380,40 @@ Project Project::create_single(const CutSpec& spec, OpenOptions options) {
     drawing.number = "1";
     drawing.position = 1;
     return out;
+}
+Project Project::picture(DocumentData image, std::string title, bool paper, OpenOptions options) {
+    if (image.layers.empty() || image.base.width() <= 0 || image.base.height() <= 0 || !image.active_plane())
+        throw std::invalid_argument("reference.invalid");
+    Project out;
+    out.options_ = options;
+    out.cut_name_ = title.empty() ? "Image" : std::move(title);
+    out.expression_ = ExpressionColor::Color;
+    out.clip_paper_.reset();
+    image.original.reset();
+    image.encoded_reference.reset();
+    image.dga = false;
+    if (paper) {
+        append_paper(image, 0xffffff);
+    }
+    out.append(std::move(image), {}, out.cut_name_ + ".cel");
+    auto& drawing = out.drawings_.back();
+    drawing.track = "A";
+    drawing.number = "1";
+    drawing.position = 1;
+    return out;
+}
+void Project::detach_import() {
+    imported_from_.clear();
+    if (clip_file()) {
+        // The drop provider owns this URL. The snapshot and native tables
+        // remain available for Save As after the provider revokes its grant.
+        clip_copy_required_ = true;
+    } else if (!sheet()) {
+        for (auto& item : drawings_)
+            item.document->path.clear();
+        source_.clear();
+        root_.clear();
+    }
 }
 Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
     cut_io::component(spec.name);

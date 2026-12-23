@@ -154,6 +154,25 @@ ReferenceImage decode_image(const fs::path& file) {
 ReferenceImage subview_image(const fs::path& file) {
     return load_image(file, ClipView::Subview);
 }
+DocumentData editable_document(const fs::path& file, NativePreferenceEncoding encoding, bool& simplified) {
+    const auto ext = ascii_lower(utf8(file.extension()));
+    if (ext == ".psd" || ext == ".psb") {
+        try {
+            return psd_drawing(read_file(file), encoding, simplified);
+        } catch (const FormatError&) {
+            // ImageIO/WIC may still understand a flattened CMYK or indexed image.
+            simplified = true;
+        }
+    }
+    auto data = reference_document(file);
+    auto name = utf8(file.stem());
+    if (!name.empty() && name.size() <= 255)
+        try {
+            data.layers.front().common.name = encode_native_preference_text(name, encoding);
+        } catch (const std::exception&) {
+        }
+    return data;
+}
 DocumentData reference_document(const fs::path& path) {
     return reference_pixels(*decode_image(path).picture);
 }

@@ -501,6 +501,7 @@ Preferences config::decode_preferences(const Json& j) {
     if (selection == 0x322 || selection == 0x324)
         prefs.line_selection = selection;
     prefs.auto_shadow = j.value("autoShadowBoundary", true);
+    prefs.shadow_tool = j.value("shadowClickTool", prefs.shadow_tool);
     prefs.live_antialias = j.value("liveAntialias", true);
     prefs.film_cache = j.value("backgroundFilm", true);
     prefs.motion_shadow = j.value("motionShowShadow", true);
@@ -806,6 +807,7 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     j["modifierScope"] = p.modifier_scope;
     j["lineSelection"] = p.line_selection;
     j["autoShadowBoundary"] = p.auto_shadow;
+    j["shadowClickTool"] = p.shadow_tool;
     j["liveAntialias"] = p.live_antialias;
     j["backgroundFilm"] = p.film_cache;
     j["motionShowShadow"] = p.motion_shadow;

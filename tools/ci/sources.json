@@ -19,6 +19,11 @@
     "url": "https://codeload.github.com/pnggroup/libpng/tar.gz/3061454d980de7d53608f594194cfac722721d2a",
     "sha256": "a2569b7553971e36e86c8f75b9d1b5abbe92c436e05169afe3f0072e937f3536"
   },
+  "libtiff": {
+    "version": "4.7.2",
+    "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
+    "sha256": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a"
+  },
   "libjpeg-turbo": {
     "version": "3.1.4.1",
     "url": "https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/9217719d3a58633923b096af4c1d50d304768a64",

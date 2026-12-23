@@ -445,6 +445,13 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
         (action == Label && current.appearance.label == color) ||
         (action == PlaneLabel && doc.data.active_plane()->label == color))
         return false;
+    if (action == Opacity) {
+        // Ordinary snapshot replay deliberately retains live layer fields.
+        // Use the dedicated property record so undo can restore this field.
+        auto fields = doc.layer_properties(i);
+        fields.opacity = int(value);
+        return doc.set_layer_properties(i, std::move(fields), "@layers.opacity");
+    }
     const auto group = current.appearance.group;
     if (action == Group) {
         if (group)
@@ -497,8 +504,7 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
                 a.blend = std::uint8_t(value);
                 break;
             case Opacity:
-                l.common.opacity = int(value);
-                break;
+                throw std::logic_error("layers.invalid_appearance");
             case AddMask:
             case UpdateMask:
                 mask_from_selection(doc.region_selection, l);

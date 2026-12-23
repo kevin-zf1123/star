@@ -148,7 +148,7 @@ class SDK:
         if self.windows:
             names += ["compiler-rt", "Imath", "openexr"]
         if self.android:
-            names.append("sqlite")
+            names += ["sqlite", "libtiff"]
         with ThreadPoolExecutor(max_workers=min(4, self.jobs)) as pool:
             downloads = {name: pool.submit(fetch, name, self.sources) for name in names}
             for name, task in downloads.items():
@@ -204,7 +204,14 @@ class SDK:
             self.libs += [f"-DSTUDIO_LCMS_INCLUDE={self.prefix}/include",
                           f"-DSTUDIO_LCMS_LIBRARY={self.prefix}/lib/{name}"]
         if self.android:
-            self.libs += [f"-DSTAR_SQLITE_SOURCE={self.sqlite}"]
+            self.install("tiff", self.libtiff, "-DBUILD_SHARED_LIBS=OFF", "-Dtiff-install=ON",
+                         "-Dtiff-tools=OFF", "-Dtiff-tests=OFF", "-Dtiff-contrib=OFF", "-Dtiff-docs=OFF",
+                         "-Dtiff-cxx=OFF", "-Djpeg=ON", "-Djpeg-prefer-standard=ON", "-Dzlib=ON",
+                         "-Dlibdeflate=OFF", "-Dlzma=OFF", "-Dzstd=OFF", "-Dwebp=OFF", "-Dlerc=OFF",
+                         "-Djbig=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON",
+                         f"-DJPEG_INCLUDE_DIR={self.prefix}/include", f"-DJPEG_LIBRARY={self.prefix}/lib/{jpeg}")
+            self.libs += [f"-DSTAR_SQLITE_SOURCE={self.sqlite}", f"-DTIFF_INCLUDE_DIR={self.prefix}/include",
+                          f"-DTIFF_LIBRARY_RELEASE={self.prefix}/lib/libtiff.a"]
         self.libs += [f"-DSDL3_DIR={self.prefix}/lib/cmake/SDL3"]
         ui_flags = [self.libs[-1]]
         if self.shaders:
@@ -220,6 +227,8 @@ class SDK:
                     "nlohmann-json": self.json / "LICENSE.MIT", "zlib": self.zlib / "LICENSE"}
         if self.android or self.windows:
             licenses["LittleCMS"] = self.lcms2 / "LICENSE"
+        if self.android:
+            licenses["libtiff"] = self.libtiff / "LICENSE.md"
         if self.windows:
             licenses.update({"LLVM": self.compiler_rt / "LICENSE.TXT",
                              "Imath": self.imath / "LICENSE.md", "OpenEXR": self.openexr / "LICENSE.md",

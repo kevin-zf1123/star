@@ -139,50 +139,70 @@ bool App::workspace_swipe(const ui::Event& e) {
     if (e.device != ui::Device::Touch || e.surface || !scene().touch_enabled() ||
         (e.type != Down && e.type != Move && e.type != Up && e.type != Cancel))
         return false;
-    // Keep one physical contact set even if a panel takes capture or a
-    // relayout recreates widgets before the last finger touches down.
+    // Claim the four physical contacts together. A floating panel, a
+    // captured navigator or a toolbar must not take one finger away from
+    // the gesture. Some touch hosts cancel the contacts before the first Up.
     auto& fingers = swipe.fingers;
     if (e.type == Down) {
-        if (fingers.empty())
-            swipe.rejected = false;
+        if (fingers.empty()) {
+            swipe = {};
+            swipe.since = Clock::now();
+        }
         if (dialog || opening.valid() || home.visible || scene().modal() || scene().popup() || liquid.ring || motion)
             swipe.rejected = true;
         fingers[e.pointer] = {e.position, e.position};
-        if (fingers.size() > 4)
+        if (fingers.size() > 4 || swipe.lifted)
             swipe.rejected = true;
-        if (fingers.size() == 4)
+        if (fingers.size() == 4 && !swipe.rejected && !gesture && !helper_drag && !swipe.claimed) {
+            swipe.claimed = true;
             for (auto& [_, f] : fingers)
                 f.start = f.point;
-        return false;
+            scene().cancel_capture();
+            liquid.navigation.reset();
+        }
+        return swipe.claimed;
     }
     auto it = fingers.find(e.pointer);
     if (it == fingers.end())
         return false;
+    const bool claimed = swipe.claimed;
+    if (e.type == Cancel)
+        swipe.rejected = true;
     it->second.point = e.position;
-    if (e.type == Move)
-        return false;
-    const float sign = panels.layout.liquid ? -1.f : 1.f;
-    const float limit = std::clamp(scene().viewport().h * .045f, 30.f, 54.f);
-    bool valid = fingers.size() == 4 && !swipe.rejected && e.type == Up && !dialog && !scene().modal() &&
-                 !scene().popup() && !home.visible && !motion && !opening.valid() && !gesture && !helper_drag;
-    if (valid) {
+    if (length(offset(e.position, it->second.start)) > ui::TapOptions{}.travel)
+        swipe.moved = true;
+    if (claimed && !swipe.rejected && !swipe.switched && fingers.size() == 4 && !swipe.lifted && !dialog &&
+        !scene().modal() && !scene().popup() && !home.visible && !motion && !opening.valid() && !gesture &&
+        !helper_drag) {
+        const float sign = panels.layout.liquid ? -1.f : 1.f;
+        const float limit = std::clamp(scene().viewport().h * .04f, 28.f, 48.f);
         P delta{};
-        for (auto& [_, f] : fingers) {
-            auto d = offset(f.point, f.start);
+        int travelling = 0;
+        bool opposed = false;
+        for (const auto& [_, finger] : fingers) {
+            auto d = offset(finger.point, finger.start);
             delta.x += d.x / 4;
             delta.y += d.y / 4;
-            valid &= d.y * sign >= limit * .35f;
+            travelling += d.y * sign >= limit * .45f;
+            opposed |= d.y * sign < -limit * .3f;
         }
-        valid &= delta.y * sign >= limit && std::abs(delta.y) > std::abs(delta.x) * 1.3f;
+        if (!opposed && travelling >= 3 && delta.y * sign >= limit && std::abs(delta.y) > 1.35f * std::abs(delta.x)) {
+            swipe.switched = true;
+            set_compact(sign > 0, sign > 0);
+        }
     }
-    swipe.rejected = true;
-    fingers.erase(it);
-    if (!valid)
-        return false;
-    liquid.navigation.reset();
-    scene().cancel_capture();
-    set_compact(sign > 0, sign > 0);
-    return true;
+    if (e.type == Up || e.type == Cancel) {
+        swipe.lifted = true;
+        fingers.erase(it);
+        if (fingers.empty()) {
+            const bool tap = claimed && !swipe.rejected && !swipe.switched && !swipe.moved &&
+                             Clock::now() - swipe.since <= ui::TapOptions{}.duration;
+            swipe = {};
+            if (tap)
+                finger_tap(4);
+        }
+    }
+    return claimed;
 }
 bool App::touch_gesture(const ui::TouchGesture& event) {
     using enum ui::Input;
@@ -266,7 +286,7 @@ bool App::touch_gesture(const ui::TouchGesture& event) {
         auto& saved = nav->before;
         const auto factor = length(a) > 1 ? length(b) / length(a) : 1.f;
         // Nearly coincident contacts make the angle ill-conditioned.
-        double twist = prefs.rotate && !motion && length(a) > ui::TapOptions{}.travel && length(b) > 1
+        double twist = prefs.rotate && length(a) > ui::TapOptions{}.travel && length(b) > 1
                            ? std::atan2(double(a.x) * b.y - double(a.y) * b.x, double(a.x) * b.x + double(a.y) * b.y)
                            : 0.;
         zoom = std::clamp(saved.zoom * factor, .1, 64.);

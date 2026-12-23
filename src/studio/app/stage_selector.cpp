@@ -162,13 +162,52 @@ const StageListing& App::stage_listing() const {
         for (auto p = &n; p && include.insert(p->id).second; p = tree.find(p->parent)) {
         }
     }
+    const auto& mix = track_appearances();
+    // Keep the complete order even when an ancestor is collapsed or a
+    // filter currently hides a lane. Only the visible row list is filtered.
+    auto order = [&](auto&& self, StageId parent, unsigned depth) -> void {
+        if (depth > 128)
+            return;
+        auto& children = listing.siblings[parent];
+        children = tree.children(parent);
+        if (project.clip_file())
+            std::ranges::reverse(children);
+        if (!mix.empty()) {
+            std::map<StageId, unsigned> position;
+            for (auto id : children) {
+                auto it = mix.find(display_key(*tree.find(id)));
+                if (it != mix.end() && it->second.position)
+                    position.emplace(id, *it->second.position);
+            }
+            if (!position.empty()) {
+                listing.ordered = true;
+                auto rank = [&](StageId id) { return position.contains(id) ? position.at(id) : UINT_MAX; };
+                std::stable_sort(children.begin(), children.end(), [&](auto a, auto b) { return rank(a) < rank(b); });
+            }
+        }
+        for (auto id : children) {
+            listing.rank.emplace(id, listing.rank.size());
+            if (tree.find(id)->group())
+                self(self, id, depth + 1);
+        }
+    };
+    order(order, 0, 0);
+    if (listing.ordered && project.media().tracks().size() > 1) {
+        listing.ordered_media = project.media().tracks();
+        auto rank = [&](const MediaClip& clip) {
+            auto node = tree.video(clip.id);
+            auto at = node ? listing.rank.find(node->id) : listing.rank.end();
+            return at == listing.rank.end() ? std::size_t(-1) : at->second;
+        };
+        const bool front_first = project.clip_file();
+        std::stable_sort(listing.ordered_media.begin(), listing.ordered_media.end(), [&](const auto& a, const auto& b) {
+            return front_first ? rank(a) > rank(b) : rank(a) < rank(b);
+        });
+    }
     auto visit = [&](auto&& self, StageId parent, unsigned depth) -> void {
         if (depth > 128)
             return;
-        auto children = tree.children(parent);
-        if (project.clip_file())
-            std::ranges::reverse(children);
-        for (auto id : children) {
+        for (auto id : listing.siblings[parent]) {
             if (!include.contains(id))
                 continue;
             const auto& n = *tree.find(id);
@@ -289,6 +328,7 @@ void App::select_stage(Id id, ui::Point anchor, Id browser) {
         selector.tree = page.tree;
         selector.defaults = page.visible;
         selector.selection = cursor->included;
+        selector.apply_camera = browsers.at(browser).apply_camera;
     } else {
         selector.page = project.current_timeline();
         selector.tree = stage_listing().tree;
@@ -445,6 +485,7 @@ void App::stage_select_panel() {
     icon(StageRestore, StageSelect, {9 + 2 * third, header, third - 3, toolbar}, Glyph::Reset, tr("stage.default"),
          [this] {
              stage_selector->selection = stage_selector->defaults;
+             stage_selector->apply_camera = true;
              rebuild = true;
          });
     label(StageIncluded, StageSelect, {left + 9, header, w - left - 16, toolbar},
@@ -568,6 +609,7 @@ void App::stage_select_panel() {
             auto& state = browsers[value.browser];
             if (state.scrub && state.scrub->page == value.page) {
                 state.scrub->included = std::move(value.selection);
+                state.apply_camera = value.apply_camera;
                 state.layer = 0;
             }
         } else if (value.grouping) {
@@ -585,7 +627,16 @@ void App::stage_select_panel() {
             [=] { done(true); }, false, !selected->empty());
     } else {
         button(StageAccept, StageSelect, {w - 110, h - 42, 101, 32}, tr("stage.apply"), [=] { done(false); }, true);
-        if (!pop.browser)
+        if (pop.browser)
+            glass_toggle(
+                StageApplyCamera, StageSelect, {10, h - 42, std::min(205.f, w - 128), 32}, tr("stage.applyCamera"),
+                pop.apply_camera,
+                [this] {
+                    stage_selector->apply_camera = !stage_selector->apply_camera;
+                    rebuild = true;
+                },
+                pop.tree.camera() != nullptr);
+        else
             button(StageGrouping, StageSelect, {10, h - 42, std::min(195.f, w - 128), 32}, tr("stage.selectGroup"),
                    [this] {
                        auto& s = *stage_selector;

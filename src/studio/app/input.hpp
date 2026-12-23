@@ -39,8 +39,20 @@ enum NativeEffect : unsigned {
     AuxShift = 9,
     AuxAlt = 10,
     AuxSpace = 11,
-    DragZoom = 12
+    DragZoom = 12,
+    SelectReplace,
+    SelectAdd,
+    SelectSubtract,
+    SelectIntersect,
+    SelectToggle
 };
+constexpr bool selection_effect(unsigned action) {
+    return action >= SelectReplace && action <= SelectToggle;
+}
+constexpr bool selection_output(Tool output) {
+    return output == Tool::SelectRegion || output == Tool::Rectangle || output == Tool::Wand || output == Tool::Trace ||
+           output == Tool::SelectLine;
+}
 constexpr bool line_correction(Tool t) {
     return t == Tool::Width || t == Tool::Join || t == Tool::Smooth || t == Tool::Push;
 }
@@ -124,9 +136,7 @@ struct InputProfile {
     std::vector<AutoAction> actions;
     std::map<Tool, std::string> selected;
     std::string original;
-    unsigned selection_mask{}, selection_action{4};
-    bool selection_chord(Tool output, unsigned mask) const;
-    unsigned selection_mode(Tool output, unsigned base, unsigned mask) const;
+    unsigned selection_mode(Tool output, unsigned base, unsigned action) const;
     SelectWandSettings wand;
     SelectTraceSettings trace;
     FilterToolSettings dust;
@@ -176,7 +186,7 @@ struct ToolSize {
     int* pixels{};
     double* millimeters{};
     bool metric{};
-    double max_px{200}, max_mm{20}, step_mm{.1};
+    double max_px{200}, max_mm{20}, step_mm{.01};
     explicit operator bool() const { return pixels && millimeters; }
     double value() const { return metric ? *millimeters : *pixels; }
     double maximum() const { return metric ? max_mm : max_px; }

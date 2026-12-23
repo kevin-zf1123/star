@@ -81,7 +81,7 @@ struct BrowserView {
     };
     std::optional<Scrub> scrub;
     std::set<std::int64_t> expanded;
-    bool grid{true}, editing{}, tree_open{}, reveal_layer{};
+    bool grid{true}, editing{}, tree_open{}, reveal_layer{}, apply_camera{true};
     float scroll{}, tile{}, tree_scroll{};
     std::uint64_t followed{};
     std::string follow_label;
@@ -132,6 +132,7 @@ struct BrowserImages {
         std::size_t page{};
         unsigned frame{};
         std::set<std::uint64_t> included;
+        bool apply_camera{true};
         auto operator<=>(const Key&) const = default;
     };
     struct Grid {

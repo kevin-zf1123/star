@@ -149,8 +149,8 @@ std::pair<std::size_t, std::size_t> visible_range(ui::Scene& scene, const Browse
 
 void App::open_browser(Id view, bool grid) {
     auto& panel = panels.layout.panels.at(view);
-    panel.subview_mode = SubviewMode::Picture;
     auto& state = browsers[view];
+    panel.subview_mode = SubviewMode::Picture;
     state.grid = grid;
     state.editing = false;
     panels.changed = rebuild = true;
@@ -170,7 +170,11 @@ void App::choose_picture(Id view, const BrowserItem& item) {
 }
 
 ui::Picture App::browser_source(Id view) {
-    auto& state = browsers.at(view);
+    const auto browser = browsers.find(view);
+    const auto panel = panels.layout.panels.find(view);
+    if (browser == browsers.end() || panel == panels.layout.panels.end())
+        return {};
+    const auto& state = browser->second;
     if (state.layer > 0) {
         auto detail = browser_images.detail.find(view);
         if (detail == browser_images.detail.end())
@@ -182,7 +186,7 @@ ui::Picture App::browser_source(Id view) {
     if (state.scrub && state.scrub->last)
         return state.scrub->last;
     if (state.file.empty()) {
-        auto it = gallery.images.find(panels.layout.panels.at(view).image_id);
+        auto it = gallery.images.find(panel->second.image_id);
         return it == gallery.images.end() ? nullptr : it->second.picture;
     }
     if (state.drawing) {
@@ -350,8 +354,9 @@ void App::poll_picture_browser() {
                                 -2,
                                 false,
                                 cursor.page,
-                                page.exposure(cursor.frame, cursor.included),
-                                cursor.included};
+                                page.exposure(cursor.frame, cursor.included, state.apply_camera),
+                                cursor.included,
+                                state.apply_camera};
                         previews[key].push_back(view);
                         wanted.insert(key);
                         if (auto it = jobs.loaded.find(key); it != jobs.loaded.end()) {
@@ -429,7 +434,8 @@ void App::poll_picture_browser() {
         jobs.task = std::async(std::launch::async, [key = std::move(key), locator = record ? record->locator : Bytes{},
                                                     playback = std::move(playback)] {
             if (key.layer == -2 && playback)
-                return media::ReferenceImage{playback->render(playback->pages.at(key.page), key.frame, key.included)};
+                return media::ReferenceImage{
+                    playback->render(playback->pages.at(key.page), key.frame, key.included, key.apply_camera)};
             auto source = media::resolve(key.file, locator);
             if (!fs::is_regular_file(fs::symlink_status(source.file)))
                 throw std::runtime_error("reference.missing");
@@ -508,7 +514,7 @@ void App::browser_timing(Id view, Rect& region, const media::LayerCatalog& catal
                 select_stage(id, {b.x, b.y + b.h}, view);
             }
         },
-        scrub.included != page.visible, true, 16);
+        scrub.included != page.visible || (!state.apply_camera && page.tree.camera()), true, 16);
     auto width = std::min(85.f, b.w * (two ? .55f : .33f));
     auto text = [start = page.first, count = page.frames](unsigned at) {
         return std::to_string(start + int(at) + 1) + " / " + std::to_string(start + int(count));
@@ -920,7 +926,11 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 }
             };
             auto pressed = std::make_shared<std::optional<std::size_t>>();
-            auto start = std::make_shared<Point>();
+            struct Press {
+                Point at{};
+                bool moved{};
+            };
+            auto start = std::make_shared<Press>();
             grid.on_event = [this, view, list, cell, row, cols, pressed, start, scope,
                              manual = rule.order == PictureOrder::Custom](ui::Scene& s, Id id, const ui::Event& e) {
                 using enum ui::Input;
@@ -947,8 +957,10 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 auto index = x >= 0 && y >= 0 && x < r.w && y < r.h && s.bounds(host).contains(e.position)
                                  ? std::size_t(y / row) * cols + std::min(cols - 1, unsigned(x / cell))
                                  : list->size();
-                const auto moved = *pressed && std::hypot(e.position.x - start->x, e.position.y - start->y) > 6;
-                if ((e.type == Up || e.type == Move) && moved) {
+                if (*pressed)
+                    start->moved |= std::hypot(e.position.x - start->at.x, e.position.y - start->at.y) >
+                                    ui::drag_threshold(e.device);
+                if ((e.type == Up || e.type == Move) && *pressed && start->moved) {
                     auto& source = list->at(**pressed);
                     bool album =
                         place_in_album(view, e.position, *list, source, e.type == Up, (e.modifiers & ui::Alt) != 0);
@@ -988,7 +1000,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 auto& item = list->at(index);
                 if (e.type == Down) {
                     *pressed = index;
-                    *start = e.position;
+                    *start = Press{e.position};
                     if (e.device != ui::Device::Touch || manual || std::fmod(y, row) < 32)
                         s.claim_drag();
                     return;

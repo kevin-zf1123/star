@@ -98,7 +98,7 @@ void App::open_motion_options() {
     draft_visible = id && panels.layout.panels.at(id).play_visible;
 }
 std::vector<MotionTrack> App::playback_tracks(const MotionSelection& selection) const {
-    if (!both_banks && !stage_filtered())
+    if (!mixed_timeline())
         return selection.resolve(project.sheet()->data(), bank, track);
     if (!preferences_.all_tracks)
         return {{bank, track}};
@@ -269,9 +269,9 @@ void App::motion_panel(Box screen) {
     label(859, Dlg, {21, 94, w - 150, 25}, tr("motion.tracks_preview_includes_unsaved_drawings_and_timing"), 13);
     label(869, Dlg, {w - 130, 94, 110, 25}, {}, 13, ui::Align::Right);
     using Mode = MotionSelection::Mode;
-    const char* modes[]{(both_banks || stage_filtered()) ? "motion.followTimeline"
-                        : bank == ScoreBank::Derived     ? "motion.all_inbetween"
-                                                         : "motion.all_key",
+    const char* modes[]{mixed_timeline()             ? "motion.followTimeline"
+                        : bank == ScoreBank::Derived ? "motion.all_inbetween"
+                                                     : "motion.all_key",
                         "motion.keys", "motion.inbetweens", "motion.both", "motion.solo"};
     const float segment = (w - 36) / std::size(modes);
     for (unsigned i = 0; i < std::size(modes); ++i)
@@ -440,6 +440,8 @@ void App::motion_start(bool play, std::optional<PlaybackPreset> preset, std::opt
         return;
     if (!resume && preferences_.motion_playhead)
         resume = motion ? visible_motion_frame.value_or(motion_frame) : frame;
+    if (xview.open && !motion)
+        toggle_sheet();
     const bool show_timeline = !motion || motion_timeline;
     const auto origin = playback_timeline();
     const auto& layout = panels.layout;
@@ -464,6 +466,7 @@ void App::motion_start(bool play, std::optional<PlaybackPreset> preset, std::opt
     playing = false;
     motion_autoplay = play;
     motion_tap.reset();
+    space_playback.reset();
     displayed_exposure.reset();
     displaying_exposure.reset();
     motion_frame = resume && *resume >= playback_first() && *resume <= playback_last() ? *resume : playback_first();
@@ -490,7 +493,11 @@ void App::motion_toggle() {
         motion_start();
         return;
     }
-    if (!playing && !motion_autoplay && !playing_preset) {
+    if (playing || motion_autoplay) {
+        leave_motion();
+        return;
+    }
+    if (!playing_preset) {
         auto view = playback_timeline();
         auto requested = view && panels.layout.panels.at(view).play_visible ? viewport_range(view) : std::nullopt;
         if (view && requested != visible_playback) {
@@ -499,17 +506,18 @@ void App::motion_toggle() {
         }
     }
     if (clip.frames.empty()) {
-        motion_autoplay = !motion_autoplay;
+        motion_autoplay = true;
         return;
     }
-    const bool initial_play = std::exchange(motion_autoplay, false);
-    playing = !playing;
-    if (playing) {
-        if (!initial_play && !motion_looping() && motion_frame == playback_last())
-            motion_frame = playback_first();
-        start_time = std::chrono::steady_clock::now();
-        play_start = motion_frame;
-    }
+    if (!motion_looping() && motion_frame == playback_last())
+        motion_frame = playback_first();
+    start_clock();
+}
+void App::start_clock() {
+    motion_autoplay = false;
+    playing = true;
+    start_time = std::chrono::steady_clock::now();
+    play_start = motion_frame;
     rebuild = true;
 }
 void App::leave_motion() {
@@ -518,8 +526,13 @@ void App::leave_motion() {
     // A display can still be presenting the preceding frame while the clock
     // advances. Keep the actual exposure number, including holds and blanks.
     auto exposure = displayed_exposure ? displayed_exposure : displaying_exposure;
+    if (!exposure)
+        exposure = visible_motion_frame;
     if (!exposure && !clip.frames.empty())
         exposure = motion_frame;
+    pause_at(exposure);
+}
+void App::pause_at(std::optional<std::size_t> exposure) {
     motion_stop();
     if (!exposure || !project.sheet() || *exposure >= std::size_t(project.sheet()->data().general.frame_count))
         return;
@@ -532,7 +545,13 @@ void App::motion_stop() {
         return;
     if (warming.valid())
         motion_cancel.request_stop();
+    if (dragging &&
+        (navigation == Navigation::Pan || navigation == Navigation::Zoom || navigation == Navigation::Rotate)) {
+        dragging = false;
+        navigation = Navigation::None;
+    }
     motion_tap.reset();
+    space_playback.reset();
     displayed_exposure.reset();
     displaying_exposure.reset();
     motion = playing = motion_autoplay = false;
@@ -573,8 +592,11 @@ void App::motion_seek(std::size_t next) {
     auto label = std::to_string(motion_frame + 1) + " / " + std::to_string(project.frame_count());
     sync_text(211, label);
     for (auto& [id, view] : panels.layout.panels)
-        if (view.kind == Panel::Timing && view.shown && !view.manual_page && panels.control(id, TimeStart)) {
-            if (motion_frame < view.page)
+        if (view.kind == Panel::Timing && view.shown && (!view.manual_page || panels.layout.liquid) &&
+            panels.control(id, TimeStart)) {
+            if (panels.layout.liquid && (!grid_drag || grid_drag->view != id || grid_drag->type == GridDrag::Slider))
+                follow_playhead(view, motion_frame, project.frame_count(), playback_first(), playback_last());
+            else if (motion_frame < view.page)
                 view.page = motion_frame;
             else if (motion_frame - view.page >= view.shown)
                 view.page = motion_frame - view.shown + 1;
@@ -588,9 +610,8 @@ void App::motion_seek(std::size_t next) {
 void App::motion_step(int direction, bool by_exposure) {
     if (!motion || clip.frames.empty())
         return;
-    playing = false;
-    motion_seek(clip.step(motion_frame, direction, by_exposure));
-    rebuild = true;
+    pause_at(
+        clip.step(displayed_exposure.value_or(visible_motion_frame.value_or(motion_frame)), direction, by_exposure));
 }
 void App::PlaybackProbe::presented(std::size_t frame, std::optional<std::size_t> prior, std::size_t count) {
     if (!count || (frame == prior && count > 1))
@@ -691,9 +712,8 @@ void App::motion_tick() {
         if (motion_looping())
             next = playback_first() + (next - playback_first()) % (playback_last() - playback_first() + 1);
         else {
-            next = playback_last();
-            playing = false;
-            rebuild = true;
+            pause_at(playback_last());
+            return;
         }
     }
     if (next != motion_frame)

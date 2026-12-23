@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace retas {
@@ -310,7 +311,7 @@ Pixel raster_stroke_mix_pixel(Pixel destination, Pixel source, int depth, Raster
 static RasterStrokePixelResult render_pixels(Raster& target, Point center, const RasterStrokeDab& dab, Pixel color,
                                              const std::optional<RasterSelection>& selection, std::stop_token stop,
                                              bool clear, const RasterStrokeReferenceMask* reference = nullptr,
-                                             int selection_pitch = 1) {
+                                             int selection_pitch = 1, bool private_mask = false) {
     RasterStrokePixelResult result;
     try {
         if (!raster_stroke_surface_supported(target) || target.width <= 0 || target.height <= 0)
@@ -352,7 +353,12 @@ static RasterStrokePixelResult render_pixels(Raster& target, Point center, const
         const int y0 = std::clamp(aa ? int(center.y - dab.radius_pixels) : oy, 0, target.height);
         const int x1 = std::clamp(aa ? int(center.x + dab.radius_pixels) + 1 : ox + diameter, 0, target.width);
         const int y1 = std::clamp(aa ? int(center.y + dab.radius_pixels) + 1 : oy + diameter, 0, target.height);
-        Raster staged = target;
+        // Session masks are detached for the whole packet. Avoid making
+        // a second copy-on-write tile for every dab in that packet.
+        Raster copy;
+        if (!private_mask)
+            copy = target;
+        Raster& staged = private_mask ? target : copy;
         int minx = target.width, miny = target.height, maxx = -1, maxy = -1;
         for (int y = y0; y < y1; ++y) {
             if (stop.stop_requested()) {
@@ -401,7 +407,8 @@ static RasterStrokePixelResult render_pixels(Raster& target, Point center, const
             return result;
         }
         if (result.changed_pixels) {
-            target = std::move(staged);
+            if (!private_mask)
+                target = std::move(staged);
             result.changed = true;
             result.dirty = {minx, miny, maxx - minx + 1, maxy - miny + 1};
         }
@@ -424,8 +431,8 @@ RasterStrokePixelResult stroke_coverage_pixels(Raster& target, Point center, con
                                                std::stop_token stop, const RasterStrokeReferenceMask* reference) {
     if (selection_pitch < 1)
         throw std::invalid_argument("Invalid stroke selection pitch");
-    return render_pixels(target, center, dab, Pixel::rgba8(0, 0, 0), selection, stop, false, reference,
-                         selection_pitch);
+    return render_pixels(target, center, dab, Pixel::rgba8(0, 0, 0), selection, stop, false, reference, selection_pitch,
+                         true);
 }
 RasterStrokePixelResult clear_raster_stroke_pixels(Raster& target, Point center, const RasterStrokeDab& dab,
                                                    const std::optional<RasterSelection>& selection,
@@ -433,37 +440,74 @@ RasterStrokePixelResult clear_raster_stroke_pixels(Raster& target, Point center,
     return render_pixels(target, center, dab, Pixel{}, selection, stop, true);
 }
 RasterStrokePixelResult transfer_raster_stroke_pixels(Raster& target, const Raster& coverage, Pixel color,
-                                                      RasterStrokeTerminal terminal, Rect rect, std::stop_token stop) {
+                                                      RasterStrokeTerminal terminal, Rect rect, std::stop_token stop,
+                                                      const Raster* original, const Raster* previous_mask) {
     RasterStrokePixelResult result;
     Raster candidate = target;
     const int x0 = std::clamp(rect.x, 0, target.width), y0 = std::clamp(rect.y, 0, target.height);
     const int x1 = int(std::clamp<std::int64_t>(std::int64_t(rect.x) + rect.width, 0, target.width));
     const int y1 = int(std::clamp<std::int64_t>(std::int64_t(rect.y) + rect.height, 0, target.height));
     int minx = x1, miny = y1, maxx = -1, maxy = -1;
-    for (int y = y0; y < y1; ++y) {
-        if (stop.stop_requested()) {
-            result.cancelled = true;
-            return result;
-        }
-        for (int x = x0; x < x1; ++x) {
-            const auto mask = coverage.pixel(x, y).a;
-            if (!mask)
+    if (coverage.depth != 8)
+        throw std::invalid_argument("Invalid coverage depth");
+    constexpr int side = Raster::tile_side;
+    static constexpr std::array<std::uint8_t, side> empty{};
+    for (int top = y0 / side * side; top < y1; top += side)
+        for (int left = x0 / side * side; left < x1; left += side) {
+            if (stop.stop_requested()) {
+                result.cancelled = true;
+                return result;
+            }
+            const auto l = std::max(x0, left), r = std::min({x1, left + side, coverage.width});
+            const auto t = std::max(y0, top), b = std::min({y1, top + side, coverage.height});
+            if (l >= r || t >= b)
                 continue;
-            auto source = color;
-            source.a = std::uint16_t(std::uint64_t(mask) * color.a / 65535);
-            const auto old = surface_current(target, x, y);
-            const auto next =
-                surface_mix(old, source, target.depth, terminal, target.depth == 64 ? source.a : source.a >> 8);
-            if (surface_unchanged(target, x, y, next))
+            const TileCoord key{left / side, top / side};
+            auto data = [&](const Raster& raster) -> const std::uint8_t* {
+                auto it = raster.tiles.find(key);
+                if (it == raster.tiles.end())
+                    return nullptr;
+                if (!it->second || it->second->size() != side * side)
+                    throw std::invalid_argument("Invalid coverage tile");
+                return it->second->data();
+            };
+            const auto block = data(coverage);
+            const auto previous = previous_mask ? data(*previous_mask) : nullptr;
+            if (block == previous)
                 continue;
-            surface_store(candidate, x, y, next);
-            ++result.changed_pixels;
-            minx = std::min(minx, x);
-            miny = std::min(miny, y);
-            maxx = std::max(maxx, x);
-            maxy = std::max(maxy, y);
+            for (int y = t; y < b; ++y) {
+                if (stop.stop_requested()) {
+                    result.cancelled = true;
+                    return result;
+                }
+                const auto line = std::size_t(y - top) * side;
+                auto row = block ? block + line : empty.data();
+                auto prior = previous ? previous + line : empty.data();
+                if (!std::memcmp(row + (l - left), prior + (l - left), r - l))
+                    continue;
+                for (int x = l; x < r; ++x) {
+                    const auto mask = row[x - left];
+                    if (mask == prior[x - left])
+                        continue;
+                    const auto old = surface_current(original ? *original : target, x, y);
+                    auto next = old;
+                    if (mask) {
+                        auto source = color;
+                        source.a = std::uint16_t(unsigned(mask) * color.a / 255);
+                        next = surface_mix(old, source, target.depth, terminal,
+                                           target.depth == 64 ? source.a : source.a >> 8);
+                    }
+                    if (surface_unchanged(target, x, y, next))
+                        continue;
+                    surface_store(candidate, x, y, next);
+                    ++result.changed_pixels;
+                    minx = std::min(minx, x);
+                    miny = std::min(miny, y);
+                    maxx = std::max(maxx, x);
+                    maxy = std::max(maxy, y);
+                }
+            }
         }
-    }
     if (result.changed_pixels) {
         target = std::move(candidate);
         result.changed = true;

@@ -130,6 +130,7 @@ int App::run() {
             clear_cursor();
             pen_rate.active = false;
             space_held = false;
+            space_playback.reset();
             active_modifiers = 0;
             refresh_modifier_pad(true);
             if (preview_source)

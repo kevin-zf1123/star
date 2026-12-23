@@ -64,13 +64,20 @@ class RasterStrokeSession {
         Point point;
         double pressure;
     };
+    struct SampledPrefix;
+    std::shared_ptr<const SampledPrefix> sampled_prefix_;
     std::vector<Input> sampled_inputs_;
     std::optional<Layer> temporary_vector_;
     State state_{State::Idle};
     RasterStrokeSessionResult advance(Point, double, RasterStrokeEvent, std::stop_token, bool repeat = false,
                                       double repeat_ms = 0, bool material_pair = false);
     RasterStrokeSessionResult advance_sampled(Point, double, RasterStrokeEvent, std::stop_token);
-    RasterStrokePixelResult composite(Raster&, const Raster&, Rect, std::stop_token) const;
+    bool incremental_copy() const {
+        return sink_ == RasterStrokeSink::Color && runtime_.copy_scale == 1 && source_.depth != 2 &&
+               !runtime_.pencil_line_target;
+    }
+    RasterStrokePixelResult composite(Raster&, const Raster&, Rect, std::stop_token,
+                                      const Raster* previous_mask = nullptr) const;
 
 public:
     RasterStrokeSession(Raster source, RasterStrokeRuntime runtime, Pixel color,

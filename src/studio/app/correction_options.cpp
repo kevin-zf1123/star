@@ -183,7 +183,7 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
             }
         } else if (!j.correct_join) {
             check(24614, "correction.gather", j.gather_vector_edge);
-            length(24616, "correction.gap", {&j.gap_px, &j.gap_mm, metric, 50, 5}, !j.gather_vector_edge);
+            length(24616, "correction.gap", {&j.gap_px, &j.gap_mm, metric, 50, 5, .1}, !j.gather_vector_edge);
             length(24620, "correction.connector", {&j.line_width_px, &j.line_width_mm, metric, 20, 2},
                    !j.gather_vector_edge);
             check(24624, "correction.width", j.smooth_vector_width);
@@ -223,7 +223,7 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
             numeric(24640, "correction.factor", v.div, .1, 1, 2, "×");
             break;
         case 4:
-            length(24640, "inspector.target_width", {&v.const_px, &v.const_mm, metric, 100, 10, .1});
+            length(24640, "inspector.target_width", {&v.const_px, &v.const_mm, metric, 100, 10});
             break;
         }
         if (v.type == 1)

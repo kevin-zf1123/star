@@ -294,12 +294,15 @@ struct EditObservers {
     struct Lights {
         std::vector<Reference> shared;
         std::map<DrawingId, std::vector<Reference>> local;
+        std::map<DrawingId, WorkingSheet> working;
         bool following{};
         unsigned opacity{};
         LightDisplay display;
         bool operator==(const Lights&) const = default;
     };
-    static Lights lights(const Project& p) { return {p.manual_, p.local_, p.follow_, p.table_opacity_, p.display_}; }
+    static Lights lights(const Project& p) {
+        return {p.manual_, p.local_, p.working_, p.follow_, p.table_opacity_, p.display_};
+    }
     static void exchange_lights(App& app, Lights& state) {
         auto& p = app.project;
         for (const auto& ref : state.shared)
@@ -314,6 +317,7 @@ struct EditObservers {
             app.cancel_transform();
         p.manual_.swap(state.shared);
         p.local_.swap(state.local);
+        p.working_.swap(state.working);
         std::swap(p.follow_, state.following);
         std::swap(p.table_opacity_, state.opacity);
         std::swap(p.display_, state.display);
@@ -499,6 +503,7 @@ struct EditObservers {
             if (!start) {
                 history.add(Kind::Display, cut, [prior = mix](App& target, bool) mutable {
                     target.track_mix.swap(prior);
+                    ++target.stage_epoch;
                     target.clear_exposures();
                     target.composition.clear();
                     target.refresh();

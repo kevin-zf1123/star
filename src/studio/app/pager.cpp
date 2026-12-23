@@ -629,16 +629,32 @@ void App::pager_tick(Clock::time_point now) {
         invalidate(it.first);
         return !it.second.remaining(now) || !state.handles.contains(it.first);
     });
+    if (state.drag && !state.drag->finish && !state.pending && state.policy != PageReturn::Stay &&
+        !state.drag->keep_page && state.drag->rested(now)) {
+        state.drag->keep_page = true;
+        invalidate(state.drag->view);
+    }
     if (gesture || dragging || helper_drag || releasing())
         return;
     if (state.pending) {
         auto next = *std::exchange(state.pending, {});
         pager_activate(next);
+        if (state.drag && !state.drag->finish)
+            state.drag->resting_since = now;
     }
     if (state.drag && state.drag->finish) {
         auto hold = std::move(*state.drag);
         state.drag.reset();
         const bool spring = hold.return_on_release && hold.index != hold.start_index;
+        if (hold.keep_page && paging_source && project.active_id() && !project.active().reference_only &&
+            panels.layout.orbs.contains(hold.view) && panels.layout.orbs.at(hold.view).role == OrbRole::LightPager) {
+            const auto id = project.active_id();
+            paging_source.reset();
+            light_refs.clear();
+            state.light_pages.clear();
+            state.owner = 0;
+            activate(id);
+        }
         if (!preferences_.liquid.reduce_motion && (hold.offset != 0 || hold.across != 0)) {
             state.slides[hold.view] = {hold.offset, hold.across, now, 130ms, std::move(hold.targets)};
             invalidate(hold.view);
@@ -886,6 +902,8 @@ void App::pager_input(Id view, const ui::Event& e) {
             return;
         drag.row = row;
         drag.index = index;
+        drag.resting_since = now;
+        drag.keep_page = false;
         if (gesture || dragging || helper_drag || releasing())
             state.pending = next;
         else
@@ -1000,7 +1018,9 @@ void App::pager_input(Id view, const ui::Event& e) {
         return;
     drag.finish = true;
     const bool slow = drag.drew || now - drag.began >= ui::TapOptions{}.duration;
-    drag.return_on_release = drag.axis == PageDrag::Page && slow && state.policy != PageReturn::Stay;
+    if (state.policy != PageReturn::Stay && !state.pending && drag.rested(now))
+        drag.keep_page = true;
+    drag.return_on_release = drag.axis == PageDrag::Page && slow && state.policy != PageReturn::Stay && !drag.keep_page;
     pager_tick(now);
 }
 ui::Rect App::pager_bounds(Id view) const {
@@ -1077,12 +1097,16 @@ void App::pager_control(Id view, int& z) {
         const auto text = rows.empty() ? tr(light ? "pager.light" : "pager.track")
                                        : stage_title(shown ? shown->stage : rows[row].stage);
         const bool moving = held && held->axis == PageDrag::Move;
+        const bool keep = held && held->keep_page;
+        const auto yellow = ui::Color::rgb(0xffce36);
+        if (keep)
+            p.box(b.inset(1.5f), ui::Color::rgb(0, 0), 17, yellow, 3);
         const Box handle{grip.x + 7, grip.y + 5, grip.w - 10, grip.h - 10};
         p.box(handle, moving ? c.accent : ui::Color::rgb(0x8093a5, .20f), 10);
         glyph(p, {handle.x + 1, handle.y, 23, handle.h}, Glyph::Drag, moving ? c.on_accent : c.ink, 16);
         if (handle.w > 67)
             p.text({handle.x + 23, handle.y, handle.w - 26, handle.h},
-                   text + (vertical || rows.empty() || light ? "" : " · " + rows[row].track),
+                   keep ? tr("pager.keep") : text + (vertical || rows.empty() || light ? "" : " · " + rows[row].track),
                    moving ? c.on_accent : c.ink, vertical ? 10 : 12, ui::Align::Left);
         glyph(p, strip.rotate(), Glyph::Orientation, c.ink, 18);
         glyph(p, strip.close(), Glyph::Collapse, c.secondary, 16);
@@ -1152,7 +1176,9 @@ void App::pager_control(Id view, int& z) {
                 auto tone = choice && choice->stage != FilmStage::Animation ? ui::Color::rgb(stage_color(choice->stage))
                             : current                                       ? accent
                                                                             : c.edge;
-                clip.box(rect, c.background, 8, tone, current || choice ? 2 : 1);
+                if (current && keep)
+                    tone = yellow;
+                clip.box(rect, c.background, 8, tone, current && keep ? 3 : current || choice ? 2 : 1);
                 if (image && image->width && image->height) {
                     const auto dst = fit(rect.inset(3), float(image->width), float(image->height));
                     const auto dim = std::min(1.f, std::abs(d + offset) + std::abs(shift));
@@ -1164,9 +1190,9 @@ void App::pager_control(Id view, int& z) {
                 const bool special = choice && choice->stage != FilmStage::Animation;
                 clip.box(tag, special || current ? tone : ui::Color::rgb(0x1b2230, .76f), 5);
                 clip.text(tag, code,
-                          special   ? ui::Color::rgb(0x17202b)
-                          : current ? (light ? ui::Color::rgb(0x26110c) : c.on_accent)
-                                    : ui::Color::rgb(0xffffff),
+                          (special || (current && keep)) ? ui::Color::rgb(0x17202b)
+                          : current                      ? (light ? ui::Color::rgb(0x26110c) : c.on_accent)
+                                                         : ui::Color::rgb(0xffffff),
                           11, ui::Align::Center);
             }
         };
@@ -1234,6 +1260,8 @@ void App::pager_control(Id view, int& z) {
         true, tr(light ? "pager.through_hint" : "versions.singleOn"), view, light ? Glyph::Layers : Glyph::File);
 }
 void App::open_pager_settings() {
+    liquid.pages.selected_track = 0;
+    liquid.pages.track_draft.reset();
     liquid.pages.suffix_fields = preferences_.liquid.suffixes;
     liquid.pages.policy = preferences_.liquid.page_return;
     liquid.pages.notice.clear();
@@ -1286,13 +1314,32 @@ void App::pager_settings(Box area) {
         }
         panels.changed = true;
         close();
+        if (draft.track_draft) {
+            const auto choice = *draft.track_draft;
+            draft.track_draft.reset();
+            draft.tracks.reset();
+            draft.original_track.clear();
+            draft.sheet_anchor.reset();
+            draft.alternate.reset();
+            draft.back.clear();
+            draft.pending.reset();
+            draft.track_anchor = 0;
+            paging_source.reset();
+            light_refs.clear();
+            if (choice.place && project.sheet()) {
+                bank = choice.place->bank;
+                track = choice.place->track;
+                seek(choice.place->frame);
+            } else if (choice.id)
+                activate(choice.id);
+        }
     };
     settings_modal(std::move(modal), SettingsClose, [this, finish] {
         const auto& edit = liquid.pages;
         const auto& p = preferences_.liquid;
         request_settings_exit(SettingsArea::Pager,
-                              edit.suffix_fields != p.suffixes || edit.policy != p.page_return ||
-                                  edit.background != edit.background_draft ||
+                              edit.track_draft.has_value() || edit.suffix_fields != p.suffixes ||
+                                  edit.policy != p.page_return || edit.background != edit.background_draft ||
                                   edit.show_background_draft != p.show_background,
                               finish);
     });
@@ -1330,9 +1377,46 @@ void App::pager_settings(Box area) {
         liquid.pages.show_background_draft = true;
         rebuild = true;
     });
-    if (h >= 393)
+    std::vector<std::string> track_names{tr("pager.currentTrack")};
+    std::vector<PagerPage> destinations(1);
+    if (project.sheet()) {
+        for (auto which : {ScoreBank::Derived, ScoreBank::Primary}) {
+            const auto& list = layers(project.sheet()->data(), which);
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                const auto track_id = project.film_track(which, i);
+                auto title = stage_title(which == ScoreBank::Primary ? FilmStage::Key : FilmStage::Animation) + " · " +
+                             track_id.name;
+                track_names.push_back(std::move(title));
+                destinations.push_back({0, Placement{which, i, frame}});
+            }
+        }
+    } else {
+        FilmSelection seen;
+        for (const auto& item : project.drawings()) {
+            if (item.pinned || item.reference_only || item.track.empty() ||
+                !seen.insert({item.bank, item.track}).second)
+                continue;
+            track_names.push_back(stage_title(film_stage(item, preferences_.liquid)) + " · " + item.track);
+            destinations.push_back({item.id});
+        }
+    }
+    if (destinations.size() > 1) {
+        label(25215, Dlg, {20, 263, 137, 33}, tr("pager.pickTrack"), 13);
+        dropdown(
+            25216, Dlg, {166, 263, w - 186, 33}, std::move(track_names), state.selected_track,
+            [this, choices = std::move(destinations)](auto i) {
+                auto& draft = liquid.pages;
+                draft.selected_track = i;
+                if (i)
+                    draft.track_draft = choices.at(i);
+                else
+                    draft.track_draft.reset();
+            },
+            true);
+    } else if (h >= 393)
         label(25211, Dlg, {18, 260, w - 36, 56}, tr("pager.motion_hint"), 12);
-    label(25212, Dlg, {18, h - 107, w - 36, 48}, state.notice.empty() ? tr("pager.hint") : state.notice, 12);
+    if (h >= 403 || !state.notice.empty())
+        label(25212, Dlg, {18, h - 107, w - 36, 48}, state.notice.empty() ? tr("pager.hint") : state.notice, 12);
     button(25213, Dlg, {w - 224, h - 51, 94, 34}, tr("settings.close"), [this] { dismiss_settings(); });
     button(
         25214, Dlg, {w - 120, h - 51, 102, 34}, tr("dialogs.done"),

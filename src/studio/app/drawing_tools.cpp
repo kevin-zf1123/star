@@ -2,6 +2,8 @@
 #include "../../tools/process_geometry.hpp"
 #include "app.hpp"
 #include "retas/clipboard.hpp"
+#include "retas/light_table.hpp"
+#include "../media/image.hpp"
 #include "retas/vector_clear_menu.hpp"
 #include "retas/clear_menu.hpp"
 #include "retas/layer_move.hpp"
@@ -53,7 +55,7 @@ void select(App& app, std::span<const P> pts, Tool tool, const drawing_edit::Ind
     const auto width = doc.data.base.width(), height = doc.data.base.height();
     auto start = pts.front(), end = pts.back();
     const auto mode =
-        SelectionCombine(app.keys.selection_mode(tool, app.keys.wand.create_type, app.selection_contact_mask));
+        SelectionCombine(app.keys.selection_mode(tool, app.keys.wand.create_type, app.selection_contact_action));
     if (tool == Tool::Rectangle && mode == SelectionCombine::Replace) {
         const auto l = std::clamp(checked(std::floor(std::min(start.x, end.x))), 0, width);
         const auto t = std::clamp(checked(std::floor(std::min(start.y, end.y))), 0, height);
@@ -444,7 +446,7 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
             select_region(
                 combine_selection_mask(doc.region_selection,
                                        SelectionCombine(keys.selection_mode(effective_tool, keys.wand.create_type,
-                                                                            selection_contact_mask)),
+                                                                            selection_contact_action)),
                                        doc.data.base.width(), doc.data.base.height(), result.bounds, *result.mask),
                 tool_name(Tool::Wand));
         break;
@@ -454,7 +456,7 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
             auto& trace = *range_stroke->trace;
             select_region(combine_selection_mask(doc.region_selection,
                                                  SelectionCombine(keys.selection_mode(
-                                                     effective_tool, keys.wand.create_type, selection_contact_mask)),
+                                                     effective_tool, keys.wand.create_type, selection_contact_action)),
                                                  doc.data.base.width(), doc.data.base.height(), trace.commit_bounds(),
                                                  trace.mask()),
                           tool_name(Tool::Trace));
@@ -655,6 +657,63 @@ void App::paint_helpers(ui::Painter& p) {
                 p.line(to_screen(helper[i - 1]), to_screen(helper[i]), blue, 1.25f);
     }
 }
+void App::new_from_clipboard() {
+    if (opening.valid() || dialog || gesture || helper_drag || dragging || motion || autosave.quit)
+        return;
+    try {
+        const auto own = clipboard && media::clipboard_revision() == clipboard_at_copy ? clipboard : nullptr;
+        auto read = own ? media::ClipboardReader{} : media::clipboard_image();
+        if (!read && !own) {
+            message(tr("picture.noImage"));
+            return;
+        }
+        if (file_view.standalone)
+            show_files(false);
+        close_popup_panel();
+        auto title = tr("picture.pasted");
+        message(tr("reference.loading"));
+        opening = std::async(std::launch::async, [own, read = std::move(read), title, options = opts.open] {
+            DocumentData data;
+            if (own) {
+                const auto capture = own->capture_frame;
+                if (!own->layers || own->layers->empty() || capture.width <= 0 || capture.height <= 0)
+                    throw std::invalid_argument("picture.noImage");
+                const auto dpi = own->layers->front().common.resolution;
+                auto page = make_document(capture.width, capture.height, 32, dpi > 0 ? dpi : 144.);
+                auto imported = prepare_plain_paste(page, *own);
+                if (!imported.floating)
+                    throw std::invalid_argument("picture.noImage");
+                page.layers = prepare_pasted_layers(page, *imported.floating);
+                page.dga = true;
+                PreviewOptions display;
+                display.drawing_plane_inks = display.drawing_vector_antialias = true;
+                PreviewScene scene(page, nullptr, {}, display);
+                data = make_document(capture.width, capture.height, 32, page.base.dpi);
+                auto& pixels = *data.active_plane()->raster;
+                for (int y = 0; y < capture.height; y += 128) {
+                    auto strip = scene.render_layers({0, y, capture.width, std::min(128, capture.height - y)});
+                    for (int v = y; v < std::min(capture.height, y + 128); ++v)
+                        for (int x = 0; x < capture.width; ++x) {
+                            auto c = light_table_straight(strip.pixel(x, v));
+                            if (c.a)
+                                pixels.set_pixel(x, v, Pixel::rgba8(c.r, c.g, c.b, c.a));
+                        }
+                }
+            } else {
+                auto image = read();
+                if (!image)
+                    throw std::invalid_argument("picture.noImage");
+                data = media::reference_pixels(*image);
+            }
+            data.layers.front().common.name = ascii("Image");
+            data.active_plane()->pixels_changed = true;
+            return Project::picture(std::move(data), title, true, options);
+        });
+        rebuild = true;
+    } catch (const std::exception& e) {
+        message(tr(e.what()));
+    }
+}
 bool App::edit_command(std::string_view command) {
     if (!project.editable() || gesture || helper_drag || opening.valid())
         return false;
@@ -738,6 +797,7 @@ bool App::edit_command(std::string_view command) {
         }
         if (copying) {
             clipboard = std::move(packet);
+            clipboard_at_copy = media::clipboard_revision();
             message(tr("drawing_tools.selection_copied_paste_into_another_drawing_to_transfer"));
         }
         refresh();
@@ -822,6 +882,7 @@ bool App::edit_command(std::string_view command) {
             return true;
         }
         clipboard = std::move(packet);
+        clipboard_at_copy = media::clipboard_revision();
         message(tr("drawing_tools.selection_copied_paste_into_another_drawing_to_transfer"));
     } else if (command == "EDIT_PASTE" || command == "EDIT_SELECTPASTE") {
         if (!clipboard) {

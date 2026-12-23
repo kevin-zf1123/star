@@ -15,6 +15,8 @@ struct TrackKey {
     // A drawing row has no media key. Zero is the background group and
     // positive IDs identify individual video tracks on this timeline.
     std::optional<std::uint64_t> media;
+    // Folders, cameras and draft lanes do not have an Xsheet column.
+    std::optional<std::uint64_t> stage;
     auto operator<=>(const TrackKey&) const = default;
 };
 inline TrackKey track_key(ScoreBank bank, const std::vector<ScoreLayer>& rows, std::size_t row, std::size_t timeline) {
@@ -30,6 +32,7 @@ struct TrackAppearance {
     unsigned opacity{100};
     PreviewReferenceMode mode{PreviewReferenceMode::Color};
     std::optional<unsigned> tint;
+    std::optional<unsigned> position;  // Front to back among sibling rows.
     bool operator==(const TrackAppearance&) const = default;
 };
 using TrackMix = std::map<TrackKey, TrackAppearance>;

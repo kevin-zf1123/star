@@ -507,13 +507,8 @@ void App::timeline_controls(Id view, Id parent, Box b) {
     put(std::move(scale));
 }
 void App::seek_grid(std::size_t next, bool final) {
-    if (motion) {
-        playing = false;
-        motion_seek(next);
-        if (final)
-            rebuild = true;
-        return;
-    }
+    if (motion)
+        motion_stop();
     if (next == frame && !unbound && !final)
         return;
     playing = false;
@@ -540,7 +535,13 @@ bool pan_tool(App& app, unsigned mask) {
     }
     auto tool = app.options.tool;
     const auto* rule = app.keys.resolve(tool_tag(tool), layer, mask, app.keys.current(tool));
-    return tool == Tool::Hand || (rule && rule->action == tool_tag(Tool::Hand));
+    if (rule) {
+        if (auto alt = native_tool(rule->action))
+            return app.keys.target(*alt, rule->target) == Tool::Hand;
+        if (rule->action == Disable)
+            return false;
+    }
+    return app.keys.target(tool) == Tool::Hand;
 }
 struct TrimHit {
     TimelineEdge edge;
@@ -638,7 +639,41 @@ std::optional<ui::Axis> App::timeline_resize_direction(const ResizeHover& h) {
         return {};
     return grid.portrait ? ui::Axis::Vertical : ui::Axis::Horizontal;
 }
+void App::scroll_display_row(Clock::time_point now) {
+    auto& g = *row_drag;
+    if (!project.sheet() || g.project != project_serial || g.timeline != project.current_timeline() ||
+        g.epoch != stage_epoch || !scene().contains(g.control) || scene().captured() != g.control ||
+        !panels.layout.panels.contains(g.view)) {
+        row_drag.reset();
+        return;
+    }
+    if (!g.moved || now - g.scroll < std::chrono::milliseconds(105))
+        return;
+    auto& panel = panels.layout.panels.at(g.view);
+    auto rows = visual_tracks();
+    Grid grid(scene().bounds(g.control), panel, project.sheet()->data().general.frame_count, rows,
+              appearance.timeline_size);
+    if (!rows || grid.cells.empty())
+        return;
+    auto delta = grid.portrait ? g.pointer.x - grid.rows.x : g.pointer.y - grid.rows.y;
+    auto length = grid.portrait ? grid.rows.w : grid.rows.h;
+    auto margin = std::min(12.f, grid.track_step * .33f);
+    if (delta < margin && panel.track_page > 0)
+        --panel.track_page;
+    else if (delta > length - margin && panel.track_page + grid.tracks < rows)
+        ++panel.track_page;
+    else
+        return;
+    g.scroll = now;
+    panel.pan.y = 0;
+    panel.manual_page = true;
+    auto row = std::min(rows - 1, panel.track_page + grid.row_at(g.pointer, panel.pan));
+    g.gap = row + (row > g.origin);
+    scene().invalidate(g.control);
+}
 void App::scroll_playhead(Clock::time_point now) {
+    if (row_drag)
+        scroll_display_row(now);
     if (!grid_drag)
         return;
     const auto& drag = *grid_drag;
@@ -722,6 +757,43 @@ bool App::timeline_drop(FilmDrop& drop, Id view, Id widget, ui::Point at) {
     drop.area = cell;
     return true;
 }
+void App::follow_playhead(PanelView& panel, std::size_t at, std::size_t count, std::size_t first, std::size_t last) {
+    if (!count || !panel.shown || last < first || first >= count)
+        return;
+    last = std::min(count - 1, last);
+    const auto visible = std::min(count, panel.shown);
+    const auto shown = std::min(visible, last - first + 1);
+    const double t = double(std::clamp(at, first, last) - first) / std::max<std::size_t>(1, last - first);
+    panel.page = std::min(count - visible, first + std::size_t(std::llround(t * (last - first + 1 - shown))));
+    panel.page = follow(std::min(at, count - 1), panel.page, visible, count);
+    panel.pan.x = 0;
+    panel.followed_frame = at;
+}
+void App::change_paper_color(unsigned rgb) {
+    if (!project.sheet() || motion || gesture || !project.set_paper_color(rgb))
+        return;
+    // Ink and native drawing revisions are unchanged. Retire just the
+    // display products that may have been matted against the old paper.
+    for (auto& [id, entry] : cache) {
+        entry.key = {};
+        entry.updated_key = {};
+        entry.updates.clear();
+        entry.thumb.reset();
+        entry.detail.reset();
+        entry.sizes.clear();
+        entry.hint.reset();
+    }
+    requested.clear();
+    prepared.clear();
+    preloaded_at.reset();
+    composition.clear();
+    assembled.reset();
+    clear_exposures();
+    paint_history.reset();
+    visible_previews_dirty = true;
+    refresh();
+    scene().invalidate();
+}
 void App::time_grid(Box b) {
     if (b.w < 80 || b.h < 43)
         return;
@@ -742,6 +814,12 @@ void App::time_grid(Box b) {
     const auto now = motion ? motion_frame : frame;
     v.shown = grid.frames;
     v.visible_tracks = grid.tracks;
+    if (panels.layout.liquid && v.followed_frame != now &&
+        (!grid_drag || grid_drag->view != view || grid_drag->type == GridDrag::Slider)) {
+        const bool full = !motion && v.play_visible;
+        follow_playhead(v, now, total, full ? 0 : playback_first(), full ? total - 1 : playback_last());
+    } else if (!panels.layout.liquid)
+        v.followed_frame.reset();
     if (!v.manual_page) {
         v.page = follow(now, v.page, grid.frames, total);
         auto focus = visual_row(bank, timeline_row());
@@ -842,6 +920,10 @@ void App::time_grid(Box b) {
             }
             if (project.clip_file() && !stage.title.empty())
                 name = stage.title;
+            const bool shown = track_eye(stage);
+            glyph(row_head, {r.x, r.y, 18, r.h}, shown ? Glyph::Eye : Glyph::EyeOff, shown ? c.ink : c.secondary, 14);
+            r.x += 18;
+            r.w -= 18;
             if (!grid.portrait && stage.level) {
                 auto margin = std::min(stage.level * 8.f, r.w * .24f);
                 row_head.box({r.x + margin - 2, r.y, 1, r.h}, c.edge);
@@ -850,11 +932,8 @@ void App::time_grid(Box b) {
             }
             const bool locked = project.track_locked(which, row);
             auto lead = Box{r.x, r.y, 17, r.h};
-            glyph(row_head, lead,
-                  locked  ? Glyph::LayerLock
-                  : draft ? (draft->visible ? Glyph::Eye : Glyph::EyeOff)
-                          : Glyph::More,
-                  locked ? Color::rgb(0xeea35b) : c.secondary, 13);
+            glyph(row_head, lead, locked ? Glyph::LayerLock : Glyph::More, locked ? Color::rgb(0xeea35b) : c.secondary,
+                  13);
             r.x += 16;
             r.w -= 17;
             if (name.empty())
@@ -1161,6 +1240,17 @@ void App::time_grid(Box b) {
             p.box({bar.x, bar.y + 5, bar.w, 3}, c.edge, 2);
             p.box({bar.x + fraction * (bar.w - 12), bar.y + 2, 12, 9}, c.accent, 4);
         }
+        if (row_drag && row_drag->view == view && row_drag->moved) {
+            auto gap = long(row_drag->gap) - long(v.track_page);
+            auto edge = offset(grid.cell(0, gap, v.pan));
+            if (grid.portrait) {
+                auto x = std::clamp(edge.x, cells.x, cells.x + cells.w);
+                p.line({x, box.y}, {x, cells.y + cells.h}, c.accent, 3);
+            } else {
+                auto y = std::clamp(edge.y, cells.y, cells.y + cells.h);
+                p.line({box.x, y}, {cells.x + cells.w, y}, c.accent, 3);
+            }
+        }
         auto bankBox =
             offset({grid.ruler.x == 0 ? 0.f
                     : grid.portrait   ? grid.ruler.x
@@ -1170,6 +1260,10 @@ void App::time_grid(Box b) {
                                 : both_banks                            ? "timeline.bothTag"
                                 : bank == ScoreBank::Primary            ? "sheet_panels.key"
                                                                         : "sheet_panels.ib");
+        if (preview_ordered() && !grid.portrait && !motion) {
+            glyph(p, {bankBox.x + bankBox.w - 20, bankBox.y, 20, bankBox.h}, Glyph::Reset, c.accent, 14);
+            bankBox.w -= 20;
+        }
         p.text(bankBox, caption, both_banks ? c.accent : c.secondary, grid.portrait ? 10 : 11, Align::Center);
     };
     grid_widget.on_event = [this, view, total, rows, scrub_range](auto& s, Id id, const ui::Event& e) {
@@ -1177,6 +1271,8 @@ void App::time_grid(Box b) {
         // Scene can deliver focus loss after removing the old widget.
         // Release the drag before looking up any of its layout geometry.
         if (e.type == ui::Input::Cancel || e.type == ui::Input::Blur) {
+            if (row_drag && row_drag->control == id)
+                row_drag.reset();
             if (media_drag && media_drag->control == id)
                 media_drag.reset();
             if (grid_drag && grid_drag->control == id) {
@@ -1193,6 +1289,7 @@ void App::time_grid(Box b) {
         if (grid.cells.empty())
             return;
         if (e.type == ui::Input::Context) {
+            row_drag.reset();
             auto& v = panels.layout.panels.at(view);
             auto box = s.bounds(id);
             ui::Point pt{e.position.x - box.x, e.position.y - box.y};
@@ -1272,6 +1369,71 @@ void App::time_grid(Box b) {
                 move_frame(e.wheel.y > 0 || e.wheel.x < 0 ? -1 : 1);
             return;
         }
+        // Capture navigation before dispatching to a row, lock button,
+        // media clip, camera, ruler or scrubber. Keep ownership on release
+        // even if Space was released first.
+        if (e.type == ui::Input::Down && (e.button == 2 || pan_tool(*this, surface_modifiers(e.modifiers)))) {
+            s.cancel_context_press();
+            media_drag.reset();
+            row_drag.reset();
+            auto& pan = grid_drag.emplace(GridDrag{});
+            pan.type = GridDrag::Hand;
+            pan.view = view;
+            pan.control = id;
+            pan.start = pt;
+            pan.page = v.page;
+            pan.row = v.track_page;
+            pan.offset = v.pan;
+            return;
+        }
+        if (grid_drag && grid_drag->control == id && grid_drag->type == GridDrag::Hand) {
+            if (e.type == ui::Input::Move || e.type == ui::Input::Up) {
+                const auto& g = *grid_drag;
+                const float dx = pt.x - g.start.x, dy = pt.y - g.start.y;
+                if (g.moved || std::hypot(dx, dy) > ui::drag_threshold(e.device)) {
+                    grid_drag->moved = true;
+                    pan_grid(double(g.page) + g.offset.x - (grid.portrait ? dy : dx) / grid.frame_step,
+                             double(g.row) + g.offset.y - (grid.portrait ? dx : dy) / grid.track_step);
+                }
+                if (e.type == ui::Input::Up)
+                    grid_drag.reset();
+            }
+            return;
+        }
+        if (row_drag && row_drag->control == id && (e.type == ui::Input::Move || e.type == ui::Input::Up)) {
+            auto& drag = *row_drag;
+            if (drag.project != project_serial || drag.timeline != project.current_timeline() ||
+                drag.epoch != stage_epoch || motion || drag.origin >= stage_listing().lines.size() ||
+                stage_listing().lines[drag.origin].id != drag.source) {
+                row_drag.reset();
+                s.invalidate(id);
+                return;
+            }
+            drag.pointer = pt;
+            if (std::abs(grid.portrait ? pt.x - drag.press.x : pt.y - drag.press.y) > ui::drag_threshold(e.device))
+                drag.moved = true;
+            if (drag.moved) {
+                s.cancel_context_press();
+                const auto at = std::min(rows - 1, v.track_page + grid.row_at(pt, v.pan));
+                drag.gap = at + (at > drag.origin);
+                s.invalidate(id);
+            }
+            if (e.type == ui::Input::Up) {
+                auto done = *row_drag;
+                row_drag.reset();
+                if (done.moved) {
+                    v.manual_page = true;
+                    move_display_row(done.source, done.gap);
+                } else if (!focus_stage(done.origin, id, e)) {
+                    auto [which, row] = logical_row(done.origin);
+                    focus_bank(which, row);
+                    timeline_selection.clear();
+                    seek_timeline(row, frame);
+                }
+                s.invalidate(id);
+            }
+            return;
+        }
         if (media_drag && media_drag->control == id && (e.type == ui::Input::Move || e.type == ui::Input::Up)) {
             auto& drag = *media_drag;
             auto t = project.media().find(drag.id);
@@ -1281,7 +1443,7 @@ void App::time_grid(Box b) {
             }
             const auto along = grid.portrait ? pt.y : pt.x, across = grid.portrait ? pt.x : pt.y;
             const auto shift = along - drag.axis;
-            if (!drag.moved && std::abs(across - drag.across) > std::max(6.f, std::abs(shift)))
+            if (!drag.moved && std::abs(across - drag.across) > std::max(ui::drag_threshold(e.device), std::abs(shift)))
                 drag.scrolling = true;
             if (drag.scrolling) {
                 pan_grid(double(v.page) + v.pan.x, double(drag.page) - (across - drag.across) / grid.track_step);
@@ -1291,7 +1453,7 @@ void App::time_grid(Box b) {
             }
             // Keep an unlocked drag provisional until release. Cancelling a
             // touch or opening a context menu cannot leave a slipped movie.
-            if (std::abs(shift) >= 5 && std::abs(shift) / grid.frame_step >= .5f) {
+            if (std::abs(shift) > ui::drag_threshold(e.device) && std::abs(shift) / grid.frame_step >= .5f) {
                 drag.moved = true;
                 s.cancel_context_press();
             }
@@ -1320,8 +1482,24 @@ void App::time_grid(Box b) {
         if (e.type == ui::Input::Down) {
             const auto index = std::min(rows - 1, v.track_page + grid.row_at(pt, v.pan));
             const auto stage = stage_listing().lines.at(index);
+            if (!grid.portrait && preview_ordered() && !motion && pt.y < grid.rows.y && pt.x >= grid.rows.w - 20 &&
+                pt.x < grid.rows.w) {
+                reset_display_order();
+                return;
+            }
             if (grid.rows.contains(pt)) {
-                auto leading = (grid.portrait ? pt.y - grid.rows.y : pt.x - grid.rows.x);
+                const float leading =
+                    grid.portrait ? pt.x - grid.cell(0, long(index) - long(v.track_page), v.pan).x : pt.x - grid.rows.x;
+                if (stage.kind == StageKind::Artwork && leading < 18) {
+                    track_eye(stage, true);
+                    return;
+                }
+                if (stage.kind == StageKind::Video && !stage.audio && leading >= 23 && leading < 43) {
+                    if (auto* t = project.media().find(stage.media); t && t->view == MediaView::Underlay) {
+                        track_eye(stage, true);
+                        return;
+                    }
+                }
                 if (stage.kind == StageKind::Video && leading < 23) {
                     if (auto clip = project.media().find(stage.media); clip && !motion) {
                         media_selection = clip->id;
@@ -1332,13 +1510,24 @@ void App::time_grid(Box b) {
                     }
                     return;
                 }
+                const bool menu = stage.kind == StageKind::Artwork &&
+                                  leading < 35 + (grid.portrait ? 0 : std::min(stage.level * 8.f, grid.rows.w * .24f));
+                const auto mask = surface_modifiers(e.modifiers);
+                if (stage.id && !menu && !solo_track && !motion && !gesture && !helper_drag && e.clicks < 2 &&
+                    !(mask & (keys.select_mask | keys.range_mask)) &&
+                    !(e.modifiers & (ui::Control | ui::Command | ui::Shift))) {
+                    row_drag = RowDrag{id,    view,        project_serial, stage_epoch, project.current_timeline(),
+                                       index, index,       stage.id,       pt,          pt,
+                                       false, Clock::now()};
+                    return;
+                }
                 if (focus_stage(index, id, e))
                     return;
                 const auto [which, row] = stage.track;
                 if (motion)
                     motion_stop();
                 focus_bank(which, row);
-                if (leading < 18) {
+                if (menu) {
                     timing_menu(id, e.position, row, frame);
                     return;
                 }
@@ -1403,9 +1592,7 @@ void App::time_grid(Box b) {
             else if (grid.cells.contains(pt)) {
                 const auto mask = surface_modifiers(e.modifiers);
                 const bool selected = g.bank == bank && timeline_selection.contains({g.track, g.frame});
-                const bool hand = pan_tool(*this, mask);
-                g.type = (!g.clone && (hand || (e.device == ui::Device::Touch && !selected))) ? GridDrag::Pan
-                                                                                              : GridDrag::Cell;
+                g.type = !g.clone && e.device == ui::Device::Touch && !selected ? GridDrag::Pan : GridDrag::Cell;
                 if (g.type == GridDrag::Cell) {
                     focus_bank(g.bank, g.track);
                     if (auto hit = trim_hit(*this, grid, v, pt, e.device, mask, line, g.frame)) {
@@ -1427,7 +1614,12 @@ void App::time_grid(Box b) {
         auto& g = *grid_drag;
         auto delta = ui::Point{pt.x - g.start.x, pt.y - g.start.y};
         const bool final = e.type == ui::Input::Up;
-        if (!g.moved && std::hypot(delta.x, delta.y) > 3) {
+        // At high timeline density one frame can be narrower than a mouse
+        // click's travel tolerance. Allow a one-frame trim at a real edge.
+        const auto threshold = g.edge && e.device == ui::Device::Mouse
+                                   ? std::min(ui::drag_threshold(e.device), grid.frame_step * .75f)
+                                   : ui::drag_threshold(e.device);
+        if (!g.moved && std::hypot(delta.x, delta.y) > threshold) {
             g.moved = true;
             if (e.device == ui::Device::Touch)
                 s.cancel_context_press();
@@ -1450,12 +1642,9 @@ void App::time_grid(Box b) {
                 g.speed = speed;
             }
             if (g.type == GridDrag::Slider) {
-                const double relative = double(f - first) / std::max<std::size_t>(1, last - first);
-                const auto shown = std::min(grid.frames, last - first + 1);
-                v.page = std::min(total - grid.frames,
-                                  first + std::size_t(std::llround(relative * (last - first + 1 - shown))));
+                v.shown = grid.frames;
+                follow_playhead(v, f, total, first, last);
                 v.manual_page = false;
-                v.pan.x = 0;
             }
             seek_grid(f, final);
             s.invalidate(id);
@@ -1910,7 +2099,7 @@ void App::timeline_picker(Id id, Id parent, Box area) {
         const auto& name = project.timeline_info(i).name;
         items.push_back(name == std::to_string(i + 1) ? tr("timing.page") + " " + name : name);
     }
-    items.push_back("+ " + tr("timing.newPage"));
+    items.push_back("+ " + tr((project.clip_file() ? "timing.addClip" : "timing.newPage")));
     dropdown(id, parent, area, std::move(items), project.current_timeline(), [this](auto index) {
         if (index == project.timeline_count())
             cut_page(CutPage::Timeline);
@@ -1961,8 +2150,8 @@ void App::timeline(Box b) {
     const bool in_title = panels.control(view, TimelineChoice).has_value();
     auto count = project.frame_count();
     icon(
-        210, PanelScroll, {4, 0, 29, 29}, playing ? Glyph::Pause : Glyph::Play,
-        playing ? tr("timeline.pause_playback") : tr("key_manager.start_playback"),
+        210, PanelScroll, {4, 0, 29, 29}, motion ? Glyph::Pause : Glyph::Play,
+        motion ? tr("timeline.pause_playback") : tr("key_manager.start_playback"),
         [this, view] {
             active_timeline = view;
             motion_toggle();
@@ -2062,7 +2251,40 @@ void App::timeline(Box b) {
     if (onions)
         onion_controls({3, top + 3, 26, b.h - top - 11});
     const float x = onions ? 32 : 5;
-    time_grid({x, top, b.w - x - 5, b.h - top - 4});
+    const bool full_paper_row = b.h - top >= 90;
+    const float footer = full_paper_row ? 24.f : 0.f;
+    time_grid({x, top, b.w - x - 5, b.h - top - 4 - footer});
+    const auto tint = project.paper_color();
+    auto pick = [this] {
+        choose_color(project.paper_color(), true, [this](unsigned value) { change_paper_color(value); });
+    };
+    const Box row = full_paper_row ? Box{x, b.h - 26, b.w - x - 5, 22}
+                    : portrait     ? Box{x, b.h - 26, 30, 22}
+                                   : Box{x, b.h - 17, 55, 13};
+    Widget chip{TimelinePaper, PanelScroll, Kind::Button, row};
+    chip.enabled = !motion && !gesture;
+    chip.plain = true;
+    chip.accessible_name = tr("timeline.paperColor");
+    chip.tip = tr("timeline.paperHint");
+    chip.paint = [this, tint](ui::Painter& p, Box area) {
+        const auto theme = ui::palette(scene().theme());
+        float label = area.w >= 90 ? std::min(82.f, area.w * .34f) : 0;
+        if (label)
+            p.text({area.x + 3, area.y, label - 5, area.h}, tr("timeline.paperColor"), theme.ink, 12);
+        auto swatch = Box{area.x + label + 1, area.y + 2, area.w - label - 2, area.h - 4};
+        p.box(swatch, Color::rgb(tint), 3, theme.edge, 1, true);
+        if (swatch.w > 108) {
+            std::ostringstream text;
+            text << "#" << std::uppercase << std::hex << std::setw(6) << std::setfill('0') << tint;
+            const auto lum = ((tint >> 16) * 299 + ((tint >> 8) & 255) * 587 + (tint & 255) * 114);
+            p.text(swatch, text.str(), Color::rgb(lum > 145000 ? 0x20242d : 0xf8f8fa), 11, Align::Center);
+        }
+    };
+    chip.on_event = [pick](auto&, Id, const ui::Event& e) {
+        if (e.type == ui::Input::Action)
+            pick();
+    };
+    put(std::move(chip));
     if (inline_controls)
         timeline_controls(view, PanelScroll, {b.w - 590, 1, 170, 27});
     else if (short_controls)

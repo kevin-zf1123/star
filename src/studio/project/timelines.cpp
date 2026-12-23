@@ -1,4 +1,5 @@
 #include "cut_io.hpp"
+#include "clip_archive.hpp"
 #include "labels.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -189,6 +190,29 @@ int Project::timeline_frames(std::size_t index) const {
             return 4;
     return original;
 }
+std::uint32_t Project::paper_color() const {
+    if (!clip_paper_)
+        return 0xffffff;
+    unsigned rgb = 0;
+    for (auto c : clip_paper_->color)
+        rgb = (rgb << 8) | (c >> 24);
+    return rgb;
+}
+bool Project::set_paper_color(std::uint32_t rgb) {
+    if (rgb > 0xffffff)
+        throw std::invalid_argument("paper.bad_color");
+    auto page = clip_paper_.value_or(ClipPaper{});
+    page.visible = true;
+    if (!page.opacity)
+        page.opacity = 256;
+    for (int i = 0; i < 3; ++i)
+        page.color[i] = ((rgb >> (16 - i * 8)) & 255u) * 0x01010101u;
+    if (clip_paper_ == page)
+        return false;
+    clip_paper_ = std::move(page);
+    ++page_generation_;
+    return true;
+}
 TimelineRevision Project::timeline_revision() const {
     TimelineRevision result{current_page_, page_generation_, {}};
     result.pages.reserve(pages_.size());
@@ -349,6 +373,7 @@ std::vector<std::uint8_t> Project::timeline_archive(bool recovery) const {
     if (!sheet())
         return {};
     Json archive = {{"version", 1}, {"current", current_page_}, {"pages", Json::array()}};
+    archive["canvasPaper"] = clip_paper_ ? clip_archive::paper(*clip_paper_) : Json(nullptr);
     if (frames_on_paper_) {
         const auto& f = *frames_on_paper_;
         archive["animationPaper"] = {{"base", {f.width, f.height}},
@@ -440,6 +465,12 @@ void Project::restore_timelines(std::span<const std::uint8_t> bytes, bool recove
         if (!f.valid())
             throw std::invalid_argument("animationPaper.invalid");
         frames_on_paper_ = f;
+    }
+    if (auto it = archive.find("canvasPaper"); it != archive.end()) {
+        if (it->is_null())
+            clip_paper_.reset();
+        else
+            clip_paper_ = clip_archive::read_paper(*it);
     }
     restored[selected].score = std::move(pages_[current_page_].score);
     pages_ = std::move(restored);

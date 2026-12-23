@@ -123,7 +123,7 @@ ProcessSettings App::process_for(Tool tool) const {
         return {};
     auto process = current->options.process;
     if (tool == Tool::SelectRegion)
-        process.combine = keys.selection_mode(tool, process.combine, selection_contact_mask);
+        process.combine = keys.selection_mode(tool, process.combine, selection_contact_action);
     if (project.active_id())
         process.working_dpi = owner_dpi();
     if (current->size_metric.value_or(options.physical_width) && project.active_id() && process.diameter > 0) {
@@ -404,7 +404,7 @@ void App::process_options(Tool group, float w, float& y) {
     if (!slot)
         return;
     const auto tool = slot->target();
-    const auto cfg = slot->options.process;
+    auto cfg = slot->options.process;
     const auto route = cfg.output;
     const auto form = cfg.input;
     const bool region = tool == Tool::SelectRegion || tool == Tool::FillRegion;
@@ -525,28 +525,25 @@ void App::process_options(Tool group, float w, float& y) {
         property_key("studioTools.radius");
         const bool metric = slot->size_metric.value_or(options.physical_width);
         auto title = tr("studioTools.radius") + "    ";
-        auto value = [metric, title](const ProcessSettings& p) {
-            return title + (metric ? std::to_string(int(std::round(p.millimeters * 10)) / 10) + "." +
-                                         std::to_string(int(std::round(p.millimeters * 10)) % 10) + " mm"
-                                   : std::to_string(p.diameter) + " px");
+        auto width = [metric](ProcessSettings& p) { return ToolSize{&p.diameter, &p.millimeters, metric, 2048, 260}; };
+        auto change = [this, key, width, title](double n, int direction = 0) {
+            if (auto* item = keys.edit_slot(key)) {
+                auto size = width(item->options.process);
+                size.set(direction ? next_width(size, direction > 0) : n);
+                queue_input_settings();
+                preview_brush_size();
+                sync_text(25491, title + size.text());
+                sync_value(25492, size.value());
+                cursor_dirty = true;
+            }
         };
-        label(25491, PropertyBody, {13, y, w, 22}, value(cfg), 13);
-        slider(25492, PropertyBody, {12, y + 21, w, 25}, metric ? .1 : 1., metric ? 260. : 2048.,
-               metric ? cfg.millimeters : cfg.diameter, [this, key, value, metric](double n) {
-                   if (auto s = keys.edit_slot(key)) {
-                       auto& cfg = s->options.process;
-                       if (metric)
-                           cfg.millimeters = std::round(n * 10) / 10;
-                       else
-                           cfg.diameter = int(std::lround(n));
-                       queue_input_settings();
-                       preview_brush_size();
-                       if (scene().contains(25491))
-                           scene().set_text(25491, value(cfg));
-                       rebuild = true;
-                   }
-               });
-        y += 50;
+        auto size = width(cfg);
+        label(25491, PropertyBody, {13, y, std::max(1.f, w - 68), 24}, title + size.text(), 13);
+        button(25495, PropertyBody, {w - 52, y, 30, 24}, "−", [change] { change(0, -1); });
+        button(25496, PropertyBody, {w - 20, y, 30, 24}, "+", [change] { change(0, 1); });
+        slider(25492, PropertyBody, {12, y + 25, w, 25}, size.step(), size.maximum(), size.value(),
+               [change](double n) { change(n); });
+        y += 56;
     }
     if (tool == Tool::Pen || tool == Tool::Brush || tool == Tool::Eraser || route == Output::RedrawWidth)
         toggle("studioTools.pressure", &ProcessSettings::pressure);
@@ -654,7 +651,6 @@ void App::process_options(Tool group, float w, float& y) {
                      queue_input_settings();
                  });
         y += 36;
-        selection_modifier_options(w, y);
     }
     if (tool == Tool::SelectRegion && form != Form::Brush)
         toggle("studioTools.shiftImage", &ProcessSettings::select_move);

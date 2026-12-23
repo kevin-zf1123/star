@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "../../tools/layer_actions.hpp"
+#include "../../document/layer_groups.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +28,32 @@ bool App::painting_mask(Tool t) const {
     auto& l = d.layers[d.current_layer];
     return l.common.runtime_identity == mask_target && l.appearance.mask && !l.appearance.mask_source &&
            l.appearance.mask_enabled;
+}
+void App::bind_opacity(ui::Widget& node, std::uint64_t folder, std::function<void(unsigned)> apply, bool percent) {
+    node.on_event = [this, folder, apply = std::move(apply), percent,
+                     initial = unsigned(node.value)](auto& s, Id id, const ui::Event& e) {
+        using ui::Input;
+        if (e.type != Input::Change && e.type != Input::Up && e.type != Input::Cancel)
+            return;
+        const auto n = e.type == Input::Cancel ? initial : unsigned(std::clamp(std::lround(s.get(id).value), 0l, 100l));
+        s.set_value(id, n);
+        if (percent)
+            sync_text(27246, std::to_string(n) + "%");
+        if (e.type == Input::Change && s.captured() == id) {
+            preview_slider(id, [folder, n](DocumentData& data) {
+                if (folder) {
+                    folders::Tree tree(data);
+                    tree.at(folder).value.opacity = std::uint8_t(n);
+                    tree.publish(data);
+                } else
+                    data.layers.at(data.current_layer).common.opacity = int(n);
+            });
+            return;
+        }
+        discard_slider();
+        if (e.type != Input::Cancel && n != initial)
+            apply(n);
+    };
 }
 void App::appearance_controls(float width, float& y, bool editable) {
     const auto& doc = *project.active().document;
@@ -133,10 +160,7 @@ void App::appearance_controls(float width, float& y, bool editable) {
         node.minimum = 0;
         node.maximum = 100;
         node.accessible_name = node.tip = tr(group ? "layers.groupOpacity" : "layers.opacity");
-        node.on_event = [execute, action](auto& scene, Id id, const auto& e) {
-            if (e.type == ui::Input::Up || (e.type == ui::Input::Change && !scene.captured()))
-                execute(action, unsigned(std::lround(scene.get(id).value)));
-        };
+        bind_opacity(node, group ? style.group : 0, [execute, action](unsigned n) { execute(action, n); });
         put(std::move(node));
     };
     auto tool = [&](Id id, ui::Rect b, A action, Glyph symbol, const char* name, bool active = false) {

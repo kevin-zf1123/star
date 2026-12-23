@@ -1,5 +1,11 @@
 #include "image.hpp"
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#else
+#import <AppKit/AppKit.h>
+#endif
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Accelerate/Accelerate.h>
@@ -22,9 +28,9 @@ template <class T> struct Core {
 spiderui::Picture system_image(const fs::path& file) {
     return system_thumbnail(file, 0);
 }
-spiderui::Picture system_thumbnail(const fs::path& file, unsigned edge) {
+static spiderui::Picture decode(CGImageSourceRef input, unsigned edge) {
     @autoreleasepool {
-        Core source{CGImageSourceCreateWithURL((__bridge CFURLRef)url_for(file), nullptr)};
+        Core source{input};
         if (!source.value || !CGImageSourceGetCount(source.value))
             return {};
         NSDictionary* attrs = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source.value, 0, nullptr));
@@ -63,6 +69,65 @@ spiderui::Picture system_thumbnail(const fs::path& file, unsigned edge) {
             throw std::runtime_error("reference.invalid");
         return result;
     }
+}
+spiderui::Picture system_thumbnail(const fs::path& file, unsigned edge) {
+    @autoreleasepool {
+        return decode(CGImageSourceCreateWithURL((__bridge CFURLRef)url_for(file), nullptr), edge);
+    }
+}
+std::uint64_t clipboard_revision() {
+#if TARGET_OS_IOS
+    return UIPasteboard.generalPasteboard.changeCount;
+#else
+    return NSPasteboard.generalPasteboard.changeCount;
+#endif
+}
+namespace {
+#if TARGET_OS_IOS
+using ImageBoard = UIPasteboard;
+#else
+using ImageBoard = NSPasteboard;
+#endif
+ClipboardReader capture_board(ImageBoard* board) {
+    @autoreleasepool {
+        NSData* data = nil;
+#if TARGET_OS_IOS
+        for (NSString* type in @[ @"public.png", @"public.tiff", @"public.jpeg", @"public.heic", @"public.gif" ]) {
+            if ([board containsPasteboardTypes:@[ type ]]) {
+                data = [board dataForPasteboardType:type];
+                if (data.length)
+                    break;
+            }
+        }
+        if (!data.length && board.hasImages) {
+            UIImage* image = board.image;
+            if (image)
+                data = UIImagePNGRepresentation(image);
+        }
+#else
+        NSString* type = [board availableTypeFromArray:@[
+            NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg", @"public.heic", @"com.compuserve.gif"
+        ]];
+        if (type)
+            data = [board dataForType:type];
+        if (!data.length && [board canReadObjectForClasses:@[ NSImage.class ] options:@{}]) {
+            NSImage* image = [board readObjectsForClasses:@[ NSImage.class ] options:@{}].firstObject;
+            if (image)
+                data = image.TIFFRepresentation;
+        }
+#endif
+        if (!data.length)
+            return {};
+        return [saved = [data copy]] {
+            @autoreleasepool {
+                return decode(CGImageSourceCreateWithData((__bridge CFDataRef)saved, nullptr), 0);
+            }
+        };
+    }
+}
+}  // namespace
+ClipboardReader clipboard_image() {
+    return capture_board([ImageBoard generalPasteboard]);
 }
 Bytes bookmark(const fs::path& path) {
     @autoreleasepool {

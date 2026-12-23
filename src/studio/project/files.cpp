@@ -869,7 +869,7 @@ std::future<ProjectFiles::Receipt> ProjectFiles::write(Project& p, Change reques
         if (ink)
             copy_source(brush::ink_path(request.source), brush::ink_path(incoming));
         if (native || (track && media::image_extension(chosen))) {
-            auto imported = Project::open(incoming, options);
+            auto imported = Project::read_input(incoming, options, {}, Project::InputKind::TrackFile);
             ensure(imported.drawings_.size() == 1, "files.source");
             auto& d = imported.drawings_.front();
             d.track = folder == root ? "A" : utf8(folder.filename());
@@ -1435,7 +1435,7 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
                     if (film && !copy)
                         moved = found->second;
                     else {
-                        auto opened = Project::open(source, options);
+                        auto opened = Project::read_input(source, options, {}, Project::InputKind::TrackFile);
                         ensure(opened.drawings().size() == 1, "files.source");
                         moved = opened.drawings().front();
                         moved.document->path = dest;

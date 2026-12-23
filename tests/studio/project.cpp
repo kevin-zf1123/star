@@ -705,9 +705,14 @@ void compressed_reference(const fs::path& worker) {
         return;
     auto original = png->decode("png", bytes, {}).data;
     write_file_atomic(file, bytes);
-    auto p = Project::open(file);
+    auto opened = Project::open(file);
+    require(opened.editable() && !opened.sheet() && !opened.active().document->data.encoded_reference &&
+                opened.active().document->path.empty() && opened.import_origin() == fs::canonical(file) &&
+                opened.active().document->data.active_plane()->raster->pixel(299, 110) == expected.pixel(299, 110),
+            "a directly opened PNG should be a detached editable drawing");
+    auto p = Project::open(work.path);
     auto id = p.active_id();
-    require(!p.editable() && p.active().source_image, "reference became writable");
+    require(!p.editable() && p.active().source_image, "a cut-folder reference became writable");
     // Every client must still see the opened revision after the file changes.
     write_file_atomic(file, encode_png(Raster(44, 17)));
     RenderService renderer(worker, 2);

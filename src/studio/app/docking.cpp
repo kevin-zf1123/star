@@ -365,7 +365,7 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
         ring_input(e, true);
         return;
     }
-    if (std::hypot(e.position.x - drag->down.x, e.position.y - drag->down.y) >= 3)
+    if (std::hypot(e.position.x - drag->down.x, e.position.y - drag->down.y) > ui::drag_threshold(e.device))
         drag->moved = true;
     if (drag->moved) {
         active_modifiers = e.modifiers;
@@ -817,12 +817,14 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
         // Keep the selector beside the title so a short timeline still has
         // its full grid height and the onion controls stay in their own row.
         const float available = room - std::max(83.f, 69.f * count);
-        if (type == Panel::Timing && project.sheet() && available >= 111) {
-            const float picker = std::min(available - 31, 181.f);
+        if (type == Panel::Timing && project.can_add_timeline() && available >= 31) {
+            const float picker = project.sheet() && available >= 111 ? std::min(available - 31, 181.f) : 0.f;
             room -= picker + 31;
-            timeline_picker(TimelineChoice, root, {room + 4, 2, picker, 24});
+            if (picker)
+                timeline_picker(TimelineChoice, root, {room + 4, 2, picker, 24});
             icon(
-                TimelineCreate, root, {room + picker + 6, 2, 24, 24}, Glyph::Add, tr("timing.newPage"),
+                TimelineCreate, root, {room + picker + 6, 2, 24, 24}, Glyph::Add,
+                tr((project.clip_file() ? "timing.addClip" : "timing.newPage")),
                 [this] { cut_page(CutPage::Timeline); }, false, !motion && !writing() && !cut.job.valid(), 15);
         }
         const auto visible = std::max<std::size_t>(1, std::min<std::size_t>(count, std::size_t(room / 40)));

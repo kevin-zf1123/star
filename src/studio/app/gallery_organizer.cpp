@@ -327,6 +327,7 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
     struct Drag {
         std::optional<std::size_t> index;
         Point start{};
+        bool moved{};
     };
     auto drag = std::make_shared<Drag>();
     list.on_event = [this, view, drag](auto& scene, Id id, const ui::Event& e) {
@@ -369,6 +370,7 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
         if (e.type == Down) {
             drag->index = n;
             drag->start = pos;
+            drag->moved = false;
             if (e.device != ui::Device::Touch)
                 scene.claim_drag();
             return;
@@ -376,7 +378,8 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
         if (!drag->index || *drag->index >= f.folders.size())
             return;
         const auto& from = f.folders[*drag->index];
-        if (std::hypot(pos.x - drag->start.x, pos.y - drag->start.y) > 6) {
+        drag->moved |= std::hypot(pos.x - drag->start.x, pos.y - drag->start.y) > ui::drag_threshold(e.device);
+        if (drag->moved) {
             const auto a = album(from.key), b = album(hit.key);
             bool allowed = personal(hit.key) && !a.empty() && a != b && !b.starts_with(a + "/");
             v.album_hover.clear();

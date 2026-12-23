@@ -27,6 +27,7 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"liveAntialias", "pen.antialias"},
                                                           {"paperGuides", "key_manager.show_camera"},
                                                           {"autoShadowBoundary", "shadow.auto_short"},
+                                                          {"shadowClickTool", "shadow.clickTool"},
                                                           {"lineSelection", "selection.vectorLines"},
                                                           {"workspaceAppearance", "display.title"},
                                                           {"sheet", "display.sheet"},

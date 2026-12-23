@@ -2,6 +2,9 @@
 
 #include "../../io/image/psd_source.hpp"
 #include "retas/brush/engine.hpp"
+#include "retas/layer_plane.hpp"
+#include "retas/capacity.hpp"
+#include "../../document/layer_groups.hpp"
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -174,5 +177,174 @@ struct Group {
 Raster psd_reference(std::span<const std::uint8_t> bytes, std::size_t index) {
     auto psd = psd_detail::read(bytes);
     return Group(psd, index).render(index).image;
+}
+DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEncoding encoding, bool& simplified) {
+    const auto page = psd_detail::read(bytes);
+    auto data = make_document(page.width, page.height, 32, page.dpi);
+    const auto& records = page.layers;
+    if (records.empty()) {
+        auto image = decode_psd(bytes);
+        // PSD files without layers have no explicit alpha channel in the
+        // three-channel variant. Preserve opaque white pixels on import.
+        if (page.channels == (page.gray ? 1u : 3u))
+            for (int y = 0; y < image.height; ++y)
+                for (int x = 0; x < image.width; ++x)
+                    if (!image.pixel(x, y).a)
+                        image.set_pixel(x, y, Pixel::rgba8(255, 255, 255));
+        if (page.bits == 16)
+            data = make_document(page.width, page.height, 64, page.dpi);
+        data.active_plane()->raster = std::move(image);
+        data.active_plane()->pixels_changed = true;
+        return data;
+    }
+    if (page.bits == 16)
+        data = make_document(page.width, page.height, 64, page.dpi);
+    auto title = [](const PsdLayerInfo& info, std::size_t i) {
+        auto name = info.unicode_name;
+        if (name.empty() && !info.name.empty())
+            for (auto code : {65001u, 932u, 936u, 1252u})
+                try {
+                    name = decode_native_preference_text(info.name, NativePreferenceEncoding{code});
+                    if (!name.empty())
+                        break;
+                } catch (const std::exception&) {
+                }
+        if (name.empty() || !folders::valid_name(name))
+            name = "Layer " + std::to_string(i + 1);
+        return name;
+    };
+    const auto percent = [](unsigned n) { return std::uint8_t((n * 100 + 127) / 255); };
+    std::vector<folders::Id> parents(records.size()), stack{0};
+    std::size_t remaining = std::ranges::count_if(records, [](auto& r) { return !r.info.section; });
+    if (remaining > 65535)
+        throw FormatError(0, "Too many PSD layers");
+    for (std::size_t i = records.size(); i-- > 0;) {
+        const auto& row = records[i];
+        simplified |=
+            row.rendered_effects || (row.mode != "pass" && row.mode != "norm" && blend_mode(row.mode) == Mode::Normal);
+        if (folder(row)) {
+            if (stack.size() > folders::max_depth || data.groups.size() >= folders::max_groups)
+                throw FormatError(0, "PSD group limit");
+            auto id = data.groups.size() + 1;
+            const auto mode = row.mode == "pass" ? LayerAppearance::pass_through : std::uint8_t(blend_mode(row.mode));
+            data.groups.push_back(
+                {id, stack.back(), remaining, title(row.info, i), mode, percent(row.info.opacity), row.info.visible});
+            stack.push_back(id);
+            simplified |= row.mask.has_value() || row.clipped;
+        } else if (row.info.section == 3) {
+            if (stack.size() == 1)
+                throw FormatError(0, "Invalid PSD folder divider");
+            stack.pop_back();
+        } else if (!row.info.section) {
+            parents[i] = stack.back();
+            --remaining;
+        } else
+            simplified = true;
+    }
+    if (stack.size() != 1)
+        throw FormatError(0, "Unclosed PSD folder");
+    data.layers.clear();
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        const auto& row = records[i];
+        if (row.info.section)
+            continue;
+        LayerCreateOptions opt;
+        opt.depth = page.bits == 16 ? 64 : 32;
+        try {
+            opt.name = encode_native_preference_text(title(row.info, i), encoding);
+        } catch (const std::exception&) {
+            simplified = true;
+            opt.name = ascii("Layer " + std::to_string(i + 1));
+        }
+        if (opt.name.size() > 255) {
+            simplified = true;
+            opt.name = ascii("Layer " + std::to_string(i + 1));
+        }
+        auto part = make_layer(data.base, opt);
+        part.common.flags[1] = row.info.visible;
+        part.common.flags[2] = 0;
+        part.common.opacity = percent(row.info.opacity);
+        part.appearance.group = parents[i];
+        part.appearance.blend = std::uint8_t(blend_mode(row.mode));
+        part.appearance.clipped = row.clipped;
+        auto& target = part.planes.front();
+        target.common.name = part.common.name;
+        try {
+            auto pixels = psd_detail::layer(page, i);
+            total += std::uint64_t(pixels.tiles.size()) * pixels.tile_bytes();
+            if (total > capacity::bytes)
+                throw std::length_error("reference.invalid");
+            target.raster = std::move(pixels);
+            target.pixels_changed = true;
+        } catch (const FormatError&) {
+            // Keep a named, editable empty layer when an adjustment or
+            // live effect has no stored RGB channels.
+            if (!row.rendered_effects)
+                throw;
+            simplified = true;
+        }
+        if (row.mask) {
+            const auto& m = *row.mask;
+            auto enabled = row;
+            enabled.mask->flags &= ~2u;
+            if (auto original = psd_detail::mask(page, enabled)) {
+                auto mask = std::make_shared<Raster>(page.width, page.height, 8, page.dpi);
+                auto coverage = [&](unsigned c) {
+                    if (m.flags & 4)
+                        c = 255 - c;
+                    return 255 - ((255 - c) * m.density + 127) / 255;
+                };
+                const auto outside = coverage(m.outside);
+                const bool invert = outside == 255;
+                const auto fill = std::uint8_t(invert ? 0 : outside);
+                if (fill) {
+                    auto full = std::make_shared<Bytes>(mask->tile_bytes(), fill);
+                    for (int y = 0; y < page.height; y += Raster::tile_side)
+                        for (int x = 0; x < page.width; x += Raster::tile_side)
+                            mask->tiles.emplace(TileCoord{x / Raster::tile_side, y / Raster::tile_side}, full);
+                }
+                const auto dx = std::int64_t(m.bounds.x) + ((m.flags & 1) ? row.info.x : 0);
+                const auto dy = std::int64_t(m.bounds.y) + ((m.flags & 1) ? row.info.y : 0);
+                for (int y = 0; y < original->height; ++y) {
+                    if (y + dy < 0 || y + dy >= page.height)
+                        continue;
+                    for (int x = 0; x < original->width; ++x) {
+                        if (x + dx < 0 || x + dx >= page.width)
+                            continue;
+                        const int u = int(x + dx), v = int(y + dy);
+                        auto c = coverage(original->pixel(x, y).a / 257);
+                        if (c == outside)
+                            continue;
+                        auto& tile = mask->tiles[{u / Raster::tile_side, v / Raster::tile_side}];
+                        if (!tile || tile.use_count() > 1) {
+                            total += mask->tile_bytes();
+                            if (total > capacity::bytes)
+                                throw std::length_error("reference.invalid");
+                            tile = std::make_shared<Bytes>(mask->tile_bytes(), fill);
+                        }
+                        (*tile)[(v % Raster::tile_side) * Raster::tile_side + u % Raster::tile_side] =
+                            std::uint8_t(invert ? 255 - c : c);
+                    }
+                }
+                part.appearance.mask = std::move(mask);
+                part.appearance.mask_enabled = !(m.flags & 2);
+                part.appearance.mask_inverted = invert;
+            } else
+                simplified = true;
+        }
+        data.layers.push_back(std::move(part));
+    }
+    if (data.layers.empty())
+        data.layers.push_back(make_layer(data.base, {}));
+    folders::rebuild_effects(data);
+    data.current_layer = int(data.layers.size()) - 1;
+    for (std::size_t i = data.layers.size(); i-- > 0;)
+        if (data.layers[i].common.flags[1] && data.layers[i].appearance.visible()) {
+            data.current_layer = int(i);
+            break;
+        }
+    data.layers.at(data.current_layer).common.flags[2] = 1;
+    return data;
 }
 }  // namespace retas::studio::media

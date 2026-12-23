@@ -23,6 +23,7 @@ target_include_directories(star_minizip SYSTEM PUBLIC "${star_minizip_root}")
 target_link_libraries(star_minizip PUBLIC ZLIB::ZLIB)
 add_library(retas_studio STATIC
   src/studio/media/clip_book.cpp
+  src/studio/media/clip_light.cpp
   src/studio/media/clip_frames.cpp
   src/studio/media/clip_preview.cpp
   src/studio/media/clip_media.cpp
@@ -362,8 +363,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.54" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "54" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.55" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "55" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -413,6 +414,13 @@ elseif(ANDROID)
   target_sources(retas_studio_frontend PRIVATE
     src/studio/media/portable.cpp src/studio/media/isom.cpp src/studio/media/image_unix.cpp)
   target_link_libraries(retas_studio_frontend PRIVATE star_sqlite)
+  find_package(TIFF QUIET MODULE)
+  if(TARGET TIFF::TIFF)
+    target_compile_definitions(retas_studio_frontend PRIVATE STAR_TIFF=1)
+    target_link_libraries(retas_studio_frontend PRIVATE TIFF::TIFF JPEG::JPEG ZLIB::ZLIB)
+  elseif(TIFF_LIBRARY_RELEASE)
+    message(FATAL_ERROR "The Android SDK is missing its TIFF decoder")
+  endif()
 else()
   include("${CMAKE_CURRENT_LIST_DIR}/PortableMedia.cmake")
   find_package(SQLite3 REQUIRED)

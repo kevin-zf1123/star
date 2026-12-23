@@ -2,6 +2,7 @@
 #include "../render/lettering.hpp"
 #include "retas/studio/session.hpp"
 #include "light_archive.hpp"
+#include "save_location.hpp"
 #include "clip_archive.hpp"
 #include "labels.hpp"
 #include "package.hpp"
@@ -188,6 +189,16 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
     if (file.empty())
         throw std::invalid_argument("Missing session directory");
     auto source = p.source_;
+    if (write_named && !discard) {
+        const volume_detail::SaveLocations locations;
+        // Do not publish any part of a project onto a network volume.
+        // The local recovery checkpoint still includes all unsaved edits.
+        if (locations.remote(source) || locations.remote(p.sheet_path_) || locations.remote(p.metadata_.path()) ||
+            std::ranges::any_of(p.drawings_, [&](const auto& item) {
+                return !item.reference_only && item.document->modified() && locations.remote(item.document->path);
+            }))
+            write_named = false;
+    }
     const bool clip_dirty = p.clip_file() && !discard && (p.modified() || p.light_modified());
     auto relative = [&](const fs::path& file) {
         if (!p.package_)

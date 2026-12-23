@@ -1,7 +1,9 @@
 #pragma once
 #include "image_types.hpp"
 #include "retas/archive.hpp"
+#include "retas/native_preference_host.hpp"
 #include <spiderui/ui.hpp>
+#include <functional>
 
 namespace retas {
 struct DocumentData;
@@ -45,6 +47,7 @@ struct ReferenceImage {
 };
 DocumentData reference_pixels(const spiderui::Image&);
 DocumentData reference_document(const fs::path&);
+DocumentData editable_document(const fs::path&, NativePreferenceEncoding, bool& simplified);
 ReferenceImage decode_image(const fs::path&);
 ReferenceImage subview_image(const fs::path&);
 ReferenceImage thumbnail(const fs::path&, unsigned edge);
@@ -53,6 +56,11 @@ spiderui::Picture system_thumbnail(const fs::path&, unsigned edge);
 #endif
 // Return an empty picture to try the portable codecs instead.
 spiderui::Picture system_image(const fs::path&);
+// Capture the host clipboard only on explicit user action. The returned
+// reader owns its source while a background job decodes the image.
+using ClipboardReader = std::function<spiderui::Picture()>;
+ClipboardReader clipboard_image();
+std::uint64_t clipboard_revision();
 #ifdef STAR_USE_OPENEXR
 spiderui::Picture exr_image(const fs::path&);
 #endif

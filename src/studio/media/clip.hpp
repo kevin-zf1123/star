@@ -22,11 +22,15 @@ struct ClipPlayback {
         TimelineStage tree;
         std::set<StageId> visible;
         std::vector<ImageTrack> lanes;
-        unsigned exposure(unsigned frame, const std::set<StageId>& included) const;
+        unsigned exposure(unsigned frame, const std::set<StageId>& included, bool apply_camera = true) const;
     };
     std::size_t active{};
     std::vector<Page> pages;
-    std::function<spiderui::Picture(const Page&, unsigned, const std::set<StageId>&)> render;
+    std::function<spiderui::Picture(const Page&, unsigned, const std::set<StageId>&, bool)> composite;
+    spiderui::Picture render(const Page& page, unsigned frame, const std::set<StageId>& included,
+                             bool apply_camera = true) const {
+        return composite(page, frame, included, apply_camera);
+    }
 };
 LayerCatalog clip_catalog(const fs::path&, bool playback = false, std::shared_ptr<void> lease = {});
 spiderui::Picture clip_layer(const fs::path&, std::int64_t id);

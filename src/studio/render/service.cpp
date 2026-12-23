@@ -213,6 +213,8 @@ PreviewPixel compose_reference(PreviewPixel front, PreviewPixel sample, const Re
         return front;
     if (ref.blend == ReferenceBlend::Native)
         return preview_reference_behind(front, sample, ref.options);
+    if (ref.blend == ReferenceBlend::Over)
+        return preview_cache_behind(preview_reference_behind({}, sample, ref.options), front);
     if (ref.options.mode != PreviewReferenceMode::Color) {
         auto mapping = ref.options;
         mapping.effective_opacity_percent = 100;
@@ -245,6 +247,15 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
     if (region.x < 0 || region.y < 0 || region.width < 0 || region.height < 0 ||
         std::size_t(region.width) * region.height != pixels.size())
         throw std::invalid_argument("Invalid reference target");
+    if (!refs.empty() && refs.front().blend == ReferenceBlend::Working) {
+        const auto& opt = refs.front().options;
+        if (opt.effective_opacity_percent < 0 || opt.effective_opacity_percent > 100)
+            throw std::invalid_argument("Invalid drawing opacity");
+        const ExposureStyle style{ScoreBank::Derived, unsigned(opt.effective_opacity_percent), opt.mode, 0xffffff};
+        for (auto& pixel : pixels)
+            pixel = exposure_groups::styled(pixel, style);
+        refs = refs.subspan(1);
+    }
     if (!refs.empty() && refs.front().track) {
         const auto end = std::ranges::find_if(refs, [](const ReferenceView& v) { return !v.track; });
         exposure_groups::mix(pixels, region, refs.first(std::size_t(end - refs.begin())));
@@ -272,7 +283,7 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
                     inverse.map({double(region.x) + .5 - ref.offset_x, double(region.y) + .5 + y - ref.offset_y});
                 for (int x = 0; x < region.width; ++x) {
                     auto& pixel = pixels[std::size_t(y) * region.width + x];
-                    if (pixel.a == 255 && ref.blend != ReferenceBlend::Multiply)
+                    if (pixel.a == 255 && ref.blend != ReferenceBlend::Multiply && ref.blend != ReferenceBlend::Over)
                         continue;
                     double u = row.x + x * inverse.a - .5, v = row.y + x * inverse.b - .5;
                     if (warped) {
@@ -317,7 +328,8 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
             for (auto x = x0; x < w; ++x) {
                 const auto incoming = source_pixel(int(x + ox), int(y + oy));
                 auto& pixel = pixels[std::size_t(y) * region.width + x];
-                if (incoming.a && (pixel.a != 255 || ref.blend == ReferenceBlend::Multiply))
+                if (incoming.a &&
+                    (pixel.a != 255 || ref.blend == ReferenceBlend::Multiply || ref.blend == ReferenceBlend::Over))
                     pixel = compose_reference(pixel, incoming, ref);
             }
     }

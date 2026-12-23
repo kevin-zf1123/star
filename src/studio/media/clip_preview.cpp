@@ -1,4 +1,5 @@
 #include "clip_source.hpp"
+#include "../render/stage_window.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/light_table.hpp"
 #include <algorithm>
@@ -60,17 +61,63 @@ public:
         Surface result(w, h);
         if (!initial[3] && std::ranges::none_of(tiles_, [](const auto& t) { return bool(t); }))
             return result;
-        std::vector<PreviewPixel> input(std::size_t(width_) * height_);
-        for (unsigned y = 0; y < height_; ++y)
-            for (unsigned x = 0; x < width_; ++x) {
-                const auto& row = tile(x, y);
-                const auto& c = row ? row[(y % edge) * edge + x % edge] : initial;
-                if (c[3])
-                    input[std::size_t(y) * width_ + x] = preview_behind({}, {c[0], c[1], c[2], c[3]});
+        // Project the four gate corners back onto the source. Include the
+        // cubic support and a rounding guard before intersecting sparse tiles.
+        const auto& m = sample.inverse;
+        auto span = [&](unsigned index, unsigned limit) {
+            const double x = m[index] * w, y = m[index + 1] * h, origin = m[index + 2];
+            const double low = origin + std::min(0., x) + std::min(0., y);
+            const double high = origin + std::max(0., x) + std::max(0., y);
+            return std::pair{unsigned(std::clamp(std::floor(low) - 3, 0., double(limit))),
+                             unsigned(std::clamp(std::ceil(high) + 3, 0., double(limit)))};
+        };
+        auto [left, right] = span(0, width_);
+        auto [top, bottom] = span(3, height_);
+        if (left >= right || top >= bottom || !sample.opacity)
+            return result;
+        if (!initial[3]) {
+            unsigned x0 = right, y0 = bottom, x1 = left, y1 = top;
+            for (unsigned y = top / edge * edge; y < bottom; y += edge)
+                for (unsigned x = left / edge * edge; x < right; x += edge)
+                    if (tile(x, y)) {
+                        x0 = std::min(x0, x);
+                        y0 = std::min(y0, y);
+                        x1 = std::max(x1, x + edge);
+                        y1 = std::max(y1, y + edge);
+                    }
+            if (x0 >= x1 || y0 >= y1)
+                return result;
+            left = std::max(left, x0);
+            top = std::max(top, y0);
+            right = std::min(right, x1);
+            bottom = std::min(bottom, y1);
+        }
+        const unsigned sw = right - left, sh = bottom - top;
+        auto pixel = [](const Color& c) {
+            return c[3] == 255 ? PreviewPixel{c[0], c[1], c[2], 255}
+                   : c[3]      ? preview_behind({}, {c[0], c[1], c[2], c[3]})
+                               : PreviewPixel{};
+        };
+        std::vector<PreviewPixel> input(std::size_t(sw) * sh, pixel(initial));
+        bool painted = initial[3] != 0;
+        for (unsigned y = top; y < bottom; ++y)
+            for (unsigned x = left; x < right;) {
+                const auto end = std::min(right, x + edge - x % edge);
+                if (auto& row = tile(x, y)) {
+                    auto* p = row.get() + (y % edge) * edge + x % edge;
+                    auto* out = input.data() + std::size_t(y - top) * sw + (x - left);
+                    for (; x < end; ++x, ++p, ++out) {
+                        painted |= (*p)[3] != 0;
+                        *out = pixel(*p);
+                    }
+                } else
+                    x = end;
             }
         tiles_.clear();
+        if (!painted)
+            return result;
         std::vector<PreviewPixel> output(std::size_t(w) * h);
-        resample_exposure(input, int(width_), int(height_), output, int(w), int(h), sample);
+        resample_exposure_window(input, int(sw), int(sh), int(left), int(top), output, int(w), int(h), sample);
         for (unsigned y = 0; y < h; ++y)
             for (unsigned x = 0; x < w; ++x) {
                 auto c = output[std::size_t(y) * w + x];
@@ -190,12 +237,14 @@ struct Preview {
     std::set<Id> visited;
     const TimelineStage* tree{};
     double frame{};
+    bool apply_camera{};
     unsigned width{}, height{};
     std::map<Id, const StageNode*> locations;
-    explicit Preview(ReaderState& src, const TimelineStage* stage, double f)
-        : page(src), tree(stage && stage->animated() ? stage : nullptr), frame(f), width(src.w), height(src.h) {
+    explicit Preview(ReaderState& src, const TimelineStage* stage, double f, bool through_camera)
+        : page(src), tree(stage && stage->animated() ? stage : nullptr), frame(f), apply_camera(through_camera),
+          width(src.w), height(src.h) {
         if (tree) {
-            auto gate = tree->size(int(width), int(height));
+            auto gate = apply_camera ? tree->size(int(width), int(height)) : std::array{int(width), int(height)};
             width = unsigned(gate[0]);
             height = unsigned(gate[1]);
             supports(std::uint64_t(width) * height <= max_canvas_pixels);
@@ -255,7 +304,7 @@ struct Preview {
         }
         StageSample pose;
         if (tree && stage)
-            pose = tree->sample(stage, frame, int(page.w), int(page.h));
+            pose = tree->sample(stage, frame, int(page.w), int(page.h), apply_camera);
         out.apply(page, node, composed ? pose : StageSample{});
         if (tree && stage && !composed)
             return std::move(out).projected(width, height, pose);
@@ -264,8 +313,9 @@ struct Preview {
 };
 }  // namespace
 
-spiderui::Picture native_preview(ReaderState& source, Id owner, const TimelineStage* stage, double frame) {
+spiderui::Picture native_preview(ReaderState& source, Id owner, const TimelineStage* stage, double frame,
+                                 bool apply_camera) {
     supports(source.nodes.contains(owner));
-    return Preview(source, stage, frame).render(owner).image();
+    return Preview(source, stage, frame, apply_camera).render(owner).image();
 }
 }  // namespace retas::studio::media::clip_detail

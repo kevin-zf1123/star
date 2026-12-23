@@ -232,6 +232,19 @@ void compose_layer(PreviewImage& back, const PreviewImage& top, const LayerAppea
                     src = {tint(16), tint(8), tint(0), src.a};
                 }
                 dst = back.pixel(x, y);
+                if (s.clipped) {
+                    if (dst.a) {
+                        auto base = straight_color(dst);
+                        base.a = 65535;
+                        const auto result = brush::composite(base, straight_color(src), B(s.blend), 32768, 32768);
+                        back.set_pixel(x, y,
+                                       attenuate({std::uint8_t(result.r >> 8), std::uint8_t(result.g >> 8),
+                                                  std::uint8_t(result.b >> 8), 255},
+                                                 dst.a));
+                    }
+                    src = {};
+                    continue;
+                }
                 if (!dst.a || !s.blend) {
                     back.set_pixel(x, y, dst.a ? preview_cache_behind(src, dst) : src);
                     continue;

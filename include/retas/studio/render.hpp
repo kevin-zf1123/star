@@ -95,7 +95,7 @@ std::array<ReferencePose, 2> inbetween_poses(ReferencePose first, ReferencePose 
 // Two ordered landmarks per sheet, in source drawing pixels. Both sheets
 // meet at the same interpolated position. Drawing data stays unchanged.
 std::array<ReferencePose, 2> align_references(std::array<ContinuousViewPoint, 4>, double fraction);
-enum class ReferenceBlend { Native, Multiply, Under };
+enum class ReferenceBlend { Native, Multiply, Under, Over, Working };
 // Only the combined timeline display uses grouped compositing. Authored
 // exports and normal light-table rows do not carry this preview state.
 struct ExposureStyle {

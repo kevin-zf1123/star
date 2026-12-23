@@ -153,7 +153,74 @@ void spring(float& position, float& velocity, float goal, float dt, float decay,
     }
 }
 }  // namespace
-bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlacement& orb, bool immediate) {
+namespace {
+// Outward normal of a snapped edge. A corner resolves to one side so its
+// axial hover distance remains stable throughout the animation.
+P wall_normal(Box safe, P at, float r) {
+    const std::array<std::pair<float, P>, 4> edges{{{at.x - safe.x, {-1, 0}},
+                                                    {safe.x + safe.w - at.x, {1, 0}},
+                                                    {at.y - safe.y, {0, -1}},
+                                                    {safe.y + safe.h - at.y, {0, 1}}}};
+    auto [gap, n] = *std::ranges::min_element(edges, {}, [](const auto& e) { return e.first; });
+    return gap <= r + 1.5f ? n : P{};
+}
+float edge_fold(App& a, Id view, DropPose& pose, const OrbPlacement& orb, Clock::time_point now) {
+    auto& l = a.liquid;
+    if (!l.fold_edges || l.flights.contains(view) || (l.contact && l.contact->view == view) ||
+        (l.ring && l.ring->view == view) || (l.adjusting && l.adjusting->first == view))
+        return 0;
+    auto r = radius(l.free, orb.radius);
+    auto at = orb_point(l.free, orb);
+    auto n = wall_normal(l.free, at, r);
+    if (n == P{})
+        return 0;
+    if (a.view_pointer && !a.pointer_surface && !a.scene().modal() && !a.gesture && !a.helper_drag) {
+        auto p = *a.view_pointer;
+        auto dx = p.x - at.x, dy = p.y - at.y;
+        auto along = std::abs(dx * n.y - dy * n.x);
+        auto inward = -(dx * n.x + dy * n.y);
+        const auto axial = ease((3.1f * r - along) / (2.6f * r));
+        auto near = ease((r * 1.55f - inward) / (1.48f * r));
+        if (along < r && inward < .65f * r)
+            pose.stay_out = now + 260ms;
+        auto over = [&](Id id) {
+            return a.scene().contains(id) && (a.scene().captured() == id || a.scene().bounds(id).contains(p));
+        };
+        if (auto i = l.satellites.find(view);
+            i != l.satellites.end() && pose.submerged < .28f && std::ranges::any_of(i->second, over))
+            pose.stay_out = now + 240ms;
+        if (auto i = l.arcs.find(view); i != l.arcs.end() && pose.submerged < .28f && a.scene().contains(i->second) &&
+                                        (a.scene().captured() == i->second || a.scene().hit(p) == i->second))
+            pose.stay_out = now + 240ms;
+        if (now < pose.stay_out)
+            return 0;
+        return 1 - axial * near;
+    }
+    return 1;
+}
+std::uint64_t contact_time(const ui::Event& e) {
+    return e.time_ns ? e.time_ns
+                     : std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void OrbContact::sample(const ui::Event& e) {
+    auto t = contact_time(e);
+    if (t > sample_ns) {
+        const float dt = float(t - sample_ns) * 1.e-9f;
+        if (dt > .11f)
+            release_velocity = {};
+        else if (dt > .00049f) {
+            const float k = 1 - std::exp(-dt / .034f);
+            release_velocity.x = std::lerp(release_velocity.x, (e.position.x - position.x) / dt, k);
+            release_velocity.y = std::lerp(release_velocity.y, (e.position.y - position.y) / dt, k);
+        }
+        sample_ns = t;
+    }
+    position = e.position;
+}
+bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlacement& orb, bool immediate,
+                       float fold) {
     const auto at = orb_point(safe, orb);
     const float r = std::clamp(orb.radius, 22.f, std::max(22.f, std::min(safe.w, safe.h) / 5));
     const float target = heading(safe, at, r, direction);
@@ -167,25 +234,60 @@ bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlac
     float dt = std::max(0.f, std::chrono::duration<float>(now - last).count());
     auto prev = adhesion;
     auto old = direction;
+    const auto prior_fold = submerged;
+    const auto normal = wall_normal(safe, at, r);
+    if (normal == P{})
+        fold = 0;
     last = now;
     if (first || immediate) {
         direction = target;
         adhesion = next;
         velocity = {};
         turn = 0;
+        submerged = fold;
+        sink_speed = 0;
     } else {
+        spring(submerged, sink_speed, fold, dt, 22, 16);
         spring(direction, turn, target, dt, 25, 10);
         spring(adhesion.x, velocity.x, next.x, dt, 21, 20);
         spring(adhesion.y, velocity.y, next.y, dt, 21, 20);
     }
-    if (!first && prev.x == adhesion.x && prev.y == adhesion.y && old == direction && at.x == anchor.x &&
-        at.y == anchor.y && r == radius && outer == walls)
+    if (!first && prior_fold == submerged && prev.x == adhesion.x && prev.y == adhesion.y && old == direction &&
+        at.x == anchor.x && at.y == anchor.y && r == radius && outer == walls)
         return false;
     anchor = at;
     radius = r;
     outer = walls;
     const auto wet = std::max(std::abs(adhesion.x), std::abs(adhesion.y));
     contour = ui::droplet(at, r, walls, adhesion, std::min(r * .32f, wet * .63f));
+    if (normal != P{} && submerged > .001f) {
+        // Keep the outline continuous at the wall. The cap broadens and the
+        // contact line spreads laterally while the exposed height drains away.
+        auto& cap = contour.circles.front();
+        const auto f = ease(submerged);
+        auto edge = normal.x < 0   ? walls.x
+                    : normal.x > 0 ? walls.x + walls.w
+                    : normal.y < 0 ? walls.y
+                                   : walls.y + walls.h;
+        auto depth = normal.x ? normal.x * (edge - cap.center.x) : normal.y * (edge - cap.center.y);
+        auto extent = std::lerp(depth + cap.radius, std::max(3.5f, .115f * r), f);
+        cap.radius = std::lerp(cap.radius, 1.78f * r, f);
+        const float shift = depth + cap.radius - extent;
+        cap.center.x += normal.x * shift;
+        cap.center.y += normal.y * shift;
+        contour.curvature = std::lerp(contour.curvature, 1.f, f);
+        contour.blend = .27f * r * f;
+        // Two tangent menisci join the shoulder to the edge. Rendering
+        // and pointer dispatch both evaluate the same smooth contour.
+        const auto flank = r * (.68f + .38f * f);
+        const auto top = extent * (.12f + .17f * (1 - f));
+        for (float side : {-1.f, 1.f}) {
+            auto outer = depth + flank - top;
+            P center{at.x + adhesion.x + normal.x * outer - normal.y * side * .61f * r,
+                     at.y + adhesion.y + normal.y * outer + normal.x * side * .61f * r};
+            contour.add({center, flank, 1});
+        }
+    }
     return true;
 }
 std::vector<Box> satellite_bounds(Box safe, const OrbPlacement& o, std::size_t count, std::optional<float> direction,
@@ -245,6 +347,8 @@ void App::set_compact(bool enabled, bool animate) {
     liquid.modifiers = {};
     liquid.wheels.clear();
     liquid.floating.clear();
+    liquid.flights.clear();
+    liquid.fold_edges = false;
     liquid.displaced.clear();
     liquid.pages = {};
     liquid.windows.clear();
@@ -301,6 +405,7 @@ void App::toggle_top_menu() {
     liquid.contact.reset();
     liquid.ring.reset();
     liquid.menu = !liquid.menu;
+    liquid.fold_edges = !liquid.fold_edges;
     rebuild = true;
 }
 void App::place_orb(Panel type, P point, Id source) {
@@ -315,6 +420,10 @@ void App::place_orb(Panel type, P point, Id source) {
 }
 OrbPlacement App::displayed_orb(Id view) const {
     auto result = panels.layout.orbs.at(view);
+    if (auto flight = liquid.flights.find(view); flight != liquid.flights.end()) {
+        result.relative = flight->second.current;
+        return result;
+    }
     if (auto it = liquid.displaced.find(view); it != liquid.displaced.end() && it->second != P{}) {
         auto p = orb_point(liquid.free, result);
         result.relative = relative(liquid.free, {p.x + it->second.x, p.y + it->second.y});
@@ -592,6 +701,19 @@ void App::update_liquid(Clock::time_point now) {
     if (panels.layout.liquid && !xview.open) {
         const auto dt = std::max(0.f, std::chrono::duration<float>(now - liquid.window_tick).count());
         liquid.window_tick = now;
+        std::erase_if(liquid.flights, [&](auto& item) {
+            auto it = panels.layout.orbs.find(item.first);
+            if (it == panels.layout.orbs.end() || it->second.relative != item.second.end ||
+                preferences_.liquid.reduce_motion)
+                return true;
+            auto& flight = liquid.flights.at(item.first);
+            auto t = std::clamp(std::chrono::duration<float>(now - flight.launch).count() / flight.seconds, 0.f, 1.f);
+            if (t >= 1)
+                return true;
+            const auto q = 1 - (1 - t) * (1 - t);
+            flight.current = {std::lerp(flight.start.x, flight.end.x, q), std::lerp(flight.start.y, flight.end.y, q)};
+            return false;
+        });
         for (auto& [view, home] : liquid.panel_homes) {
             if (view == liquid.resizing || (liquid.pages.drag && liquid.pages.drag->view == view))
                 continue;
@@ -615,18 +737,23 @@ void App::update_liquid(Clock::time_point now) {
                 liquid.displaced[view] = shift;
             }
             auto o = displayed_orb(view);
-            if (!pose.advance(now, liquid.safe, liquid.walls, o, preferences_.liquid.reduce_motion))
+            auto fold = edge_fold(*this, view, pose, o, now);
+            if (!pose.advance(now, liquid.free, liquid.walls, o, preferences_.liquid.reduce_motion, fold))
                 continue;
             scene().set_bounds(widget, pose.contour.bounds());
             scene().invalidate(widget);
+            bool expand = pose.submerged < .25f && !liquid.flights.contains(view);
             if (auto it = liquid.arcs.find(view); it != liquid.arcs.end() && scene().contains(it->second)) {
+                scene().set_visible(it->second, expand);
                 scene().set_bounds(it->second, arc_bounds(view));
                 scene().invalidate(it->second);
             }
             if (auto it = liquid.satellites.find(view); it != liquid.satellites.end()) {
-                auto items = satellite_bounds(liquid.safe, o, it->second.size(), pose.direction, &panels.layout);
-                for (std::size_t i = 0; i < items.size(); ++i)
+                auto items = satellite_bounds(liquid.free, o, it->second.size(), pose.direction, &panels.layout);
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    scene().set_visible(it->second[i], expand);
                     scene().set_bounds(it->second[i], items[i]);
+                }
             }
         }
         for (auto& [view, widget] : liquid.pages.handles) {
@@ -716,6 +843,7 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
     if (!desk.orbs.contains(view))
         return;
     auto& orb = desk.orbs.at(view);
+    resize_input(id, view, e);
     auto& contact = liquid.contact;
     auto kind = desk.panels.at(view).kind;
     if (e.type == Cancel || e.type == Blur) {
@@ -732,17 +860,19 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         return;
     }
     if (e.type == Down) {
-        auto b = scene().bounds(id);
         auto& c = contact.emplace();
         c.view = view;
         c.widget = id;
         c.down = c.position = e.position;
         c.home = orb.relative;
         c.original = displayed_orb(view);
+        if (liquid.flights.erase(view))
+            orb.relative = c.original.relative;
         c.since = Clock::now();
+        c.sample_ns = contact_time(e);
         const auto& contour = liquid.poses.at(view).contour;
         c.initial_cap = contour.circles.front();
-        c.resize = contour.depth(e.position) <= std::min(b.w, b.h) * .135f;
+        c.resize = liquid.poses.at(view).size_handle(e.position);
         liquid.active = view;
         if (liquid.tap && liquid.tap->first != view)
             liquid.tap.reset();
@@ -757,8 +887,8 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         return;
     }
     auto& c = *contact;
-    c.position = e.position;
-    if (distance(c.down, c.position) > 5)
+    c.sample(e);
+    if (distance(c.down, c.position) > ui::drag_threshold(e.device))
         c.moved = true;
     auto vec = P{e.position.x - c.down.x, e.position.y - c.down.y};
     if (c.moved) {
@@ -805,7 +935,44 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
     contact.reset();
     auto now = Clock::now();
     if (finish.moved) {
-        auto at = orb_point(liquid.safe, orb);
+        auto at = orb_point(liquid.free, orb);
+        // A short flick on a tool wheel still selects its satellite. A fast
+        // outward throw continues from release along the last measured tangent.
+        const auto v = finish.release_velocity;
+        const float speed = std::hypot(v.x, v.y);
+        const auto free = liquid.free;
+        const float r = radius(free, orb.radius);
+        if (!finish.resize && !liquid.pages.snap_target && !orb.open && speed > 810 &&
+            distance(finish.down, finish.position) > std::max(48.f, 1.55f * r) &&
+            (e.time_ns || now - finish.since > 14ms)) {
+            auto intercept = [](float at, float v, float lo, float hi) {
+                if (std::abs(v) < 1.f)
+                    return std::numeric_limits<float>::infinity();
+                return std::max(0.f, ((v > 0 ? hi : lo) - at) / v);
+            };
+            auto tx = intercept(at.x, v.x, free.x + r, free.x + free.w - r);
+            auto ty = intercept(at.y, v.y, free.y + r, free.y + free.h - r);
+            const auto t = std::min(tx, ty);
+            if (t < .48f || speed > 1800.f) {
+                const auto from = orb.relative;
+                const auto dest = keep_inside({at.x + t * v.x, at.y + t * v.y}, free, r);
+                auto target = relative(free, dest);
+                if (tx <= ty)
+                    target.x = v.x > 0 ? 1.f : 0.f;
+                else
+                    target.y = v.y > 0 ? 1.f : 0.f;
+                orb.relative = target;
+                if (!preferences_.liquid.reduce_motion && t > .004f) {
+                    const auto len = std::clamp(t * 1.45f, .105f, .41f);
+                    liquid.flights[view] = {from, target, from, now, len};
+                }
+                liquid.floating.forget(view);
+                liquid.displaced.erase(view);
+                liquid.tap.reset();
+                panels.changed = rebuild = true;
+                return;
+            }
+        }
         auto snap = [&](float& coord, float low, float length) {
             auto r = radius(liquid.safe, orb.radius);
             auto gap = length - 2 * r;
@@ -820,9 +987,14 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
         };
         bool wall = false;
         if (!finish.resize) {
-            wall = snap(at.x, liquid.safe.x, liquid.safe.w);
-            wall = snap(at.y, liquid.safe.y, liquid.safe.h) || wall;
-            orb.relative = relative(liquid.safe, at);
+            auto horizontal = snap(at.x, free.x, free.w);
+            auto vertical = snap(at.y, free.y, free.h);
+            wall = horizontal || vertical;
+            orb.relative = relative(free, at);
+            if (horizontal)
+                orb.relative.x = orb.relative.x > .5f ? 1.f : 0.f;
+            if (vertical)
+                orb.relative.y = orb.relative.y > .5f ? 1.f : 0.f;
         }
         const bool flick = !wall && !finish.resize && now - finish.since < 220ms &&
                            distance(finish.down, finish.position) > finish.original.radius * .65f &&
@@ -920,6 +1092,8 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
     if (target)
         base = Color{hint.r, hint.g, hint.b, .38f};
     p.shape(pose.contour, base, target ? hint : active ? theme.accent : edge, target ? 3.5f : active ? 1.5f : 1.f);
+    if (pose.submerged > .61f || rad < 6.f)
+        return;
     r = circle(at, rad);
     if (ball.role == OrbRole::Modifiers) {
         glyph(p, r, Glyph::Keyboard, active ? theme.accent : theme.ink, rad * 1.13f);
@@ -927,7 +1101,7 @@ void App::draw_orb(ui::Painter& p, Box r, Id view) {
         glyph(p, r, Glyph::Pencil, active ? theme.accent : theme.ink, rad * 1.13f);
         glyph(p, {at.x + rad * .18f, at.y + rad * .14f, rad * .68f, rad * .68f}, Glyph::Add, theme.accent, rad * .64f);
     } else if (ball.role == OrbRole::ColorPick || ball.role == OrbRole::Playback) {
-        glyph(p, r, ball.role == OrbRole::ColorPick ? Glyph::Dropper : (motion ? Glyph::Close : Glyph::Play),
+        glyph(p, r, ball.role == OrbRole::ColorPick ? Glyph::Dropper : (motion ? Glyph::Pause : Glyph::Play),
               active ? theme.accent : theme.ink, rad * .99f);
     } else if (kind == Panel::Wheel) {
         const auto c = Color::rgb(unsigned(((options.color >> 8) & 255) << 16 | ((options.color >> 24) & 255) << 8 |
@@ -1229,9 +1403,7 @@ void App::liquid_workspace(Box screen) {
     std::erase_if(liquid.poses, [&](const auto& item) { return !desk.orbs.contains(item.first); });
     liquid.free = free;
     const auto now = Clock::now();
-    const auto drawing = keys.target(options.tool);
-    const bool show_arcs =
-        project.active_id() && (drawing == Tool::Ink || drawing == Tool::Pen || drawing == Tool::Brush);
+    const bool show_arcs = has_pen_arcs();
     auto& strips = liquid.strips;
     std::erase_if(liquid.displaced, [&](const auto& pair) {
         if (desk.orbs.contains(pair.first))
@@ -1280,7 +1452,7 @@ void App::liquid_workspace(Box screen) {
         const auto kind = desk.panels.at(id).kind;
         auto& pose = liquid.poses[id];
         auto o = displayed_orb(id);
-        pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion);
+        pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion, edge_fold(*this, id, pose, o, now));
         if (o.pager()) {
             if (!o.open || (o.attached && desk.orbs.at(o.attached).open))
                 continue;
@@ -1341,6 +1513,13 @@ void App::liquid_workspace(Box screen) {
         } else if (kind == Panel::LightTable) {
             light_drop_targets[liquid.handles.at(id)] = {id, ReferenceScope::Drawing};
             light_satellites(id, z);
+        }
+        if (pose.submerged >= .25f || liquid.flights.contains(id)) {
+            if (auto i = liquid.arcs.find(id); i != liquid.arcs.end())
+                scene().set_visible(i->second, false);
+            if (auto i = liquid.satellites.find(id); i != liquid.satellites.end())
+                for (auto child : i->second)
+                    scene().set_visible(child, false);
         }
     }
     if (!liquid.modifiers.controls.empty())
@@ -1583,7 +1762,7 @@ void App::orbit_satellites(Id view, int& z) {
             const auto span = (std::abs(dx) > std::abs(dy) ? -dx : -dy) / size;
             if (!std::isfinite(span))
                 return;
-            if (std::hypot(dx, dy) > 4 && choices->size() > 1) {
+            if ((m.scrolling || std::hypot(dx, dy) > ui::drag_threshold(e.device)) && choices->size() > 1) {
                 m.scrolling = true;
                 m.shift = m.start + span;
                 s.cancel_context_press();

@@ -291,6 +291,11 @@ void App::stage_line(ui::Painter& p, const StageLine& row, Rect box, bool vertic
     glyph(p, {box.x, box.y, 18, box.h}, mark, t && t->locked ? ui::Color::rgb(0xd99c41) : ink, 13);
     box.x += 18;
     box.w -= 18;
+    if (t && !row.audio && t->view == MediaView::Underlay) {
+        glyph(p, {box.x + 4, box.y, 18, box.h}, track_eye(row) ? Glyph::Eye : Glyph::EyeOff, ink, 14);
+        box.x += 24;
+        box.w -= 24;
+    }
     if (!video && box.w > 74) {
         glyph(p, {box.x, box.y, 20, box.h}, row.kind == StageKind::Camera ? Glyph::Photo : Glyph::Folder, ink, 14);
         box.x += 21;

@@ -22,7 +22,7 @@ struct LayerRecord {
     PsdLayerInfo info;
     std::vector<Channel> channels;
     std::string_view mode;
-    bool clipped{};
+    bool clipped{}, rendered_effects{};
     std::optional<Mask> mask;
 };
 struct Psd {

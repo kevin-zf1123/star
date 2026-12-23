@@ -480,14 +480,20 @@ std::unique_ptr<Decoder> open(const fs::path& file) {
         throw std::runtime_error("media.missing");
     return std::make_unique<WindowsSource>(file);
 }
-spiderui::Picture system_image(const fs::path& file) {
+static spiderui::Picture read_image(const fs::path& file, Bytes* bytes) {
     Apartment com;
     ComPtr<IWICImagingFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         return {};
     ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                  &decoder)))
+    ComPtr<IWICStream> memory;
+    if (bytes) {
+        if (bytes->empty() || bytes->size() > UINT_MAX || FAILED(factory->CreateStream(&memory)) ||
+            FAILED(memory->InitializeFromMemory(bytes->data(), DWORD(bytes->size()))) ||
+            FAILED(factory->CreateDecoderFromStream(memory.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)))
+            return {};
+    } else if (FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ,
+                                                         WICDecodeMetadataCacheOnDemand, &decoder)))
         return {};
     ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(decoder->GetFrame(0, &frame)))
@@ -505,5 +511,61 @@ spiderui::Picture system_image(const fs::path& file) {
     if (FAILED(converted->CopyPixels(nullptr, w * 4, UINT(picture->rgba.size()), picture->rgba.data())))
         return {};
     return picture;
+}
+spiderui::Picture system_image(const fs::path& file) {
+    return read_image(file, nullptr);
+}
+std::uint64_t clipboard_revision() {
+    return GetClipboardSequenceNumber();
+}
+ClipboardReader clipboard_image() {
+    if (!OpenClipboard(nullptr))
+        return {};
+    struct Close {
+        ~Close() { CloseClipboard(); }
+    } close;
+    const UINT png = RegisterClipboardFormatW(L"PNG");
+    for (UINT format : {png, UINT(CF_DIBV5), UINT(CF_DIB)}) {
+        if (!format || !IsClipboardFormatAvailable(format))
+            continue;
+        auto handle = GetClipboardData(format);
+        if (!handle)
+            continue;
+        auto length = GlobalSize(handle);
+        if (!length || length > UINT_MAX - 14)
+            continue;
+        const auto* bytes = static_cast<const std::uint8_t*>(GlobalLock(handle));
+        if (!bytes)
+            continue;
+        struct Unlock {
+            HGLOBAL data;
+            ~Unlock() { GlobalUnlock(data); }
+        } lock{handle};
+        Bytes encoded;
+        if (format != png) {
+            if (length < sizeof(BITMAPINFOHEADER))
+                continue;
+            BITMAPINFOHEADER info{};
+            std::memcpy(&info, bytes, sizeof(info));
+            if (info.biSize < sizeof(info) || info.biSize > length || info.biBitCount > 32)
+                continue;
+            const auto colors = info.biClrUsed         ? std::uint64_t(info.biClrUsed)
+                                : info.biBitCount <= 8 ? std::uint64_t(1) << info.biBitCount
+                                                       : 0;
+            const auto masks = info.biSize == 40 && info.biCompression == BI_BITFIELDS ? 12u : 0u;
+            const auto offset = std::uint64_t(info.biSize) + colors * 4 + masks;
+            if (offset > length)
+                continue;
+            BITMAPFILEHEADER head{};
+            head.bfType = 0x4d42;
+            head.bfSize = DWORD(length + sizeof(head));
+            head.bfOffBits = DWORD(offset + sizeof(head));
+            encoded.resize(sizeof(head));
+            std::memcpy(encoded.data(), &head, sizeof(head));
+        }
+        encoded.insert(encoded.end(), bytes, bytes + length);
+        return [encoded = std::move(encoded)]() mutable { return read_image({}, &encoded); };
+    }
+    return {};
 }
 }  // namespace retas::studio::media

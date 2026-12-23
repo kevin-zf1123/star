@@ -48,6 +48,7 @@ ui::Rect fit(ui::Rect region, float width, float height) {
     return {region.x + (region.w - width * s) / 2, region.y + (region.h - height * s) / 2, width * s, height * s};
 }
 void App::cancel() {
+    discard_slider();
     if (inspection && inspection->drag)
         inspection.reset();
     stationary.reset();
@@ -110,7 +111,7 @@ std::vector<Reference> App::reference_targets() const {
     if (in_light_page())
         return project.paging_references(paging_source.value_or(preview_source.value_or(0)),
                                          preferences_.table.initial);
-    auto refs = project.references();
+    auto refs = project.references_for(id);
     if (auto previous = preferences_.held.find(SettingsArea::Light);
         previous != preferences_.held.end() && preferences_.table.automatic) {
         const auto& before = previous->second->table;
@@ -140,9 +141,8 @@ std::vector<Reference> App::reference_targets() const {
     return refs;
 }
 bool App::combined_canvas() const {
-    return (both_banks || stage_filtered()) && preferences_.all_tracks && project.sheet() && !motion &&
-           (!unbound || draft_row) && !preview_source && !paging_source &&
-           !(project.blank() && closed_tabs.contains(project.active_id()));
+    return mixed_timeline() && preferences_.all_tracks && project.sheet() && !motion && (!unbound || draft_row) &&
+           !preview_source && !paging_source && !(project.blank() && closed_tabs.contains(project.active_id()));
 }
 std::vector<std::pair<DrawingId, ExposureStyle>> App::combined_exposures() const {
     std::vector<std::pair<DrawingId, ExposureStyle>> result;
@@ -166,7 +166,7 @@ std::vector<Reference> App::other_exposures() const {
         (unbound && !draft_row) || preview_source || paging_source ||
         (project.blank() && closed_tabs.contains(project.active_id())))
         return result;
-    if (both_banks || stage_filtered()) {
+    if (mixed_timeline()) {
         for (const auto& [id, style] : combined_exposures()) {
             if (!style.opacity || (!project.blank() && id == project.active_id()) ||
                 std::ranges::find(result, id, &Reference::id) != result.end())
@@ -223,7 +223,7 @@ void App::change_tracks(bool all, unsigned opacity, bool save) {
         free_transform->placement->invalidate_preview();
     preferences_.all_tracks = all;
     preferences_.background_opacity = std::min(opacity, 100u);
-    if (both_banks || stage_filtered()) {
+    if (mixed_timeline()) {
         clear_exposures();
         preloaded_at.reset();
     }
@@ -240,6 +240,24 @@ std::vector<ReferenceView> App::references() {
     const auto id = project.active_id();
     std::vector<ReferenceView> result;
     auto refs = reference_targets();
+    std::set<DrawingId> above;
+    if (id && !project.blank() && !light_hidden && !motion && !in_light_page()) {
+        auto sheet = project.working_sheet();
+        if (!sheet.visible || sheet.opacity != 100 || sheet.half) {
+            ReferenceView live;
+            live.blend = ReferenceBlend::Working;
+            live.owner = project.key(id);
+            live.options.mode = sheet.half ? PreviewReferenceMode::Halftone : PreviewReferenceMode::Color;
+            live.options.effective_opacity_percent = sheet.visible ? int(sheet.opacity) : 0;
+            result.push_back(live);
+        }
+        if (sheet.above) {
+            const auto local = project.references(ReferenceScope::Drawing);
+            for (std::size_t i = 0; i < sheet.above; ++i)
+                if (local[i].visible)
+                    above.insert(local[i].id);
+        }
+    }
     if (combined_canvas()) {
         for (const auto& [source, style] : combined_exposures()) {
             ReferenceView view;
@@ -290,6 +308,7 @@ std::vector<ReferenceView> App::references() {
             if (step < 0)
                 if (auto id = adjacent(step))
                     earlier.insert(*id);
+    std::vector<ReferenceView> front;
     for (auto& ref : refs) {
         if (free_transform && free_transform->includes(ref))
             continue;
@@ -311,10 +330,17 @@ std::vector<ReferenceView> App::references() {
             opt.mode = PreviewReferenceMode::Monotone;
             opt.monotone_color = Pixel::rgba8(ink >> 16, (ink >> 8) & 255, ink & 255);
         }
-        result.push_back({int(c.picture->width), int(c.picture->height), c.pixels, opt, c.key, 0, 0, ref.pose,
-                          ref.flip_x, ref.flip_y, preferences_.table.quality,
-                          preferences_.table.multiply ? ReferenceBlend::Multiply : ReferenceBlend::Native, ref.warp});
+        const auto on_top = above.contains(ref.id);
+        const auto blend = ref.multiply.value_or(preferences_.table.multiply) ? ReferenceBlend::Multiply
+                           : on_top                                           ? ReferenceBlend::Over
+                                                                              : ReferenceBlend::Native;
+        (on_top ? front : result)
+            .push_back({int(c.picture->width), int(c.picture->height), c.pixels, opt, c.key, 0, 0, ref.pose, ref.flip_x,
+                        ref.flip_y, preferences_.table.quality, blend, ref.warp});
     }
+    // Underlays are filled front to back. Pages placed over the drawing
+    // must instead paint the nearest row last, including live stroke tiles.
+    result.insert(result.end(), front.rbegin(), front.rend());
     return result;
 }
 double App::owner_dpi() const {
@@ -425,7 +451,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     const bool shared = wallpaper.image && !panels.layout.liquid && !panels.host.empty() && canvas_surface(0);
     auto background = painter.clipped(viewport);
     paint_background(background, shared ? panels.host : viewport);
-    if (motion) {
+    if (motion && playing_picture && visible_motion_frame) {
         motion_paint(painter, viewport);
         return;
     }
@@ -473,7 +499,9 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         return;
     }
     const auto sample = !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear;
-    if (angle == 0) {
+    const bool flipping = paper_deck && paper_deck->slot.fan && !paper_deck->pages.empty() &&
+                          paper_deck->slot.owner == current.id && paper_deck->serial == project_serial;
+    if (angle == 0 && !flipping) {
         // display_rgba produces opaque paper. Only its lower shadow shows.
         // Leave a device pixel under the sheet for fractional edge coverage.
         const auto h = std::min(paper.h, 3.f + 1.f / painter.scale());
@@ -496,6 +524,10 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         if (!blank && project.current(it->second.updated_key))
             preview_paint_history(it->second, refs);
         composition = std::move(next);
+    }
+    if (flipping) {
+        paint_deck(painter, viewport);
+        return;
     }
     painter.transformed_image(paper, assembled, paper_transform, {1, 1, 1, 1}, sample);
     if (blank) {
@@ -528,6 +560,9 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         overlay(tile.view.area, tile.view.image);
     if (patch)
         overlay(patch_rect, patch);
+    if (slider_preview && slider_preview->patch && slider_preview->serial == project_serial &&
+        slider_preview->owner.id == current.id && project.current(slider_preview->owner))
+        overlay(slider_preview->patch->area, slider_preview->patch->image);
     if (tone_patch && helper_drag && helper_owner && project.current(*helper_owner))
         overlay(tone_patch->area, tone_patch->image);
     if (canvas_size) {
@@ -588,6 +623,93 @@ bool editing_helper(Tool tool) {
     }
 }
 }  // namespace
+void App::start_view(const ui::Event& e, const ModifierRule* rule) {
+    const auto pos = e.position;
+    const auto effect = rule ? rule->action : Native;
+    view_config = {};
+    if (const auto* binding = keys.slot(contact_subtool.empty() ? keys.current(effective_tool) : contact_subtool);
+        binding && binding->target() == effective_tool && view_operation(binding->options.process.output))
+        view_config = binding->options.process;
+    else if (auto* action = native_output(effective_tool); action && view_operation(action->output))
+        view_config = ProcessSettings::from(*action);
+    // Explicit modifier actions remain independent of the active
+    // subtool's pan limits, zoom direction and angle snapping.
+    if (e.button == 2 || effect == DragZoom || effect == DragRotate)
+        view_config = ProcessSettings::from(*native_output(e.button == 2        ? Tool::Hand
+                                                           : effect == DragZoom ? Tool::Zoom
+                                                                                : Tool::Rotate));
+    drag_start = previous = pos;
+    start_pan = pan;
+    start_zoom = zoom;
+    start_angle = angle;
+    start_paper_center = {canvas_view.x + canvas_view.w * .5f + start_pan.x,
+                          canvas_view.y + canvas_view.h * .5f + start_pan.y};
+    // The chord which entered the gesture must not also quantize
+    // rotation or invert zoom. A subsequently added modifier still can.
+    navigation_trigger = rule && effect != Native ? rule->mask : 0u;
+    zoom_travelled = false;
+}
+void App::move_view(const ui::Event& e) {
+    using enum ui::Input;
+    const auto pos = e.position;
+    const float dx = pos.x - drag_start.x, dy = pos.y - drag_start.y;
+    switch (navigation) {
+    case Navigation::Pan:
+        pan = {start_pan.x + (view_config.input == Form::Vertical ? 0 : dx),
+               start_pan.y + (view_config.input == Form::Horizontal ? 0 : dy)};
+        break;
+    case Navigation::Zoom: {
+        const bool out = (view_config.output == Output::ZoomOut) !=
+                         bool(contact_modifiers(e.modifiers) & ~navigation_trigger & keys.zoom_out_mask);
+        zoom_travelled |= std::hypot(dx, dy) >= 2;
+        const auto input = view_config.input;
+        const auto travel = input == Form::Horizontal ? dx : input == Form::Vertical ? -dy : dx - dy;
+        double target = start_zoom;
+        if (e.type == Up && (input == Form::Point || !zoom_travelled))
+            target = start_zoom * (out ? 1. / 1.25 : 1.25);
+        else if (input == Form::Box) {
+            if (e.type == Up && std::abs(dx) >= 2 && std::abs(dy) >= 2) {
+                auto ratio = std::min(double(canvas_view.w / std::abs(dx)), double(canvas_view.h / std::abs(dy)));
+                if (out)
+                    ratio = 1. / ratio;
+                target = std::clamp(start_zoom * ratio, .1, 64.);
+                auto x = drag_start.x + dx * .5f - start_paper_center.x;
+                auto y = drag_start.y + dy * .5f - start_paper_center.y;
+                pan = {float(-x * target / start_zoom), float(-y * target / start_zoom)};
+                zoom = target;
+            }
+            break;
+        } else if (input != Form::Point)
+            target = start_zoom * std::exp(travel * .009);
+        target = std::clamp(target, .1, 64.);
+        // Several tablet moves may arrive before the next paint.
+        // Never mix the previous frame's paper with a newer pan.
+        const auto ratio = target / start_zoom;
+        pan.x =
+            float(drag_start.x + (start_paper_center.x - drag_start.x) * ratio - (canvas_view.x + canvas_view.w * .5f));
+        pan.y =
+            float(drag_start.y + (start_paper_center.y - drag_start.y) * ratio - (canvas_view.y + canvas_view.h * .5f));
+        zoom = target;
+        break;
+    }
+    case Navigation::Rotate: {
+        const auto center = screen_center();
+        const auto a = std::atan2(pos.y - center.y, pos.x - center.x);
+        const auto b = std::atan2(drag_start.y - center.y, drag_start.x - center.x);
+        auto next = start_angle + (a - b) * 180 / std::numbers::pi;
+        if (view_config.input == Form::Horizontal || view_config.input == Form::Vertical)
+            next = start_angle + (view_config.input == Form::Horizontal ? dx : dy) * .5;
+        auto step = view_config.view.snap ? view_config.view.degrees : 15u;
+        rotate(view_config.view.snap || (contact_modifiers(e.modifiers) & ~navigation_trigger & keys.rotate_mask)
+                   ? std::round(next / step) * step
+                   : next);
+        break;
+    }
+
+    default:
+        break;
+    }
+}
 void App::pointer(const ui::Event& raw_event) {
     auto e = raw_event;
     if (e.device == ui::Device::Pen || e.device == ui::Device::Eraser) {
@@ -634,11 +756,58 @@ void App::pointer(const ui::Event& raw_event) {
             return_preview();
         return;
     }
-    if (e.type == Up && liquid.menu) {
-        liquid.menu = false;
-        rebuild = true;
+    if (motion && e.type == Down && e.device != ui::Device::Touch && e.button != 2) {
+        // A temporary drawing or sampling tool needs the cel that was
+        // presented. View-only chords can run without stopping the clock.
+        const auto* rule = modifier_rule(contact_modifiers(e.modifiers));
+        if (rule && rule->action != Native && rule->action != Disable && rule->action != DragZoom &&
+            rule->action != DragRotate) {
+            auto temporary = native_tool(rule->action);
+            const auto output = temporary ? keys.target(*temporary, rule->target) : options.tool;
+            if (!temporary || (output != Tool::Hand && output != Tool::Zoom && output != Tool::Rotate)) {
+                leave_motion();
+                position_paper(canvas_view);
+            }
+        }
     }
     if (motion) {
+        if (dragging && (e.type == Move || e.type == Up)) {
+            move_view(e);
+            if (e.type == Up) {
+                dragging = false;
+                navigation = Navigation::None;
+            }
+            scene().invalidate(Canvas);
+            return;
+        }
+        if (e.type == Down && e.device != ui::Device::Touch) {
+            const auto* rule = modifier_rule(contact_modifiers(e.modifiers));
+            const auto effect = rule ? rule->action : Native;
+            if (effect == Disable && e.button != 2)
+                return;
+            contact_subtool = rule ? rule->target : std::string{};
+            const auto tool = native_tool(effect).value_or(options.tool);
+            effective_tool = keys.target(tool, contact_subtool);
+            const auto nav = e.button == 2                    ? Navigation::Pan
+                             : effect == DragZoom             ? Navigation::Zoom
+                             : effect == DragRotate           ? Navigation::Rotate
+                             : effective_tool == Tool::Hand   ? Navigation::Pan
+                             : effective_tool == Tool::Zoom   ? Navigation::Zoom
+                             : effective_tool == Tool::Rotate ? Navigation::Rotate
+                                                              : Navigation::None;
+            if (nav != Navigation::None) {
+                motion_tap.reset();
+                space_playback.reset();
+                start_view(e, rule);
+                if (nav == Navigation::Rotate && e.clicks >= 2 && view_config.view.reset_on_double) {
+                    rotate(0);
+                    return;
+                }
+                navigation = nav;
+                dragging = true;
+                return;
+            }
+        }
         if (e.type == Wheel)
             zoom_at(e.position, std::exp(e.wheel.y * .1));
         else if (e.type == Down) {
@@ -777,7 +946,7 @@ void App::pointer(const ui::Event& raw_event) {
         discard_pick();
         view_config = {};
         if (!point_path)
-            selection_contact_mask = contact_modifiers(e.modifiers);
+            selection_contact_action = rule ? rule->action : Native;
         effective_tool = options.tool;
         auto effect = rule ? rule->action : Native;
         contact_subtool = rule ? rule->target : std::string{};
@@ -802,27 +971,7 @@ void App::pointer(const ui::Event& raw_event) {
                 contact_subtool = active->id;
             effective_tool = active->target();
         }
-        if (const auto* binding = keys.slot(contact_subtool.empty() ? keys.current(effective_tool) : contact_subtool);
-            binding && binding->target() == effective_tool && view_operation(binding->options.process.output))
-            view_config = binding->options.process;
-        else if (auto* action = native_output(effective_tool); action && view_operation(action->output))
-            view_config = ProcessSettings::from(*action);
-        // Explicit modifier actions remain independent of the active
-        // subtool's pan limits, zoom direction and angle snapping.
-        if (e.button == 2 || effect == DragZoom || effect == DragRotate)
-            view_config = ProcessSettings::from(*native_output(e.button == 2        ? Tool::Hand
-                                                               : effect == DragZoom ? Tool::Zoom
-                                                                                    : Tool::Rotate));
-        drag_start = previous = pos;
-        start_pan = pan;
-        start_zoom = zoom;
-        start_angle = angle;
-        start_paper_center = {canvas_view.x + canvas_view.w * .5f + start_pan.x,
-                              canvas_view.y + canvas_view.h * .5f + start_pan.y};
-        // The chord which entered the gesture must not also quantize
-        // rotation or invert zoom. A subsequently added modifier still can.
-        navigation_trigger = rule && effect != Native ? rule->mask : 0u;
-        zoom_travelled = false;
+        start_view(e, rule);
         if (e.button == 2)
             navigation = Navigation::Pan;
         else if (effect == BrushSize && brush_width(effective_tool, scale) > 0) {
@@ -869,59 +1018,12 @@ void App::pointer(const ui::Event& raw_event) {
         }
     }
     if (dragging) {
-        const float dx = pos.x - drag_start.x, dy = pos.y - drag_start.y;
         switch (navigation) {
         case Navigation::Pan:
-            pan = {start_pan.x + (view_config.input == Form::Vertical ? 0 : dx),
-                   start_pan.y + (view_config.input == Form::Horizontal ? 0 : dy)};
+        case Navigation::Zoom:
+        case Navigation::Rotate:
+            move_view(e);
             break;
-        case Navigation::Zoom: {
-            const bool out = (view_config.output == Output::ZoomOut) !=
-                             bool(contact_modifiers(e.modifiers) & ~navigation_trigger & keys.zoom_out_mask);
-            zoom_travelled |= std::hypot(dx, dy) >= 2;
-            const auto input = view_config.input;
-            const auto travel = input == Form::Horizontal ? dx : input == Form::Vertical ? -dy : dx - dy;
-            double target = start_zoom;
-            if (e.type == Up && (input == Form::Point || !zoom_travelled))
-                target = start_zoom * (out ? 1. / 1.25 : 1.25);
-            else if (input == Form::Box) {
-                if (e.type == Up && std::abs(dx) >= 2 && std::abs(dy) >= 2) {
-                    auto ratio = std::min(double(canvas_view.w / std::abs(dx)), double(canvas_view.h / std::abs(dy)));
-                    if (out)
-                        ratio = 1. / ratio;
-                    target = std::clamp(start_zoom * ratio, .1, 64.);
-                    auto x = drag_start.x + dx * .5f - start_paper_center.x;
-                    auto y = drag_start.y + dy * .5f - start_paper_center.y;
-                    pan = {float(-x * target / start_zoom), float(-y * target / start_zoom)};
-                    zoom = target;
-                }
-                break;
-            } else if (input != Form::Point)
-                target = start_zoom * std::exp(travel * .009);
-            target = std::clamp(target, .1, 64.);
-            // Several tablet moves may arrive before the next paint.
-            // Never mix the previous frame's paper with a newer pan.
-            const auto ratio = target / start_zoom;
-            pan.x = float(drag_start.x + (start_paper_center.x - drag_start.x) * ratio -
-                          (canvas_view.x + canvas_view.w * .5f));
-            pan.y = float(drag_start.y + (start_paper_center.y - drag_start.y) * ratio -
-                          (canvas_view.y + canvas_view.h * .5f));
-            zoom = target;
-            break;
-        }
-        case Navigation::Rotate: {
-            const auto center = screen_center();
-            const auto a = std::atan2(pos.y - center.y, pos.x - center.x);
-            const auto b = std::atan2(drag_start.y - center.y, drag_start.x - center.x);
-            auto next = start_angle + (a - b) * 180 / std::numbers::pi;
-            if (view_config.input == Form::Horizontal || view_config.input == Form::Vertical)
-                next = start_angle + (view_config.input == Form::Horizontal ? dx : dy) * .5;
-            auto step = view_config.view.snap ? view_config.view.degrees : 15u;
-            rotate(view_config.view.snap || (contact_modifiers(e.modifiers) & ~navigation_trigger & keys.rotate_mask)
-                       ? std::round(next / step) * step
-                       : next);
-            break;
-        }
         case Navigation::Resize: {
             auto from = drag_start;
             auto at = brush_resize_origin(scale);

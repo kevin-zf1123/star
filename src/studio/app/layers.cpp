@@ -69,7 +69,8 @@ struct StackDrag : std::enable_shared_from_this<StackDrag> {
                     scene.claim_drag();
             }
             if (state->tracking && (e.type == Move || e.type == Up || e.type == Cancel)) {
-                if (std::hypot(e.position.x - state->down.x, e.position.y - state->down.y) > 4)
+                if (std::hypot(e.position.x - state->down.x, e.position.y - state->down.y) >
+                    ui::drag_threshold(e.device))
                     state->moved = true;
                 self->hover = (state->moved && e.type != Cancel) ? self->target(scene, e.position) : std::nullopt;
                 if (scene.contains(self->marker))
@@ -257,6 +258,25 @@ std::size_t plane_position(const Layer& layer, std::uint32_t type) {
     return std::min(layer.planes.size(), std::size_t(layer.current_plane) + 1);
 }
 }  // namespace
+void App::choose_shadow_tool() {
+    if (!project.editable() || preferences_.shadow_tool.empty())
+        return;
+    const auto& d = project.active().document->data;
+    if (!d.active_plane() || d.layers.at(d.current_layer).family != 0x10040000 ||
+        d.active_plane()->family != 0x12400001)
+        return;
+    const auto& configured = preferences_.shadow_tool;
+    auto* slot = keys.slot(configured);
+    auto tool = slot ? std::optional{slot->tool} : native_tool(configured);
+    const std::string id = slot ? slot->id : std::string{};
+    if (!tool || !tool_choice(*tool, id))
+        return;
+    // This is a layer-specific choice. Returning to a drawing layer should
+    // still resolve the user's previous drawing tool.
+    auto preferred = preferred_tools[std::size_t(mode)];
+    choose_tool(*tool, id);
+    preferred_tools[std::size_t(mode)] = preferred;
+}
 void App::select_art_plane(std::size_t layer, std::size_t plane) {
     // An explicit layer pick replaces the previous O-tool subject, even
     // when that subject came from the media strip or another exposure.
@@ -265,6 +285,7 @@ void App::select_art_plane(std::size_t layer, std::size_t plane) {
     project.select_plane(layer, plane);
     media_selection = 0;
     resolve_tool();
+    choose_shadow_tool();
     if (auto target = layer_move_target())
         begin_transform(true, target);
     refresh();
@@ -403,6 +424,21 @@ void App::layer_command(std::string_view command) {
     if (data.current_layer < 0 || std::size_t(data.current_layer) >= data.layers.size())
         return;
     auto i = std::size_t(data.current_layer);
+    if (command == "STUDIO_NEW_SHADOW") {
+        if (!data.dga || data.unrestored_external_content ||
+            std::ranges::find(data.layers, 0x10040000u, &Layer::family) != data.layers.end())
+            return;
+        auto next = create_drawing_layer(data, 0x10040000,
+                                         encode_native_preference_text(tr("layers.shadow"), project.encoding()));
+        doc.insert_layer(i, std::move(next), tr("shadow.new"));
+        reset_art_checks();
+        mask_target = 0;
+        request_shadow();
+        resolve_tool();
+        choose_shadow_tool();
+        refresh();
+        return;
+    }
     if (command == "STUDIO_NEW_RASTER") {
         const auto insert = data.layers[i].family == 0x40001000 ? i : i + 1;
         doc.insert_layer(insert, make_layer(data.base, {}), tr("layers.new_raster"));
@@ -561,10 +597,7 @@ void App::layer_group_bar(Box b, Id view, float& y) {
     opacity.maximum = 100;
     opacity.value = folder->opacity;
     opacity.accessible_name = tr("layers.groupOpacity");
-    opacity.on_event = [run](auto& s, Id id, const auto& e) {
-        if (e.type == ui::Input::Up || (e.type == ui::Input::Change && !s.captured()))
-            run(FolderAction::Opacity, unsigned(std::lround(s.get(id).value)));
-    };
+    bind_opacity(opacity, group, [run](unsigned n) { run(FolderAction::Opacity, n); }, true);
     put(std::move(opacity));
     label(27246, 27200, {w - 43, y, 47, 27}, std::to_string(folder->opacity) + "%", 12, ui::Align::Right);
     y += 30;
@@ -700,8 +733,11 @@ void App::layer_panel(Box b) {
     const bool vectors = std::ranges::any_of(data.layers, [](const auto& layer) {
         return layer.family == 0x22100000 && layer.common.flags[1] && !layer.opaque;
     });
-    if (vectors || std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
-        const auto span = std::max(1.f, width - 45);
+    // Keep the header height fixed when the last visible line layer is
+    // hidden. The visibility icon must stay under the pointer.
+    if (data.dga || vectors ||
+        std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
+        const auto span = std::max(1.f, width - 81);
         button(
             15724, 27200, {5, y, span, 29},
             tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
@@ -710,6 +746,12 @@ void App::layer_panel(Box b) {
         icon(
             15725, 27200, {span + 9, y, 32, 29}, Glyph::Link, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
             preferences_.auto_shadow, true, 16);
+        icon(
+            15726, 27200, {span + 45, y, 32, 29}, Glyph::Bucket, tr("shadow.new"),
+            [this] { layer_command("STUDIO_NEW_SHADOW"); }, false,
+            edit && data.dga && !data.unrestored_external_content &&
+                std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
+            16);
         y += 33;
     }
     if (!checked_art().empty()) {
@@ -765,7 +807,9 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
         if (!ready() || from.lane != to.lane || !from.lane || !duplicate(flags))
             return false;
         cancel_transform();
-        duplicate_plane_entry(*project.active().document, from.lane - 1, from.gap, to.gap);
+        auto& doc = *project.active().document;
+        const auto count = doc.data.layers.at(from.lane - 1).planes.size();
+        duplicate_plane_entry(doc, from.lane - 1, count - 1 - from.gap, count - to.gap);
         mask_target = 0;
         resolve_tool();
         refresh();
@@ -776,6 +820,9 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             return;
         auto& doc = *project.active().document;
         const auto& layer = doc.data.layers.at(from.lane - 1);
+        // List rows run front to back. A gap refers to the boundary before removal.
+        from.gap = layer.planes.size() - 1 - from.gap;
+        to.gap = layer.planes.size() - to.gap;
         if (layer.opaque || layer.common.flags[0] || layer.planes.at(from.gap).opaque ||
             layer.planes.at(from.gap).common.flags[0])
             throw std::invalid_argument("layers.reorder_locked");
@@ -995,7 +1042,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 continue;
             }
             rows->lanes[i + 1] = {port, {y}, false};
-            for (std::size_t j = 0; j < l.planes.size(); ++j) {
+            for (std::size_t j = l.planes.size(); j-- > 0;) {
                 const auto& plane = l.planes[j];
                 const float child = std::min(width * .29f, start + 13);
                 std::string name = plane_title(i, j);
@@ -1056,7 +1103,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     }
                 };
                 if (edit)
-                    rows->attach(w, {i + 1, j});
+                    rows->attach(w, {i + 1, l.planes.size() - 1 - j});
                 put(w);
                 y += height + 1;
                 rows->lanes.at(i + 1).edges.push_back(y);
@@ -1107,6 +1154,7 @@ void App::layer_dialog(Box v) {
                                        : color_picker ? (adding ? 526.f : 478.f)
                                                       : 293.f);
     auto close = [this] {
+        discard_slider();
         cut.page = CutPage::None;
         rebuild = true;
     };
@@ -1186,9 +1234,11 @@ void App::layer_dialog(Box v) {
     } else {
         auto caption = [this] { return tr("layers.opacity") + "  " + cut.fields[1] + "%"; };
         label(15603, Dlg, {20, 111, 145, 30}, caption(), 13);
-        slider(15604, Dlg, {156, 111, w - 178, 32}, 0, 100, l.common.opacity, [this, caption](auto value) {
-            cut.fields[1] = std::to_string(int(std::round(value)));
+        slider(15604, Dlg, {156, 111, w - 178, 32}, 0, 100, std::stoi(cut.fields[1]), [this, caption, i](auto value) {
+            const int opacity = int(std::round(value));
+            cut.fields[1] = std::to_string(opacity);
             scene().set_text(15603, caption());
+            preview_slider(15604, [i, opacity](DocumentData& data) { data.layers.at(i).common.opacity = opacity; });
         });
     }
     if (paper) {
@@ -1307,8 +1357,11 @@ void App::layer_dialog(Box v) {
                     fields.opacity = std::stoi(cut.fields[1]);
                     doc.set_layer_properties(i, fields, tr("layers.opacity"));
                 }
+                const bool shadow = creating && cut.layer_family == 0x10040000;
                 close();
                 resolve_tool();
+                if (shadow)
+                    choose_shadow_tool();
                 refresh();
             } catch (const std::exception& e) {
                 scene().set_text(15606, tr(e.what()));

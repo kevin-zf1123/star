@@ -83,7 +83,7 @@ void compare_rules(Comparison& d, bool tools_only, bool with_groups) {
             return slot.empty() || b.slot(slot) || (with_groups && a.slot(slot));
         };
         const bool known =
-            !l || ((!l->tool || native_tool(l->tool)) && (l->action <= DragZoom || native_tool(l->action)) &&
+            !l || ((!l->tool || native_tool(l->tool)) && (l->action <= SelectToggle || native_tool(l->action)) &&
                    available(l->subtool) && available(l->target));
         Row row{Area::Input,
                 tools_only ? Kind::Tools : Kind::Modifiers,

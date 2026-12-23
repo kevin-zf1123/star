@@ -1669,6 +1669,17 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
     }
     if (styled)
         scene->reference_direct = false;
+    // Locate the base in the original layer list. Removing a hidden base
+    // must not let its clipped siblings fall through to the next folder.
+    std::vector<std::size_t> clip_base;
+    if (styled && std::ranges::any_of(data.layers, [](const Layer& layer) { return layer.appearance.clipped; })) {
+        clip_base.resize(data.layers.size());
+        for (std::size_t i = 0; i < data.layers.size(); ++i) {
+            const auto& style = data.layers[i].appearance;
+            clip_base[i] =
+                i && style.clipped && data.layers[i - 1].appearance.group == style.group ? clip_base[i - 1] : i;
+        }
+    }
     for (std::size_t i = data.layers.size(); i-- > 0;) {
         const auto& saved = data.layers[i];
         std::optional<Layer> forced;
@@ -1696,6 +1707,12 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
         const auto& layer = forced ? *forced : saved;
         if (!layer.common.flags[1])
             continue;
+        const bool clipped = !clip_base.empty() && clip_base[i] != i;
+        if (clipped) {
+            const auto& base = data.layers[clip_base[i]];
+            if (!base.common.flags[1] || !base.appearance.visible() || (options.motion_check && base.appearance.draft))
+                continue;
+        }
         if (styled)
             scene->bands.push_back({scene->sources.size(),
                                     scene->drawings.size(),
@@ -1704,6 +1721,8 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
                                     layer.common.x,
                                     layer.common.y,
                                     {}});
+        if (styled)
+            scene->bands.back().style.clipped = clipped;
         if (styled && saved.appearance.group) {
             auto& path = scene->bands.back().path;
             auto id = saved.appearance.group;
@@ -2600,20 +2619,38 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                 canvas::compose_layer(stack, band, style, x, y, impl_->stop, impl_->dpi);
             };
             PreviewImage stack(block);
-            auto compose = [&](PreviewImage& dest, std::size_t j) {
+            auto compose = [&](PreviewImage& dest, std::size_t j, bool isolated = false) {
                 auto& item = bands[j];
                 auto next = j + 1 < bands.size() ? &bands[j + 1] : nullptr;
                 PreviewImage part(block);
                 range(part, item.source, next ? next->source : impl_->sources.size(), item.drawing,
                       next ? next->drawing : impl_->drawings.size(), false);
-                combine(dest, part, item.style, item.x, item.y);
+                if (isolated && item.style.blend) {
+                    auto base = item.style;
+                    base.blend = 0;
+                    combine(dest, part, base, item.x, item.y);
+                } else
+                    combine(dest, part, item.style, item.x, item.y);
             };
             auto render_stack = [&](auto&& self, PreviewImage& dest, std::size_t lo, std::size_t hi,
                                     std::size_t depth) -> void {
                 while (hi > lo) {
                     const auto& path = bands[hi - 1].path;
                     if (depth >= path.size()) {
-                        compose(dest, --hi);
+                        const auto base = --hi;
+                        if (hi == lo || !bands[hi - 1].style.clipped || bands[hi - 1].path.size() != depth) {
+                            compose(dest, base);
+                            continue;
+                        }
+                        // Isolate the base, preserve its alpha through the
+                        // clipping stack, then apply its blend exactly once.
+                        PreviewImage part(block);
+                        compose(part, base, true);
+                        while (hi > lo && bands[hi - 1].style.clipped && bands[hi - 1].path.size() == depth)
+                            compose(part, --hi);
+                        LayerAppearance style;
+                        style.blend = bands[base].style.blend;
+                        combine(dest, part, style, 0, 0);
                         continue;
                     }
                     const auto group = path[depth];

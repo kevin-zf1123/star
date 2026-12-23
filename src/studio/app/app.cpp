@@ -106,6 +106,8 @@ App::App(Options o)
       ) {
     if (!opts.open.decode_reference)
         opts.open.decode_reference = media::reference_document;
+    if (!opts.open.decode_picture)
+        opts.open.decode_picture = media::editable_document;
     if (opts.threads)
         opts.open.load_threads = opts.threads;
     if (!opts.settings.empty()) {
@@ -257,6 +259,12 @@ void App::initialize_window(ui::Window& win) {
             liquid.reveal.reset();
             scene().invalidate_surface(0);
         }
+        if (event.type == Input::Down || event.type == Input::WindowBlur)
+            rotate_shortcut.reset();
+        if (event.type == Input::Down || event.type == Input::Cancel || event.type == Input::WindowBlur ||
+            event.type == Input::Pan || event.type == Input::Wheel || event.type == Input::Magnify ||
+            event.type == Input::Rotate || event.type == Input::SmartMagnify)
+            space_playback.reset();
         if (event.type == ui::Input::WindowBlur) {
             clear_cursor();
             home.version.hover(false);
@@ -274,8 +282,10 @@ void App::initialize_window(ui::Window& win) {
             return true;
         // Native hosts can route key-up straight to a popup or text field
         // if it gained focus while the user held a drawing modifier.
-        if (event.type == ui::Input::WindowBlur || (event.type == ui::Input::KeyUp && event.key == ui::Key::Space))
+        if (event.type == ui::Input::WindowBlur || (event.type == ui::Input::KeyUp && event.key == ui::Key::Space)) {
             space_held = false;
+            space_playback.reset();
+        }
         // The window routes modal keystrokes directly to the scene, even
         // when no editor control has focus after a layout change.
         if (shortcuts_open && key_capture(event))
@@ -317,6 +327,7 @@ void App::initialize_window(ui::Window& win) {
     scene().set_glass(preferences_.glass);
 }
 void App::load(Project incoming, bool recent_position) {
+    space_playback.reset();
     cancel_canvas_size();
     guide_start.reset();
     liquid.pages = {};
@@ -580,7 +591,7 @@ void App::load(Project incoming, bool recent_position) {
     remember_recent();
     rebuild = true;
 }
-void App::open(fs::path path) {
+void App::open(fs::path path, std::shared_ptr<void> lease) {
     if (path.empty() || opening.valid())
         return;
     if (gesture || helper_drag || dragging || autosave.quit)
@@ -609,13 +620,19 @@ void App::open(fs::path path) {
         rebuild = true;
         return;
     }
+    if (motion)
+        leave_motion();
     cancel();
     playing = false;
     message(tr("app.opening_project"));
-    opening = std::async(std::launch::async, [path = std::move(path), op = opts.open]() mutable {
-        op.allow_empty_folder = fs::is_directory(path);
-        return Project::open(path, op);
-    });
+    opening =
+        std::async(std::launch::async, [path = std::move(path), op = opts.open, lease = std::move(lease)]() mutable {
+            op.allow_empty_folder = fs::is_directory(path);
+            auto document = Project::open(path, op);
+            if (lease)
+                document.detach_import();
+            return document;
+        });
 }
 void App::message(std::string text, bool announce) {
     status = std::move(text);
@@ -854,11 +871,14 @@ void App::idle() {
         const bool browser = std::exchange(return_to_browser, false);
         try {
             auto incoming = opening.get();
+            const auto simplified = incoming.simplified_picture();
             if (auto state = std::exchange(autosave.restoring, {})) {
                 load(std::move(incoming));
                 restore_view(std::move(*state));
             } else
                 open_project(std::move(incoming));
+            if (simplified)
+                message(tr("picture.effects"));
         } catch (const std::exception& e) {
             if (creating != CutPage::None) {
                 cut.page = creating;
@@ -885,6 +905,8 @@ void App::idle() {
             }
         }
     }
+    if (slider_preview || slider_job.valid())
+        poll_slider();
     if (tone_preview || tone_job.valid())
         poll_tone();
     if (pick_state || pick_job.valid())
@@ -1104,6 +1126,8 @@ void App::finish_saves() {
     rebuild = true;
 }
 void App::export_png() {
+    if (motion)
+        leave_motion();
     if (!project.active_id() || project.blank() || gesture || dialog || opening.valid() || exporting.valid())
         return;
     const auto& d = project.active();

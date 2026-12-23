@@ -650,7 +650,8 @@ void App::linked_timeline(Box area) {
     auto& all = links.catalog.files;
     if (links.indexing.valid() || links.time_file >= all.size() || all[links.time_file].layers.timeline.empty()) {
         if (project.can_add_timeline())
-            button(210, PanelScroll, {5, 0, area.w - 10, 25}, tr("timing.newPage"),
+            button(210, PanelScroll, {5, 0, area.w - 10, 25},
+                   tr((project.clip_file() ? "timing.addClip" : "timing.newPage")),
                    [this] { cut_page(CutPage::Timeline); });
         else
             label(210, PanelScroll, {7, 0, area.w - 14, 24},

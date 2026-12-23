@@ -16,6 +16,9 @@ struct ClipLayout {
         std::shared_ptr<const Bytes> geometry;
     };
     std::map<std::uint64_t, Entry> art;
+    // Reuse the embedded native snapshot across opacity and placement edits.
+    // A new pinned revision is a different shared object.
+    std::map<std::weak_ptr<const Bytes>, std::string, std::owner_less<void>> light_pins;
     // A STAR draft exposure can refer to the same drawing as its original
     // track. CSP owns one distinct cel in each of those folders.
     using DuplicateKey = std::pair<std::uint64_t, std::size_t>;

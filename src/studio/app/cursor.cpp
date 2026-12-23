@@ -227,9 +227,13 @@ std::string PenRate::describe() const {
 }
 void App::trackpad(const ui::Event& e) {
     using enum ui::Input;
-    if (dialog || gesture || dragging || helper_drag || !project.active_id() || project.blank() || paper.empty() ||
-        scene().modal() || opening.valid() || xview.open || motion)
+    if (dialog || gesture || dragging || helper_drag || paper.empty() || scene().modal() || opening.valid() ||
+        (!motion && (xview.open || !project.active_id() || project.blank())))
         return;
+    if (motion) {
+        motion_tap.reset();
+        space_playback.reset();
+    }
     if (e.type == Magnify && preferences_.trackpad_zoom && std::isfinite(e.wheel.y) && e.wheel.y > 0)
         zoom_at(e.position, e.wheel.y);
     else if (e.type == Rotate && preferences_.trackpad_rotate && std::isfinite(e.rotation))
@@ -251,11 +255,15 @@ void App::trackpad(const ui::Event& e) {
             set_view_angle(0);
         }
     } else if (e.type == Swipe && preferences_.trackpad_swipe && e.wheel.x != 0) {
-        step(e.wheel.x > 0 ? -1 : 1);
+        if (motion)
+            motion_step(e.wheel.x > 0 ? -1 : 1, false);
+        else
+            step(e.wheel.x > 0 ? -1 : 1);
         return;
     } else
         return;
-    position_paper(canvas_view);
+    if (!motion)
+        position_paper(canvas_view);
     scene().invalidate(Canvas);
     redraw(NavigatorImage);
 }
@@ -374,6 +382,7 @@ float App::cursor_size(Tool t) {
 struct App::ResizePointers {
     using Pointer = std::unique_ptr<SDL_Cursor, decltype(&SDL_DestroyCursor)>;
     Pointer horizontal{nullptr, SDL_DestroyCursor}, vertical{nullptr, SDL_DestroyCursor};
+    Pointer down_right{nullptr, SDL_DestroyCursor}, up_right{nullptr, SDL_DestroyCursor};
 };
 void App::resize_input(ui::Id control, ui::Id view, const ui::Event& e) {
     using enum ui::Input;
@@ -384,13 +393,34 @@ void App::resize_input(ui::Id control, ui::Id view, const ui::Event& e) {
         resize_hover = ResizeHover{control, view, e.surface, e.position, e.device, e.modifiers};
     }
 }
-std::optional<ui::Axis> App::resize_direction() {
+std::optional<App::ResizeArrow> App::resize_direction() {
     if (!resize_hover || dialog || hover_picker || liquid.ring)
         return {};
     auto& s = scene();
     const auto& h = *resize_hover;
     if (!s.contains(h.control) || s.popup() || (s.modal() && (!popup_view || h.view != popup_view)))
         return {};
+    if (auto handle = liquid.handles.find(h.view);
+        panels.layout.liquid && handle != liquid.handles.end() && handle->second == h.control) {
+        if (!liquid.poses.contains(h.view))
+            return {};
+        const auto& pose = liquid.poses.at(h.view);
+        if (s.captured()) {
+            if (!liquid.contact || liquid.contact->view != h.view || !liquid.contact->resize ||
+                s.captured() != h.control)
+                return {};
+        } else if (s.surface_of(h.control) != h.surface || s.hit(h.at, h.surface) != h.control ||
+                   !pose.size_handle(h.at))
+            return {};
+        const auto centre = pose.contour.circles.front().center;
+        const float dx = h.at.x - centre.x, dy = h.at.y - centre.y;
+        constexpr float tangent = .41421356f;  // tan(22.5 degrees)
+        if (std::abs(dy) <= std::abs(dx) * tangent)
+            return ui::Axis::Horizontal;
+        if (std::abs(dx) <= std::abs(dy) * tangent)
+            return ui::Axis::Vertical;
+        return ResizeArrow{dx * dy >= 0 ? ui::Axis::Horizontal : ui::Axis::Vertical, true};
+    }
     if (s.captured()) {
         if (s.captured() != h.control)
             return {};
@@ -411,7 +441,7 @@ std::optional<ui::Axis> App::resize_direction() {
             return panels.display.state().nodes.at(node).axis;
     return {};
 }
-void App::set_resize_cursor(std::optional<ui::Axis> direction) {
+void App::set_resize_cursor(std::optional<ResizeArrow> direction) {
     if (!direction) {
         if (resize_cursor)
             SDL_SetCursor(SDL_GetDefaultCursor());
@@ -420,10 +450,14 @@ void App::set_resize_cursor(std::optional<ui::Axis> direction) {
     }
     if (!resize_pointers)
         resize_pointers = std::make_shared<ResizePointers>();
-    const bool across = *direction == ui::Axis::Horizontal;
-    auto& pointer = across ? resize_pointers->horizontal : resize_pointers->vertical;
-    if (!pointer)
-        pointer.reset(SDL_CreateSystemCursor(across ? SDL_SYSTEM_CURSOR_EW_RESIZE : SDL_SYSTEM_CURSOR_NS_RESIZE));
+    const bool across = direction->axis == ui::Axis::Horizontal;
+    auto& pointer = direction->diagonal ? (across ? resize_pointers->down_right : resize_pointers->up_right)
+                                        : (across ? resize_pointers->horizontal : resize_pointers->vertical);
+    if (!pointer) {
+        auto shape = direction->diagonal ? (across ? SDL_SYSTEM_CURSOR_NWSE_RESIZE : SDL_SYSTEM_CURSOR_NESW_RESIZE)
+                                         : (across ? SDL_SYSTEM_CURSOR_EW_RESIZE : SDL_SYSTEM_CURSOR_NS_RESIZE);
+        pointer.reset(SDL_CreateSystemCursor(shape));
+    }
     window->pointer_visible(true);
     if (pointer && (SDL_GetCursor() == pointer.get() || SDL_SetCursor(pointer.get())))
         resize_cursor = direction;

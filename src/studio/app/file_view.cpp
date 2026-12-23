@@ -1524,7 +1524,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             }
             auto& drag = *v.drag;
             const auto delta = std::hypot(e.position.x - drag.start.x, e.position.y - drag.start.y);
-            if (!drag.moving && delta > 5 && v.pending.empty()) {
+            if (!drag.moving && delta > ui::drag_threshold(e.device) && v.pending.empty()) {
                 drag.moving = true;
                 drag.scrolled = Clock::now();
                 s.claim_drag();

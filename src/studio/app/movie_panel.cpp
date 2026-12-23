@@ -137,11 +137,18 @@ void App::export_movie() {
                 auto work = MoviePlan::capture(project, source.tracks, begin, end, d.draft, frames, native_audio(),
                                                source.styles);
                 if (d.draft.timeline) {
-                    std::erase_if(work.underlay, [&](auto& item) {
-                        auto style = video_appearance(item);
-                        item.opacity *= style.opacity / 100.;
-                        return !stage_video(item.id) || !style.visible.value_or(item.visible);
-                    });
+                    work.underlay.clear();
+                    if (d.draft.underlay)
+                        for (const auto& track : preview_media()) {
+                            const auto style = video_appearance(track);
+                            if (!track.info.video() || track.view != MediaView::Underlay ||
+                                !style.visible.value_or(track.visible) || track.opacity <= 0)
+                                continue;
+                            auto& item = work.underlay.emplace_back(track);
+                            item.visible = true;
+                            item.opacity *= style.opacity / 100.;
+                        }
+                    work.transparent_cache |= !work.underlay.empty();
                     std::erase_if(work.sound, [&](auto& item) { return item.id && !stage_video(item.id); });
                 }
                 work.artwork.accelerate = preferences_.gpu_exposures;

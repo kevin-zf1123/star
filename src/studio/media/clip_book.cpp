@@ -3,6 +3,7 @@
 #include <mutex>
 #include "clip_vectors.hpp"
 #include "clip_layout.hpp"
+#include "clip_light.hpp"
 #include "clip_timing.hpp"
 #include "media/clip_media.hpp"
 #include "media/projected_image.hpp"
@@ -339,6 +340,7 @@ struct Renderer {
         opt.name = encoded(l.name);
         auto layer = make_layer(page, opt);
         layer.appearance.blend = std::uint8_t(l.mode);
+        layer.appearance.clipped = l.clipped;
         // Keep the editable source independent of layer opacity. Otherwise
         // rewriting one pixel applies the native opacity to the rest twice.
         layer.common.opacity = int((opacity * 100 + 128) / 256);
@@ -412,7 +414,7 @@ struct Renderer {
         for (auto [id, visible] : contents(owner, select_visible)) {
             auto& node = file.nodes.at(id);
             const auto opacity = raw_vector ? 256 : file.appearance(id).opacity;
-            supports(raw_vector || (node.mode <= 26 && !node.clipped && !node.mask));
+            supports(raw_vector || ((node.mode <= 26 || node.mode == 36) && !node.mask));
             const auto index = int(data.layers.size());
             if (visible)
                 last_visible = index;
@@ -439,6 +441,7 @@ struct Renderer {
             target.common.flags[1] = visible;
             target.common.opacity = int((opacity * 100 + 128) / 256);
             target.appearance.blend = raw_vector ? 0 : std::uint8_t(node.mode);
+            target.appearance.clipped = !raw_vector && node.clipped;
             auto child = make_plane(target, main ? 0x21210001 : 0x21220001, target.common.name, color);
             child.common.flags[1] = 1;
             child.common.flags[2] = 1;
@@ -530,6 +533,7 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
                 return {};
             supports(out.paper || !render.contents(state.root, false).empty());
             out.still = render.film(state.root, false, out.source_layout.get());
+            read_light_table(state, out);
             return out;
         }
 
@@ -588,15 +592,15 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
             lane.visible = state.appearance(owner).visible;
             lane.stationary = !folder.animation;
             if (lane.stationary) {
-                lane.films.push_back(
-                    {"1", render.film(owner, true, out.source_layout.get()), state.active_path.contains(owner)});
+                lane.films.push_back({"1", render.film(owner, true, out.source_layout.get()),
+                                      state.active_path.contains(owner), folder.uuid});
             } else {
                 for (auto id : children(state, owner)) {
                     const auto& layer = state.nodes.at(id);
                     if (layer.name.empty() || layer.auxiliary())
                         continue;
                     lane.films.push_back({layer.name, render.film(id, false, out.source_layout.get(), owner),
-                                          state.active_path.contains(id)});
+                                          state.active_path.contains(id), layer.uuid});
                 }
             }
             out.tracks.push_back(std::move(lane));
@@ -688,6 +692,8 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
             if (out.source_layout)
                 out.source_layout->stages.push_back(out.timelines[p].stage);
         }
+        if (document)
+            read_light_table(state, out);
         if (!document) {
             out.name = active.name;
             for (std::size_t i = 0; i < out.tracks.size(); ++i)
@@ -705,12 +711,12 @@ std::optional<ImportedAnimation> read_clip_animation(const fs::path& input, Nati
 std::optional<ImportedAnimation> read_clip_document(const fs::path& input, NativePreferenceEncoding code) {
     return read_book(input, code, true);
 }
-unsigned ClipPlayback::Page::exposure(unsigned frame, const std::set<StageId>& included) const {
+unsigned ClipPlayback::Page::exposure(unsigned frame, const std::set<StageId>& included, bool apply_camera) const {
     if (frame >= frames)
         throw std::invalid_argument("reference.clip_timing");
     unsigned start = 0;
     for (auto& n : tree.nodes)
-        if (n.enabled && n.motion.keyed())
+        if (n.enabled && (n.kind != StageKind::Camera || apply_camera) && n.motion.keyed())
             return frame;
     for (auto& track : lanes)
         if (included.contains(StageId(track.id)))
@@ -798,9 +804,9 @@ LayerCatalog clip_catalog(const fs::path& input, bool playback, std::shared_ptr<
                 // Drop the file handle between reads so a simultaneous Save
                 // can publish a new revision on Windows and cloud providers.
                 src->chunks.close_reader();
-                reader->render = [src, input, stamp, lock = std::make_shared<std::mutex>(),
-                                  access = std::move(lease)](const ClipPlayback::Page& page, unsigned frame,
-                                                             const std::set<StageId>& included) {
+                reader->composite = [src, input, stamp, lock = std::make_shared<std::mutex>(),
+                                     access = std::move(lease)](const ClipPlayback::Page& page, unsigned frame,
+                                                                const std::set<StageId>& included, bool apply_camera) {
                     std::lock_guard guard(*lock);
                     struct Release {
                         Chunks& data;
@@ -822,7 +828,7 @@ LayerCatalog clip_catalog(const fs::path& input, bool playback, std::shared_ptr<
                     if (state.paper_id)
                         state.nodes.at(state.paper_id).visible = true;
                     try {
-                        return native_preview(state, state.root, &page.tree, frame);
+                        return native_preview(state, state.root, &page.tree, frame, apply_camera);
                     } catch (const Unsupported&) {
                         throw std::runtime_error("reference.unsupported");
                     }

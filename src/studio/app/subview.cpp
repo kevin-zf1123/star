@@ -128,7 +128,10 @@ bool App::subview_shortcut(std::string_view command) {
     return false;
 }
 ui::Picture App::subview_source(Id view, DrawingId which) {
-    auto& v = panels.layout.panels.at(view);
+    const auto panel = panels.layout.panels.find(view);
+    if (panel == panels.layout.panels.end())
+        return {};
+    const auto& v = panel->second;
     if (v.subview_mode == Source::Video) {
         auto& tracks = project.media().tracks();
         if (v.subview_index >= tracks.size() || !video_frame || !matches_video(video_frame, video_frame->frame))
@@ -290,6 +293,10 @@ void App::subview_panel(Box b, bool navigator) {
                     return;
                 }
                 if (v.subview_mode != Source(i)) {
+                    // A compositor may paint the previous scene before layout.
+                    // Publish the per-panel browser before changing its mode.
+                    if (Source(i) == Source::Picture)
+                        browsers.try_emplace(view);
                     v.subview_mode = Source(i);
                     nav::fit_view(v);
                     v.manual_page = false;
@@ -309,15 +316,15 @@ void App::subview_panel(Box b, bool navigator) {
         const auto create = [this] { cut_page(CutPage::Timeline); };
         const bool ready = project.can_add_timeline() && !motion && !writing() && !cut.job.valid();
         if (!project.sheet()) {
-            button(TimelineCreate, PanelScroll, {5, y, b.w - 10, 25}, "+ " + tr("timing.newPage"), create, false,
-                   ready);
+            button(TimelineCreate, PanelScroll, {5, y, b.w - 10, 25},
+                   "+ " + tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), create, false, ready);
             sheet_image_view(view, PanelScroll, {5, region.y + 29, b.w - 10, b.h - region.y - 32});
             return;
         }
         auto& reader = xview.readers[view];
         const auto w = (b.w - 41) * .5f;
-        icon(TimelineCreate, PanelScroll, {b.w - 30, y, 25, 25}, Glyph::Add, tr("timing.newPage"), create, false, ready,
-             15);
+        icon(TimelineCreate, PanelScroll, {b.w - 30, y, 25, 25}, Glyph::Add,
+             tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), create, false, ready, 15);
         auto choose_page = [this, view](bool page) {
             xview.readers[view].original = page;
             rebuild = true;
@@ -385,10 +392,13 @@ void App::subview_panel(Box b, bool navigator) {
         picture.tip = tr(navigator      ? "palettes.click_to_center_the_canvas_here"
                          : v.pick_color ? "reference.pick"
                                         : "palettes.drag_to_pan_scroll_to_zoom_this_view");
-        picture.paint = [this, view, which, navigator, notice](ui::Painter& p, Box r) {
+        picture.paint = [this, view, which, navigator, notice, mode = v.subview_mode](ui::Painter& p, Box r) {
             auto c = ui::palette(scene().theme());
             p.box(r, c.background, 6);
-            const auto& v = panels.layout.panels.at(view);
+            auto panel = panels.layout.panels.find(view);
+            if (panel == panels.layout.panels.end() || panel->second.subview_mode != mode)
+                return;
+            const auto& v = panel->second;
             auto pic = subview_source(view, which);
             if (!pic) {
                 p.text(r,
@@ -500,7 +510,10 @@ void App::subview_panel(Box b, bool navigator) {
             }
             if (!navigator && !drag.down)
                 return;
-            if (!navigator && v.subview_mode == Source::Picture && drag.tool != Tool::Hand &&
+            if (!navigator && (e.type == Move || e.type == Up))
+                drag.moved |=
+                    std::hypot(e.position.x - drag.start.x, e.position.y - drag.start.y) > ui::drag_threshold(e.device);
+            if (!navigator && v.subview_mode == Source::Picture && drag.moved && drag.tool != Tool::Hand &&
                 drag.tool != Tool::Rotate && drag.tool != Tool::Zoom && (e.type == Move || e.type == Up) &&
                 !r.contains(e.position)) {
                 auto item = browser_images.detail.find(view);
@@ -523,7 +536,8 @@ void App::subview_panel(Box b, bool navigator) {
             if (!navigator && (drag.tool == Tool::Zoom || drag.tool == Tool::Rotate)) {
                 auto pose = drag.pose;
                 const auto dx = e.position.x - drag.start.x, dy = e.position.y - drag.start.y;
-                drag.moved |= std::hypot(dx, dy) >= 2;
+                if (!drag.moved && (e.type != Up || drag.tool != Tool::Zoom))
+                    return;
                 if (drag.tool == Tool::Zoom) {
                     const auto factor =
                         e.type == Up && !drag.moved ? (drag.out ? .8 : 1.25) : std::exp((dx - dy) * .009);

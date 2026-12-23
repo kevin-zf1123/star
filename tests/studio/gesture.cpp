@@ -1550,6 +1550,61 @@ void fitted_joins() {
         require(fitted == join(4, true), "metric and pixel correction distances disagreed");
         require(fitted != join(20, false), "end weight did not affect the fitted controls");
     }
+    // A through stroke has no endpoints inside the gesture. The branch
+    // must extend to its interior without merging either end of the bar.
+    for (bool reversed : {false, true}) {
+        auto p = Project::create(320, 240, 254, 1);
+        auto& doc = *p.active().document;
+        draw(p, [](double t) { return ContinuousViewPoint{24 + 272 * t, 68}; }, 3);
+        draw(p, [&](double t) { return ContinuousViewPoint{160, 80 + 125 * (reversed ? t : 1 - t)}; }, 4);
+        const auto old = geometry(doc);
+        require(connect(p, 40, 4, false, {138, 52, 46, 42}), "correction skipped a T junction");
+        const auto joined = geometry(doc);
+        require(joined.size() == 2, "a T junction welded the bar to its branch");
+        for (auto& stroke : joined)
+            require(std::ranges::any_of(stroke.spans,
+                                        [](const auto& s) {
+                                            auto near = [](int x, int y) {
+                                                return std::hypot(x / 16. - 160, y / 16. - 68) < .5;
+                                            };
+                                            return near(s.x0, s.y0) || near(s.x1, s.y1);
+                                        }),
+                    "a T junction missed the through stroke");
+        doc.undo();
+        require(geometry(doc) == old, "T junction edit did not undo together");
+    }
+    // The two rays meet at (160, 196). A single smooth cubic rounds the
+    // vertex off even if the independent legs are straight.
+    for (unsigned orientation = 0; orientation < 4; ++orientation) {
+        auto p = Project::create(320, 240, 254, 1);
+        auto& doc = *p.active().document;
+        for (unsigned side = 0; side < 2; ++side)
+            draw(
+                p,
+                [&](double t) {
+                    if (orientation & (1 << side))
+                        t = 1 - t;
+                    const double run = std::lerp(84., 4., t);
+                    return ContinuousViewPoint{160 + (side ? run : -run), 196 - run * 2};
+                },
+                3);
+        auto old = geometry(doc);
+        require(connect(p, 50, 4, false, {140, 162, 40, 48}), "V correction skipped a pair");
+        const auto joined = geometry(doc);
+        require(joined.size() == 1, "V correction left two strokes");
+        int tip = 0;
+        for (auto& s : joined[0].spans) {
+            for (auto [x, y] : {std::pair{s.x0, s.y0}, std::pair{s.x1, s.y1}}) {
+                if (std::hypot(x / 16. - 160, y / 16. - 196) < .7)
+                    ++tip;
+                require(std::abs(196 - y / 16. - 2 * std::abs(x / 16. - 160)) < 1.35,
+                        "V correction rounded or overshot a leg");
+            }
+        }
+        require(tip == 2, "V correction lost the sharp apex");
+        doc.undo();
+        require(geometry(doc) == old, "V correction lost the original stroke directions");
+    }
     auto loop = Project::create(300, 240, 254, 1);
     draw(
         loop,
@@ -2037,14 +2092,176 @@ void raster() {
         require(before.same_pixels(*d.data.active_plane()->raster) && !d.can_undo(), "raster undo");
     }
 }
+void fixed_trace_ink() {
+    auto p = Project::create(200, 100, 144, 1);
+    auto& doc = *p.active().document;
+    auto& layer = doc.data.layers.at(doc.data.current_layer);
+    auto at = std::ranges::find(layer.planes, 0x21220001u, &Plane::family);
+    require(at != layer.planes.end(), "no trace plane");
+    const auto index = std::size_t(at - layer.planes.begin());
+    const auto owner = doc.data.current_layer;
+    p.select_plane(owner, index);
+    const auto color = doc.data.active_plane()->common.color;
+    require(doc.data.active_plane()->common.flags[4], "expected a fixed-colour trace plane");
+    for (auto tool : {Tool::Pen, Tool::Ink}) {
+        StrokeOptions opt;
+        opt.tool = tool;
+        opt.ink_style = std::make_shared<brush::Style>();
+        opt.ink_title = "test";
+        opt.color = 0xffff222233334444ull;
+        opt.secondary_color = 0xffff666677778888ull;
+        opt.pen.width_px = 4;
+        opt.pen.sampling = false;
+        const double y = tool == Tool::Pen ? 18. : 52.;
+        Gesture g(p, opt, {{10, y}, .7});
+        for (int x = 20; x < 173; x += 5)
+            g.feed({{double(x), y}, .82});
+        require(g.finish({{181, y}, .8}), "trace brush refused");
+        auto stored = geometry(doc);
+        require(!stored.empty() && std::ranges::all_of(stored, [&](auto& stroke) { return stroke.color == color; }),
+                "wrong ink stored in trace geometry");
+    }
+    auto data = decode_cel(encode_cel(doc.data));
+    auto strokes = brush::drawing_strokes(data.layers.at(owner), index);
+    require(strokes.size() == 2 && std::ranges::all_of(strokes, [&](auto& line) { return line.color == color; }),
+            "fixed plane ink lost on save");
+    const auto& attached = doc.data.active_plane()->ink;
+    require(attached && !attached->strokes.empty(), "no material record");
+    const auto& drawn = *attached->strokes.back();
+    require(drawn.color == drawn.secondary && drawn.color.r == std::uint16_t(color) &&
+                drawn.color.g == std::uint16_t(color >> 16) && drawn.color.b == std::uint16_t(color >> 32),
+            "fixed plane retained a different brush color");
+}
+void raster_tiles() {
+    constexpr int w = 564, h = 313;
+    for (int variant = 0; variant < 3; ++variant) {
+        auto p = Project::create(w, h, 200, 1, false);
+        auto& d = *p.active().document;
+        d.data.active_plane()->raster->set_pixel(240, 143, Pixel::rgba8(45, 33, 104, 158));
+        const auto initial = d.data;
+        auto surface = std::make_shared<StrokeSurface>();
+        PreviewOptions options;
+        options.retain_edit_buffers = true;
+        surface->base = std::make_shared<PreviewScene>(d.data, nullptr, nullptr, options);
+        StrokeOptions s;
+        s.tool = variant ? Tool::Pen : Tool::Pencil;
+        s.pencil_px = s.pen.width_px = 9;
+        s.color = 0xffff3222ccca1222ull;
+        s.pen.sampling = variant == 2;
+        s.pen.direct_draw = variant == 1;
+        s.pen.pressure = true;
+        auto point = [](int n) {
+            const double t = n / 100.;
+            return VectorBrushStrokeSample{{20. + 520. * (1. - std::abs(2 * t - 1)), 150. + 124 * std::sin(11 * t)},
+                                           .58 + .4 * std::cos(14 * t)};
+        };
+        Gesture live(p, s, point(0), {}, surface), whole(p, s, point(0));
+        for (int i = 1; i < 100; ++i) {
+            live.feed(point(i));
+            whole.feed(point(i));
+            if (i % 11)
+                continue;
+            auto part = live.preview(), full = whole.preview();
+            require(part && full && !part->tiles.empty(), "no raster tile preview");
+            same_coverage(initial, *part, *full);
+        }
+        require(!d.can_undo() && initial.active_plane()->raster->same_pixels(*d.data.active_plane()->raster),
+                "raster preview leaked");
+        std::optional<Patch> final;
+        require(live.finish(point(100), &final) && final && !final->tiles.empty(), "no raster commit tiles");
+        Rect page{0, 0, w, h};
+        same_coverage(initial, *final, Patch{page, PreviewScene(d.data).render_layers(page).pixels()});
+        auto saved = *d.data.active_plane()->raster;
+        d.undo();
+        require(!d.can_undo() && d.data.active_plane()->raster->same_pixels(*initial.active_plane()->raster),
+                "raster tile rollback");
+        d.redo();
+        require(d.data.active_plane()->raster->same_pixels(saved), "raster tile redo");
+    }
+}
+void raster_replay(const fs::path& path) {
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](auto start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); };
+    for (auto tool : {Tool::Pencil, Tool::Pen})
+        for (bool smooth : {false, true}) {
+            if (tool == Tool::Pencil && smooth)
+                continue;
+            auto p = Project::open(path);
+            auto& d = p.active().document->data;
+            auto* plane = d.active_plane();
+            if (!plane || !plane->raster || !d.layers.at(d.current_layer).common.flags[1])
+                throw std::runtime_error("choose a visible raster drawing for the replay");
+            const auto w = d.base.width(), h = d.base.height();
+            constexpr int count = 168;
+            auto packet = [&](int n) {
+                const auto t = n / double(count);
+                return VectorBrushStrokeSample{{w * (.18 + .62 * t), h * (.5 + .18 * std::sin(9 * t))},
+                                               .54 + .4 * std::sin(12 * t)};
+            };
+            StrokeOptions opts;
+            opts.tool = tool;
+            opts.color = 0xffff33332222bbbbull;
+            opts.pencil_px = opts.pen.width_px = 5;
+            opts.physical_width = false;
+            opts.pen.sampling = smooth;
+            opts.pen.direct_draw = !smooth;
+            opts.pen.pressure = true;
+            auto surface = std::make_shared<StrokeSurface>();
+            PreviewOptions display;
+            display.retain_edit_buffers = true;
+            display.drawing_vector_antialias = true;
+            surface->base = std::make_shared<PreviewScene>(d, nullptr, nullptr, display);
+            auto start = Clock::now();
+            Gesture stroke(p, opts, packet(0), {}, surface);
+            const auto begin = ms(start);
+            double edit = 0, live = 0;
+            std::vector<double> latency;
+            std::size_t pixels = 0;
+            std::map<TileCoord, std::shared_ptr<const TilePatch>> displayed;
+            for (int n = 1; n < count; ++n) {
+                start = Clock::now();
+                stroke.feed(packet(n));
+                edit += ms(start);
+                auto painted = Clock::now();
+                if (n % 2 == 0)
+                    if (auto patch = stroke.preview()) {
+                        pixels += patch->pixels.size();
+                        for (auto& [coord, tile] : patch->tiles) {
+                            if (displayed[coord] != tile)
+                                pixels += tile->pixels.size();
+                            displayed[coord] = tile;
+                        }
+                    }
+                live += ms(painted);
+                latency.push_back(ms(start));
+            }
+            start = Clock::now();
+            std::optional<Patch> final;
+            require(stroke.finish(packet(count), &final), "raster replay did not commit");
+            const double end = ms(start);
+            std::sort(latency.begin(), latency.end());
+            std::cout << (tool == Tool::Pencil ? "pencil"
+                          : smooth             ? "sampled pen"
+                                               : "direct pen")
+                      << " " << w << "x" << h << " layers=" << d.layers.size() << " begin=" << begin << " feed=" << edit
+                      << " preview=" << live << " p95=" << latency[latency.size() * 95 / 100]
+                      << " max=" << latency.back() << " up=" << end << " ms pixels=" << pixels << std::endl;
+        }
+}
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--raster-replay") {
+            raster_replay(fs::path(argv[2]));
+            return 0;
+        }
         vector();
         slide_fill();
         correction_bitmap();
         material_bitmaps();
         raster();
+        raster_tiles();
+        fixed_trace_ink();
         adjust();
         correction_ranges();
         fitted_joins();

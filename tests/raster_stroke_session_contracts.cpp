@@ -55,6 +55,51 @@ void operator delete[](void* value, std::size_t) noexcept {
 int main() {
     try {
         using namespace retas;
+        // Recompose the full mask against the press-time image at each
+        // reversal. Revisiting a translucent pixel must not deepen its ink.
+        for (bool sampled : {false, true}) {
+            auto config = runtime(9, 20);
+            config.operation_mode = sampled ? 1 : 2;
+            config.sampling_enabled = sampled;
+            config.sampling_level = 2;
+            config.pressure_on = true;
+            config.pattern = RasterStrokePattern::Circle;
+            config.circle_antialias = true;
+            config.terminal = RasterStrokeTerminal::Blend;
+            config.writeback_mode_raw = 1;
+            auto color = Pixel::rgba8(115, 217, 34, 186);
+            Raster source(540, 95);
+            for (int y = 12; y < 75; ++y)
+                for (int x = 230; x < 289; ++x)
+                    source.set_pixel(x, y, Pixel::rgba8(221, 33, 45, 131));
+            RasterStrokeSession stroke(source, config, color);
+            check(stroke.begin({18, 18}, .7).handled, "start a translucent stroke");
+            int n = 0;
+            for (auto at :
+                 {Point{118, 40}, Point{242, 58}, Point{270, 62}, Point{455, 77}, Point{519, 44}, Point{314, 39},
+                  Point{248, 49}, Point{218, 29}, Point{262, 34}, Point{284, 55}, Point{109, 71}}) {
+                auto before = stroke.raster();
+                auto result = stroke.append(at, .24 + .18 * (++n % 5));
+                check(result.handled && !result.cancelled, "paint through reversal");
+                const auto temporary = stroke.temporary_layers();
+                const auto& mask = *temporary->raster->planes[0].raster;
+                for (int y = 0; y < source.height; ++y)
+                    for (int x = 0; x < source.width; ++x) {
+                        auto expected = source.pixel(x, y);
+                        const auto alpha = mask.pixel(x, y).a;
+                        if (alpha) {
+                            auto ink = color;
+                            ink.a = std::uint16_t(std::uint64_t(ink.a) * alpha / 65535);
+                            expected = raster_stroke_mix_pixel(expected, ink, 32, config.terminal, ink.a >> 8);
+                        }
+                        if (expected != stroke.raster().pixel(x, y))
+                            throw std::runtime_error("coverage differs from a full paint over the original");
+                        if (expected != before.pixel(x, y) && !result.dirty.contains(x, y))
+                            throw std::runtime_error("packet omitted a changed or retracted pixel");
+                    }
+            }
+            check(stroke.finish({75, 65}, 0.).handled && stroke.changed(), "finish a translucent stroke");
+        }
         Raster original(32, 16);
         RasterStrokeSession session(original, runtime(), red);
         auto output = session.begin({2, 5});

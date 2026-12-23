@@ -671,7 +671,8 @@ void App::subtool_panel(Box bounds) {
                 return;
             auto prior = shelf_hover;
             shelf_hover = {};
-            if (e.type != Cancel && (moved || std::hypot(e.position.x - down->x, e.position.y - down->y) > 5)) {
+            if (e.type != Cancel &&
+                (moved || std::hypot(e.position.x - down->x, e.position.y - down->y) > ui::drag_threshold(e.device))) {
                 moved = true;
                 s.claim_drag();
                 auto [surface, point] = drop_position(e);

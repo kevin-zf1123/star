@@ -49,6 +49,12 @@ struct PageDrag {
     enum Button { None, Rotate, Close, Previous, Next, Through, Single, Extra } button{};
     bool drew{}, finish{};
     bool return_on_release{};
+    std::chrono::steady_clock::time_point resting_since{};
+    bool keep_page{};
+    bool rested(std::chrono::steady_clock::time_point now) const {
+        return axis == Page && index != start_index && resting_since != std::chrono::steady_clock::time_point{} &&
+               now - resting_since >= std::chrono::seconds(1);
+    }
     ui::Rect initial_box, moving_box;
     DrawingId dragged{};
     bool vertical{};
@@ -84,6 +90,8 @@ struct PagerState {
     std::array<std::string, 3> suffix_fields;
     std::shared_ptr<const std::vector<PagerLane>> tracks;
     PagerKey tracks_key;
+    std::size_t selected_track{};
+    std::optional<PagerPage> track_draft;
     DrawingId background_draft{};
     bool show_background_draft{};
     DrawingId background{};

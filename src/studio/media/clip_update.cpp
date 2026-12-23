@@ -1,5 +1,6 @@
 #include "clip_frames.hpp"
 #include "clip_layout.hpp"
+#include "clip_light.hpp"
 #include "clip_media_write.hpp"
 #include "clip_output.hpp"
 #include "clip_tiles.hpp"
@@ -119,6 +120,7 @@ class NativeWriter {
     ClipStore file;
     ReaderState input;
     std::optional<ClipTiles> tiles;
+    LightTargets lights;
     Id active{}, first_cel{}, first_track{};
     bool refresh_preview{}, resized{};
     std::optional<AnimationPaper> previous_frames;
@@ -314,9 +316,14 @@ class NativeWriter {
                                (std::clamp(layer.common.opacity, 0, 100) * 256 + 50) / 100, id) == 1);
             refresh_preview = true;
         }
+        if (layer.appearance.clipped != old.appearance.clipped) {
+            retain(file.change("UPDATE Layer SET LayerClip=? WHERE MainId=?", int(layer.appearance.clipped), id) == 1);
+            refresh_preview = true;
+        }
         if (layer.appearance.blend != old.appearance.blend) {
-            retain(layer.appearance.blend <= 26 && file.change("UPDATE Layer SET LayerComposite=? WHERE MainId=?",
-                                                               int(layer.appearance.blend), id) == 1);
+            retain((layer.appearance.blend <= 26 || layer.appearance.blend == 36) &&
+                   file.change("UPDATE Layer SET LayerComposite=? WHERE MainId=?", int(layer.appearance.blend), id) ==
+                       1);
             refresh_preview = true;
         }
         if (!same_contents(layer, old)) {
@@ -419,6 +426,7 @@ class NativeWriter {
             row.visible = l.common.flags[1] && l.appearance.visible();
             row.opacity = unsigned((std::clamp(l.common.opacity, 0, 100) * 256 + 50) / 100);
             row.mode = l.appearance.blend;
+            row.clipped = l.appearance.clipped;
             locked = bool(l.common.flags[0]);
         }
         file.row("Layer(MainId,CanvasId,LayerName,LayerType,LayerLock,LayerClip,LayerMasking,LayerOffsetX,"
@@ -426,9 +434,9 @@ class NativeWriter {
                  "LayerFolder,LayerVisibility,LayerSelect,LayerNextIndex,LayerFirstChildIndex,LayerUuid,"
                  "AnimationFolder,DrawToRenderOffscreenType,VectorNormalStrokeIndex,VectorNormalType,"
                  "MixSubColorForEveryPlot,DrawColorEnable)",
-                 id, input.canvas_id, title, row.type, locked, 0, folder ? 32 : 0, 0, 0, 0, 0, row.opacity, row.mode,
-                 folder, int(row.visible), 0, 0, 0, row.uuid, int(animated), row.vector ? 10 : 0, 0, 0, int(row.vector),
-                 int(row.vector));
+                 id, input.canvas_id, title, row.type, locked, int(row.clipped), folder ? 32 : 0, 0, 0, 0, 0,
+                 row.opacity, row.mode, folder, int(row.visible), 0, 0, 0, row.uuid, int(animated), row.vector ? 10 : 0,
+                 0, 0, int(row.vector), int(row.vector));
         if (d) {
             const auto& l = d->layers.at(index);
             if (row.vector)
@@ -683,7 +691,7 @@ class NativeWriter {
             refresh_preview = true;
         }
     }
-    void art(const DocumentData& d, bool current, Id owner, std::string_view label = {}) {
+    Id art(const DocumentData& d, bool current, Id owner, std::string_view label = {}) {
         retain(d.base.width() == int(input.w) && d.base.height() == int(input.h) && d.base.dpi == input.dpi);
         Id cel = input.nodes.at(owner).animation ? 0 : owner;
         for (const auto& layer : d.layers) {
@@ -801,6 +809,7 @@ class NativeWriter {
             retain(!label.empty());
             retain(file.change("UPDATE Layer SET LayerName=? WHERE MainId=?", label, cel) == 1);
         }
+        return cel;
     }
     void artwork() {
         if (book.still) {
@@ -809,8 +818,11 @@ class NativeWriter {
             for (const auto& track : book.tracks) {
                 const auto owner = source_track(track);
                 retain(owner && input.nodes.contains(owner) && owner != input.root);
-                for (const auto& film : track.films)
-                    art(film.drawing, film.current, owner, film.name);
+                for (const auto& film : track.films) {
+                    auto id = art(film.drawing, film.current, owner, film.name);
+                    if (!film.light_key.empty())
+                        lights.try_emplace(film.light_key, id);
+                }
                 auto& layer = input.nodes.at(owner);
                 retain(layer.animation != track.stationary);
                 if (layer.name != track.name)
@@ -1083,6 +1095,93 @@ class NativeWriter {
                 refresh_preview = true;
             }
         }
+    }
+    void paper_color() {
+        if (input.paper == book.paper)
+            return;
+        retain(book.paper.has_value());
+        const auto& paper = *book.paper;
+        const auto& rgb = paper.color;
+        file.ensure("Project",
+                    {"DefaultPageUsePaper", "DefaultPagePaperRed", "DefaultPagePaperGreen", "DefaultPagePaperBlue"});
+        retain(
+            file.change(
+                "UPDATE Project SET DefaultPageUsePaper=1,DefaultPagePaperRed=?,DefaultPagePaperGreen=?,DefaultPagePaperBlue=?",
+                rgb[0], rgb[1], rgb[2]) == 1);
+        file.ensure("Layer", {"DrawColorMainRed", "DrawColorMainGreen", "DrawColorMainBlue", "DrawColorEnable"});
+        if (input.paper_id) {
+            retain(file.change("UPDATE Layer SET DrawColorMainRed=?,DrawColorMainGreen=?,DrawColorMainBlue=?,"
+                               "DrawColorEnable=1,LayerVisibility=?,LayerOpacity=? WHERE MainId=? AND LayerType=1584",
+                               rgb[0], rgb[1], rgb[2], int(paper.visible), paper.opacity, input.paper_id) == 1);
+        } else {
+            // A transparent CLIP needs one native bottom paper and a
+            // stationary paper track on every already published timeline.
+            file.ensure("Layer", {"DrawToRenderOffscreenType", "SpecialRenderType", "DrawToRenderMipmapType",
+                                  "MoveOffsetAndExpandType", "FixOffsetAndExpandType", "RenderBoundForLayerMoveType",
+                                  "SetRenderThumbnailInfoType", "DrawRenderThumbnailType", "MonochromeFillInfo"});
+            const auto id = file.allocate("Layer");
+            const auto uuid = make_uuid();
+            auto entries = children(input.root);
+            const auto next = entries.empty() ? Id{} : entries.front();
+            auto [it, inserted] = input.nodes.try_emplace(id);
+            retain(inserted && id <= INT_MAX);
+            auto& row = it->second;
+            row.uuid = layer_uuid(uuid);
+            row.next = next;
+            row.name = paper.name;
+            row.type = 1584;
+            row.visible = paper.visible;
+            row.opacity = paper.opacity;
+            write_paper_layer(file, *tiles, int(id), next, uuid, paper);
+            entries.insert(entries.begin(), id);
+            connect(input.root, std::move(entries));
+            input.paper_id = id;
+            for (std::size_t p = 0; p < previous.pages.size(); ++p) {
+                const auto timeline = previous.pages[p];
+                Query q(file.db(), "SELECT BankId,FirstTrack FROM TimeLine WHERE MainId=?");
+                q.bind(1, timeline);
+                retain(q.step());
+                ImportedTrack lane;
+                lane.stationary = true;
+                auto track = file.allocate("Track");
+                write_art_track(file, book.timelines.at(p), 0, lane, track, q.integer("BankId"), timeline,
+                                q.integer("FirstTrack"), uuid, 2003);
+                retain(file.change("UPDATE TimeLine SET FirstTrack=? WHERE MainId=?", track, timeline) == 1);
+            }
+        }
+        input.paper = paper;
+        refresh_preview = true;
+    }
+    void prepare_timing() {
+        if (book.timelines.empty())
+            return;
+        // A still may have no animation structures at all. Create only native
+        // records and keep all of the original layer and resource identities.
+        file.ensure("AnimationCutBank", {"FirstTimeLine", "CurrentIndex", "Enable"});
+        file.ensure("TimeLine", {"SmallestStartFrame", "BiggestEndFrame"});
+        file.ensure("Track", {"TrackActionMixer2", "TrackActionMixer2Size", "TrackOptionFlag"});
+        Query bank(file.db(), "SELECT MainId FROM AnimationCutBank ORDER BY MainId LIMIT 1");
+        if (bank.step())
+            return;
+        file.ensure("Project", {"ProjectCutBank"});
+        Id id = 2;
+        {
+            Query project(file.db(), "SELECT ProjectCutBank FROM Project LIMIT 1");
+            retain(project.step());
+            if (auto prior = project.integer("ProjectCutBank"); prior > 0)
+                id = prior;
+        }
+        if (!previous.pages.empty()) {
+            Query old(file.db(), "SELECT BankId FROM TimeLine WHERE MainId=?");
+            old.bind(1, previous.pages.front());
+            retain(old.step() && old.integer("BankId") > 0);
+            id = old.integer("BankId");
+        }
+        retain(id > 0 && id < INT_MAX);
+        file.row("AnimationCutBank(MainId,FirstTimeLine,CurrentIndex,Enable)", id,
+                 previous.pages.empty() ? Id(0) : previous.pages.front(), book.selected, 1);
+        retain(file.change("UPDATE Project SET ProjectCutBank=?", id) == 1);
+        file.change("UPDATE ElemScheme SET MaxIndex=? WHERE TableName='AnimationCutBank' AND MaxIndex<?", id, id);
     }
     void timing() {
         retain(previous.pages.size() <= book.timelines.size());
@@ -1403,7 +1502,7 @@ public:
         : book(source), code(enc), previous(before), updated(after), chunks(original), file(original, chunks),
           input(chunks, file.db()) {
         input.load();
-        retain(input.canvas_id == 1 && input.paper == book.paper);
+        retain(input.canvas_id == 1);
         if (book.work_time_ms != input.work_time_ms) {
             file.ensure("Canvas", {"CanvasWorkTime"});
             retain(file.change("UPDATE Canvas SET CanvasWorkTime=? WHERE MainId=?", book.work_time_ms,
@@ -1415,6 +1514,8 @@ public:
                 if (!ok)
                     it->second = 0;
             }
+        updated.light_pins = before.light_pins;
+        std::erase_if(updated.light_pins, [](const auto& pair) { return pair.first.expired(); });
         updated.pages = before.pages;
         updated.pen = before.pen;
         previous_frames = read_frames(input);
@@ -1434,7 +1535,9 @@ public:
         tiles.emplace(file, int(input.w), int(input.h));
     }
     Bytes publish(bool media_changed) {
+        prepare_timing();
         artwork();
+        paper_color();
         timing();
         if (book.frames_on_paper != previous_frames || (resized && book.frames_on_paper))
             write_frames(file, book.frames_on_paper, input.w, input.h);
@@ -1455,6 +1558,8 @@ public:
         extend_composition();
         preview();
         new_brushes.finish();
+        if (book.light_table && (book.light_changed || first_cel || resized))
+            write_light_table(file, *tiles, book, lights, input.w, input.h, &updated);
         return file.finish();
     }
 };

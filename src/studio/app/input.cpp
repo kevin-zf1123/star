@@ -430,6 +430,7 @@ ProcessSettings read_process(const ToolRecipe& desc, const Json& cfg) {
         s.view.snap = cfg.value("snap", s.view.snap);
         s.view.degrees = integer("degrees", s.view.degrees, 1, 180);
         s.view.reset_on_double = cfg.value("resetOnDouble", s.view.reset_on_double);
+        s.view.reset_on_repeat = cfg.value("resetOnRepeat", s.view.reset_on_repeat);
         s.view.reverse = cfg.value("reverse", s.view.reverse);
         s.view.preview = cfg.value("preview", s.view.preview);
         s.view.stride = integer("stride", s.view.stride, 1, 256);
@@ -664,6 +665,7 @@ Json process_settings(const ProcessSettings& s) {
         result.update(Json{{"degrees", s.view.degrees},
                            {"snap", s.view.snap},
                            {"resetOnDouble", s.view.reset_on_double},
+                           {"resetOnRepeat", s.view.reset_on_repeat},
                            {"reverse", s.view.reverse},
                            {"stride", s.view.stride},
                            {"preview", s.view.preview},
@@ -1265,10 +1267,6 @@ InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bo
     if (auto it = j.find("selectionTools"); it != j.end()) {
         auto& t = *it;
         p.wand.create_type = std::clamp(t.value("combine", 0), 0, 3);
-        auto key = t.value("modifier", 0u);
-        if (key == 1 || key == 2 || key == 4 || key == 32)
-            p.selection_mask = key;
-        p.selection_action = std::min(4u, t.value("modifierAction", 4u));
         p.wand.color_margin = std::clamp(t.value("tolerance", 0), 0, 255);
         p.wand.close_gap_on = t.value("gap", false);
         p.wand.close_gap_px = std::max(0, t.value("gapPx", p.wand.close_gap_px));
@@ -1421,8 +1419,6 @@ std::string InputProfile::encoded(const StrokeOptions& options) const {
     j["copyViewModifier"] = clone_mask;
     j["floatViewModifier"] = float_mask;
     j["selectionTools"] = {{"combine", wand.create_type},
-                           {"modifier", selection_mask},
-                           {"modifierAction", selection_action},
                            {"tolerance", wand.color_margin},
                            {"gap", bool(wand.close_gap_on)},
                            {"gapPx", wand.close_gap_px},
@@ -1650,13 +1646,13 @@ ToolSize tool_size(Tool tool, StrokeOptions& o, InputProfile& profile) {
         if (t == Tool::Ink || (p.input != Form::Brush && !follows_trace(t) && t != Tool::Figure && t != Tool::Effects &&
                                t != Tool::Comic))
             return {};
-        return {&p.diameter, &p.millimeters, metric, 2048, 260, .1};
+        return {&p.diameter, &p.millimeters, metric, 2048, 260};
     }
     if (tool >= Tool::Mix) {
         if (auto s = profile.edit_slot(profile.current(tool));
             s && (s->options.process.input == Form::Brush || follows_trace(tool))) {
             auto& p = s->options.process;
-            return {&p.diameter, &p.millimeters, metric, 2048, 260, .1};
+            return {&p.diameter, &p.millimeters, metric, 2048, 260};
         }
         return {};
     }
@@ -1882,16 +1878,11 @@ unsigned native_key(ui::Key key) {
         return '>';
     return unsigned(key);
 }
-bool InputProfile::selection_chord(Tool output, unsigned mask) const {
-    return selection_mask && mask == selection_mask &&
-           (output == Tool::SelectRegion || output == Tool::Rectangle || output == Tool::Wand ||
-            output == Tool::Trace || output == Tool::SelectLine);
-}
-unsigned InputProfile::selection_mode(Tool output, unsigned base, unsigned mask) const {
-    if (!selection_chord(output, mask))
+unsigned InputProfile::selection_mode(Tool output, unsigned base, unsigned action) const {
+    if (!selection_output(output) || !selection_effect(action))
         return base;
-    if (selection_action < 4)
-        return selection_action;
+    if (action != SelectToggle)
+        return action - SelectReplace;
     return base == unsigned(SelectionCombine::Subtract) ? unsigned(SelectionCombine::Add)
                                                         : unsigned(SelectionCombine::Subtract);
 }
@@ -1934,9 +1925,12 @@ void InputProfile::assign(ModifierRule r) {
 const ModifierRule* InputProfile::resolve(unsigned tool, unsigned layer, unsigned mask, std::string_view sub) const {
     if (!mask || mask >= 64 || ((mask & 8) && !(flags & 16)))
         return nullptr;
+    const auto family = native_tool(tool);
+    const bool selection = !tool || (family && selection_output(target(*family, sub)));
     auto lookup = [&](unsigned t, unsigned l, std::string_view s = "") -> const ModifierRule* {
         for (const auto& rule : rules)
-            if (rule.tool == t && rule.layer == l && rule.mask == mask && rule.subtool == s)
+            if (rule.tool == t && rule.layer == l && rule.mask == mask && rule.subtool == s &&
+                (selection || !selection_effect(rule.action)))
                 return &rule;
         return nullptr;
     };

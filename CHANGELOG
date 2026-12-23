@@ -1,3 +1,38 @@
+STAR 0.5.55
+
+Files and pictures
+- Open JPEG, PNG and TIFF images as editable RGB drawings. Create a drawing from the clipboard with its own white paper layer.
+- Keep editable PSD layers, groups, clipping and supported masks. Report effects that need a raster preview.
+- Drop an external file on the canvas to open it, on Layers to insert its image, or on the light table to register it.
+- Keep local recovery for network projects and leave writes to the network volume to manual saves.
+
+CLIP and sub views
+- Save light-table registrations and paper color in CLIP. Keep per-reference display choices in the same document.
+- Keep the second sub view open when switching to its gallery while another sub view displays a layered CLIP.
+- Switch Apply camera independently in each sub view. Sample only the region needed by the camera, including the bicubic filter margin.
+- Read the original timeline in templates with clipped correction layers. Add timelines to still images and files with older timing tables, then save and reopen them.
+
+Drawing
+- Reduce input and preview work on long raster pencil and pen strokes. Update the changed coverage, including pixels removed from a provisional curve.
+- Keep T junctions and sharp V corners when correcting vector joins. Store the fixed trace color in new vector strokes and brush records.
+- Adjust physical widths in 0.01 mm increments. Choose selection actions in Modifier keys for tools with selection output.
+- Create a shadow guide from the command bar. Select its default tool and pick the nearest favorite color from the guide. Keep layer controls still when visibility changes.
+- Preview opacity and tone adjustments while dragging. Recognize pen-tip double taps and reset rotation by pressing the Rotate shortcut twice.
+- Show the frontmost trace plane first. Match pen drag tolerances to tip taps and keep panel scrolling from changing dropdown values.
+
+Light table and timing
+- Move the current cel among its references and adjust its visibility, halftone and opacity. Set Multiply per reference and retain each drawing’s stack.
+- Shrink the canvas before fanning out the pages. Drop ahead of the first sheet or between sheets. The light-table list uses an insertion marker.
+- Toggle track visibility in the timeline, drag sibling rows to reorder the canvas and motion preview, or restore Xsheet order. Finished exports keep their original order.
+- Pan from row labels, reference video, the ruler or empty grid space. Pick a track from the flipper header and hold a page for one second to stay on it.
+- Pause on the presented frame and draw immediately. Pan, rotate or zoom during playback. Tap Space to play or pause on release and hold it for a temporary tool.
+- Set paper color below the timeline. Save it as project metadata without changing DGA drawings.
+- Keep the playhead and scrubber together in horizontal and vertical compact timelines.
+
+Compact workspace
+- Use size and opacity or strength arcs on supported tools. Read sizes in the active tool’s units. Switch between the color wheel and palette in place.
+- Flick orbs to an edge and hover to reveal them. Tab and a four-finger tap toggle the menu and edge orbs. Swipe down or up with four fingers to enter or leave compact mode.
+
 STAR 0.5.54
 
 Drawing and review

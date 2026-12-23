@@ -855,9 +855,11 @@ void App::paint_transform(ui::Painter& p) {
         }
     } else if (state.lighting()) {
         auto clip = p.clipped(paper_transform.bounds(paper));
-        const auto& table = preferences_.table;
-        const auto visible = project.references();
+        auto visible = project.references();
+        std::ranges::reverse(visible);
         for (auto row : visible) {
+            auto table = preferences_.table;
+            table.multiply = row.multiply.value_or(table.multiply);
             if (!state.includes(row))
                 continue;
             reference_color(row);

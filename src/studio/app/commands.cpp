@@ -280,6 +280,9 @@ void App::mode_change(Mode next) {
     rebuild = true;
 }
 void App::select_tool(Tool next) {
+    if (motion && keys.target(next) != Tool::Hand && keys.target(next) != Tool::Zoom &&
+        keys.target(next) != Tool::Rotate)
+        leave_motion();
     size_preview.until = {};
     if (popup_view && panels.layout.panels.at(popup_view).kind != Panel::Subtools)
         close_popup_panel();
@@ -339,6 +342,8 @@ void App::select_tool(Tool next) {
     rebuild = true;
 }
 int App::command(unsigned op) {
+    if (motion && op != RETAS_PREVIOUS && op != RETAS_NEXT)
+        leave_motion();
     if ((op == RETAS_UNDO || op == RETAS_REDO) && !gesture && !dragging && !opening.valid() && !dialog &&
         !file_view.modal() && replay_edit(op == RETAS_REDO))
         return RETAS_OK;

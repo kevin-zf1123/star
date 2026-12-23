@@ -50,12 +50,12 @@ void App::collect_playback_layers(PlaybackLayers& scope, const MotionSelection& 
     const auto& sheet = *project.sheet();
     scope.tracks.clear();
     scope.styles.clear();
-    if ((both_banks || stage_filtered()) && preferences_.all_tracks) {
+    if (mixed_timeline() && preferences_.all_tracks) {
         for (auto [item, style] : combined_tracks(&selection, preset)) {
             scope.tracks.push_back(item);
             scope.styles.push_back(style);
         }
-    } else if (both_banks || stage_filtered()) {
+    } else if (mixed_timeline()) {
         scope.tracks.emplace_back(bank, timeline_row());
     } else {
         scope.tracks = preset ? preset->tracks : selection.resolve(sheet.data(), bank, track);
@@ -101,7 +101,7 @@ void App::use_motion_cache() {
     playback_output.width = std::min(playback_output.width, clip.width);
     playback_output.height = std::min(playback_output.height, clip.height);
     if (motion_autoplay)
-        motion_toggle();
+        start_clock();
     motion_seek(motion_frame);
     rebuild = true;
 }

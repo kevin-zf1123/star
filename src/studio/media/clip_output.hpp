@@ -3,6 +3,8 @@
 
 namespace retas::studio::media::clip_detail {
 class ClipStore;
+class ClipTiles;
+void write_paper_layer(ClipStore&, ClipTiles&, int, std::int64_t, const Bytes&, const ClipPaper&);
 void write_stage_layer(ClipStore&, std::int64_t, const StageNode&, double frame, bool disable = false);
 void write_art_track(ClipStore&, const ImportedTimeline&, std::size_t, const ImportedTrack&, std::int64_t id,
                      std::int64_t bank, std::int64_t timeline, std::int64_t next, const Bytes& uuid, int kind,

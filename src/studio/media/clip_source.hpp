@@ -538,5 +538,6 @@ using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 Db database(Chunks&);
 void select_exposures(ReaderState&);
 spiderui::Picture vector_preview(ReaderState&, Id layer);
-spiderui::Picture native_preview(ReaderState&, Id owner, const TimelineStage* stage = nullptr, double frame = 0);
+spiderui::Picture native_preview(ReaderState&, Id owner, const TimelineStage* stage = nullptr, double frame = 0,
+                                 bool apply_camera = true);
 }  // namespace retas::studio::media::clip_detail

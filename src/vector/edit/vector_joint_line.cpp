@@ -618,11 +618,26 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
         smooth = platform == StylosInputPlatform::MacI386 ? int(binary64(distance + .5))
                                                           : legacy_rt_double_to_int(distance).value();
     }
-    const auto join_end = [&](const End& end, int length) {
+    const auto join_end = [&](const End& end, int length, bool interior_only = false) {
         use(end.plane);
         const auto hit = directed_query(e, end, scope, length);
         if (!hit)
             return false;
+        if (interior_only) {
+            // Fit only pairs of tips. For a T junction keep the ordinary
+            // directed probe and split, leaving the through line in place.
+            // Do not reattach a loop, weld an excluded end pair, or move
+            // an end that already meets the target.
+            if (hit->line == end.line || pos(e, end.vertex) == hit->point ||
+                !vertex_tag(layer.planes[hit->plane].family))
+                return false;
+            for (bool start : {true, false}) {
+                auto target = endpoint(e, hit->line, start, hit->plane);
+                auto q = pos(e, target.vertex);
+                if (std::hypot(double(q.x) - hit->point.x, double(q.y) - hit->point.y) <= 4.)
+                    return false;
+            }
+        }
         if (history) {
             history->planes.insert(end.plane);
             unite(history->display, e.line(end.line).archived_bounds);
@@ -685,6 +700,22 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
                 history->planes.insert(p);
             result.connectors += count;
             result.performed |= count > 0;
+        }
+        if (s.correct_join && (!history || history->moved.empty())) {
+            for (auto p : targets) {
+                use(p);
+                const auto ids = e.owner.lines;
+                for (int id : ids) {
+                    for (bool start : {true, false}) {
+                        if (!alive(e, id) || e.line(id).members.empty())
+                            break;
+                        if (join_end(endpoint(e, id, start, p), raw_gap, true)) {
+                            ++result.connectors;
+                            result.performed = true;
+                        }
+                    }
+                }
+            }
         }
         if (!result.performed)
             return result;

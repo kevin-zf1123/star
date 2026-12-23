@@ -157,6 +157,8 @@ struct Reference {
     Homography warp{};
     // Keep a manually adjusted follow row independent of subsequent defaults.
     bool follow_opacity_override{};
+    // Unset follows the preference for newly registered light-table sheets.
+    std::optional<bool> multiply;
     Homography matrix() const { return pose.matrix() * warp; }
     Reference transformed(const Homography& delta) const;
     bool operator==(const Reference&) const = default;
@@ -168,6 +170,14 @@ struct LightDisplay {
     unsigned earlier{0x22aa55}, later{0x378be6};
     std::set<int> steps{-1, 1};
     bool operator==(const LightDisplay&) const = default;
+};
+// The editable page is not a registration. Keep its local stack position
+// and preview-only style even when every reference is temporarily hidden.
+struct WorkingSheet {
+    std::size_t above{};
+    unsigned opacity{100};
+    bool visible{true}, half{};
+    bool operator==(const WorkingSheet&) const = default;
 };
 struct LightVersion {
     std::uint64_t revision{};
@@ -206,6 +216,7 @@ struct LightSnapshot {
     std::map<std::size_t, PageTracks> inactive;
     std::vector<Record> versions;
     TrackRoles track_roles;
+    std::map<std::string, WorkingSheet> working;
 };
 struct SavedLight {
     LightVersion version;
@@ -260,6 +271,7 @@ struct ImportedFilm {
     std::string name;
     DocumentData drawing;
     bool current{};
+    std::string light_key;
 };
 struct ImportedTrack {
     std::string name;
@@ -302,6 +314,8 @@ struct ImportedAnimation {
     std::optional<ClipPaper> paper;
     ExpressionColor expression{};
     std::shared_ptr<media::ClipLayout> source_layout;
+    std::optional<LightSnapshot> light_table;
+    bool light_changed{};
     std::optional<AnimationPaper> frames_on_paper;
     std::int64_t work_time_ms{};
 };
@@ -362,6 +376,9 @@ struct OpenOptions {
     DocumentData (*decode_reference)(const std::filesystem::path&){};
     // Only an explicitly chosen folder may become an empty project.
     bool allow_empty_folder{};
+    // A directly opened picture becomes a detached RGB drawing. Images
+    // discovered inside a cut keep their existing reference semantics.
+    DocumentData (*decode_picture)(const std::filesystem::path&, NativePreferenceEncoding, bool& simplified){};
 };
 // Read-only source pages belong to the cut, independently of the exposure grid.
 struct SheetImage {
@@ -413,7 +430,10 @@ class Project {
     std::optional<AnimationPaper> frames_on_paper_;
     ExpressionColor expression_{};
     bool clip_copy_required_{};
+    bool simplified_picture_{};
     static std::optional<Project> open_clip(const std::filesystem::path&, const OpenOptions&);
+    enum class InputKind { Document, TrackFile };
+    static Project read_input(const std::filesystem::path&, OpenOptions, std::stop_token, InputKind);
     ImportedAnimation clip_book(ScoreBank) const;
     void finish_clip(CutDelivery);
     std::filesystem::path root_, sheet_path_, source_, imported_from_;
@@ -473,11 +493,13 @@ class Project {
     void versions_changed();
     std::vector<Reference> manual_;
     std::map<DrawingId, std::vector<Reference>> local_;
+    std::map<DrawingId, WorkingSheet> working_;
     struct ClearedTables {
         std::uint64_t revision{}, mappings{};
         bool following{};
         std::vector<Reference> shared;
         std::map<DrawingId, std::vector<Reference>> local;
+        std::map<DrawingId, WorkingSheet> working;
     };
     std::optional<ClearedTables> cleared_tables_;
     unsigned table_opacity_{100};
@@ -511,6 +533,9 @@ public:
     Project& operator=(Project&&) = default;
     static Project create(int width, int height, double dpi, std::size_t count, bool drawing = true, OpenOptions = {});
     static Project create_single(const CutSpec&, OpenOptions = {});
+    static Project picture(DocumentData, std::string title, bool paper, OpenOptions = {});
+    bool simplified_picture() const { return simplified_picture_; }
+    void detach_import();
     static Project from_animation(ImportedAnimation, OpenOptions = {});
     const std::filesystem::path& import_origin() const { return imported_from_; }
     static Project create_cut(const CutSpec&, OpenOptions = {});
@@ -533,6 +558,8 @@ public:
             work_time_ms_ += ms;
     }
     const std::optional<ClipPaper>& clip_paper() const { return clip_paper_; }
+    bool set_paper_color(std::uint32_t rgb);
+    std::uint32_t paper_color() const;
     const std::optional<AnimationPaper>& animation_paper() const { return frames_on_paper_; }
     bool changed_timeline_settings() const { return page_generation_ != saved_pages_; }
     void animation_paper(std::optional<AnimationPaper> value) {
@@ -667,7 +694,10 @@ public:
     void reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared);
     // Gap is measured before removing the source. Crossing to the shared
     // list turns a sheet-driven row into a fixed, explicitly registered one.
-    bool move_reference(DrawingId, ReferenceScope from, ReferenceScope to, std::size_t gap);
+    bool move_reference(DrawingId, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above = false);
+    WorkingSheet working_sheet(DrawingId owner = 0) const;
+    bool set_working_sheet(DrawingId owner, WorkingSheet);
+    std::vector<Reference> light_rows(ReferenceScope) const;
     void unreference(DrawingId, std::optional<ReferenceScope> scope = {});
     std::vector<Reference> references(ReferenceScope) const;
     bool set_reference_opacity(DrawingId, unsigned percent, std::optional<ReferenceScope> scope = {});
@@ -707,7 +737,7 @@ public:
     bool unbind_film(std::string_view id);
     DrawingId pin(Version, std::filesystem::path local_source = {});
     DrawingId insert_reference(Version, DocumentData, std::string name, DrawingId owner, ReferenceScope,
-                               std::size_t gap, unsigned opacity);
+                               std::size_t gap, unsigned opacity, bool above = false);
     bool notify_version(DrawingId, Version);
     DrawingId update_pin(DrawingId);
     OriginalMatch original_at(std::size_t track, std::size_t frame) const;

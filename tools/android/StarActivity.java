@@ -25,6 +25,49 @@ import java.util.Map;
 import org.libsdl.app.SDLActivity;
 
 public final class StarActivity extends SDLActivity {
+    public long pictureClipboardVersion() {
+        android.content.ClipboardManager manager = getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipDescription desc = manager != null ? manager.getPrimaryClipDescription() : null;
+        return desc == null ? 0 : desc.getTimestamp();
+    }
+    public byte[] pictureClipboardUri() {
+        android.content.ClipboardManager manager = getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipData clip = manager != null ? manager.getPrimaryClip() : null;
+        if (clip == null) return null;
+        for (int i = 0; i < clip.getItemCount(); ++i) {
+            Uri uri = clip.getItemAt(i).getUri();
+            if (uri != null && "content".equals(uri.getScheme()))
+                return uri.toString().getBytes(StandardCharsets.UTF_8);
+        }
+        return null;
+    }
+    // The decoder runs on the import worker and reads only the URI from
+    // the explicit clipboard request. Do not enumerate the media library.
+    public int[] readClipboardPicture(byte[] address) throws IOException {
+        Uri uri = Uri.parse(new String(address, StandardCharsets.UTF_8));
+        android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        try (InputStream data = getContentResolver().openInputStream(uri)) {
+            android.graphics.BitmapFactory.decodeStream(data, null, options);
+        }
+        if (options.outWidth <= 0 || options.outHeight <= 0 ||
+                (long)options.outWidth * options.outHeight > 67108864L) return null;
+        options.inJustDecodeBounds = false;
+        options.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+        try (InputStream data = getContentResolver().openInputStream(uri)) {
+            android.graphics.Bitmap image = android.graphics.BitmapFactory.decodeStream(data, null, options);
+            if (image == null) return null;
+            try {
+                int w = image.getWidth(), h = image.getHeight();
+                int[] result = new int[Math.addExact(Math.multiplyExact(w,h),2)];
+                result[0] = w;
+                result[1] = h;
+                image.getPixels(result,2,w,0,0,w,h);
+                return result;
+            } finally { image.recycle(); }
+        }
+    }
+
     private static final int EXPORT_PROJECT = 0x5354;
     private static final int CSP_DIRECTORY = 0x5355;
     private volatile byte[] cspSelection;

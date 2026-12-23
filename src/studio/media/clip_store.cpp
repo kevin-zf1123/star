@@ -262,7 +262,7 @@ void ClipStore::ensure(std::string_view name, std::initializer_list<std::string_
     if (!editing() || (known_tables_.contains(name) && columns.size() == 0))
         return;
     auto table = std::ranges::find_if(tables, [&](const auto& t) { return name == t.name; });
-    if (table == std::end(tables) || name == "Project")
+    if (table == std::end(tables) || (name == "Project" && !known_tables_.contains(name)))
         throw std::logic_error("clip.invalidDocument");
     const auto owner = std::string(table->name);
     constexpr const char* types[] = {"", " INTEGER", " REAL", " TEXT", " BLOB"};
@@ -298,14 +298,19 @@ void ClipStore::ensure(std::string_view name, std::initializer_list<std::string_
             registered |= elements.text("TableName") == owner;
         if (!registered)
             row("ElemScheme(TableName,ElemType,MaxIndex)", owner, table->kind, 0);
-        if (owner == "CanvasItemBinary") {
-            bool linked = false;
-            Query links(db(), "SELECT TableName,ColumnName FROM ExternalTableAndColumnName");
-            while (links.step())
-                linked |= links.text("TableName") == owner && links.text("ColumnName") == "ItemBinaryData";
-            if (!linked)
-                row("ExternalTableAndColumnName", owner, "ItemBinaryData");
-        }
+    }
+    auto link = [&](std::string_view field) {
+        Query links(db(), "SELECT TableName,ColumnName FROM ExternalTableAndColumnName");
+        while (links.step())
+            if (links.text("TableName") == owner && links.text("ColumnName") == field)
+                return;
+        row("ExternalTableAndColumnName", owner, field);
+    };
+    if (owner == "CanvasItemBinary")
+        link("ItemBinaryData");
+    if (owner == "Track") {
+        link("TrackActionMixer");
+        link("TrackActionMixer2");
     }
     if (owner == "CanvasItem") {
         Query item(db(), "SELECT * FROM CanvasItem LIMIT 1");

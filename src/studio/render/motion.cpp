@@ -57,7 +57,9 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
     std::vector<std::size_t> indices(tracks.size());
     for (std::size_t i = 0; i < indices.size(); ++i)
         indices[i] = i;
-    if (!stage.nodes.empty()) {
+    // A styled display request already carries the preview's complete
+    // back-to-front order. Authored playback keeps its native stage order.
+    if (!stage.nodes.empty() && styles.empty()) {
         std::map<MotionTrack, std::size_t> order;
         for (auto id : stage.descendants(0)) {
             auto n = stage.find(id);
@@ -94,7 +96,7 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
                     continue;
                 auto& lane = project.draft_tracks()[row - rows.size()];
                 if (f == first || lane.keys.contains(f))
-                    held.id = lane.visible ? lane.at(f) : 0;
+                    held.id = (!styles.empty() || lane.visible) ? lane.at(f) : 0;
             } else if (f == first || (rows[row].cells.at(f).marker & 9)) {
                 auto id =
                     source == MotionSource::Display ? project.displayed(bank, row, f) : project.resolve(bank, row, f);

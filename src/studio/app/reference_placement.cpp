@@ -225,7 +225,7 @@ bool App::prepare_placement_preview(PlacementEdit& edit) {
         if (it == video_frame->pictures.end())
             return false;
         edit.source = it->second;
-        const std::span<const MediaClip> tracks = project.media().tracks();
+        const auto tracks = preview_media();
         const auto selected = std::ranges::find(tracks, edit.target.id, &MediaClip::id);
         if (selected == tracks.end())
             return false;

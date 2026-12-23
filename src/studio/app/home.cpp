@@ -136,7 +136,11 @@ TrackMix read_track_mix(const Json& values) {
             key.timeline = item.at("timeline").get<std::size_t>();
         if (auto video = item.find("media"); video != item.end() && video->is_number_unsigned())
             key.media = video->get<std::uint64_t>();
+        if (auto stage = item.find("stage"); stage != item.end() && stage->is_number_unsigned())
+            key.stage = stage->get<std::uint64_t>();
         TrackAppearance style;
+        if (number("position", 1000000))
+            style.position = item.at("position").get<unsigned>();
         style.opacity = item.at("percent").get<unsigned>();
         style.mode = PreviewReferenceMode(item.at("mode").get<unsigned>());
         if (auto flag = item.find("show"); flag != item.end() && flag->is_boolean())
@@ -159,6 +163,10 @@ Json write_track_mix(const TrackMix& settings) {
             row["timeline"] = key.timeline;
         if (key.media)
             row["media"] = *key.media;
+        if (key.stage)
+            row["stage"] = *key.stage;
+        if (style.position)
+            row["position"] = *style.position;
         if (style.visible)
             row["show"] = *style.visible;
         if (style.tint)
@@ -721,8 +729,8 @@ void App::home_page(Box b) {
     int slot = 0;
     auto action = [&](Id id, Glyph mark, const char* key, auto run, bool main = false, bool enabled = true) {
         const float cell = (side - 24) * .5f;
-        const float step = low ? std::clamp((b.h - 78) / 7.f, 23.f, 46.f)
-                               : std::min(48.f, (b.h - 121 - (b.h > 445 ? 104 : 8)) / (b.h > 476 ? 7.f : 6.f));
+        const float step = low ? std::clamp((b.h - 78) / 8.f, 23.f, 46.f)
+                               : std::min(48.f, (b.h - 121 - (b.h > 445 ? 104 : 8)) / (b.h > 476 ? 8.f : 7.f));
         Box bounds = portrait ? Box{b.x + 12 + slot % 2 * cell, action_y + (slot / 2) * 48, cell - 4, 43}
                               : Box{b.x + 16, action_y, side - 32, std::min(41.f, step - 2)};
         Widget button{id, 0, Kind::Button, bounds};
@@ -750,6 +758,7 @@ void App::home_page(Box b) {
         action(21005, Glyph::Back, "home.back", [this] { continue_project(); }, true);
     action(21002, Glyph::New, "cut.new", [this] { new_dialog(); }, !project_serial);
     action(21013, Glyph::File, "cut.single", [this] { cut_page(CutPage::Single); });
+    action(HomeClipboard, Glyph::Duplicate, "picture.fromClipboard", [this] { new_from_clipboard(); });
     action(21003, Glyph::File, "key_manager.open_file", [this] { pick_file(false); });
 #ifdef __ANDROID__
     action(21004, Glyph::Folder, "cut.local", [this] { cut_page(CutPage::Local); });

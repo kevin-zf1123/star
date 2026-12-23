@@ -72,7 +72,8 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
             }
             if (self->press && (e.type == Move || e.type == Up || e.type == Cancel)) {
                 auto& drag = *self->press;
-                if (e.type != Cancel && std::hypot(e.position.x - drag.down.x, e.position.y - drag.down.y) > 3)
+                if (e.type != Cancel &&
+                    std::hypot(e.position.x - drag.down.x, e.position.y - drag.down.y) > ui::drag_threshold(e.device))
                     drag.moved = true;
                 const auto next = drag.moved && e.type != Cancel ? self->locate(s, e.position) : std::nullopt;
                 if (self->drag_out && (drag.moved || e.type == Cancel))

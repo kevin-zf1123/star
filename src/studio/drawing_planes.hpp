@@ -8,6 +8,11 @@ void resolve_drawing_inks(Layer&);
 
 // Plane roles are archive identifiers, independent of display names, order,
 // visibility and the set of pixel formats accepted by a particular tool.
+// The native pen API can store the foreground swatch even on a fixed
+// plane. STAR records the same pigment that the drawing plane displays.
+inline bool fixed_vector_ink(const Plane& p) {
+    return !p.opaque && !p.raster && p.common.flags[4] && (p.family == 0x21210001 || p.family == 0x21220001);
+}
 inline bool is_line_bitmap(unsigned family) {
     return family == 0x11210001 || family == 0x11220001 || family == 0x11240001;
 }

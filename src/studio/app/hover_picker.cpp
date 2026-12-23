@@ -1,5 +1,6 @@
 #include "../../tools/vector/vector_sweep.hpp"
 #include "app.hpp"
+#include "../../tools/process_geometry.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -215,6 +216,20 @@ bool App::sweep_color(const ui::Event& e) {
     auto& scan = *color_sweep;
     if (id != scan.key.id || !project.current(scan.key) || scan.owner != owner.common.runtime_identity) {
         finish();
+        return true;
+    }
+    if (owner.family == 0x10040000 && !paper.empty()) {
+        scan.last = e.position;
+        if (e.type == Up) {
+            const auto pt = paper_transform.unmap(e.position);
+            finish();
+            ProcessSettings pick;
+            pick.input = Form::Point;
+            pick.diameter = 3;
+            pick_planes(
+                ToolPath{{(pt.x - paper.x) * d.base.width() / paper.w, (pt.y - paper.y) * d.base.height() / paper.h}},
+                pick);
+        }
         return true;
     }
     auto it = cache.find(id);

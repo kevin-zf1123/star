@@ -278,6 +278,7 @@ std::string Project::new_correction(DrawingId owner, FilmStage stage) {
         return bind_film(owner, item.id, stage);
     } catch (...) {
         local_.erase(item.id);
+        working_.erase(item.id);
         drawings_.pop_back();
         throw;
     }

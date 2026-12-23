@@ -323,7 +323,7 @@ void App::header(Box b) {
     }
     // Leave room for compact mode and the workspace picker even if a
     // narrow command panel can only fit the two outer capsules.
-    const float step = std::clamp(std::floor((w - x - 32) / 13), std::min(30.f, (w - x - 20) / 4), 34.f);
+    const float step = std::clamp(std::floor((w - x - 32) / 14), std::min(30.f, (w - x - 20) / 4), 34.f);
     const int slots = int((w - x - 32) / step);
     auto group = [&](int count) {
         const auto id = dynamic_id++;
@@ -339,7 +339,8 @@ void App::header(Box b) {
     const bool edit = !file_view.open && project.editable();
     auto* d = edit ? project.active().document.get() : nullptr;
     auto* grid = xview.open && !motion ? project.sheet() : nullptr;
-    const bool large = slots >= 13;
+    const bool shadow_button = slots >= 8;
+    const bool large = slots >= 14;
     const bool show_new = slots >= 12;
     const bool normal = slots >= 11;
     const bool small = slots >= 7;
@@ -378,13 +379,19 @@ void App::header(Box b) {
             20305, commands, pos(j), Glyph::CloseProject, tr("cut.close_current"), [this] { cut_page(CutPage::Close); },
             false, project_serial && !opening.valid() && !busy());
     if (small) {
-        auto history = group(2);
+        auto history = group(2 + int(shadow_button));
         icon(
             105, history, pos(0), Glyph::Undo, tr(grid ? "inspector.undo_sheet" : "layout.undo_on_this_drawing"),
             [this] { menu_action("EDIT_UNDO"); }, false, !motion && (grid ? grid->can_undo() : can_replay(false)));
         icon(
             106, history, pos(1), Glyph::Redo, tr(grid ? "inspector.redo_sheet" : "layout.redo_on_this_drawing"),
             [this] { menu_action("EDIT_REDO"); }, false, !motion && (grid ? grid->can_redo() : can_replay(true)));
+        if (shadow_button)
+            icon(
+                15727, history, pos(2), Glyph::Bucket, tr("shadow.new"), [this] { layer_command("STUDIO_NEW_SHADOW"); },
+                false,
+                d && d->data.dga && !d->data.unrestored_external_content && !motion && !grid &&
+                    std::ranges::find(d->data.layers, 0x10040000u, &Layer::family) == d->data.layers.end());
     }
     auto right = int(std::clamp(std::floor((w - x - 8) / step), 2.f, 5.f));
     x = std::max(x, w - right * step - 8);
@@ -922,8 +929,11 @@ void App::layout() {
             auto& view = pair.second;
             return view.kind == Panel::Subview && view.subview_mode == SubviewMode::Picture &&
                    view.image_id == row.first && panels.control(pair.first, SubviewImage) &&
-                   (!browsers.contains(pair.first) ||
-                    (browsers.at(pair.first).file.empty() && !browsers.at(pair.first).layer));
+                   (!browsers.contains(pair.first) || [&] {
+                       const auto& browser = browsers.at(pair.first);
+                       return browser.file.empty() && !browser.layer &&
+                              (!browser.scrub || !browser.scrub->last || !browser.scrub->error.empty());
+                   }());
         });
     });
     save_notice(v);

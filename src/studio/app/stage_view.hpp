@@ -31,6 +31,10 @@ struct StageListing {
     TimelineStage tree;
     std::vector<StageLine> lines;
     std::map<MotionTrack, std::size_t> slots;
+    std::map<StageId, std::vector<StageId>> siblings;
+    std::map<StageId, std::size_t> rank;
+    bool ordered{};
+    std::vector<MediaClip> ordered_media;
     bool matches(std::uint64_t id, std::uint64_t epoch, std::uint64_t revision, std::uint64_t movies,
                  std::uint64_t preview, std::size_t page, ScoreBank current, bool all) const {
         return project == id && epoch == version && score == revision && media == movies && mix == preview &&
@@ -45,7 +49,7 @@ struct StageSelector {
     TimelineStage tree;
     std::set<StageId> selection, defaults, folded;
     std::set<StageRole> folded_roles;
-    bool roles{}, grouping{};
+    bool roles{}, grouping{}, apply_camera{true};
     float left{}, right{};
 };
 struct StageEditor {

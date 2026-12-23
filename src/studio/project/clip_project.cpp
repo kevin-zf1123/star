@@ -194,7 +194,8 @@ void Project::finish_clip(CutDelivery result) {
     source_ = std::move(result.project_file);
     cut_name_ = utf8(source_.stem());
     clip_bytes_ = std::move(result.clip_bytes);
-    clip_paper_ = std::move(result.clip_paper);
+    if (page_generation_ == result.timelines.structure)
+        clip_paper_ = std::move(result.clip_paper);
     clip_layout_ = std::move(result.clip_layout);
     if (clip_layout_)
         for (std::size_t i = 0; i < pages_.size() && i < clip_layout_->stages.size(); ++i)

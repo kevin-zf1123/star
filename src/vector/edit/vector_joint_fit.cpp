@@ -82,7 +82,20 @@ struct Tail {
     std::vector<Sample> samples;
     Point inward;
     double length{};
+
+    // Estimate the tip direction over a short arc. Very short native spans
+    // can quantize to a grid step sideways on an otherwise straight leg.
+    Point tip_direction() const {
+        const double window = std::min(80., length * .25);
+        auto last = std::lower_bound(samples.begin() + 1, samples.end(), window,
+                                     [](const Sample& s, double distance) { return s.distance < distance; });
+        const auto& prev = *(last - 1);
+        auto p = lerp(prev.p, last->p, (window - prev.distance) / (last->distance - prev.distance));
+        return unit(p - samples.front().p);
+    }
 };
+
+constexpr double corner_cosine = .5;
 
 // Walk in logical order from the selected tip toward the retained ink.
 // Stop before a shared vertex. Fitting an incident line must never move a
@@ -125,6 +138,12 @@ std::optional<Tail> tail(Editor& e, int line, bool start, double reach, double l
             const auto span = q.length(e.budget);
             if (span < 1e-6)
                 continue;
+            // Preserve a hard vertex already inside the correction range.
+            // Leave its two incident tangents intact, just as at a junction.
+            if (!parts.empty() && dot(parts.back().curve.tangent(1), q.tangent(0)) < corner_cosine) {
+                done = true;
+                break;
+            }
             parts.push_back({id, forward, q, span});
             total += span;
             if (total >= sufficient) {
@@ -241,6 +260,42 @@ void approximate(JoinFit& fit, Point a, Point c, Point d, Point b, double lo, do
     arc(lerp(b, d, .75), b, hi);
 }
 
+// A corner has a position in common, but two independent tangents. Fit
+// each leg separately so a larger correction distance cannot round the V.
+// Restrict the intersection to the neighbourhood of the missing tips. Almost
+// parallel rays would otherwise create a long spike or erase a whole leg.
+bool corner_join(JoinFit& result, const Tail& left, const Tail& right, Point u, Point v, double weight, Budget budget) {
+    auto cross = [](Point p, Point q) { return p.x * q.y - p.y * q.x; };
+    const auto a = left.samples.front().p, b = right.samples.front().p;
+    auto apex = lerp(a, b);
+    const auto det = cross(u, v), gap = norm(b - a);
+    if (std::abs(det) > 1.e-6) {
+        const auto l = cross(b - a, v) / det, r = cross(u, b - a) / det;
+        auto in_range = [gap](double offset, double length) {
+            return std::abs(offset) <= 3.5 * gap && offset > -.5 * length;
+        };
+        if (in_range(l, left.length) && in_range(r, right.length))
+            apex = a + u * l;
+    }
+    apex = point(snap(apex));
+    const auto start = point(left.cut.anchor), end = point(right.cut.anchor);
+    if (norm(apex - start) < 2 || norm(apex - end) < 2)
+        return false;
+    const double dl = left.length + dot(apex - a, u), dr = right.length + dot(b - apex, v);
+    if (dl < 1 || dr < 1)
+        return false;
+    Fit first{start, apex, left.inward * -1., u};
+    Fit second{apex, end, v, right.inward};
+    first.collect(left, true, dl, weight);
+    second.collect(right, false, dr, weight);
+    auto [c, d] = first.controls();
+    auto [e, f] = second.controls();
+    const auto t = dl / (dl + dr);
+    approximate(result, start, c, d, apex, 0, t, budget);
+    approximate(result, apex, e, f, end, t, 1., budget);
+    return result.arcs.size() >= 2;
+}
+
 int cut(Editor& e, const JoinBoundary& edge) {
     const auto sc = e.sub(edge.subcurve);
     auto vertex = sc.vertex_a;
@@ -296,6 +351,13 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     Fit fit{point(left->cut.anchor), point(right->cut.anchor), left->inward * -1., right->inward};
     if (norm(fit.a - fit.b) < 4)
         return {};
+    JoinFit result{left->cut, right->cut, {}};
+    const auto u = left->tip_direction() * -1., v = right->tip_direction();
+    if (dot(u, v) < corner_cosine && norm(u) > .5 && norm(v) > .5) {
+        if (!corner_join(result, *left, *right, u, v, endpoint_weight, e.budget))
+            return {};
+        return result;
+    }
     const auto delta = right->samples.front().p - left->samples.front().p;
     // Overlapping tips describe the same portion twice. Register them in a
     // common parameter interval rather than tracing backwards through a loop.
@@ -307,7 +369,6 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     fit.collect(*left, true, span, endpoint_weight);
     fit.collect(*right, false, span, endpoint_weight);
     const auto [c, d] = fit.controls();
-    JoinFit result{left->cut, right->cut, {}};
     approximate(result, fit.a, c, d, fit.b, 0, 1, e.budget);
     if (result.arcs.empty())
         return {};

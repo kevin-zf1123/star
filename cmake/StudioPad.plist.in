@@ -40,6 +40,16 @@
       <key>LSItemContentTypes</key><array><string>org.retas-rebuild.star-project</string></array>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>Still Image or Photoshop Document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array>
+        <string>public.png</string><string>public.jpeg</string><string>public.tiff</string>
+        <string>com.adobe.photoshop-image</string><string>com.microsoft.bmp</string>
+        <string>com.truevision.tga-image</string><string>public.heic</string><string>org.webmproject.webp</string>
+      </array>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>Zipped STAR Cut</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>

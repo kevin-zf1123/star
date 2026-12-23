@@ -685,7 +685,7 @@ static JointLineResult apply_joint_line_impl(DocumentData& data, const JointLine
             throw std::invalid_argument("接线范围遮罩尺寸无效。");
         if (metric
                 ? (!std::isfinite(settings.gap_mm) || settings.gap_mm < .1 || settings.gap_mm > 5 ||
-                   !std::isfinite(settings.line_width_mm) || settings.line_width_mm < .1 || settings.line_width_mm > 2)
+                   !std::isfinite(settings.line_width_mm) || settings.line_width_mm < .01 || settings.line_width_mm > 2)
                 : (settings.gap_px < 1 || settings.gap_px > 50 || settings.line_width_px < 1 ||
                    settings.line_width_px > 20))
             throw std::invalid_argument("接线距离或线宽超出支持范围。");

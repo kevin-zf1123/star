@@ -6,6 +6,8 @@
 #include "retas/document.hpp"
 #include "retas/studio/project.hpp"
 #include "retas/png.hpp"
+#include "retas/batch_image_codec.hpp"
+#include "retas/preview.hpp"
 #include <zlib.h>
 #if defined(_WIN32) && defined(_MSC_VER)
 #include <winsqlite/winsqlite3.h>
@@ -146,7 +148,7 @@ void clip_reference(const fs::path& directory) {
 }
 // Two one-pixel paint layers overlap inside a half-opacity folder. The
 // top one has a black mask over its second pixel. No app-specific data.
-void psd_reference(const fs::path& directory) {
+void psd_reference(const fs::path& directory, int bits = 8, bool effects = false) {
     using namespace retas;
     Writer header;
     header.raw(ascii("8BPS"));
@@ -155,7 +157,7 @@ void psd_reference(const fs::path& directory) {
     header.u16(3);
     header.u32(1);
     header.u32(2);
-    header.u16(8);
+    header.u16(bits);
     header.u16(3);
     header.u32(0);
     header.u32(0);
@@ -170,10 +172,16 @@ void psd_reference(const fs::path& directory) {
         if (!section) {
             for (int c = 0; c != (mask ? 5 : 4); ++c) {
                 rows.u16(c == 4 ? 65534 : c == 3 ? 65535 : c);
-                rows.u32(4);
+                rows.u32(2 + 2 * (bits / 8));
                 pixels.u16(0);
-                pixels.u8(c == 3 || c == 4 || c == int(shade) ? 255 : 0);
-                pixels.u8(c == 3 || c == int(shade) ? 255 : 0);
+                auto channel = [&](bool on) {
+                    if (bits == 8)
+                        pixels.u8(on ? 255 : 0);
+                    else
+                        pixels.u16(on ? 65535 : 0);
+                };
+                channel(c == 3 || c == 4 || c == int(shade));
+                channel(c == 3 || c == int(shade));
             }
         }
         rows.raw(ascii("8BIMnorm"));
@@ -198,6 +206,11 @@ void psd_reference(const fs::path& directory) {
             extra.u32(4);
             extra.u32(section);
         }
+        if (effects && name == "red") {
+            extra.raw(ascii("8BIMTySh"));
+            extra.u32(4);
+            extra.u32(1);
+        }
         rows.section(extra.data);
     };
     record("end", 3, 0, 255, true, false);
@@ -212,7 +225,11 @@ void psd_reference(const fs::path& directory) {
     table.section(rows.data);
     header.section(table.data);
     header.u16(0);
-    header.raw(Bytes{0, 255, 0, 0, 255, 0});
+    for (auto value : {0, 255, 0, 0, 255, 0}) {
+        header.u8(value);
+        if (bits == 16)
+            header.u8(value);
+    }
     const auto file = directory / "groups.psd";
     write_file_atomic(file, header.data);
     const auto catalog = media::layer_catalog(file);
@@ -228,6 +245,59 @@ void psd_reference(const fs::path& directory) {
     auto blue = media::reference_layer(file, 4);
     require(blue->rgba[2] == 255 && blue->rgba[3] == 255 && !blue->rgba[7], "isolating a masked PSD layer");
     refused([&] { media::reference_layer(file, 1); }, "PSD divider was selectable");
+    OpenOptions options;
+    options.decode_picture = media::editable_document;
+    auto opened = Project::open(file, options);
+    const auto& drawing = opened.active().document->data;
+    require(opened.editable() && !opened.sheet() && opened.simplified_picture() == effects &&
+                drawing.layers.size() == 3 && drawing.layers[0].common.depth == bits * 4 &&
+                drawing.layers[0].planes[0].raster->depth == bits * 4 && drawing.groups.size() == 2 &&
+                drawing.groups.at(1).parent == drawing.groups.at(0).id &&
+                drawing.layers.back().appearance.group == drawing.groups.at(1).id &&
+                !drawing.layers.back().common.flags[1] && drawing.layers[1].planes[0].raster->pixel(1, 0).b == 65535,
+            "PSD direct open lost editable channels or folder hierarchy");
+    auto rendered = PreviewScene(drawing).render_layers({0, 0, 2, 1});
+    const auto r = rendered.pixel(1, 0), b = rendered.pixel(0, 0);
+    require(r.r == 255 && b.b == 255 && r.a >= 126 && r.a <= 129 && b.a >= 126 && b.a <= 129,
+            "PSD editable composite lost folder opacity, mask, or hidden state");
+    auto saved = directory / (effects ? "groups-live.cel" : bits == 16 ? "groups-16.cel" : "groups-8.cel");
+    opened.save(opened.active_id(), saved);
+    auto q = Project::open(saved);
+    require(q.active().document->data.groups.size() == 2 && q.active().document->data.layers.size() == 3 &&
+                read_file(file) == header.data,
+            "PSD original changed or groups lost during save");
+}
+void open_rgb_images(const fs::path& directory) {
+    using namespace retas;
+    auto page = make_document(64, 40);
+    auto& raster = *page.active_plane()->raster;
+    for (int y = 0; y < 40; ++y)
+        for (int x = 0; x < 64; ++x)
+            raster.set_pixel(x, y, Pixel::rgba8(241, 81, 58));
+    page.active_plane()->pixels_changed = true;
+    auto codecs = default_batch_image_codecs();
+    for (const auto* ext : {"png", "jpg", "tiff"}) {
+        auto* codec = codecs.find(ext);
+        require(codec && codec->encode, "RGB writer unavailable");
+        auto file = directory / ("RGB." + std::string(ext));
+        auto bytes = codec->encode(ext, page, {}, {});
+        write_file_atomic(file, bytes);
+        OpenOptions options;
+        options.decode_picture = media::editable_document;
+        auto opened = Project::open(file, options);
+        auto& doc = *opened.active().document;
+        require(!opened.sheet() && opened.editable() && doc.path.empty() && !doc.data.dga &&
+                    doc.data.layers.size() == 1 && doc.data.active_plane()->raster &&
+                    doc.data.active_plane()->raster->width == 64 && doc.data.active_plane()->raster->height == 40 &&
+                    doc.data.active_plane()->raster->depth == 32,
+                "not editable RGB");
+        const auto color = doc.data.active_plane()->raster->pixel(30, 20);
+        require(color.a == 65535 && color.r > 58000 && color.g < 25000 && color.b < 18000,
+                "RGB channels swapped or lost");
+        doc.transact("test",
+                     [](auto& data) { data.active_plane()->raster->set_pixel(20, 20, Pixel::rgba8(8, 3, 99)); });
+        require(doc.can_undo() && read_file(file) == bytes, "ordinary painting modified the source image");
+    }
 }
 void wave(const fs::path& directory) {
     const auto file = directory / fs::path(u8"音声 01.wav");
@@ -496,6 +566,12 @@ int main(int argc, char** argv) {
         Temporary temp;
         clip_reference(temp.path);
         psd_reference(temp.path);
+        psd_reference(temp.path, 16);
+        psd_reference(temp.path, 8, true);
+        open_rgb_images(temp.path);
+        std::cout << "Layered PSD, RGB PNG/JPEG/TIFF and CLIP image tests passed" << std::endl;
+        if (argc == 2 && std::string_view(argv[1]) == "--images")
+            return 0;
         wave(temp.path);
         std::cout << "stereo PCM seek, tail and rejection passed\n";
         for (int i = 1; i < argc; ++i) {

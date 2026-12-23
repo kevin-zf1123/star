@@ -63,6 +63,33 @@ Rect unite(Rect a, Rect b) {
     return {x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
 }
 }  // namespace
+// Only an exact geometric prefix can reuse dab spacing, fade and coverage.
+// Keep a few recent span boundaries, never one mask per input packet.
+struct RasterStrokeSession::SampledPrefix {
+    struct Boundary {
+        std::size_t spans{};
+        RasterStrokeProgress progress;
+        Raster mask;
+        Rect area;
+    };
+    std::vector<VectorLineSpan> path;
+    std::vector<Boundary> boundaries;
+    const Boundary* reusable(const std::vector<VectorLineSpan>& next) const {
+        auto equal = [](const auto& a, const auto& b) {
+            return a.linear == b.linear && a.fixed_width == b.fixed_width && a.start == b.start && a.end == b.end &&
+                   a.control == b.control &&
+                   std::ranges::equal(a.width_nodes, b.width_nodes, [](const auto& x, const auto& y) {
+                       return x.parameter == y.parameter && x.scale == y.scale;
+                   });
+        };
+        const auto common = std::size_t(std::ranges::mismatch(path, next, equal).in1 - path.begin());
+        for (auto it = boundaries.rbegin(); it != boundaries.rend(); ++it)
+            if (it->spans <= common)
+                return &*it;
+        return nullptr;
+    }
+};
+
 RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, double value, RasterStrokeEvent event,
                                                                std::stop_token stop) {
     RasterStrokeSessionResult result;
@@ -111,9 +138,14 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
         auto temporary = vector_eraser_stroke_detail::temporary_stroke(owner, runtime_.radius16, variable, accepted,
                                                                        sampling, {0, work}, stop, true);
         auto planes = vector_render_detail::decode_stored_line_planes(temporary.owner);
+        // The provisional sampled curve may retreat as well as grow. Keep
+        // the new mask and restore removed samples from the press snapshot.
+        const bool incremental = incremental_copy();
+        bool copied_delta = false;
+        std::shared_ptr<SampledPrefix> prefix;
         Raster output = source_;
         Raster temporary_coverage(coverage_.width, coverage_.height, 8, coverage_.resolution);
-        Rect dirty;
+        Rect dirty, next_coverage;
         RasterStrokeProgress progress;
         progress.last_repeat_ms = progress_.last_repeat_ms;
         if (sink_ == RasterStrokeSink::Eraser || runtime_.pencil_line_target) {
@@ -175,16 +207,29 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
             const double sampling_basis =
                 std::max(1., std::trunc(binary64(binary64(coverage_.resolution * 16) * (1. / 31.75))));
             std::size_t coverage_lines{};
-            for (const auto& plane : planes)
-                for (const auto& line : plane.lines.strokes) {
+            for (auto& plane : planes)
+                for (auto& line : plane.lines.strokes) {
                     if (++coverage_lines > 1)
                         throw std::invalid_argument("Sampled Temp coverage requires its single actual main LC");
                     RasterStrokeSession renderer(output, direct, color_, selection_, sink_, writeback_color_);
                     renderer.reference_color_ = reference_color_;
                     renderer.state_ = State::Active;
                     renderer.coverage_only_ = true;
+                    prefix = std::make_shared<SampledPrefix>();
+                    const auto& spans = line.spans;
+                    std::size_t first = 0;
+                    if (sampled_prefix_)
+                        if (auto saved = sampled_prefix_->reusable(spans)) {
+                            first = saved->spans;
+                            renderer.progress_ = saved->progress;
+                            renderer.coverage_ = saved->mask;
+                            renderer.coverage_dirty_ = saved->area;
+                            if (first + 4 >= spans.size())
+                                prefix->boundaries.push_back(*saved);
+                        }
                     // Each LC is one native material, owning its own distance/fade.
-                    for (const auto& span : line.spans) {
+                    for (auto index = first; index < spans.size(); ++index) {
+                        const auto& span = spans[index];
                         struct Sample {
                             Point point;
                             float value;
@@ -231,8 +276,21 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
                             if (!r.handled)
                                 throw std::runtime_error(r.error);
                         }
+                        const auto trailing = spans.size() - index - 1;
+                        if (trailing == 4 || trailing == 1 || trailing == 0)
+                            prefix->boundaries.push_back(
+                                {index + 1, renderer.progress_, renderer.coverage_, renderer.coverage_dirty_});
                     }
-                    const auto copied = renderer.composite(output, renderer.coverage_, renderer.coverage_dirty_, stop);
+                    prefix->path = std::move(line.spans);
+                    if (incremental)
+                        output = scratch_;
+                    const auto copied = renderer.composite(
+                        output, renderer.coverage_,
+                        incremental ? unite(coverage_dirty_, renderer.coverage_dirty_) : renderer.coverage_dirty_, stop,
+                        incremental ? &coverage_ : nullptr);
+                    copied_delta = incremental;
+                    if (!copied.cancelled && !stop.stop_requested())
+                        next_coverage = renderer.coverage_dirty_;
                     if (copied.cancelled) {
                         result.cancelled = true;
                         return result;
@@ -247,8 +305,8 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
             return result;
         }
         // Dirty must also cover pixels removed from an earlier provisional tail.
-        result.dirty = unite(dirty_, dirty);
-        result.changed = !scratch_.same_pixels(output);
+        result.dirty = copied_delta ? dirty : unite(dirty_, dirty);
+        result.changed = copied_delta ? dirty.width > 0 : !scratch_.same_pixels(output);
         result.dabs_emitted = std::size_t(progress.dabs_emitted);
         progress.input_samples = inputs.size();
         progress.previous = point;
@@ -256,8 +314,10 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
         const bool changed = !source_.same_pixels(output);
         scratch_ = std::move(output);
         sampled_inputs_ = std::move(inputs);
+        sampled_prefix_ = event == RasterStrokeEvent::Release ? nullptr : std::move(prefix);
         progress_ = progress;
-        dirty_ = result.dirty;
+        dirty_ = unite(dirty_, result.dirty);
+        coverage_dirty_ = next_coverage;
         changed_ = changed;
         raw_previous_ = point;
         coverage_ = std::move(temporary_coverage);

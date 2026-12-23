@@ -127,42 +127,167 @@ ui::Point App::brush_resize_origin(double scale) {
         width = std::sqrt(limit * width);
     return {drag_start.x + (keys.flags & 2 ? -1.f : 1.f) * float(std::max(1., width * scale * .5)), drag_start.y};
 }
+namespace {
+enum class Level { None, Ink, Material, Opacity, Strength, Eraser };
+Level adjustable_level(App& a) {
+    auto family = a.options.tool, tool = a.keys.target(family);
+    auto* slot = a.keys.slot(a.keys.current(family));
+    bool routed = slot && !slot->route.empty();
+    if (tool == Tool::Liquify && slot)
+        return Level::Strength;
+    if (tool == Tool::Ink || (tool == Tool::Eraser && slot && slot->eraser_tip())) {
+        if (routed)
+            return Level::Opacity;
+        if (slot && slot->options.ink_style)
+            return Level::Material;
+        return Level::None;
+    }
+    if (tool == Tool::Eraser) {
+        auto* p = a.project.active().document->data.active_plane();
+        if (slot && p && p->raster && p->raster->can_edit())
+            return Level::Eraser;
+        return Level::None;
+    }
+    if (tool == Tool::Pen || tool == Tool::Pencil || tool == Tool::Brush)
+        return routed ? Level::Opacity : Level::Ink;
+    if (slot && (tool == Tool::Dot || tool == Tool::Mix || tool == Tool::Clone || tool == Tool::FillRegion ||
+                 tool == Tool::Figure || tool == Tool::Comic || tool == Tool::Effects || tool == Tool::Gradient))
+        return Level::Opacity;
+    return Level::None;
+}
+double level_value(const App& a, Level kind) {
+    if (kind == Level::Ink)
+        return a.ink_opacity;
+    auto* slot = a.keys.slot(a.keys.current(a.options.tool));
+    if (!slot)
+        return 0;
+    auto& cfg = slot->options.process;
+    switch (kind) {
+    case Level::Material:
+        return slot->options.ink_style ? slot->options.ink_style->opacity : 1.;
+    case Level::Strength:
+        return cfg.strength * .01;
+    case Level::Opacity:
+        return cfg.opacity * .01;
+    case Level::Eraser:
+        return cfg.eraser_surface.active() ? cfg.eraser_surface.opacity * .01 : 1.;
+    default:
+        return 0;
+    }
+}
+void change_level(App& a, Level kind, double q) {
+    if (kind == Level::Ink) {
+        a.ink_opacity = float(q);
+        return;
+    }
+    auto* slot = a.keys.edit_slot(a.keys.current(a.options.tool));
+    if (!slot)
+        return;
+    auto& cfg = slot->options.process;
+    const auto n = unsigned(std::lround(100 * q));
+    switch (kind) {
+    case Level::Material:
+        a.update_brush([q](brush::Style& tip) { tip.opacity = q; }, false);
+        return;
+    case Level::Strength:
+        cfg.strength = n;
+        break;
+    case Level::Opacity:
+        cfg.opacity = n;
+        break;
+    case Level::Eraser:
+        if (!cfg.eraser_surface.active() && n != 100)
+            cfg.eraser_surface.tip = "round";
+        cfg.eraser_surface.opacity = n;
+        break;
+    default:
+        return;
+    }
+    a.queue_input_settings();
+}
+}  // namespace
+bool App::has_pen_arcs() {
+    return project.active_id() && !project.blank() && !motion &&
+           (brush_width(options.tool, 1.) > 0 || adjustable_level(*this) != Level::None);
+}
+std::string App::width_caption(Tool tool, double pixels, double scale) {
+    constexpr std::array units{"px", "cm", "mm", "in", "pc", "pt", "Q", "pt (TeX)", "pt (Didot)"};
+    auto* current = keys.slot(keys.current(options.tool));
+    const brush::Style* style = nullptr;
+    if (current && (current->target() == Tool::Ink || current->eraser_tip()) &&
+        (tool == options.tool || tool == current->target()))
+        style = current->options.ink_style.get();
+    if (!style && tool == Tool::Ink && active_tip())
+        style = active_tip()->options.ink_style.get();
+    int unit = 0;
+    if (style && style->size > 0) {
+        unit = std::clamp(int(style->unit), 0, int(units.size() - 1));
+        const auto px = style->pixels(owner_dpi(), scale);
+        if (px > 0)
+            pixels *= style->size / px;
+    } else if (auto size = tool_size(tool, options, keys); size && size.metric) {
+        unit = 2;
+        pixels *= 25.4 / owner_dpi();
+    }
+    char caption[64];
+    std::snprintf(caption, sizeof(caption), unit ? "%.2f %s" : style ? "%.1f %s" : "%.0f %s", pixels, units[unit]);
+    return caption;
+}
 void App::pen_arcs(ui::Id view, int& z) {
+    const auto scale = [this] {
+        return paper.empty() ? 1. : double(paper.w) / project.active().document->data.base.width();
+    };
+    const bool diameter = brush_width(options.tool, scale()) > 0;
+    const auto level = adjustable_level(*this);
+    const unsigned rows = unsigned(diameter) + unsigned(level != Level::None);
+    if (!rows)
+        return;
+    const auto family = options.tool;
+    const auto slot_id = std::string(keys.current(family));
+    auto valid = [this, family, slot_id, view] {
+        return project.active_id() && !project.blank() && family == options.tool && slot_id == keys.current(family) &&
+               liquid.poses.contains(view);
+    };
     auto id = dynamic_id++;
     liquid.arcs[view] = id;
     ui::Widget w{id, 0, ui::Kind::Canvas, arc_bounds(view), z++};
-    w.accessible_name = w.tip = tr("brush.arcs");
-    w.hit_test = [this, view](ui::Point p, ui::Rect) {
-        auto found = liquid.poses.find(view);
-        return !liquid.ring && found != liquid.poses.end() && geometry(*this, view).row(p).has_value();
+    const auto level_name = tr(level == Level::Strength ? "studioTools.power" : "brush.opacity");
+    w.accessible_name = diameter ? tr("brush.size") : level_name;
+    if (diameter)
+        w.tip = tr("brush.size") + "  " + width_caption(family, brush_width(family, scale()), scale());
+    if (level != Level::None)
+        w.tip += (diameter ? "   ·   " : "") + level_name + "  " +
+                 std::to_string(std::lround(level_value(*this, level) * 100)) + "%";
+    auto hot = std::make_shared<std::optional<unsigned>>();
+    w.hit_test = [this, view, rows, valid](ui::Point p, ui::Rect) {
+        if (liquid.ring || !valid())
+            return false;
+        auto row = geometry(*this, view).row(p);
+        return row && *row < rows;
     };
     auto limits = [this](double scale) {
-        auto* slot = keys.routed(options.tool, options.tool);
-        auto stylePtr = slot ? slot->options.ink_style : active_tip() ? active_tip()->options.ink_style : nullptr;
-        if (keys.target(options.tool) == Tool::Ink && stylePtr) {
-            const auto& style = *stylePtr;
+        auto* slot = keys.slot(keys.current(options.tool));
+        if (slot && (slot->target() == Tool::Ink || slot->eraser_tip()) && slot->options.ink_style) {
+            const auto& style = *slot->options.ink_style;
             double per = style.pixels(owner_dpi(), scale) / style.size;
-            return std::pair{per * (style.unit ? .01 : .1), std::max(500., style.pixels(owner_dpi(), scale))};
+            double lo = per * (style.unit ? .01 : .1);
+            return std::pair{lo, std::max({lo * 2, 500., style.pixels(owner_dpi(), scale)})};
         }
         auto size = tool_size(options.tool, options, keys);
         auto per = size.metric ? owner_dpi() / 25.4 : 1.;
         return std::pair{size.step() * per, size.maximum() * per};
     };
-    auto scale = [this] { return paper.empty() ? 1. : double(paper.w) / project.active().document->data.base.width(); };
-    w.paint = [this, view, scale, limits](ui::Painter& p, ui::Rect) {
-        if (!project.active_id() || !liquid.poses.contains(view) || (liquid.ring && liquid.ring->view == view))
+    w.paint = [this, view, scale, limits, rows, diameter, level, hot, valid](ui::Painter& p, ui::Rect) {
+        if (!valid() || (liquid.ring && liquid.ring->view == view))
             return;
         auto arcs = geometry(*this, view);
         const auto [lo, hi] = limits(scale());
         auto width = std::clamp(brush_width(options.tool, scale()), lo, hi);
-        auto* slot = keys.routed(options.tool, options.tool);
-        auto opacity = slot ? slot->options.process.opacity * .01
-                       : keys.target(options.tool) == Tool::Ink && active_tip() && active_tip()->options.ink_style
-                           ? active_tip()->options.ink_style->opacity
-                           : double(ink_opacity);
+        auto opacity = level_value(*this, level);
         auto c = ui::palette(scene().theme());
-        for (unsigned row = 0; row < 2; ++row) {
-            double q = row ? opacity : std::log(width / lo) / std::log(hi / lo);
+        for (unsigned row = 0; row < rows; ++row) {
+            bool size = diameter && row == 0;
+            double q = size ? std::log(width / lo) / std::log(hi / lo) : opacity;
             auto path = arcs.track(row, 24);
             auto tint = c.panel;
             tint.a = .68f;
@@ -177,48 +302,52 @@ void App::pen_arcs(ui::Id view, int& z) {
                 p.shape(arcs.track(row, 2.5f, q), c.accent);
             auto pt = arcs.at(row, q);
             p.box({pt.x - 8, pt.y - 8, 16, 16}, c.accent, 8, c.ink, 1.1);
-            if (liquid.adjusting && liquid.adjusting->first == view && liquid.adjusting->second == row) {
-                char caption[40];
-                if (row)
-                    std::snprintf(caption, sizeof(caption), "%.0f%%", opacity * 100);
-                else
-                    std::snprintf(caption, sizeof(caption), "%.1f px", width);
+            if (liquid.adjusting ? liquid.adjusting->first == view && liquid.adjusting->second == row : *hot == row) {
+                auto caption = size ? width_caption(options.tool, width, scale())
+                                    : std::to_string(std::lround(opacity * 100)) + "%";
                 auto mid = arcs.centre;
-                auto r = ui::Rect{mid.x - 35, mid.y - 13, 70, 26};
+                auto w = std::min(liquid.safe.w, std::max(70.f, 14.f + 7.f * caption.size()));
+                auto r = ui::Rect{std::clamp(mid.x - w / 2, liquid.safe.x, liquid.safe.x + liquid.safe.w - w),
+                                  mid.y - 13, w, 26};
                 p.box(r, c.elevated, 13, c.edge, 1);
                 p.text(r, caption, c.ink, 12, ui::Align::Center);
             }
         }
     };
-    w.on_event = [this, view, scale, limits](auto& s, ui::Id id, const ui::Event& e) {
+    w.on_event = [this, view, scale, limits, hot, valid, rows, diameter, level](auto& s, ui::Id id,
+                                                                                const ui::Event& e) {
         using enum ui::Input;
-        if (!liquid.poses.contains(view) || !project.active_id())
-            return;
-        auto arcs = geometry(*this, view);
-        if (e.type == Down) {
-            if (auto picked = arcs.row(e.position))
-                liquid.adjusting = std::pair{view, *picked};
-        }
-        if (!liquid.adjusting || liquid.adjusting->first != view)
-            return;
-        if (e.type == Cancel || e.type == Blur) {
-            liquid.adjusting.reset();
+        if (e.type == Leave || e.type == Cancel || e.type == Blur) {
+            hot->reset();
+            if (e.type != Leave && liquid.adjusting && liquid.adjusting->first == view)
+                liquid.adjusting.reset();
             s.invalidate(id);
             return;
         }
-        if (e.type != Down && e.type != Move && e.type != Up)
+        if (!valid())
             return;
-        auto row = liquid.adjusting->second;
+        auto arcs = geometry(*this, view);
+        if ((e.type == Enter || e.type == Move || e.type == PenAxis) && e.device != ui::Device::Touch &&
+            !liquid.adjusting) {
+            auto row = arcs.row(e.position);
+            if (*hot != row) {
+                *hot = row;
+                s.invalidate(id);
+            }
+        }
+        if (e.type == Down) {
+            if (auto picked = arcs.row(e.position); picked && *picked < rows)
+                liquid.adjusting = std::pair{view, *picked};
+        }
+        if (!liquid.adjusting || liquid.adjusting->first != view || (e.type != Down && e.type != Move && e.type != Up))
+            return;
+        const auto row = liquid.adjusting->second;
         const auto q = arcs.fraction(row, e.position);
-        if (!row) {
+        if (diameter && !row) {
             const auto [lo, hi] = limits(scale());
             set_brush_width(options.tool, lo * std::pow(hi / lo, q), scale());
-        } else if (auto* slot = keys.routed(options.tool, options.tool))
-            slot->options.process.opacity = unsigned(std::lround(100 * q));
-        else if (keys.target(options.tool) == Tool::Ink && active_tip() && active_tip()->options.ink_style)
-            update_brush([&](brush::Style& item) { item.opacity = q; }, false);
-        else
-            ink_opacity = q;
+        } else
+            change_level(*this, level, q);
         if (e.type == Up) {
             liquid.adjusting.reset();
             rebuild = true;

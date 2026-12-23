@@ -127,6 +127,8 @@ struct Contact::State {
         if (line->fixed_ink) {
             auto color = active->common.color;
             line->color = {std::uint16_t(color), std::uint16_t(color >> 16), std::uint16_t(color >> 32), 65535};
+            if (vector && active->common.flags[4])
+                line->secondary = line->color;
         }
         if (!bitmap)
             capture_selection(*line, doc.region_selection, ink->rendered, x, y);

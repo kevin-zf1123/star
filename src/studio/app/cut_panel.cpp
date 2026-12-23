@@ -506,7 +506,7 @@ void App::cut_dialog(Box viewport) {
         viewport = viewport.clipped(liquid.walls);
     const auto w = std::min(viewport.w - 20, page == Single ? 620.f : 556.f);
     const float desired = page == Create              ? 585
-                          : page == Menu              ? 572
+                          : page == Menu              ? 612
                           : page == Single            ? (cut.films.format == FilmPicker::clip_format ? 766 : 718)
                           : page == CutPage::Timeline ? 335
                           : page == ClipSave || page == ClipExport ? 344
@@ -536,7 +536,7 @@ void App::cut_dialog(Box viewport) {
     put(shell);
     const auto title = page == Create              ? "cut.new"
                        : page == Single            ? "cut.single"
-                       : page == CutPage::Timeline ? "timing.newPage"
+                       : page == CutPage::Timeline ? (project.clip_file() ? "timing.addClip" : "timing.newPage")
                        : page == ClipSave          ? "clip.saveAs"
                        : page == ClipExport        ? "clip.export"
                        : page == Add               ? "cut.add"
@@ -739,11 +739,12 @@ void App::cut_dialog(Box viewport) {
         line(15, tr("batch.lines"), [this] { open_batch(true); }, !project.drawings().empty());
         line(16, tr("cut.single"), [this] { cut_page(Single); }, ready);
         line(
-            17, tr("timing.newPage"), [this] { cut_page(CutPage::Timeline); },
-            ready && project.can_add_timeline() && !motion);
+            17, tr((project.clip_file() ? "timing.addClip" : "timing.newPage")),
+            [this] { cut_page(CutPage::Timeline); }, ready && project.can_add_timeline() && !motion);
         line(18, tr("clip.saveAs"), [this] { cut_page(ClipSave); }, ready && project.active_id());
         line(19, tr("clip.export"), [this] { cut_page(ClipExport); }, ready && project.active_id());
-        label(15989, body, {0, 434, inner, 21},
+        line(20, tr("picture.fromClipboard"), [this] { new_from_clipboard(); }, ready && !motion);
+        label(15989, body, {0, 474, inner, 21},
               project.clip_file()      ? utf8(project.source_path())
               : project.root().empty() ? tr("cut.memory")
                                        : utf8(project.packed() ? project.source_path() : project.root()),
@@ -798,7 +799,7 @@ void App::cut_dialog(Box viewport) {
                  : project.folder_project() ? "timing.fromFolder"
                                             : "timing.firstPage"),
               12);
-        confirm(tr("timing.newPage"), [this, close] {
+        confirm(tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), [this, close] {
             const auto count = cut.duration_frames(), fps = positive(cut.fields[6]);
             if (fps > UINT16_MAX || count < 4 || count > score_max_frames)
                 throw std::invalid_argument(tr("cut.range"));

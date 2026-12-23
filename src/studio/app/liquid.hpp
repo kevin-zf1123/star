@@ -16,6 +16,9 @@ struct OrbContact {
     Clock::time_point since;
     bool resize{}, moved{};
     ui::GlassCircle initial_cap{};
+    std::uint64_t sample_ns{};
+    ui::Point release_velocity{};
+    void sample(const ui::Event&);
 };
 enum class RingKind { Panel, Orb, Tool, Subtool, Add, Color, Clipboard, Timing, Presets, PinGroup };
 struct OrbGroup {
@@ -87,9 +90,15 @@ struct DropPose {
     Clock::time_point last{};
     ui::Point anchor{}, adhesion{}, velocity{};
     float direction{}, turn{}, radius{};
+    float submerged{}, sink_speed{};
+    Clock::time_point stay_out{};
     ui::Contour contour;
     ui::Rect outer{};
-    bool advance(Clock::time_point, ui::Rect safe, ui::Rect walls, const OrbPlacement&, bool immediate);
+    bool size_handle(ui::Point at) const {
+        auto box = contour.bounds();
+        return submerged < .25f && contour.contains(at) && contour.depth(at) <= std::min(box.w, box.h) * .135f;
+    }
+    bool advance(Clock::time_point, ui::Rect safe, ui::Rect walls, const OrbPlacement&, bool immediate, float fold = 0);
 };
 struct SwitchChoice {
     ui::Id id{};
@@ -172,6 +181,13 @@ struct LiquidUI {
     std::optional<Ring> ring;
     std::optional<std::pair<ui::Id, Clock::time_point>> tap;
     std::map<ui::Id, DropPose> poses;
+    struct Flight {
+        ui::Point start, end, current;
+        Clock::time_point launch;
+        float seconds{};
+    };
+    std::map<ui::Id, Flight> flights;
+    bool fold_edges{};
     ui::Rect walls{};
     std::map<ui::Id, ui::Id> handles;
     std::map<ui::Id, ui::Id> arcs;
@@ -194,7 +210,8 @@ struct LiquidUI {
             ui::Point start, point;
         };
         std::map<std::uint64_t, Finger> fingers;
-        bool rejected{};
+        bool rejected{}, claimed{}, switched{}, lifted{}, moved{};
+        Clock::time_point since{};
     } swipe;
     std::optional<Clock::time_point> toast_until, layout_due;
     bool suppress_touch_tap{};

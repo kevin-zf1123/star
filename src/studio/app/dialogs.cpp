@@ -57,6 +57,8 @@ void App::sheet_command(int cmd) {
                               : tr("dialogs.timing_sheet_restored"));
 }
 void App::sheet_file(bool exchange, bool preserve_template) {
+    if (motion)
+        leave_motion();
     if (!project.sheet())
         return;
     dialog = true;
@@ -437,7 +439,37 @@ void App::preferences(Box v) {
                          toggle_shadow_sync();
                  });
         label(3699, body, {0, 96, content, 24}, tr("shadow.auto"), 12);
-        Widget sample{3780, body, Kind::Canvas, {0, 125, content, 101}};
+        heading(124, tr("shadow.clickTool"));
+        std::vector<std::string> labels{tr("dialogs.off"), tool_name(Tool::Bucket)};
+        std::vector<std::string> choices{"", tool_code(Tool::Bucket)};
+        for (const auto& slot : keys.subtools) {
+            switch (slot.target()) {
+            case Tool::Inspect:
+            case Tool::Push:
+            case Tool::Width:
+            case Tool::Smooth:
+            case Tool::Redraw:
+            case Tool::LightMove:
+            case Tool::Move:
+            case Tool::Transform:
+                continue;
+            default:
+                break;
+            }
+            choices.push_back(slot.id);
+            labels.push_back(tool_name(slot.tool) + " · " + display_title(slot.title));
+        }
+        auto selection = std::ranges::find(choices, preferences_.shadow_tool);
+        if (selection == choices.end()) {
+            labels.push_back(tr("shadow.unavailable"));
+            choices.push_back(preferences_.shadow_tool);
+            selection = std::prev(choices.end());
+        }
+        const auto choice = std::size_t(selection - choices.begin());
+        dropdown(
+            15728, body, field(124), std::move(labels), choice,
+            [this, choices = std::move(choices)](auto n) { preferences_.shadow_tool = choices.at(n); }, true);
+        Widget sample{3780, body, Kind::Canvas, {0, 163, content, 101}};
         sample.paint = [this](ui::Painter& p, Box box) {
             auto palette = ui::palette(scene().theme());
             paint_background(p, box);
@@ -456,7 +488,7 @@ void App::preferences(Box v) {
                    tr(preferences_.canvas_antialias ? "display.smooth" : "display.native"), palette.ink, 12);
         };
         put(std::move(sample));
-        const float glass_top = workspace_appearance_controls(body, 235, content) + 5;
+        const float glass_top = workspace_appearance_controls(body, 273, content) + 5;
         label(24816, body, {0, glass_top, content - 108, 30}, tr("dialogs.glass"), 16);
         heading(glass_top + 40, tr("dialogs.apply_to"));
         dropdown(343, body, field(glass_top + 40),
@@ -871,6 +903,8 @@ bool App::close_requested() {
         return false;
     if (scene().contains(Dlg))
         return false;
+    if (motion)
+        leave_motion();
     cancel();
     playing = false;
     auto r = center(scene().viewport(), 518, 164);

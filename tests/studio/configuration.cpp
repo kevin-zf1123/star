@@ -22,30 +22,59 @@ void tool_units() {
     require(size && size.metric, "liquify ignored unit override");
     size.set(2.54);
     auto pixels = *size.pixels;
-    require(std::abs(size.at_dpi(254) - 25) < .01, "liquify millimetres ignored owner resolution");
+    require(std::abs(size.at_dpi(254) - 25.4) < .01, "liquify millimetres ignored owner resolution");
+    require(size.text() == "2.54 mm", "fractional millimetres hidden in tool properties");
+    for (Tool tool : {Tool::Eraser, Tool::Line, Tool::Curve, Tool::Shape, Tool::Polyline, Tool::Brush, Tool::Push,
+                      Tool::Join, Tool::Width, Tool::Smooth, Tool::Trace, Tool::Dust}) {
+        StrokeOptions local;
+        auto prefs = InputProfile::read({}, local);
+        local.tool = tool;
+        local.physical_width = true;
+        auto field = tool_size(tool, local, prefs);
+        require(field && field.metric, "physical tool width unavailable");
+        const int was = *field.pixels;
+        field.set(.07);
+        require(field.text() == "0.07 mm" && std::abs(field.at_dpi(254) - .7) < 1.e-6,
+                "physical width rounded to tenths");
+        field.set(field.value() + field.step());
+        require(field.text() == "0.08 mm" && *field.pixels == was, "fine adjustment modified the pixel width");
+    }
     auto other = input.duplicate_tool(id, "Small tip");
     input.edit_slot(other)->size_metric = false;
     input.select(other, state);
     auto second = tool_size(state.tool, state, input);
     require(second && !second.metric, "unit shared by independent tools");
     second.set(31);
-    input.selection_mask = input.modifiers(ui::Alt);
-    input.selection_action = 4;
+    input.assign({0, 0, input.modifiers(ui::Alt), SelectToggle});
+    input.assign({tool_tag(Tool::Trace), 0, input.modifiers(ui::Shift | ui::Alt), SelectIntersect});
     input.native_units[Tool::Join] = true;
     StrokeOptions loaded;
     auto q = InputProfile::decode(input.encoded(state), loaded);
     require(q.size_unit(Tool::Join) == true && q.size_unit(Tool::Liquify, id) == true &&
                 q.size_unit(Tool::Liquify, other) == false && q.slot(id)->options.process.diameter == pixels &&
+                std::abs(q.slot(id)->options.process.millimeters - 2.54) < 1e-7 &&
                 q.slot(other)->options.process.diameter == 31,
             "exported subtool sizes or units changed");
     q.contact(id, loaded);
     require(loaded.physical_width, "temporary contact did not resolve its own unit");
     const auto alt = q.modifiers(ui::Alt);
-    require(q.selection_mode(Tool::SelectRegion, 1, alt) == 2 && q.selection_mode(Tool::Rectangle, 2, alt) == 1 &&
-                q.selection_mode(Tool::Pen, 1, alt) == 1 && q.selection_mode(Tool::SelectRegion, 1, 0) == 1,
+    auto selection = [&](Tool group, unsigned mode, unsigned chord) {
+        auto* rule = q.resolve(tool_tag(group), 0x22100000, chord, q.current(group));
+        return q.selection_mode(q.target(group), mode, rule ? rule->action : Native);
+    };
+    require(selection(Tool::SelectRegion, 1, alt) == 2 && selection(Tool::Rectangle, 2, alt) == 1 &&
+                selection(Tool::Pen, 1, alt) == 1 && selection(Tool::SelectRegion, 1, 0) == 1,
             "selection modifier leaked to another output or base mode");
-    q.selection_action = 3;
-    require(q.selection_mode(Tool::Trace, 0, alt) == 3, "selection intersect chord");
+    require(selection(Tool::Trace, 0, q.modifiers(ui::Shift | ui::Alt)) == 3, "selection intersect chord");
+    auto* routed = q.edit_slot(other);
+    routed->configure(*recipe("studio/selectRegion/lasso"), Form::Lasso);
+    q.assign({tool_tag(routed->tool), 0x22100000, alt, SelectAdd, other});
+    auto* local = q.resolve(tool_tag(routed->tool), 0x22100000, alt, other);
+    require(local && local->action == SelectAdd && q.selection_mode(routed->target(), 3, local->action) == 1,
+            "routed selection ignored a layer-specific subtool override");
+    q.inherit(tool_tag(routed->tool), 0x22100000, alt, other);
+    auto* fallback = q.resolve(tool_tag(routed->tool), 0x22100000, alt, other);
+    require(fallback && fallback->action == SelectToggle, "selection rule did not restore inherited behavior");
 }
 void preview_filters() {
     auto img = std::make_shared<ui::Image>(9, 9);

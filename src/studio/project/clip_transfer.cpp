@@ -45,6 +45,15 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
     book.work_time_ms = work_time_ms_;
     book.frames_on_paper = frames_on_paper_;
     book.expression = expression_;
+    if (has_light_tables() || !working_.empty() || light_modified() || table_opacity_ != 100 ||
+        display_ != LightDisplay{}) {
+        std::map<DrawingId, std::filesystem::path> names;
+        for (const auto& d : drawings_)
+            if (!d.pinned)
+                names.emplace(d.id, sheet() ? std::to_string(d.id) : "still");
+        book.light_table = capture_light(names);
+        book.light_changed = light_modified();
+    }
     if (!sheet()) {
         const auto available = std::ranges::count_if(drawings_, [](const Drawing& item) { return !item.pinned; });
         if (!active_ || available != 1)
@@ -184,7 +193,7 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
         auto& films = book.tracks[t].films;
         films.reserve(known.order.size());
         for (const auto* d : known.order)
-            films.push_back({known.films.at(d->id), snapshot(*d), active_ == d->id});
+            films.push_back({known.films.at(d->id), snapshot(*d), active_ == d->id, "film/" + std::to_string(d->id)});
     }
     for (std::size_t i = 0; i < book.timelines.size(); ++i) {
         auto& page = book.timelines[i];

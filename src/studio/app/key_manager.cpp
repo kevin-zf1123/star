@@ -173,6 +173,7 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"STUDIO_PRESSURE", "pressure.title"},
         {"STUDIO_SHORTCUTS", "key_manager.keyboard_shortcuts"},
         {"FILE_NEW_CEL", "cut.single"},
+        {"STUDIO_NEW_CLIPBOARD", "picture.fromClipboard"},
         {"FILE_NEW_CUTFOLDER", "cut.new"},
         {"FILE_OPEN_CEL", "key_manager.open_file"},
         {"FILE_OPEN_CUTFOLDER", "key_manager.open_project"},
@@ -226,6 +227,7 @@ std::string title(const InputProfile& keys, const Binding& b) {
         {"STUDIO_LIGHT_CLEAR_ALL", "light.clear_all"},
         {"STUDIO_LIGHT_RESTORE_ALL", "light.restore_all"},
         {"STUDIO_LIGHT_ORIGINAL", "light.show_original"},
+        {"STUDIO_NEW_SHADOW", "shadow.new"},
         {"SHADOW_CREATE", "shadow.apply"},
         {"STUDIO_AUTO_SHADOW", "shadow.auto"},
         {"STUDIO_LIGHT_TRANSFORM", "transform.lights"},
@@ -501,6 +503,11 @@ struct Action {
 };
 std::vector<Action> actions(const InputProfile& p) {
     std::vector<Action> result{{Native, tr("key_manager.use_original_tool_behavior")},
+                               {SelectReplace, tr("selection.replace")},
+                               {SelectAdd, tr("selection.add")},
+                               {SelectSubtract, tr("selection.subtract")},
+                               {SelectIntersect, tr("selection.intersect")},
+                               {SelectToggle, tr("selection.toggleCombine")},
                                {Disable, tr("key_manager.no_action")},
                                {BrushSize, tr("key_manager.drag_to_resize_brush")},
                                {DragZoom, tr("key_manager.drag_to_zoom")},
@@ -1365,7 +1372,11 @@ void App::modifier_manager(Id parent, Box b) {
         label(932, parent, {14, y, w, 26}, tr("key_manager.choose_a_modifier_or_a_combination"));
         return;
     }
+    const auto family = native_tool(tool).value_or(options.tool);
+    const bool selection = selection_output(p.target(family, sub));
     auto rule = p.resolve(tool, layer, mask, sub);
+    if (rule && selection_effect(rule->action) && !selection)
+        rule = nullptr;
     auto here = std::ranges::find_if(
         p.rules, [&](auto& r) { return r.tool == tool && r.layer == layer && r.mask == mask && r.subtool == sub; });
     bool local = here != p.rules.end();
@@ -1373,6 +1384,8 @@ void App::modifier_manager(Id parent, Box b) {
     std::vector<Action> list;
     std::size_t which = 0;
     for (auto& a : actions(p)) {
+        if (selection_effect(a.id) && !selection)
+            continue;
         if (mask & 16) {
             if (a.id != InspectLight && a.id != Disable)
                 continue;
@@ -1388,7 +1401,8 @@ void App::modifier_manager(Id parent, Box b) {
         labels.push_back(a.title);
     }
     labels.insert(labels.begin(), tr("key_manager.inherit"));
-    dropdown(933, parent, {14, y, w, 33}, std::move(labels), local ? which + 1 : 0,
+    dropdown(933, parent, {14, y, w, 33}, std::move(labels),
+             local && (selection || !selection_effect(here->action)) ? which + 1 : 0,
              [this, mask, tool, layer, sub, list, changed](auto i) {
                  auto& edit = *key_editor;
                  if (!i)

@@ -1,5 +1,6 @@
 #include "clip_frames.hpp"
 #include "clip_layout.hpp"
+#include "clip_light.hpp"
 #include "clip_output.hpp"
 #include "media/clip_media_write.hpp"
 #include "clip_tiles.hpp"
@@ -90,6 +91,24 @@ void write_stage_layer(ClipStore& file, Id id, const StageNode& node, double fra
                     int(node.enabled), info.data, c[PositionX].base, c[PositionY].base, id) != 1)
         throw std::invalid_argument("clip.saveCopy");
 }
+void write_paper_layer(ClipStore& store, ClipTiles& tiles, int owner, Id next, const Bytes& uuid,
+                       const ClipPaper& paper) {
+    Writer setting;
+    setting.u32(62);
+    setting.u32(1);
+    write_name(setting, "MonochromeSetting");
+    for (int value : {0, 0, 0, 1})
+        setting.u32(value);
+    store.row("Layer(MainId,CanvasId,LayerName,LayerType,LayerOpacity,LayerVisibility,LayerNextIndex,"
+              "LayerUuid,LayerRenderMipmap,LayerRenderThumbnail,DrawColorMainRed,DrawColorMainGreen,"
+              "DrawColorMainBlue,DrawColorEnable,DrawToRenderOffscreenType,SpecialRenderType,"
+              "DrawToRenderMipmapType,MoveOffsetAndExpandType,FixOffsetAndExpandType,"
+              "RenderBoundForLayerMoveType,SetRenderThumbnailInfoType,DrawRenderThumbnailType,"
+              "MonochromeFillInfo)",
+              owner, 1, paper.name, 1584, paper.opacity, int(paper.visible), next, layer_uuid(uuid), owner, owner,
+              paper.color[0], paper.color[1], paper.color[2], 1, 61, 20, 31, 31, 31, 31, 31, 31, setting.data);
+    tiles.paper(owner, paper);
+}
 void write_art_track(ClipStore& store, const ImportedTimeline& page, std::size_t column, const ImportedTrack& track,
                      Id id, Id bank, Id timeline, Id next, const Bytes& uuid, int kind, const StageNode* node) {
     StageNode unchanged;
@@ -158,6 +177,7 @@ class Publisher {
     bool vectors_{};
     std::vector<Node> nodes_;
     std::vector<int> tracks_;
+    LightTargets lights_;
     std::map<StageId, int> groups_;
     std::vector<std::vector<int>> media_tracks_;
     int next_track_{1};
@@ -197,7 +217,7 @@ class Publisher {
                 n.film = &data;
                 n.visible = l.common.flags[1] && l.appearance.visible() && (!plane || plane->common.flags[1]);
                 n.opacity = (std::clamp(l.common.opacity, 0, 100) * 256 + 50) / 100;
-                n.blend = l.appearance.blend <= 26 ? l.appearance.blend : 0;
+                n.blend = l.appearance.blend <= 26 || l.appearance.blend == 36 ? l.appearance.blend : 0;
                 if (plane) {
                     n.plane = j;
                     n.opacity = (n.opacity * std::clamp(plane->common.opacity, 0, 100) + 50) / 100;
@@ -330,6 +350,8 @@ class Publisher {
                     int folder = track.stationary ? owner : add(owner, film.name);
                     const bool exposed = track.visible && (track.stationary || film.name == label);
                     art(folder, film.drawing, film.current, exposed, owner);
+                    if (!film.light_key.empty())
+                        lights_.try_emplace(film.light_key, folder);
                 }
             }
         }
@@ -393,22 +415,7 @@ class Publisher {
     void image(const Node& n) {
         if (n.id == paper_) {
             const auto& paper = *book_.paper;
-            Writer setting;
-            setting.u32(62);
-            setting.u32(1);
-            write_name(setting, "MonochromeSetting");
-            for (int value : {0, 0, 0, 1})
-                setting.u32(value);
-            store_.row("Layer(MainId,CanvasId,LayerName,LayerType,LayerOpacity,LayerVisibility,LayerNextIndex,"
-                       "LayerUuid,LayerRenderMipmap,LayerRenderThumbnail,DrawColorMainRed,DrawColorMainGreen,"
-                       "DrawColorMainBlue,DrawColorEnable,DrawToRenderOffscreenType,SpecialRenderType,"
-                       "DrawToRenderMipmapType,MoveOffsetAndExpandType,FixOffsetAndExpandType,"
-                       "RenderBoundForLayerMoveType,SetRenderThumbnailInfoType,DrawRenderThumbnailType,"
-                       "MonochromeFillInfo)",
-                       n.id, 1, paper.name, 1584, paper.opacity, int(paper.visible), n.next, layer_uuid(n.uuid), n.id,
-                       n.id, paper.color[0], paper.color[1], paper.color[2], 1, 61, 20, 31, 31, 31, 31, 31, 31,
-                       setting.data);
-            tiles_.paper(n.id, paper);
+            write_paper_layer(store_, tiles_, n.id, n.next, n.uuid, paper);
             return;
         }
         if (n.media) {
@@ -460,12 +467,12 @@ class Publisher {
                 "DrawToRenderOffscreenType,VectorNormalStrokeIndex,VectorNormalFillIndex,VectorNormalBalloonIndex,"
                 "VectorNormalType,MixSubColorForEveryPlot,DrawColorEnable,DrawColorMainRed,DrawColorMainGreen,"
                 "DrawColorMainBlue)",
-                n.id, 1, n.name, n.id == 2 ? 256 : (folder || n.vector ? 0 : 1), 0, 0, folder ? 32 : 0, 0, 0, 0, 0,
-                n.opacity, n.blend, static_cast<int>(folder), static_cast<int>(n.visible),
-                static_cast<int>(active_ == n.id), n.next, n.first, layer_uuid(n.uuid), n.id, n.id, 0, 0,
-                folder ? 0 : int(book_.expression), 1, 1, static_cast<int>(n.animation), n.vector ? 10 : 0,
-                vector_index, 0, 0, 0, static_cast<int>(n.vector), static_cast<int>(n.vector), channel(0), channel(16),
-                channel(32));
+                n.id, 1, n.name, n.id == 2 ? 256 : (folder || n.vector ? 0 : 1), 0,
+                int(!folder && n.film->layers.at(n.layer).appearance.clipped), folder ? 32 : 0, 0, 0, 0, 0, n.opacity,
+                n.blend, static_cast<int>(folder), static_cast<int>(n.visible), static_cast<int>(active_ == n.id),
+                n.next, n.first, layer_uuid(n.uuid), n.id, n.id, 0, 0, folder ? 0 : int(book_.expression), 1, 1,
+                static_cast<int>(n.animation), n.vector ? 10 : 0, vector_index, 0, 0, 0, static_cast<int>(n.vector),
+                static_cast<int>(n.vector), channel(0), channel(16), channel(32));
         if (n.node)
             write_stage_layer(store_, n.id, *n.node, book_.timelines.at(book_.selected).current);
         if (folder || (n.vector && !vector_index)) {
@@ -548,8 +555,9 @@ class Publisher {
 
 public:
     Publisher(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written)
-        : book_(book), written_(written), code_(code), page_(canvas(book)), store_(uses_placements(book)),
-          tiles_(store_, page_.width(), page_.height()), media_(book) {}
+        : book_(book), written_(written), code_(code), page_(canvas(book)),
+          store_(uses_placements(book) || bool(book.light_table)), tiles_(store_, page_.width(), page_.height()),
+          media_(book) {}
     Bytes publish() {
         layout();
         document();
@@ -557,6 +565,8 @@ public:
         for (std::size_t i = 0; i < book_.timelines.size(); ++i)
             timeline(i);
         brushes_.finish();
+        if (book_.light_table)
+            write_light_table(store_, tiles_, book_, lights_, page_.width(), page_.height(), written_);
         return store_.finish();
     }
 };

@@ -93,6 +93,7 @@ struct PanelView {
     std::map<std::string, std::size_t> film_pages;
     std::map<std::string, double> film_offsets;
     bool manual_page{};
+    std::optional<std::size_t> followed_frame;
     SubviewMode subview_mode{};
     bool pick_color{}, register_color{}, sync_view{};
     std::uint64_t image_id{};

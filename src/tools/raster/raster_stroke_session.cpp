@@ -95,7 +95,7 @@ RasterStrokeSession::RasterStrokeSession(Raster source, RasterStrokeRuntime runt
 }
 
 RasterStrokePixelResult RasterStrokeSession::composite(Raster& target, const Raster& coverage, Rect coverage_dirty,
-                                                       std::stop_token stop) const {
+                                                       std::stop_token stop, const Raster* previous_mask) const {
     auto color = sink_ == RasterStrokeSink::Eraser ? Pixel::rgba8(0, 0, 0) : writeback_color_;
     if (runtime_.writeback_mode_raw == 0 && color.a)
         color.a = 65535;
@@ -116,7 +116,8 @@ RasterStrokePixelResult RasterStrokeSession::composite(Raster& target, const Ras
     return runtime_.pencil_line_target && runtime_.terminal != RasterStrokeTerminal::AlphaCopy
                ? transfer_pencil_line(target, coverage, writeback_color_, coverage_dirty, stop)
                : transfer_raster_stroke_pixels(target, coverage, color, terminal,
-                                               {left, top, right - left, bottom - top}, stop);
+                                               {left, top, right - left, bottom - top}, stop,
+                                               previous_mask ? &source_ : nullptr, previous_mask);
 }
 
 RasterStrokeSessionResult RasterStrokeSession::begin(Point point, double pressure, std::stop_token stop) {
@@ -186,8 +187,10 @@ RasterStrokeSessionResult RasterStrokeSession::advance(Point point, double press
             return result;
         }
         auto candidate = progress_;
+        // Only the private, provisional sampled renderer can relinquish
+        // its mask. The outer session still owns rollback on any failure.
         Raster staged = sink_ == RasterStrokeSink::Color
-                            ? coverage_
+                            ? (coverage_only_ ? std::move(coverage_) : coverage_)
                             : Raster(coverage_.width, coverage_.height, 8, coverage_.resolution);
         if (sink_ == RasterStrokeSink::Eraser) {
             // ERAS finalizes/transfers/clears/reseeds its temporary operation on
@@ -322,16 +325,21 @@ RasterStrokeSessionResult RasterStrokeSession::advance(Point point, double press
             coverage_dirty =
                 sink_ == RasterStrokeSink::Color ? union_rect(coverage_dirty_, result.dirty) : result.dirty;
             coverage = std::move(staged);
-            staged = sink_ == RasterStrokeSink::Color ? source_ : scratch_;
-            const auto copied = composite(staged, coverage, coverage_dirty, stop);
+            // Coverage is cumulative, but only this packet's changed samples
+            // can change the drawing. Mix those against the immutable press
+            // snapshot, never against the already composited stroke.
+            const bool incremental = incremental_copy();
+            staged = sink_ == RasterStrokeSink::Color && !incremental ? source_ : scratch_;
+            const auto copied = composite(staged, coverage, incremental ? result.dirty : coverage_dirty, stop,
+                                          incremental ? &coverage_ : nullptr);
             if (copied.cancelled) {
                 result.cancelled = true;
                 result.changed = false;
                 result.dirty = {};
                 return result;
             }
-            result.changed = !scratch_.same_pixels(staged);
-            result.dirty = union_rect(dirty_, copied.dirty);
+            result.changed = incremental ? copied.changed : !scratch_.same_pixels(staged);
+            result.dirty = incremental ? copied.dirty : union_rect(dirty_, copied.dirty);
         } else {
             const auto mask_dirty = result.dirty;
             auto mask = std::move(staged);
@@ -393,6 +401,7 @@ RasterStrokeSessionResult RasterStrokeSession::finish(Point point, double pressu
 }
 void RasterStrokeSession::cancel() noexcept {
     state_ = State::Cancelled;
+    sampled_prefix_.reset();
     changed_ = false;
     dirty_ = {};
 }

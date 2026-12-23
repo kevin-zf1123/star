@@ -55,8 +55,8 @@ auto environment_fields(auto& p) {
     return std::tie(p.language, p.snap, p.placement, p.cursors, p.bridge_drag_gaps, p.trackpad_pan, p.trackpad_rotate,
                     p.trackpad_zoom, p.trackpad_swipe, p.suggest_mapping, p.reopen, p.write_back, p.autosave_seconds,
                     p.every_step, p.implicit_canvas, p.physical_width, p.exponential_size, p.brush_size_base, p.history,
-                    p.live_antialias, p.auto_shadow, p.canvas_antialias, p.cache_policy, p.film_cache, p.gpu_exposures,
-                    p.exposure_cache, p.four_point, p.drag_align, p.skip_align_preview, p.direct_half,
+                    p.live_antialias, p.auto_shadow, p.shadow_tool, p.canvas_antialias, p.cache_policy, p.film_cache,
+                    p.gpu_exposures, p.exposure_cache, p.four_point, p.drag_align, p.skip_align_preview, p.direct_half,
                     p.inbetween.values, p.extra_onions, p.keep_all_previews, p.saved_minimum_width, p.light, p.vertical,
                     p.vsync, p.glass, p.appearance);
 }

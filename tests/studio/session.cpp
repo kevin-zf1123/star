@@ -1,6 +1,7 @@
 #include "retas/studio/session.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "../../src/studio/paths.hpp"
+#include "../../src/studio/project/save_location.hpp"
 #include "support.hpp"
 #include <algorithm>
 #include <iostream>
@@ -160,6 +161,33 @@ void competing_edit(const fs::path& file, const fs::path& root) {
                 restore.project.drawing(restore.active).document->path.empty() &&
                 count(restore.project.drawing(restore.active)) == 3,
             "conflicted recovery would overwrite someone else's work");
+}
+void mount_policy(const fs::path& root) {
+    volume_detail::SaveLocations disks;
+    disks.mounts = {{root, false}, {root / "Share", true}, {root / "Share" / "local", false}};
+    require(disks.remote(root / "Share" / "sc" / "A0001.dga") && !disks.remote(root / "Shares" / "B.star") &&
+                !disks.remote(root / "Share" / "local" / "working.clip") &&
+                !disks.remote(root / "Share" / ".." / "cut.sxf") && disks.remote("smb://studio/share/card.zip"),
+            "autosave chose the wrong mount");
+#ifdef _WIN32
+    require(disks.remote(LR"(\\server\volume\A.clip)") && disks.remote(LR"(\\?\UNC\server\volume\B.clip)"),
+            "autosave accepted a UNC mount");
+#endif
+}
+void project_paper(const fs::path& dir) {
+    for (auto leaf : {"paper-folder", "paper.zip", "paper.star"}) {
+        auto path = dir / leaf;
+        auto p = create();
+        p.finish_cut(p.publish_cut(path, bank, true).get());
+        const auto before = encode_cel(p.active().document->data);
+        require(p.set_paper_color(0xaba282) && !p.set_paper_color(0xaba282) && p.modified() &&
+                    !p.active().document->modified() && !p.sheet()->modified(),
+                "paper edit dirtied the drawing or timing");
+        p.finish_cut(p.publish_cut(path, bank, true).get());
+        auto copy = Project::open(path);
+        require(!p.modified() && copy.paper_color() == 0xaba282 && before == encode_cel(p.active().document->data),
+                "paper did not round-trip as project metadata");
+    }
 }
 void project_lights(const fs::path& dir) {
     for (auto leaf : {"light-native", "light-packed.star", "light-plain.zip"}) {
@@ -342,6 +370,8 @@ int main() {
     try {
         Temporary tmp;
         const auto file = tmp.path / "last.msgpack", root = tmp.path / "named";
+        mount_policy(tmp.path);
+        project_paper(tmp.path);
         project_lights(tmp.path);
         packaged(file, tmp.path);
         closed_documents(tmp.path / "release-unused");

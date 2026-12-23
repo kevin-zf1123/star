@@ -127,7 +127,7 @@ bool App::modifier_contact(const ui::Event& event) {
             pad.contacts.erase(held);
             refresh_modifier_pad();
         } else if (event.type == Move && press.mask) {
-            if (!press.dragging && distance(event.position, press.down) < 5)
+            if (!press.dragging && distance(event.position, press.down) <= ui::drag_threshold(event.device))
                 return true;
             if (!press.dragging) {
                 press.dragging = true;

@@ -177,11 +177,11 @@ bool App::dispatch_shortcut(std::string_view name) {
         command(redo ? RETAS_REDO : RETAS_UNDO);
         return true;
     }
-    if (home.visible && name != "FILE_QUIT" && name != "FILE_NEW_CEL" && name != "FILE_NEW_CUTFOLDER" &&
-        name != "FILE_OPEN_CEL" && name != "FILE_OPEN_CUTFOLDER" && name != "STUDIO_EXAMPLE" &&
-        name != "EDIT_PREFERENCE" && name != "STUDIO_SHORTCUTS" && name != "STUDIO_MODIFIERS" &&
-        name != "STUDIO_PRESSURE" && name != "STUDIO_TILT" && name != "STUDIO_BRUSHES" && name != "STUDIO_TOOL_IO" &&
-        name != "STUDIO_CONFIG_BACKUPS")
+    if (home.visible && name != "FILE_QUIT" && name != "STUDIO_NEW_CLIPBOARD" && name != "FILE_NEW_CEL" &&
+        name != "FILE_NEW_CUTFOLDER" && name != "FILE_OPEN_CEL" && name != "FILE_OPEN_CUTFOLDER" &&
+        name != "STUDIO_EXAMPLE" && name != "EDIT_PREFERENCE" && name != "STUDIO_SHORTCUTS" &&
+        name != "STUDIO_MODIFIERS" && name != "STUDIO_PRESSURE" && name != "STUDIO_TILT" && name != "STUDIO_BRUSHES" &&
+        name != "STUDIO_TOOL_IO" && name != "STUDIO_CONFIG_BACKUPS")
         return false;
     if (name == "STUDIO_CONFIG_BACKUPS") {
         open_configuration(config::Origin::Menu);
@@ -206,7 +206,8 @@ bool App::dispatch_shortcut(std::string_view name) {
              name != "EDIT_PLUGIN_MANAGER") ||
             name == "FILTER_DUST" || name == "FILE_REVERT" || name == "FILE_LAYERREVERT" || name == "FILE_SAVEAS" ||
             name.starts_with("CEL_LAYER_") || name.starts_with("CEL_PLANE_") || name.starts_with("STUDIO_LAYER") ||
-            name == "STUDIO_NEW_RASTER" || name == "STUDIO_PLANE" || name == "STUDIO_COPY_PLANE")
+            name == "STUDIO_NEW_RASTER" || name == "STUDIO_NEW_SHADOW" || name == "STUDIO_PLANE" ||
+            name == "STUDIO_COPY_PLANE")
             return true;
     }
     if (name == "WINDOW_BATCH" || name == "STUDIO_BATCH_LINES" || name == "STUDIO_CHART") {
@@ -282,10 +283,10 @@ bool App::dispatch_shortcut(std::string_view name) {
         pick_range(first, index);
         return true;
     }
-    if (name == "STUDIO_NEW_RASTER" || name == "CEL_LAYER_NEW" || name == "CEL_PLANE_NEW" || name == "STUDIO_LAYER" ||
-        name == "STUDIO_PLANE" || name == "STUDIO_USE_PLANE_INK" || name == "STUDIO_LAYER_UP" ||
-        name == "STUDIO_LAYER_DOWN" || name == "STUDIO_COPY_PLANE" || name == "CEL_LAYER_DELETE" ||
-        name == "CEL_PLANE_DELETE") {
+    if (name == "STUDIO_NEW_RASTER" || name == "STUDIO_NEW_SHADOW" || name == "CEL_LAYER_NEW" ||
+        name == "CEL_PLANE_NEW" || name == "STUDIO_LAYER" || name == "STUDIO_PLANE" || name == "STUDIO_USE_PLANE_INK" ||
+        name == "STUDIO_LAYER_UP" || name == "STUDIO_LAYER_DOWN" || name == "STUDIO_COPY_PLANE" ||
+        name == "CEL_LAYER_DELETE" || name == "CEL_PLANE_DELETE") {
         layer_command(name);
         return true;
     }
@@ -435,7 +436,7 @@ bool App::dispatch_shortcut(std::string_view name) {
         return true;
     }
     if (name == "STUDIO_PLAY_PAUSE") {
-        if (!motion)
+        if (!motion && (!project.sheet() || home.visible || xview.open || file_view.open))
             return false;
         motion_toggle();
         return true;
@@ -483,7 +484,9 @@ bool App::dispatch_shortcut(std::string_view name) {
             return false;
         return true;
     }
-    if (name == "FILE_NEW_CEL")
+    if (name == "STUDIO_NEW_CLIPBOARD")
+        new_from_clipboard();
+    else if (name == "FILE_NEW_CEL")
         cut_page(CutPage::Single);
     else if (name == "FILE_NEW_CUTFOLDER")
         new_dialog();
@@ -664,8 +667,6 @@ unsigned App::contact_modifiers(unsigned modifiers) const {
     return surface_modifiers(modifiers) & ~preview_modifiers;
 }
 const ModifierRule* App::modifier_rule(unsigned mask) const {
-    if (keys.selection_chord(keys.target(options.tool), mask))
-        return nullptr;
     unsigned layer = 0;
     if (project.active_id() && !project.blank()) {
         const auto& data = project.active().document->data;
@@ -677,6 +678,7 @@ const ModifierRule* App::modifier_rule(unsigned mask) const {
 bool App::profile_key(const ui::Event& e) {
     const auto key = e.key;
     const bool releasing_space = e.type == ui::Input::KeyUp && key == ui::Key::Space && space_held;
+    auto playback = releasing_space ? std::exchange(space_playback, {}) : std::nullopt;
     if (releasing_space)
         space_held = false;
     const auto mods = keys.modifiers(e.modifiers) | (space_held ? 8u : 0u);
@@ -685,12 +687,19 @@ bool App::profile_key(const ui::Event& e) {
             return_preview();
             return true;
         }
-        // A released modifier has no tap action. In particular it must
-        // never start a second playback command after a scoped shortcut.
+        if (playback) {
+            const bool tap = playback->stamp && e.time_ns
+                                 ? e.time_ns >= playback->stamp && e.time_ns - playback->stamp <= 500000000
+                                 : Clock::now() - playback->down <= std::chrono::milliseconds(500);
+            if (tap && !scene().captured() && !dragging && !opening.valid())
+                dispatch_shortcut(playback->command);
+        }
         return releasing_space;
     }
     if (e.type != ui::Input::KeyDown || key == ui::Key::None || e.repeat)
         return false;
+    space_playback.reset();
+    const auto previous = std::exchange(rotate_shortcut, {});
     if ((gesture || helper_drag || point_path) && save_after_contact(keys.command(key, e.modifiers)))
         return true;
     if (film_drop || panels.drag || gesture || dragging || helper_drag || xview.drag || grid_drag) {
@@ -700,31 +709,45 @@ bool App::profile_key(const ui::Event& e) {
     }
     if (opening.valid())
         return false;
+    auto play_on_release = [&](std::string_view command) {
+        if (key != ui::Key::Space ||
+            (command != "STUDIO_PLAY_PAUSE" && command != "SCORE_MOTIONCHECK" && command != "VIEW_MOTIONCHECK"))
+            return false;
+        space_held = true;
+        space_playback = PlaybackPress{Clock::now(), e.time_ns, std::string(command)};
+        return true;
+    };
     if (panels.layout.liquid && !home.visible) {
         const auto compact = keys.command(key, e.modifiers, "compact");
         if (!compact.empty())
-            return dispatch_shortcut(compact);
+            return play_on_release(compact) || dispatch_shortcut(compact);
     }
     if (timeline_focus && !timeline_selection.empty()) {
         auto command = keys.command(key, e.modifiers, "timeline");
         if (!command.empty())
-            return dispatch_shortcut(command);
+            return play_on_release(command) || dispatch_shortcut(command);
     }
     if (motion) {
         auto command = keys.command(key, e.modifiers, "motion");
         if (!command.empty())
-            return dispatch_shortcut(command);
+            return play_on_release(command) || dispatch_shortcut(command);
     }
     if (paging_source) {
         auto command = keys.command(key, e.modifiers, "paging");
         if (!command.empty())
-            return dispatch_shortcut(command);
+            return play_on_release(command) || dispatch_shortcut(command);
     }
+    auto binding = keys.command(key, e.modifiers);
+    if (play_on_release(binding))
+        return true;
+    if (key == ui::Key::Space && binding.empty() && !mods && !motion && project.sheet() && !home.visible &&
+        !file_view.open && !xview.open && !free_transform && !point_path &&
+        keys.command(key, e.modifiers, "motion") == "STUDIO_PLAY_PAUSE")
+        return play_on_release("STUDIO_PLAY_PAUSE");
     if (key == ui::Key::Space && (keys.flags & 16)) {
         space_held = true;
         return true;
     }
-    auto binding = keys.command(key, e.modifiers);
     if (auto index = digit(keys.command(key, 0)); index && mods) {
         auto* rule = modifier_rule(mods | 16);
         if (rule && rule->action == InspectLight) {
@@ -752,14 +775,25 @@ bool App::profile_key(const ui::Event& e) {
     });
     if (tools.empty())
         return false;
+    const auto now = Clock::now();
+    if (previous && previous->key == key && previous->modifiers == mods && previous->family == options.tool &&
+        previous->slot == keys.current(options.tool) && keys.target(options.tool) == Tool::Rotate &&
+        now - previous->time <= std::chrono::milliseconds(500)) {
+        auto* config = keys.slot(previous->slot);
+        if ((!config || config->options.process.view.reset_on_repeat) &&
+            std::ranges::any_of(tools, [&](const Binding& b) {
+                return native_tool(b.name) == options.tool && (b.subtool.empty() || b.subtool == previous->slot);
+            }))
+            return dispatch_shortcut("VIEW_ROTATE_0");
+    }
     auto it = std::ranges::find_if(tools, [this](auto& b) {
         return native_tool(b.name) == options.tool && (b.subtool.empty() || keys.current(options.tool) == b.subtool);
     });
     if (it == tools.end() || ++it == tools.end())
         it = tools.begin();
-    if (motion)
-        motion_stop();
     choose_tool(*native_tool(it->name), it->subtool);
+    if (keys.target(options.tool) == Tool::Rotate)
+        rotate_shortcut = RotateShortcut{key, mods, options.tool, std::string(keys.current(options.tool)), now};
     return true;
 }
 bool App::claims_shortcut(ui::Key key, unsigned flags) {

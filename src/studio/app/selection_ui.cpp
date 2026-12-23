@@ -325,35 +325,6 @@ void App::line_selection_options(float w, float& y) {
     y += 59;
 }
 
-void App::selection_modifier_options(float w, float& y) {
-    property_key("selection.modifier", true, "selection.modifierHint");
-    std::vector<unsigned> masks{0, keys.modifiers(ui::Alt), keys.modifiers(ui::Shift), keys.modifiers(ui::Control)};
-    if (!keys.command_control)
-        masks.push_back(keys.modifiers(ui::Command));
-    std::vector<std::string> names;
-    std::size_t current = 0;
-    for (auto mask : masks) {
-        if (mask == keys.selection_mask)
-            current = names.size();
-        names.push_back(keys.modifier_name(mask));
-    }
-    label(24893, PropertyBody, {12, y, w, 21}, tr("selection.modifier"), 12);
-    const float first = std::min(104.f, w * .39f);
-    dropdown(24894, PropertyBody, {12, y + 22, first, 30}, std::move(names), current, [this, masks](std::size_t i) {
-        keys.selection_mask = masks.at(i);
-        queue_input_settings();
-        rebuild = true;
-    });
-    dropdown(24895, PropertyBody, {16 + first, y + 22, w - first - 4, 30},
-             {tr("selection.replace"), tr("selection.add"), tr("selection.subtract"), tr("selection.intersect"),
-              tr("selection.toggleCombine")},
-             keys.selection_action, [this](auto n) {
-                 keys.selection_action = unsigned(n);
-                 queue_input_settings();
-                 rebuild = true;
-             });
-    y += 58;
-}
 void App::selection_options(Tool tool, float w, float& y) {
     auto choice = [&](ui::Id id, std::initializer_list<const char*> choices, unsigned current, auto change) {
         std::vector<std::string> labels;
@@ -384,7 +355,6 @@ void App::selection_options(Tool tool, float w, float& y) {
                    keys.wand.create_type = int(n);
                    queue_input_settings();
                });
-        selection_modifier_options(w, y);
         if (tool == Tool::Rectangle || tool == Tool::SelectLine)
             return;
         if (tool == Tool::Trace) {

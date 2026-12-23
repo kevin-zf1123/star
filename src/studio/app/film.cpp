@@ -482,7 +482,7 @@ void App::film(Rect b) {
             return;
         const auto& row = lanes->at(drag->row);
         const float dx = pt.x - drag->start.x, dy = pt.y - drag->start.y;
-        if (!drag->moved && std::hypot(dx, dy) > 3) {
+        if (!drag->moved && std::hypot(dx, dy) > ui::drag_threshold(e.device)) {
             drag->moved = true;
             if (e.device == ui::Device::Touch)
                 s.cancel_context_press();

@@ -258,7 +258,10 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
                     draft ? project.draft_tracks()[row - native].locked
                           : project.sheet()->protection().tracks.contains({bank, row})});
     menu.push_back({tr("timing.lockSheet"), "board", {}, !motion, board});
-    menu.push_back({tr("timing.newPage"), "addTimeline", {}, !motion && !cut.job.valid()});
+    menu.push_back({tr((project.clip_file() ? "timing.addClip" : "timing.newPage")),
+                    "addTimeline",
+                    {},
+                    !motion && !cut.job.valid()});
     menu.push_back({tr("timeline.enable_timing_edits"), "edit", {}, !motion && !board, timing_edit});
     menu.push_back({tr("versions.title"), "bindings", {}, !motion});
     if (!draft)

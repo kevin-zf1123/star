@@ -14,6 +14,7 @@ constexpr unsigned directory = 0x534c5903;     // SLY 3, named folder tree
 constexpr unsigned linked = 0x534c5904;        // SLY 4, live masks and layer identities
 constexpr unsigned materials = 0x534c5905;     // SLY 5, original image pixels and placement
 constexpr unsigned destinations = 0x534c5906;  // SLY 6, frame, balloon and effect-line destinations
+constexpr unsigned clipping = 0x534c5907;      // SLY 7, clipping to the base layer
 constexpr unsigned no_color = 0x01000000;
 std::uint32_t collection_count(std::size_t size) {
     if (size > INT32_MAX)
@@ -58,8 +59,10 @@ std::optional<unsigned> color(Reader& r) {
 }  // namespace
 Bytes encode_appearance(const DocumentData& d, bool live) {
     const bool images = !live && std::ranges::any_of(d.layers, [](const auto& l) { return l.image_material(); });
-    const bool roles = std::ranges::any_of(
-        d.layers, [](const auto& l) { return l.appearance.purpose != LayerAppearance::Purpose::Artwork; });
+    const bool clipped = std::ranges::any_of(d.layers, [](const auto& l) { return l.appearance.clipped; });
+    const bool roles = clipped || std::ranges::any_of(d.layers, [](const auto& l) {
+                           return l.appearance.purpose != LayerAppearance::Purpose::Artwork;
+                       });
     const bool links = roles || images || std::ranges::any_of(d.layers, [](auto& l) {
                            return l.appearance.source_id || l.appearance.mask_source;
                        });
@@ -75,7 +78,13 @@ Bytes encode_appearance(const DocumentData& d, bool live) {
         return {};
     std::set<std::uint64_t> sources;
     Writer w;
-    w.u32(roles ? destinations : images ? materials : links ? linked : tree ? directory : extra ? extended : signature);
+    w.u32(clipped  ? clipping
+          : roles  ? destinations
+          : images ? materials
+          : links  ? linked
+          : tree   ? directory
+          : extra  ? extended
+                   : signature);
     w.u32(collection_count(d.layers.size()));
     for (const auto& l : d.layers) {
         auto& a = l.appearance;
@@ -89,7 +98,7 @@ Bytes encode_appearance(const DocumentData& d, bool live) {
         w.u32(a.tint);
         w.u8(unsigned(a.reference) | (unsigned(a.draft) << 1) | (unsigned(a.lock_alpha) << 2) |
              (unsigned(a.monochrome) << 3) | (unsigned(a.mask_enabled) << 4) | (unsigned(a.mask_inverted) << 5) |
-             (unsigned(a.group_visible) << 6));
+             (unsigned(a.group_visible) << 6) | (unsigned(a.clipped) << 7));
         w.u64(a.group);
         w.u8(a.group_blend);
         w.u8(a.group_opacity);
@@ -184,7 +193,8 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
             throw FormatError(r.offset(), "Invalid layer appearance or layer layout");
     };
     const auto version = r.u32();
-    const bool links = version == linked || version == materials || version == destinations;
+    const bool roles = version == destinations || version == clipping;
+    const bool links = version == linked || version == materials || roles;
     const bool extra = version == extended || version == directory || links;
     std::set<std::uint64_t> sources;
     check((extra || version == signature) && r.u32() == d.layers.size());
@@ -200,7 +210,8 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
         a.label = color(r);
         a.tint = r.u32();
         auto flags = r.u8();
-        check(!(flags & 128));
+        check(version == clipping || !(flags & 128));
+        a.clipped = flags & 128;
         a.reference = flags & 1;
         a.draft = flags & 2;
         a.lock_alpha = flags & 4;
@@ -269,9 +280,9 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
             check(!mask.remaining() && a.mask->tiles.size() <= remaining / a.mask->tile_bytes());
             remaining -= a.mask->tiles.size() * a.mask->tile_bytes();
         }
-        if (version == destinations)
+        if (roles)
             a.purpose = LayerAppearance::Purpose(r.u8());
-        if (version == materials || version == destinations) {
+        if (version == materials || roles) {
             const auto present = r.u8();
             check(present <= 1);
             if (present) {

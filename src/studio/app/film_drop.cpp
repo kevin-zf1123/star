@@ -10,6 +10,8 @@ void App::add_reference(DrawingId id, ReferenceScope scope) {
     }
     const bool registered = project.reference_info(id, scope).has_value();
     project.reference(std::array{id}, scope);
+    if (!registered && scope == ReferenceScope::Drawing)
+        project.move_reference(id, scope, scope, project.working_sheet().above);
     if (!registered && preferences_.table.automatic)
         project.set_reference_opacity(id, preferences_.table.initial, scope);
     request(id, true);

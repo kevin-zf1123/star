@@ -212,14 +212,28 @@ struct Gesture::State {
     std::unique_ptr<RasterStrokeSession> raster;
     ViewPoint origin{};
     int raster_scale{1};
-    Rect raster_damage(const DocumentData& data) const {
-        auto damage = raster->dirty();
+    Damage raster_updates;
+    bool raster_tiles{};
+    Rect raster_damage(const DocumentData& data, Rect damage) const {
         if (damage.width <= 0 || damage.height <= 0)
             return {};
         const auto right = (std::int64_t(damage.x) + damage.width + raster_scale - 1) / raster_scale;
         const auto bottom = (std::int64_t(damage.y) + damage.height + raster_scale - 1) / raster_scale;
         const int left = damage.x / raster_scale, top = damage.y / raster_scale;
         return clip(data, {left, top, int(right - left), int(bottom - top)}, origin);
+    }
+    void raster_event(const RasterStrokeSessionResult& event) {
+        check(event);
+        if (raster_tiles && event.changed)
+            touch(raster_updates, raster_damage(owner->data, event.dirty));
+    }
+    std::optional<Patch> project_raster(const Raster& image) {
+        const auto& data = owner->data;
+        if (!raster_updates.empty() || !surface->result)
+            surface->result = std::make_shared<const PreviewScene>(
+                StrokeProjection::replace(*surface->base, data.current_layer, plane_index, image));
+        auto damage = std::exchange(raster_updates, {});
+        return tiles_for(*surface->result, damage);
     }
     Rect previous{};
     bool erasing{}, pencil{};
@@ -584,6 +598,10 @@ struct Gesture::State {
         auto& d = owner->data;
         const auto& layer = d.layers.at(d.current_layer);
         const auto* plane = d.active_plane();
+        if (plane && !s.paint_mask && fixed_vector_ink(*plane)) {
+            options.color = plane->common.color;
+            options.secondary_color = options.color;
+        }
         if (plane && s.tool == Tool::Ink && s.ink_style && !s.paint_mask &&
             (s.ink_style->blend == brush::Composite::Erase || s.ink_style->blend == brush::Composite::CompareErase) &&
             (s.ink_style->erase_all || !plane->raster ||
@@ -877,7 +895,9 @@ struct Gesture::State {
                                                        erasing ? RasterStrokeSink::Eraser : RasterStrokeSink::Color,
                                                        writeback);
         begin_size();
-        check(raster->begin(first, pencil ? 1 : press.pressure));
+        raster_tiles = surface && surface->base && !layer.appearance.lock_alpha &&
+                       StrokeProjection::can_replace(*surface->base, d.current_layer, plane_index);
+        raster_event(raster->begin(first, pencil ? 1 : press.pressure));
     }
     void validate() const {
         const auto& d = owner->data;
@@ -950,7 +970,7 @@ struct Gesture::State {
             pending = true;
             rendered_end.reset();
         } else if (raster) {
-            check(raster->append(local(sample.client), pencil ? 1 : sample.pressure));
+            raster_event(raster->append(local(sample.client), pencil ? 1 : sample.pressure));
             pending = true;
         }
     }
@@ -1342,7 +1362,9 @@ struct Gesture::State {
         }
         if (!raster)
             return {};
-        const auto region = raster_damage(data);
+        if (raster_tiles)
+            return raster_updates.empty() ? std::nullopt : project_raster(raster->raster());
+        const auto region = raster_damage(data, raster->dirty());
         if (!region.width || !region.height)
             return {};
         auto copy = data;
@@ -1557,7 +1579,7 @@ struct Gesture::State {
                 *committed = raster_patch(owner->data, local);
             return true;
         }
-        check(raster->finish(local(sample.client), pencil ? 1 : sample.pressure));
+        raster_event(raster->finish(local(sample.client), pencil ? 1 : sample.pressure));
         if (!raster->changed())
             return false;
         auto final_raster = raster->raster();
@@ -1577,7 +1599,8 @@ struct Gesture::State {
             },
             HistorySelection::PreserveCurrent);
         if (committed)
-            *committed = render(owner->data, raster_damage(owner->data));
+            *committed = raster_tiles ? project_raster(*owner->data.active_plane()->raster)
+                                      : render(owner->data, raster_damage(owner->data, raster->dirty()));
         return true;
     }
 };

@@ -247,6 +247,7 @@ struct LayerAppearance {
     Purpose purpose{};
     std::uint8_t blend{};
     bool reference{}, draft{}, lock_alpha{}, monochrome{};
+    bool clipped{};  // Composite onto the coverage of the preceding base layer.
     std::uint32_t tint{0x4286d4};
     std::optional<std::uint32_t> label;
     std::uint64_t group{};
@@ -261,7 +262,7 @@ struct LayerAppearance {
     std::shared_ptr<const ImageMaterial> material;
     bool visible() const noexcept { return !group || (group_visible && group_opacity); }
     bool draws_effect() const noexcept {
-        return blend || monochrome || group || tone.enabled || (mask && mask_enabled);
+        return blend || clipped || monochrome || group || tone.enabled || (mask && mask_enabled);
     }
     unsigned coverage(int x, int y) const {
         if (!mask || !mask_enabled)

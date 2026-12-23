@@ -1,4 +1,4 @@
-#include "retas/studio/stage.hpp"
+#include "stage_window.hpp"
 #include "../../canvas/process.hpp"
 #include <algorithm>
 #include <atomic>
@@ -9,17 +9,19 @@
 
 namespace retas::studio {
 namespace {
-PreviewPixel cubic(const PreviewPixel* src, int width, int height, float x, float y, const canvas::CubicWeights& kernel,
-                   float opacity) {
+PreviewPixel cubic(const PreviewPixel* src, int width, int height, int x0, int y0, float x, float y,
+                   const canvas::CubicWeights& kernel, float opacity) {
     // PreviewPixel stores coverage against white. Interpolating the deficit
     // avoids black fringes at transparent borders and over cut-out strokes.
     x -= .5f;
     y -= .5f;
-    if (x <= -2 || y <= -2 || x >= width + 1.f || y >= height + 1.f)
+    if (x <= x0 - 2.f || y <= y0 - 2.f || x >= x0 + width + 1.f || y >= y0 + height + 1.f)
         return {};
     auto left = int(std::floor(x)), top = int(std::floor(y));
     const auto& u = kernel[unsigned((x - left) * canvas::cubic_phases + .5f)];
     const auto& v = kernel[unsigned((y - top) * canvas::cubic_phases + .5f)];
+    left -= x0;
+    top -= y0;
     std::array<float, 4> result{};
     for (int j = 0; j < 4; ++j) {
         auto ty = top + j - 1;
@@ -49,7 +51,13 @@ PreviewPixel cubic(const PreviewPixel* src, int width, int height, float x, floa
 }  // namespace
 void resample_exposure(std::span<const PreviewPixel> source, int sw, int sh, std::span<PreviewPixel> target, int width,
                        int height, const StageSample& transform, std::stop_token stop) {
-    if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0 || std::uint64_t(sw) * sh != source.size() ||
+    resample_exposure_window(source, sw, sh, 0, 0, target, width, height, transform, stop);
+}
+void resample_exposure_window(std::span<const PreviewPixel> source, int sw, int sh, int x0, int y0,
+                              std::span<PreviewPixel> target, int width, int height, const StageSample& transform,
+                              std::stop_token stop) {
+    if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0 || x0 < 0 || y0 < 0 || x0 > INT_MAX / 2 - sw ||
+        y0 > INT_MAX / 2 - sh || std::uint64_t(sw) * sh != source.size() ||
         std::uint64_t(width) * height != target.size() || !(transform.opacity >= 0 && transform.opacity <= 1) ||
         !std::ranges::all_of(transform.inverse, [](double x) { return std::isfinite(x) && std::abs(x) <= 1e16; }))
         throw std::invalid_argument("stage.invalid");
@@ -72,7 +80,7 @@ void resample_exposure(std::span<const PreviewPixel> source, int sw, int sh, std
     };
     if (m[0] == 1 && m[1] == 0 && m[3] == 0 && m[4] == 1 && m[2] == std::trunc(m[2]) && m[5] == std::trunc(m[5]) &&
         std::abs(m[2]) <= INT_MAX / 2 && std::abs(m[5]) <= INT_MAX / 2 && transform.opacity == 1) {
-        auto x = int(m[2]), y = int(m[5]);
+        auto x = int(m[2]) - x0, y = int(m[5]) - y0;
         int begin = std::max(0, -x), end = std::min(width, sw - x);
         for (int j = 0; j < height; ++j) {
             if (stop.stop_requested())
@@ -103,7 +111,7 @@ void resample_exposure(std::span<const PreviewPixel> source, int sw, int sh, std
             canvas::affine_map(m, 0, y, width, h, std::span(xy).first(2 * count), stop);
             auto* out = target.data() + std::size_t(y) * width;
             for (std::size_t i = 0; i < count; ++i)
-                out[i] = cubic(source.data(), sw, sh, xy[i], xy[i + count], weights, float(transform.opacity));
+                out[i] = cubic(source.data(), sw, sh, x0, y0, xy[i], xy[i + count], weights, float(transform.opacity));
         }
     };
     auto parallel = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);

@@ -272,9 +272,10 @@ void ClipTiles::mipmap(int id, int owner, int w, int h, const TileSource* source
     }
     file_.row("Mipmap(MainId,CanvasId,LayerId,MipmapCount,BaseMipmapInfo)", id, 1, owner, level_ - first + 1, first);
 }
-void ClipTiles::layer(int owner, const TileSource* source, unsigned opacity) {
-    auto mip = file_.editing() ? int(file_.allocate("Mipmap")) : owner;
-    auto thumbnail = file_.editing() ? int(file_.allocate("LayerThumbnail")) : owner;
+void ClipTiles::layer(int owner, const TileSource* source, unsigned opacity, bool allocate_ids) {
+    const auto allocate = allocate_ids || file_.editing();
+    auto mip = allocate ? int(file_.allocate("Mipmap")) : owner;
+    auto thumbnail = allocate ? int(file_.allocate("LayerThumbnail")) : owner;
     mipmap(mip, owner, width_, height_, source, opacity);
     paper_ = false;
     grid(owner, 512, 512, nullptr, 0);
@@ -289,8 +290,8 @@ void ClipTiles::layer(int owner, const TileSource* source, unsigned opacity) {
         "ThumbnailColorTypeBlack,ThumbnailColorTypeWhite,ThumbnailDrewUseCanvasAspect0,ThumbnailDrewUseCanvasAspect1)",
         thumbnail, 1, owner, width_, height_, offscreen_, -1, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 1,
         1, 1, 1);
-    if (file_.editing() && file_.change("UPDATE Layer SET LayerRenderMipmap=?,LayerRenderThumbnail=? WHERE MainId=?",
-                                        mip, thumbnail, owner) != 1)
+    if (allocate && file_.change("UPDATE Layer SET LayerRenderMipmap=?,LayerRenderThumbnail=? WHERE MainId=?", mip,
+                                 thumbnail, owner) != 1)
         throw std::invalid_argument("clip.saveCopy");
 }
 void ClipTiles::rewrite(Id owner, Id base, Id thumbnail, const TileSource& source) {

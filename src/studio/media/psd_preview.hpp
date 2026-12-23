@@ -1,7 +1,9 @@
 #pragma once
-#include "retas/raster.hpp"
+#include "retas/document.hpp"
+#include "retas/native_preference_host.hpp"
 
 namespace retas::studio::media {
 // The source index is zero-based and includes Photoshop's section dividers.
 Raster psd_reference(std::span<const std::uint8_t> bytes, std::size_t index);
+DocumentData psd_drawing(std::span<const std::uint8_t>, NativePreferenceEncoding, bool& simplified);
 }  // namespace retas::studio::media

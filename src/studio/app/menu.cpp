@@ -60,7 +60,9 @@ void App::update_menus() {
         !home.visible || project_serial || file_view.standalone);
     add("FILE_NEW_CUTFOLDER", tr("cut.new"), !opening.valid());
     add("FILE_NEW_CEL", tr("cut.single"), !opening.valid());
-    add("STUDIO_NEW_TIMELINE", tr("timing.newPage"), ready && project.can_add_timeline() && !motion);
+    add("STUDIO_NEW_CLIPBOARD", tr("picture.fromClipboard"), !opening.valid() && !motion && !gesture);
+    add("STUDIO_NEW_TIMELINE", tr((project.clip_file() ? "timing.addClip" : "timing.newPage")),
+        ready && project.can_add_timeline() && !motion);
     if (project.timeline_count() > 1) {
         auto& pages = menu.back().children.emplace_back();
         pages.title = tr("timing.page");
@@ -197,6 +199,9 @@ void App::update_menus() {
     add("STUDIO_NEW_RASTER", tr("layers.new_raster"), drawing);
     add("CEL_LAYER_NEW", tr("layers.new"), drawing);
     add("CEL_PLANE_NEW", tr("layers.new_plane"), drawing && can_add_plane(*drawing));
+    add("STUDIO_NEW_SHADOW", tr("shadow.new"),
+        drawing && !grid && !motion && drawing->data.dga && !drawing->data.unrestored_external_content &&
+            std::ranges::find(drawing->data.layers, 0x10040000u, &Layer::family) == drawing->data.layers.end());
     add("SHADOW_CREATE", tr("shadow.apply"), drawing && !grid && !motion);
     add("STUDIO_AUTO_SHADOW", tr("shadow.auto"), true, preferences_.auto_shadow);
     add("STUDIO_LAYER", tr("layers.properties"), drawing);
@@ -301,8 +306,8 @@ void App::update_menus() {
                 if (k == "STUDIO_FILES" || (file_view.standalone && (k == "EDIT_UNDO" || k == "EDIT_REDO")))
                     return false;
                 return !k.empty() && k != "STUDIO_HOME" && k != "FILE_NEW_CUTFOLDER" && k != "FILE_NEW_CEL" &&
-                       k != "FILE_OPEN_CUTFOLDER" && k != "STUDIO_EXAMPLE" && k != "FILE_OPEN_CEL" &&
-                       k != "FILE_QUIT" && k != "EDIT_PREFERENCE" && k != "STUDIO_SHORTCUTS" &&
+                       k != "STUDIO_NEW_CLIPBOARD" && k != "FILE_OPEN_CUTFOLDER" && k != "STUDIO_EXAMPLE" &&
+                       k != "FILE_OPEN_CEL" && k != "FILE_QUIT" && k != "EDIT_PREFERENCE" && k != "STUDIO_SHORTCUTS" &&
                        k != "STUDIO_MODIFIERS" && k != "STUDIO_PRESSURE" && k != "STUDIO_TILT" &&
                        k != "STUDIO_BRUSHES" && k != "STUDIO_TOOL_IO" && k != "STUDIO_SESSION_SETTINGS" &&
                        k != "STUDIO_CONFIG_BACKUPS";

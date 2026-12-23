@@ -465,6 +465,7 @@ void App::view_options(Tool family, const ToolRecipe& entry, float w, float& y) 
         if (cfg.view.snap)
             number("viewTool.angle", cfg.view.degrees, 180, [](auto& cfg, auto n) { cfg.view.degrees = n; });
         check(25904, "viewTool.resetAngle", &ProcessSettings::View::reset_on_double);
+        check(25907, "viewTool.repeatAngle", &ProcessSettings::View::reset_on_repeat);
     } else if (entry.tool == Tool::Zoom)
         note(cfg.input == Form::Box     ? "viewTool.zoomBox"
              : cfg.input == Form::Point ? "viewTool.zoomTap"

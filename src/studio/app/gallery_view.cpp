@@ -363,15 +363,12 @@ void App::drop_file(ui::DroppedFile file) {
             }
         }
     }
+    if (media::image_extension(path)) {
+        open(std::move(path), std::move(file.temporary));
+        return;
+    }
     if (file.temporary) {
-        // A Files provider may revoke its URL immediately after delivery. A
-        // temporary file cannot become a document's write-back destination.
-        if (media::image_extension(path)) {
-            show_panel(Panel::Subview);
-            auto view = popup_view ? popup_view : panels.layout.first(Panel::Subview);
-            import_reference_image(view, path, 0, std::move(file.temporary));
-        } else
-            message(tr("reference.use_picker"));
+        message(tr("reference.use_picker"));
         return;
     }
     open(std::move(path));

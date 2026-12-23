@@ -312,8 +312,9 @@ void App::ring_input(const ui::Event& e, bool captured) {
     const auto pages = (preferences_.liquid.favorites.size() + colors_per_page - 1) / colors_per_page + 1;
     if (favorite_button(r, true).contains(e.position) && favorite_button(r, true).contains(r.down)) {
         if (pages == 1) {
+            auto anchor = r.center;
             liquid.ring.reset();
-            show_popup_panel(Panel::Palette);
+            show_popup_panel(Panel::Palette, anchor);
             return;
         }
         liquid.color_page = (r.color_page + 1) % pages;
@@ -326,10 +327,11 @@ void App::ring_input(const ui::Event& e, bool captured) {
         rebuild = true;
         return;
     }
+    auto anchor = r.center;
     liquid.ring.reset();
     rebuild = true;
     if (f <= .42f)
-        show_popup_panel(Panel::Wheel);
+        show_popup_panel(Panel::Wheel, anchor);
 }
 void App::ring_paint(ui::Painter& p, Box) {
     if (!liquid.ring)

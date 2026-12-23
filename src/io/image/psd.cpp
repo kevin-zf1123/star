@@ -92,6 +92,14 @@ void additional(Reader& extra, bool large, LayerRecord& layer) {
             break;
         auto data = section(extra, large && wide_key(key));
         const auto len = data.remaining();
+        // These records can have pixel previews, but restoring their live
+        // Photoshop controls requires semantics beyond a raster layer.
+        constexpr std::string_view rendered[] = {"lrFX", "lfx2", "lmfx", "TySh", "tySh", "SoLd", "SoLE", "PlLd",
+                                                 "vmsk", "vsms", "levl", "curv", "brit", "hue2", "blnc", "selc",
+                                                 "vibA", "expA", "grdm", "CgEd", "SoCo", "GdFl", "PtFl", "artb",
+                                                 "iOpa", "lnk2", "blwh", "thrs", "nvrt", "post", "mixr", "clrL"};
+        if (std::ranges::find(rendered, key) != std::end(rendered))
+            layer.rendered_effects = true;
         if (key == "luni" && len >= 4)
             info.unicode_name = title(data);
         if ((key == "lsct" || key == "lsdk") && len >= 4) {

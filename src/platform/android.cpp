@@ -43,6 +43,46 @@ struct Frame {
 };
 }  // namespace
 
+std::uint64_t clipboard_revision() {
+    Frame frame;
+    auto* e = frame.env;
+    auto app = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(app);
+    auto call = e->GetMethodID(e->GetObjectClass(app), "pictureClipboardVersion", "()J");
+    frame.check(call);
+    const auto value = e->CallLongMethod(app, call);
+    frame.check();
+    return std::uint64_t(value);
+}
+std::optional<std::string> clipboard_uri() {
+    Frame frame;
+    auto* e = frame.env;
+    auto app = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(app);
+    auto call = e->GetMethodID(e->GetObjectClass(app), "pictureClipboardUri", "()[B");
+    frame.check(call);
+    return frame.text(static_cast<jbyteArray>(e->CallObjectMethod(app, call)));
+}
+std::vector<std::int32_t> clipboard_bitmap(std::string_view uri) {
+    Frame frame;
+    auto* e = frame.env;
+    auto app = static_cast<jobject>(SDL_GetAndroidActivity());
+    frame.check(app && uri.size() <= std::size_t(INT32_MAX));
+    auto call = e->GetMethodID(e->GetObjectClass(app), "readClipboardPicture", "([B)[I");
+    frame.check(call);
+    auto bytes = e->NewByteArray(jsize(uri.size()));
+    frame.check(bytes);
+    e->SetByteArrayRegion(bytes, 0, jsize(uri.size()), reinterpret_cast<const jbyte*>(uri.data()));
+    frame.check();
+    auto pixels = static_cast<jintArray>(e->CallObjectMethod(app, call, bytes));
+    frame.check(pixels);
+    const auto size = e->GetArrayLength(pixels);
+    frame.check(size >= 2);
+    std::vector<std::int32_t> result(size);
+    e->GetIntArrayRegion(pixels, 0, size, result.data());
+    frame.check();
+    return result;
+}
 void choose_csp_folder(bool materials, std::string_view language) {
     Frame frame;
     auto* env = frame.env;

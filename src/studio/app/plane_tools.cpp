@@ -318,6 +318,73 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
         return;
     const PickMask mask(input, cfg, data.base);
     const auto& current = data.layers[data.current_layer];
+    if (current.family == 0x10040000) {
+        // Read the uncomposited back paint, without the boundary, paper,
+        // layer opacity or a tinted light-table registration.
+        const auto paint = std::ranges::find(current.planes, 0x12400001u, &Plane::family);
+        if (paint == current.planes.end() || !paint->raster || !paint->common.flags[1] || !current.common.flags[1] ||
+            !current.appearance.visible()) {
+            message(tr("pickPlane.none"));
+            return;
+        }
+        const auto& raster = *paint->raster;
+        const auto scale = raster.resolution / data.base.dpi;
+        const auto& favorites = preferences_.liquid.favorites;
+        auto palette =
+            favorites.empty() ? std::span<const unsigned>(drawing_colors) : std::span<const unsigned>(favorites);
+        std::vector<PlaneHit> hits;
+        for (auto rgb : palette)
+            hits.push_back({0, 0, rgb});
+        const bool nearest = cfg.input == Form::Point || cfg.plane_nearest;
+        std::map<unsigned, std::size_t> matched;
+        mask.visit([&](Rect area, const auto& distances) {
+            for (std::size_t i = 0; i < distances.size(); ++i) {
+                if (!std::isfinite(distances[i]))
+                    continue;
+                double u = (area.x + double(i % area.width) + .5 - current.common.x) * scale;
+                double v = (area.y + double(i / area.width) + .5 - current.common.y) * scale;
+                if (!(u >= 0 && v >= 0 && u < raster.width && v < raster.height))
+                    continue;
+                auto pixel = raster.pixel(int(u), int(v));
+                if (!pixel.a ||
+                    (paint->common.opacity_mode == 5 && pixel.r == 65535 && pixel.g == 65535 && pixel.b == 65535))
+                    continue;
+                const unsigned rgb = (unsigned(pixel.r >> 8) << 16) | (unsigned(pixel.g >> 8) << 8) | (pixel.b >> 8);
+                auto key = matched.find(rgb);
+                std::size_t winner = 0;
+                if (key != matched.end())
+                    winner = key->second;
+                else {
+                    int min = INT_MAX;
+                    for (std::size_t k = 0; k < hits.size(); ++k) {
+                        int cost = 0;
+                        for (unsigned shift : {0, 8, 16}) {
+                            int delta = int((rgb >> shift) & 255) - int((hits[k].rgb >> shift) & 255);
+                            cost += delta * delta;
+                        }
+                        if (cost < min) {
+                            min = cost;
+                            winner = k;
+                        }
+                    }
+                    if (matched.size() < 4096)
+                        matched.emplace(rgb, winner);
+                }
+                hits[winner].sample(pixel.a, distances[i], mask.interior ? .01f : float(mask.radius));
+            }
+        });
+        const PlaneHit* best = nullptr;
+        for (const auto& h : hits)
+            if (std::isfinite(h.distance) &&
+                (!best || (nearest ? std::pair{h.distance, best->area} < std::pair{best->distance, h.area}
+                                   : std::pair{h.area, best->distance} > std::pair{best->area, h.distance})))
+                best = &h;
+        if (best)
+            set_color(best->rgb);
+        else
+            message(tr("pickPlane.none"));
+        return;
+    }
     const auto checks = checked_art();
     auto selected = cfg.all_layers && cfg.source == FillSource::Selected && !checks.empty()
                         ? selected_art(data, checks, ArtUse::Clipboard)

@@ -34,6 +34,96 @@ bool change_grid(Document& doc, int dx, int dy) {
 }
 }  // namespace
 
+// Keep only the most recent thumb position while a worker composites the
+// visible canvas. Transient values never enter project history or the cache.
+void App::discard_slider() {
+    if (!slider_preview)
+        return;
+    slider_preview->stop.request_stop();
+    slider_preview.reset();
+    if (scene().contains(Canvas))
+        scene().invalidate(Canvas);
+}
+void App::preview_slider(Id control, std::function<void(DocumentData&)> edit) {
+    if (!project.active_id() || project.blank() || gesture || helper_drag || motion || !scene().contains(Canvas))
+        return;
+    const auto owner = project.key(project.active_id());
+    if (!slider_preview || slider_preview->serial != project_serial || slider_preview->owner != owner ||
+        slider_preview->control != control) {
+        discard_slider();
+        slider_preview = std::make_shared<SliderPreview>();
+        slider_preview->owner = owner;
+        slider_preview->control = control;
+        slider_preview->serial = project_serial;
+    }
+    slider_preview->pending = std::move(edit);
+    poll_slider();
+}
+void App::poll_slider() {
+    using namespace std::chrono_literals;
+    const bool modal_opacity =
+        slider_preview && slider_preview->control == 15604 && cut.page == CutPage::Layer && scene().contains(15604);
+    if (slider_preview && (project_serial != slider_preview->serial || !project.active_id() || project.blank() ||
+                           project.active_id() != slider_preview->owner.id || !project.current(slider_preview->owner) ||
+                           (!modal_opacity && scene().captured() != slider_preview->control) || gesture || motion ||
+                           helper_drag || !scene().contains(Canvas)))
+        discard_slider();
+    if (slider_job.valid()) {
+        if (slider_job.wait_for(0ms) != std::future_status::ready)
+            return;
+        try {
+            auto [owner, image] = slider_job.get();
+            if (owner == slider_preview) {
+                const auto r = image.bounds();
+                auto pixels = image.pixels();
+                layer_references(pixels, r, references());
+                apply_media(pixels, r);
+                auto i = cache.find(owner->owner.id);
+                auto bg = i == cache.end() ? paper_background(project) : i->second.background;
+                owner->patch = RenderedArea{r, picture(pixels, r.width, r.height, bg, r.x, r.y)};
+                scene().invalidate(Canvas);
+            }
+        } catch (const std::exception&) {
+            // Cancellation and unsupported live previews leave the original
+            // visible. The normal edit path still validates the final value.
+        }
+    }
+    if (!slider_preview || !slider_preview->pending)
+        return;
+    auto update = std::exchange(slider_preview->pending, {});
+    const auto& data = project.active().document->data;
+    const int w = data.base.width(), h = data.base.height();
+    Rect region{0, 0, w, h};
+    if (!paper.empty() && !canvas_view.empty()) {
+        int l = w, t = h, r = 0, b = 0;
+        for (float x : {canvas_view.x, canvas_view.x + canvas_view.w})
+            for (float y : {canvas_view.y, canvas_view.y + canvas_view.h}) {
+                auto pt = paper_transform.unmap({x, y});
+                const auto u = std::clamp((pt.x - paper.x) / paper.w, 0.f, 1.f) * w;
+                const auto v = std::clamp((pt.y - paper.y) / paper.h, 0.f, 1.f) * h;
+                l = std::min(l, int(std::floor(u)));
+                r = std::max(r, int(std::ceil(u)));
+                t = std::min(t, int(std::floor(v)));
+                b = std::max(b, int(std::ceil(v)));
+            }
+        if (l >= r || t >= b)
+            return;
+        region = {l, t, r - l, b - t};
+    }
+    PreviewOptions opts;
+    opts.edit_stop = slider_preview->stop.get_token();
+    opts.drawing_plane_inks = true;
+    opts.drawing_vector_antialias = preferences_.canvas_antialias;
+    slider_job = std::async(std::launch::async, [owner = slider_preview, update = std::move(update), copy = data, opts,
+                                                 region, wake = window->waker()]() mutable {
+        update(copy);
+        auto image = PreviewScene(copy, nullptr, {}, opts).render_layers(region);
+        if (wake)
+            wake();
+        return std::pair{std::move(owner), std::move(image)};
+    });
+}
+
 // A preview sees the parameters and drawing from pen-down. Moving again can
 // only replace the pending request, never mutate a scene being rendered.
 struct App::TonePreview {
@@ -157,7 +247,10 @@ void App::move_pattern(Document& doc, P a, P b) {
     set_layer_tone(doc, shifted(t, a, b));
 }
 void App::draw_grid(ui::Painter& p, Document& doc, double scale) {
-    auto grid = doc.grid;
+    auto grid = slider_preview && slider_preview->grid && slider_preview->serial == project_serial &&
+                        slider_preview->owner.id == project.active_id() && project.current(slider_preview->owner)
+                    ? *slider_preview->grid
+                    : doc.grid;
     try {
         if (helper_drag && effective_tool == Tool::Move && view_config.output == Output::GridMove && !helper.empty()) {
             move_grid(grid, delta(helper.front().x, helper.back().x), delta(helper.front().y, helper.back().y));
@@ -205,11 +298,45 @@ void App::pattern_options(Output action, float w, float& y) {
         slider.maximum = high;
         slider.value = initial;
         slider.accessible_name = tr(key);
-        slider.on_event = [this, id, prefix, unit, change](auto& ui, Id who, const auto& event) {
-            auto n = int(std::lround(ui.get(who).value));
-            if (event.type == ui::Input::Change)
-                sync_text(id, prefix + std::to_string(n) + unit);
-            if (event.type == ui::Input::Up || (event.type == ui::Input::Change && !ui.captured()))
+        slider.on_event = [this, id, prefix, unit, change, current, initial](auto& ui, Id who, const auto& event) {
+            using ui::Input;
+            if (event.type != Input::Change && event.type != Input::Up && event.type != Input::Cancel)
+                return;
+            const bool cancel = event.type == Input::Cancel;
+            auto n = int(std::lround(cancel ? initial : ui.get(who).value));
+            sync_text(id, prefix + std::to_string(n) + unit);
+            if (event.type == Input::Change && ui.captured() == who) {
+                auto* doc = current();
+                if (!doc)
+                    return;
+                if (id == 25921 || id == 25923) {
+                    auto grid = doc->grid;
+                    auto cfg = grid_settings(grid);
+                    if (id == 25921)
+                        cfg.spacing = {double(n), 2, grid.dpi};
+                    else
+                        cfg.subdivisions = n;
+                    set_grid_settings(grid, cfg, false);
+                    preview_slider(who);
+                    if (slider_preview)
+                        slider_preview->grid = grid;
+                    if (scene().contains(Canvas))
+                        scene().invalidate(Canvas);
+                } else {
+                    preview_slider(who, [id, n](DocumentData& d) {
+                        auto& tone = d.layers.at(d.current_layer).appearance.tone;
+                        if (id == 25934)
+                            tone.frequency = n;
+                        else if (id == 25936)
+                            tone.density = n;
+                        else
+                            tone.degrees = n;
+                    });
+                }
+                return;
+            }
+            discard_slider();
+            if (!cancel && n != int(std::lround(initial)))
                 change(n);
         };
         put(std::move(slider));

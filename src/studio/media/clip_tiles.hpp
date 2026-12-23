@@ -22,7 +22,7 @@ class ClipTiles {
 public:
     ClipTiles(ClipStore&, int width, int height);
     void mipmap(int id, int owner, int width, int height, const TileSource*, unsigned opacity);
-    void layer(int owner, const TileSource*, unsigned preview_opacity);
+    void layer(int owner, const TileSource*, unsigned preview_opacity, bool allocate_ids = false);
     void paper(int owner, const ClipPaper&);
     void rewrite(Id owner, Id base, Id thumbnail, const TileSource&);
     void preview_layer(const PreviewScene&, unsigned opacity);

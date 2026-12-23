@@ -322,7 +322,7 @@ struct ProcessSettings {
     bool inverse{};
     double src_x{}, src_y{};
     struct View {
-        bool reset_on_double{true}, snap{}, reverse{}, preview{}, pick_under_pointer{};
+        bool reset_on_double{true}, snap{}, reverse{}, preview{}, pick_under_pointer{}, reset_on_repeat{true};
         unsigned degrees{15}, stride{24}, text_size{12};
         TextArc arc;
         std::string font;

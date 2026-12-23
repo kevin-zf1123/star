@@ -1,4 +1,5 @@
 #include "../../src/studio/media/clip_output.hpp"
+#include "../../src/studio/render/stage_window.hpp"
 #include "../../src/studio/media/clip_source.hpp"
 #include "../../src/studio/media/clip_timing.hpp"
 #include "../../src/studio/media/projected_image.hpp"
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <cmath>
 #include <utility>
+#include <numeric>
 #include <memory>
 #if defined(_WIN32) && defined(_MSC_VER)
 #include <winsqlite/winsqlite3.h>
@@ -64,6 +66,71 @@ ImportedAnimation book() {
     movie.timelines.push_back({"Main", 24, 0, 0, 0, {{"1", "1", "2", "2", "", "", "1", "1", "1", "2", "2", "2"}}});
     movie.timelines.push_back({"替换", 30, 0, 2, 0, {{"2", "2", "1", "1", "1", "1", "2", "2"}}});
     return movie;
+}
+void cropped_camera_samples() {
+    constexpr int w = 543, h = 260, ow = 177, oh = 105;
+    std::vector<PreviewPixel> source(w * h);
+    const Rect region{189, 41, 271, 170};
+    std::vector<PreviewPixel> pixels(region.width * region.height);
+    for (int y = 0; y < region.height; ++y)
+        for (int x = 0; x < region.width; ++x) {
+            const auto a = std::uint8_t((x * 7 + y * 13) % 256);
+            auto ink = preview_behind({}, {std::uint8_t(x), std::uint8_t(y), 130, a});
+            pixels[y * region.width + x] = source[(y + region.y) * w + x + region.x] = ink;
+        }
+    for (auto sample :
+         {StageSample{{1, 0, 186, 0, 1, 39}}, StageSample{{.875, .203, 193.071, -.021, 1.7, 42.002}, .6, {5, 7}},
+          StageSample{{-.997, .243, 455.89, .2, 1.4, 31.018}, .94, {6, 0}}}) {
+        std::vector<PreviewPixel> full(ow * oh), window(ow * oh);
+        resample_exposure(source, w, h, full, ow, oh, sample);
+        resample_exposure_window(pixels, region.width, region.height, region.x, region.y, window, ow, oh, sample);
+        require(window == full, "camera viewport changed cubic phases, opacity or border pixels");
+    }
+}
+void add_native_timelines(const fs::path& root) {
+    constexpr auto bank = ScoreBank::Derived;
+    ImportedAnimation still;
+    still.still = artwork(true);
+    auto overlay = artwork(false);
+    overlay.active_plane()->raster->set_pixel(3, 5, Pixel::rgba8(80, 40, 170));
+    overlay.layers.front().appearance.clipped = true;
+    still.still->layers.push_back(std::move(overlay.layers.front()));
+    const auto sample = root / "clipped-still.clip";
+    write_file_atomic(sample, media::encode_clip(still, {65001}));
+    auto verify = [&](const auto& file) {
+        auto p = Project::open(file);
+        require(p.clip_file() && p.can_add_timeline() && !p.sheet() && p.drawings().size() == 1, "no first timeline");
+        auto& source = p.active().document->data;
+        require(source.layers.size() == 2 && source.layers[1].appearance.clipped, "lost native clipping");
+        auto frame = PreviewScene(source).render_layers({0, 0, 513, 277});
+        require(!frame.pixel(3, 5).a && frame.pixel(260, 83).b == 213, "clip group painted outside its base");
+        p.add_timeline("First", 24, 24, false, bank);
+        require(p.resolve(bank, 0, 0) == p.active_id(), "new page did not expose the still");
+        p.finish_cut(p.publish_clip(file, bank, true).get());
+        auto loaded = Project::open(file);
+        require(loaded.clip_file() && loaded.timeline_count() == 1 && loaded.resolve(bank, 0, 0),
+                "first page lost on save");
+        loaded.add_timeline("Copy", 18, 30, true, bank);
+        loaded.finish_cut(loaded.publish_clip(file, bank, true).get());
+        auto both = Project::open(file);
+        require(both.timeline_count() == 2 && both.timeline_frames(0) == 24 && both.timeline_frames(1) == 18 &&
+                    both.active().document->data.layers[1].appearance.clipped && both.resolve(bank, 0, 0),
+                "lost a timeline, clipping or shared film");
+        auto result = media::read_clip_image(file).native;
+        require(result && result->rgba[4 * (513 * 5 + 3) + 3] == 0, "native preview lost coverage on round trip");
+    };
+    auto older = root / "older-timeline.clip";
+    external_edit(sample, older,
+                  "ALTER TABLE TimeLine DROP COLUMN SmallestStartFrame;"
+                  "ALTER TABLE TimeLine DROP COLUMN BiggestEndFrame;");
+    auto minimal = root / "minimal-still.clip";
+    external_edit(sample, minimal,
+                  "DROP TABLE AnimationCutBank; DROP TABLE TimeLine; DROP TABLE Track;"
+                  "DELETE FROM ElemScheme WHERE TableName IN ('AnimationCutBank','TimeLine','Track');"
+                  "DELETE FROM ExternalTableAndColumnName WHERE TableName='Track';");
+    verify(sample);
+    verify(older);
+    verify(minimal);
 }
 void encode(const fs::path& root) {
     auto movie = book();
@@ -178,6 +245,10 @@ void camera_animation(const fs::path& root) {
     require(page.first == -4 && page.frames == 12 && page.tree.camera() && picture->width == 320 &&
                 picture->height == 180 && on(picture),
             "scrub an actual camera exposure");
+    auto original = playback.render(page, 0, page.visible, false);
+    require(original->width == 513 && original->height == 277 && on(original) &&
+                playback.render(page, 0, page.visible)->rgba == picture->rgba,
+            "bypassing the camera changed subsequent exposure or cropped the source");
     require(!on(playback.render(page, 0, {})) && !on(playback.render(page, 5, page.visible)) &&
                 on(playback.render(page, 2, page.visible)),
             "clear filter, scrub gap and return to exposed art");
@@ -339,6 +410,15 @@ void paper(const fs::path& root) {
     auto exported = root / "paper-export.clip";
     (void)restored.publish_clip(exported, ScoreBank::Derived, false).get();
     check(exported, *movie.paper);
+    require(restored.set_paper_color(0xeda174) && !restored.set_paper_color(0xeda174) && restored.modified(),
+            "missing dirty state for native paper edit");
+    restored.finish_cut(restored.publish_clip(copy, ScoreBank::Derived, true).get());
+    auto colored = Project::open(copy);
+    auto clean = media::read_clip_image(copy).native;
+    require(!restored.modified() && colored.paper_color() == 0xeda174 &&
+                colored.clip_paper()->name == movie.paper->name && clean && clean->rgba[0] == 0xed &&
+                clean->rgba[1] == 0xa1 && clean->rgba[2] == 0x74 && clean->rgba[3] == 255,
+            "in-place native paper color did not reach CLIP");
     movie.paper->visible = false;
     write_file_atomic(file, media::encode_clip(movie, {65001}));
     check(file, *movie.paper);
@@ -367,6 +447,14 @@ void paper(const fs::path& root) {
     (void)transparent.publish_clip(edit, ScoreBank::Derived, true).get();
     auto native = media::read_clip_document(edit, {65001});
     require(native && !native->paper, "intentionally transparent source gained a paper layer");
+    require(transparent.set_paper_color(0x5a4b12), "missing paper not configurable");
+    transparent.finish_cut(transparent.publish_clip(file, ScoreBank::Derived, true).get());
+    auto filled = Project::open(file);
+    const auto shot2 = media::read_clip_image(file).native;
+    require(filled.paper_color() == 0x5a4b12 && filled.timeline_count() == transparent.timeline_count() &&
+                filled.drawings().size() == transparent.drawings().size() && shot2 && shot2->rgba[0] == 0x5a &&
+                shot2->rgba[1] == 0x4b && shot2->rgba[2] == 0x12 && shot2->rgba[4 * (83 * 513 + 260)] == 239,
+            "creating the bottom paper displaced or obscured a drawing");
 }
 void animation_frames(const fs::path& root) {
     using namespace media::clip_detail;
@@ -993,6 +1081,61 @@ void transformed_movie(const fs::path& root) {
     (void)movie.publish_cut(star, ScoreBank::Derived, true).get();
     verify(Project::open(star));
 }
+void trace_order(const fs::path& root) {
+    auto p = Project::create(160, 90, 144, 1);
+    auto& doc = *p.active().document;
+    const auto layer = std::size_t(doc.data.current_layer);
+    auto& planes = doc.data.layers.at(layer).planes;
+    std::vector<std::size_t> idx;
+    for (std::size_t i = 0; i < planes.size(); ++i)
+        if (planes[i].family == 0x21220001)
+            idx.push_back(i);
+    require(idx.size() >= 2, "expected at least two color planes");
+    const auto bottom = idx[0], top = idx[1];
+    planes[bottom].common.color = 0xffff00000000ffffull;
+    planes[top].common.color = 0xffffffff00000000ull;
+    StylosPenSettings pen;
+    pen.sampling = false;
+    pen.width_px = 8;
+    for (auto track : {bottom, top}) {
+        p.select_plane(layer, track);
+        const auto line = [&](double t) -> VectorBrushStrokeSample {
+            if (track == bottom)
+                return {{t + 35, 45}, 1.};
+            return {{80, t}, 1.};
+        };
+        std::vector<VectorBrushStrokeSample> stroke;
+        for (int pos = 4; pos <= 86; pos += 2)
+            stroke.push_back(line(pos));
+        require(p.stroke(p.key(p.active_id()), pen, doc.data.active_plane()->common.color, stroke),
+                "trace drawing failed");
+    }
+    auto check = [&](const auto& data, bool blue) {
+        PreviewOptions opts;
+        opts.drawing_plane_inks = true;
+        auto out = PreviewScene(data, nullptr, nullptr, opts).render_layers({0, 0, 160, 90});
+        const auto cross = out.pixel(80, 45);
+        require(out.pixel(54, 45).r == 255 && out.pixel(80, 24).b == 255 && cross.a == 255 &&
+                    (blue ? (cross.b == 255 && cross.r == 0) : (cross.r == 255 && cross.b == 0)),
+                "vector trace stack disagrees with the top plane");
+    };
+    check(doc.data, true);
+    check(decode_cel(encode_cel(doc.data)), true);
+    auto file = root / "crossing.clip";
+    (void)p.publish_clip(file, ScoreBank::Derived, false).get();
+    auto native = media::read_clip_image(file).native;
+    auto pixel = (45 * 160 + 80) * 4;
+    require(native && native->width == 160 && native->rgba[pixel] == 0 && native->rgba[pixel + 2] == 255 &&
+                native->rgba[pixel + 3] == 255,
+            "CLIP composite reversed the vector trace order");
+    std::vector<std::size_t> order(doc.data.layers.at(layer).planes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::swap(order[bottom], order[top]);
+    doc.order_planes(layer, order, "Swap");
+    check(doc.data, false);
+    doc.undo();
+    check(doc.data, true);
+}
 void drawing_plane_layers(const fs::path& root) {
     CutSpec spec;
     spec.width = 264;
@@ -1376,14 +1519,185 @@ void inspect(const fs::path& file) {
     std::cout << "sheets=" << imported.timeline_count() << " current=" << imported.current_timeline()
               << " cels=" << imported.drawings().size() << " native and working copies OK\n";
 }
+void light_state(const fs::path& root) {
+    constexpr auto local = ReferenceScope::Drawing, common = ReferenceScope::Shared;
+    constexpr auto bank = ScoreBank::Derived;
+    auto p = Project::create(160, 90, 144, 4);
+    auto path = root / "registration.clip";
+    auto a = p.drawings()[0].id, b = p.drawings()[1].id, c = p.drawings()[2].id, d = p.drawings()[3].id;
+    p.activate(a);
+    p.reference(std::array{b, c}, local);
+    p.reference(std::array{d}, common);
+    auto before = p.references(local);
+    auto first = before.front();
+    first.multiply = false;
+    first.opacity = 37;
+    first.mode = PreviewReferenceMode::Monotone;
+    first.flip_y = true;
+    first.pose = {0, 1.25, 19.25, 7.5};
+    first.tint = 0x4422ee;
+    first.warp = Homography::translate(1, 2);
+    require(p.configure_reference(first), "cannot set light-table pose");
+    require(p.set_reference_visible(d, false, common), "cannot hide common cel");
+    WorkingSheet self{1, 72, true, true};
+    p.set_working_sheet(a, self);
+    p.table_opacity(43);
+    p.light_display().hidden = false;
+    p.light_display().show_all = true;
+    p.light_display().steps = {-3, 1, 5};
+    const auto display = p.light_display();
+    auto other = p.drawing(first.id).number;
+    p.finish_cut(p.publish_clip(path, bank, true).get());
+    require(!p.light_modified(), "published reference state is still dirty");
+    auto q = Project::open(path);
+    auto owner = q.drawings().front().id;
+    q.activate(owner);
+    auto rows = q.references(local);
+    require(rows.size() == 2 && q.drawing(rows[0].id).number == other && q.working_sheet() == self &&
+                !q.light_modified(),
+            "native light-table owner, order, or working sheet lost");
+    auto row = rows[0];
+    require(row.multiply == false && row.mode == first.mode && row.opacity == 37 && row.flip_y &&
+                std::abs(row.pose.b - 1.25) < 1e-7 && std::abs(row.pose.x - 19.25) < 1e-7 &&
+                std::abs(row.pose.y - 7.5) < 1e-7 && row.tint == first.tint && row.warp == first.warp &&
+                q.light_display() == display && q.table_opacity() == 43 && q.references(common).size() == 1 &&
+                !q.references(common).front().visible,
+            "light-table style or transform changed on reopen");
+    q.activate(rows[0].id);
+    require(q.references(local).empty() && q.working_sheet() == WorkingSheet{} && q.references(common).size() == 1,
+            "local and shared lamps intermingled");
+    q.activate(owner);
+    q.set_reference_opacity(row.id, 54, local);
+    auto job = q.publish_clip(path, bank, true);
+    q.set_reference_opacity(row.id, 91, local);
+    q.finish_cut(job.get());
+    require(q.light_modified(), "async save swallowed a newer light-table edit");
+    auto check = Project::open(path);
+    check.activate(check.drawings().front().id);
+    require(check.references(local).front().opacity == 54, "ordinary save did not update native light table");
+    require(q.clear_all_references(), "nothing to clear");
+    q.finish_cut(q.publish_clip(path, bank, true).get());
+    auto empty = Project::open(path);
+    require(!empty.has_light_tables() && empty.drawings().size() == 4, "cleared references reappeared as artwork");
+    CutSpec dimensions;
+    dimensions.width = 160;
+    dimensions.height = 90;
+    auto still = Project::create_single(dimensions);
+    auto pin = make_document(51, 37);
+    pin.active_plane()->raster->set_pixel(5, 6, Pixel::rgba8(0xec, 0x40, 0x33));
+    pin.active_plane()->pixels_changed = true;
+    Version v{"external/gallery/item", 1, std::make_shared<const Bytes>(encode_cel(pin))};
+    still.insert_reference(v, std::move(pin), "Imported", still.active_id(), local, 0, 87, true);
+    const auto art = root / "pinned.clip";
+    still.finish_cut(still.publish_clip(art, bank, true).get());
+    still.table_opacity(88);
+    still.finish_cut(still.publish_clip(art, bank, true).get());
+    {
+        media::clip_detail::Chunks source(art);
+        auto db = media::clip_detail::database(source);
+        media::clip_detail::Query proxies(db.get(), "SELECT MainId FROM Layer WHERE LayerType=10016");
+        require(proxies.step() && !proxies.step(), "opacity edit duplicated the registered reference");
+    }
+    auto reopened = Project::open(art);
+    auto pinned = reopened.references(local);
+    require(pinned.size() == 1 && pinned.front().opacity == 87 && reopened.working_sheet().above == 1 &&
+                reopened.drawing(pinned[0].id).pinned &&
+                reopened.drawing(pinned[0].id).document->data.active_plane()->raster->pixel(5, 6).r == 0xecec,
+            "embedded pin snapshot or placement lost in still CLIP");
+}
+void native_lights(const fs::path& input, const fs::path& root) {
+    auto sample = root / "registered.clip";
+    fs::copy_file(input, sample);
+    auto lists = [&] {
+        std::map<std::int64_t, Bytes> raw;
+        media::clip_detail::Chunks source(sample);
+        auto db = media::clip_detail::database(source);
+        media::clip_detail::Query query(db.get(), "SELECT MainId, LightTableInfo FROM Layer");
+        while (query.step())
+            if (auto data = query.data("LightTableInfo"); data.size() > 15)
+                raw.emplace(query.integer("MainId"), std::move(data));
+        return raw;
+    };
+    auto original = lists();
+    auto p = Project::open(sample);
+    const auto count = p.drawings().size();
+    const auto shared = p.references(ReferenceScope::Shared).size();
+    std::size_t total = 0;
+    for (const auto& d : p.drawings())
+        if (!d.pinned) {
+            p.activate(d.id);
+            total += p.references(ReferenceScope::Drawing).size();
+        }
+    std::cout << "native local=" << total << " common=" << shared << " opacity=" << p.table_opacity()
+              << " drawings=" << count << std::endl;
+    require(total + shared > 0, "native CLIP references not discovered");
+    p.table_opacity(42);
+    p.finish_cut(p.publish_clip(sample, ScoreBank::Derived, true).get());
+    auto q = Project::open(sample);
+    const auto written = lists();
+    for (const auto& [key, blob] : original)
+        if (!written.contains(key) || blob != written.at(key))
+            std::cerr << "modified native registration owner=" << key << " size=" << blob.size() << "\n";
+    require(original == written, "global opacity changed untouched native light-table records");
+    std::cout << "unchanged registration blobs=" << original.size() << std::endl;
+    std::size_t after = 0;
+    for (const auto& d : q.drawings())
+        if (!d.pinned) {
+            q.activate(d.id);
+            after += q.references(ReferenceScope::Drawing).size();
+        }
+    require(after == total && q.table_opacity() == 42 && q.references(ReferenceScope::Shared).size() == shared &&
+                q.drawings().size() == count && q.timeline_count() == p.timeline_count() &&
+                q.work_time_ms() == p.work_time_ms() && q.media().all_tracks().size() == p.media().all_tracks().size(),
+            "light-table edit changed native document");
+    std::cout << "re-open preserved light tables, media, drawings, time, timelines" << std::endl;
+}
+void append_page(const fs::path& input, const fs::path& root) {
+    auto dest = root / "append-page.clip";
+    fs::copy_file(input, dest);
+    auto catalog = media::clip_catalog(dest, true);
+    std::cout << "Preview " << (catalog.playback ? catalog.playback->pages.size() : 0) << " pages " << catalog.frames
+              << " frames " << catalog.tracks << " lanes" << std::endl;
+    auto p = Project::open(dest);
+    std::cout << "Document clip=" << p.clip_file() << " pages=" << p.timeline_count()
+              << " films=" << p.drawings().size() << " editable=" << p.editable() << " add=" << p.can_add_timeline()
+              << " copy=" << p.requires_clip_copy() << std::endl;
+    const auto count = p.timeline_count(), films = p.drawings().size();
+    require(p.clip_file() && p.can_add_timeline(), "CLIP is not editable");
+    require(!catalog.playback || catalog.playback->pages.size() == count, "lost a timeline on open");
+    const auto old_frames = count ? p.timeline_frames(0) : 0;
+    constexpr auto bank = ScoreBank::Derived;
+    p.add_timeline("New timeline", 24, 24, count != 0, bank);
+    require(p.timeline_count() == count + 1 && p.current_timeline() == count, "new timeline missing");
+    auto output = p.requires_clip_copy() ? root / "append-working.clip" : dest;
+    std::cout << "Adding " << p.timeline_count() << " pages before save" << std::endl;
+    p.finish_cut(p.publish_clip(output, bank, true).get());
+    auto reopened = Project::open(output);
+    std::cout << "Reopen " << reopened.timeline_count() << " pages " << reopened.drawings().size() << " drawings"
+              << std::endl;
+    require(reopened.clip_file() && reopened.timeline_count() == count + 1 && reopened.timeline_frames(count) == 24 &&
+                reopened.timeline_info(count).name == "New timeline" && reopened.drawings().size() == films &&
+                (!count || reopened.timeline_frames(0) == old_frames),
+            "added timeline or artwork changed on save");
+}
 }  // namespace
 }  // namespace retas::studio
 
 int main(int argc, char** argv) {
     try {
         Temporary tmp;
+        if (argc == 3 && std::string_view(argv[1]) == "--native-lights") {
+            retas::studio::native_lights(fs::path(argv[2]), tmp.path);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--append-page") {
+            retas::studio::append_page(fs::path(argv[2]), tmp.path);
+            return 0;
+        }
         const auto root = argc > 1 ? fs::path(argv[1]) : tmp.path;
         retas::studio::encode(root);
+        retas::studio::add_native_timelines(root);
+        retas::studio::cropped_camera_samples();
         retas::studio::camera_animation(root);
         retas::studio::transparent_ink(root);
         retas::studio::legacy_resources(root);
@@ -1392,9 +1706,11 @@ int main(int argc, char** argv) {
         retas::studio::keyed_video_position(root);
         retas::studio::media_tracks(root);
         retas::studio::light_table(root);
+        retas::studio::light_state(root);
         retas::studio::pressure_vectors(root);
         retas::studio::update_vectors(root);
         retas::studio::independent_layers(root);
+        retas::studio::trace_order(root);
         retas::studio::drawing_plane_layers(root);
         retas::studio::placed_images(root);
         retas::studio::transformed_movie(root);

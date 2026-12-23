@@ -196,6 +196,13 @@ void put(Json& root, const LightSnapshot& snapshot) {
     onions["previous"] = display.earlier;
     onions["next"] = display.later;
     onions["offsets"] = display.steps;
+    v.erase("workingSheets");
+    for (const auto& [owner, page] : snapshot.working)
+        v["workingSheets"].push_back({{"owner", owner},
+                                      {"above", page.above},
+                                      {"visible", page.visible},
+                                      {"opacity", page.opacity},
+                                      {"half", page.half}});
     auto& rows = v["registrations"] = Json::array();
     for (const auto& item : snapshot.items) {
         const auto& r = item.reference;
@@ -210,6 +217,8 @@ void put(Json& root, const LightSnapshot& snapshot) {
                  {"flipX", r.flip_x},
                  {"flipY", r.flip_y},
                  {"pose", {r.pose.a, r.pose.b, r.pose.x, r.pose.y}}};
+        if (r.multiply)
+            row["multiply"] = *r.multiply;
         if (r.warp != Homography{})
             row["warp"] = r.warp.m;
         rows.push_back(std::move(row));
@@ -251,6 +260,21 @@ LightSnapshot read(const Json& root) {
             }
         }
     }
+    if (auto rows = v.find("workingSheets"); rows != v.end() && rows->is_array())
+        for (const auto& row : *rows) {
+            try {
+                auto owner = row.at("owner").get<std::string>();
+                auto n = row.at("above").get<std::int64_t>();
+                auto opacity = row.at("opacity").get<std::int64_t>();
+                if (owner.empty() || n < 0 || n > 1000000 || opacity < 0 || opacity > 100)
+                    continue;
+                out.working.emplace(std::move(owner),
+                                    WorkingSheet{std::size_t(n), unsigned(opacity), row.value("visible", true),
+                                                 row.value("half", false)});
+            } catch (const Json::exception&) {
+                // Keep independently valid sheets.
+            }
+        }
     if (auto rows = v.find("registrations"); rows != v.end() && rows->is_array()) {
         for (const auto& raw : *rows) {
             try {
@@ -265,6 +289,8 @@ LightSnapshot read(const Json& root) {
                 r.follow_opacity_override = r.tracked && raw.value("customFollowOpacity", false);
                 r.opacity = unsigned(opacity);
                 r.visible = raw.value("visible", true);
+                if (auto it = raw.find("multiply"); it != raw.end() && it->is_boolean())
+                    r.multiply = it->get<bool>();
                 r.mode = PreviewReferenceMode(std::clamp(raw.value("mode", 0), 0, 2));
                 r.tint = raw.value("tint", 0u) & 0xffffff;
                 r.flip_x = raw.value("flipX", false);
@@ -485,6 +511,12 @@ LightSnapshot Project::capture_light(const std::map<DrawingId, fs::path>& files,
         if (!image.empty())
             out.versions.push_back({std::move(owner), std::move(image), record});
     }
+    for (const auto& [id, page] : working_) {
+        if (!files.contains(id) && std::ranges::find(drawings_, id, &Drawing::id) == drawings_.end())
+            continue;
+        if (auto owner = key(id); !owner.empty())
+            out.working.emplace(std::move(owner), page);
+    }
     add({}, manual_);
     for (const auto& [id, list] : local_)
         if (!list.empty())
@@ -591,10 +623,22 @@ void Project::restore_light(const LightSnapshot& view, std::map<std::string, Dra
         versions_.swap(versions);
         versions_changed();
     }
-    if (manual_ != global || local_ != locals || table_opacity_ != view.opacity || follow_ != view.following)
+    std::map<DrawingId, WorkingSheet> working;
+    for (auto& [name, stored] : view.working) {
+        if (auto at = ids.find(name); at != ids.end()) {
+            auto page = stored;
+            auto list = locals.find(at->second);
+            page.above = list != locals.end() ? std::min(page.above, list->second.size()) : 0;
+            if (page != WorkingSheet{})
+                working.emplace(at->second, page);
+        }
+    }
+    if (manual_ != global || local_ != locals || working_ != working || table_opacity_ != view.opacity ||
+        follow_ != view.following)
         ++light_revision_;
     manual_.swap(global);
     local_.swap(locals);
+    working_.swap(working);
     light_preview_.reset();
     display_ = view.version.display;
     follow_ = view.following;

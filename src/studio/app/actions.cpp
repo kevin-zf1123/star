@@ -34,13 +34,19 @@ bool action_allowed(std::string_view name) {
                                                     "STUDIO_REGISTER_LIGHT"};
     return std::ranges::find(commands, name) != std::end(commands) || name.starts_with("OPTION_");
 }
-void App::show_popup_panel(Panel type) {
+void App::show_popup_panel(Panel type, std::optional<ui::Point> center) {
     if (gesture || helper_drag || dragging || dialog || scene().modal())
         return;
     close_popup_panel();
     const auto v = scene().viewport();
     popup_location = last_pointer.value_or(ui::Point{v.w / 2, v.h / 2});
     popup_rect = {};
+    if (center && panels.layout.liquid && (type == Panel::Wheel || type == Panel::Palette)) {
+        // Keep the center of the color surface on the ring, including the
+        // reserved header. Edge avoidance is applied once by popup_panel().
+        popup_location = *center;
+        popup_rect = {center->x - 153.f, center->y - 194.5f, 306, 360};
+    }
     popup_view = panels.layout.make(type);
     rebuild = true;
 }
@@ -80,7 +86,16 @@ void App::popup_panel(Box screen) {
     };
     put(modal);
     const bool rotate = type == Panel::Timing || type == Panel::Filmstrip;
-    label(965, Dlg, {15, 6, w - (rotate ? 92.f : 64.f), 26}, panel_type(type).title(), 14);
+    const bool colors = panels.layout.liquid && (type == Panel::Wheel || type == Panel::Palette);
+    label(965, Dlg, {15, 6, w - ((rotate || colors) ? 92.f : 64.f), 26}, panel_type(type).title(), 14);
+    if (colors) {
+        const auto target = type == Panel::Wheel ? Panel::Palette : Panel::Wheel;
+        icon(15729, Dlg, {w - 71, 5, 28, 27}, symbol(target), panel_type(target).title(), [this, box, target] {
+            popup_rect = box;
+            panels.layout.panels.at(popup_view).kind = target;
+            rebuild = true;
+        });
+    }
     icon(966, Dlg, {w - 39, 5, 28, 27}, Glyph::Close, tr("actions.close_pop_up"), [this] { close_popup_panel(); });
     panels.building = popup_view;
     if (rotate)

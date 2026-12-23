@@ -43,6 +43,117 @@ std::string shade_name(unsigned color) {
 }
 }  // namespace
 
+TrackKey App::display_key(const StageNode& node) const {
+    if (node.kind == StageKind::Artwork) {
+        auto& rows = layers(project.sheet()->data(), node.bank);
+        if (node.row < rows.size())
+            return track_key(node.bank, rows, node.row, project.current_timeline());
+    }
+    return {ScoreBank::Derived, {}, 0, project.current_timeline(), {}, node.id};
+}
+bool App::preview_ordered() const {
+    return project.sheet() && stage_listing().ordered;
+}
+bool App::mixed_timeline() const {
+    if (both_banks || stage_filtered() || preview_ordered())
+        return true;
+    if (!project.sheet())
+        return false;
+    return std::ranges::any_of(track_appearances(), [this](const auto& row) {
+        return row.first.timeline == project.current_timeline() && (row.first.bank == bank || row.first.stage) &&
+               row.second.visible.has_value();
+    });
+}
+bool App::track_eye(const StageLine& line, bool toggle) {
+    bool authored = true;
+    TrackKey key;
+    if (line.kind == StageKind::Artwork) {
+        auto [which, row] = line.track;
+        auto& rows = layers(project.sheet()->data(), which);
+        if (row >= rows.size()) {
+            auto i = row - rows.size();
+            auto drafts = project.draft_tracks();
+            if (i >= drafts.size())
+                return false;
+            authored = drafts[i].visible;
+            key = {ScoreBank::Derived, {}, 0, project.current_timeline(), {}, line.id};
+        } else {
+            authored = stage_filtered() || rows[row].field != 0;
+            key = track_key(which, rows, row, project.current_timeline());
+        }
+    } else if (line.kind == StageKind::Video) {
+        auto* t = project.media().find(line.media);
+        if (!t || line.audio || t->view != MediaView::Underlay)
+            return false;
+        key = {bank, {}, 0, project.current_timeline(), line.media};
+        authored = t->visible;
+    } else
+        return false;
+    auto& mix = track_appearances();
+    auto it = mix.find(key);
+    auto style = it == mix.end() ? TrackAppearance{} : it->second;
+    auto visible = style.visible.value_or(authored);
+    if (toggle) {
+        if (motion)
+            motion_stop();
+        if (visible == authored)
+            style.visible = !visible;
+        else
+            style.visible.reset();
+        store_track(key, style, true);
+    }
+    return visible;
+}
+void App::move_display_row(StageId id, std::size_t gap) {
+    const auto& list = stage_listing();
+    auto* node = list.tree.find(id);
+    if (!node || gap > list.lines.size())
+        return;
+    const auto parent = node->parent;
+    auto sequence = list.siblings.at(parent);
+    // Reorder siblings as units. A collapsed tree or a filtered-out child
+    // never changes group membership or a camera's list of subjects.
+    auto peer = [&](StageId which) -> StageId {
+        auto* item = list.tree.find(which);
+        while (item && item->parent != parent)
+            item = list.tree.find(item->parent);
+        return item ? item->id : 0;
+    };
+    auto source = std::ranges::find(sequence, id);
+    if (source == sequence.end())
+        return;
+    auto before = gap < list.lines.size() ? peer(list.lines[gap].id) : 0;
+    auto after = gap ? peer(list.lines[gap - 1].id) : 0;
+    if (before == id || after == id || (!before && !after))
+        return;
+    sequence.erase(source);
+    auto dest = std::ranges::find(sequence, before ? before : after);
+    if (dest == sequence.end())
+        return;
+    if (!before)
+        ++dest;
+    sequence.insert(dest, id);
+    if (sequence == list.siblings.at(parent))
+        return;
+    auto mix = track_appearances();
+    for (std::size_t i = 0; i < sequence.size(); ++i)
+        mix[display_key(*list.tree.find(sequence[i]))].position = unsigned(i);
+    track_mix = std::move(mix);
+    ++stage_epoch;
+    invalidate_tracks(true);
+}
+void App::reset_display_order() {
+    if (!preview_ordered())
+        return;
+    if (!track_mix)
+        track_mix = home.preview(project.source_path());
+    for (auto& [key, style] : *track_mix)
+        if (key.timeline == project.current_timeline())
+            style.position.reset();
+    std::erase_if(*track_mix, [](const auto& r) { return r.second == TrackAppearance{}; });
+    ++stage_epoch;
+    invalidate_tracks(true);
+}
 const TrackMix& App::track_appearances() const {
     return track_mix ? *track_mix : home.preview(project.source_path());
 }
@@ -52,6 +163,7 @@ std::vector<std::pair<MotionTrack, ExposureStyle>> App::combined_tracks(const Mo
     if (!project.sheet())
         return result;
     const auto& mix = track_appearances();
+    const bool ordinary = !both_banks && !stage_filtered();
     const auto master = preferences_.background_opacity;
     const bool hide_background = separate_background() && !timeline_background();
     const auto included = [&](MotionTrack item) {
@@ -59,6 +171,8 @@ std::vector<std::pair<MotionTrack, ExposureStyle>> App::combined_tracks(const Mo
             return false;
         if (preset)
             return std::ranges::find(preset->tracks, item) != preset->tracks.end();
+        if (ordinary && (!selection || selection->mode == MotionSelection::Mode::Sheet))
+            return item.first == bank;
         if (!selection)
             return true;
         using enum MotionSelection::Mode;
@@ -86,16 +200,38 @@ std::vector<std::pair<MotionTrack, ExposureStyle>> App::combined_tracks(const Mo
             if (visible && hide_background)
                 if (auto id = project.displayed(which, i, frame); id && project.drawing(*id).stationary)
                     visible = false;
-            const auto opacity = visible ? (style.opacity * master + 50) / 100 : 0;
+            const auto scale = ordinary && (selection || (which == bank && i == track)) ? 100u : master;
+            const auto opacity = visible ? (style.opacity * scale + 50) / 100 : 0;
             result.push_back({{which, i}, {which, opacity, style.mode, style.tint.value_or(0)}});
         }
     }
-    for (std::size_t i = 0; i < project.draft_tracks().size(); ++i)
-        if (project.draft_tracks()[i].visible &&
-            stage_shown({ScoreBank::Derived, project.sheet()->data().derived_layers.size() + i}))
-            result.push_back({{ScoreBank::Derived, project.sheet()->data().derived_layers.size() + i},
-                              {ScoreBank::Derived, master}});
-    if (!project.stage().nodes.empty()) {
+    for (std::size_t i = 0; i < project.draft_tracks().size(); ++i) {
+        const auto row = project.sheet()->data().derived_layers.size() + i;
+        const auto* node = stage_listing().tree.track(ScoreBank::Derived, row);
+        if (!node || !stage_shown({ScoreBank::Derived, row}))
+            continue;
+        auto it = mix.find(display_key(*node));
+        if (it == mix.end() ? project.draft_tracks()[i].visible
+                            : it->second.visible.value_or(project.draft_tracks()[i].visible))
+            result.push_back({{ScoreBank::Derived, row}, {ScoreBank::Derived, master}});
+    }
+    if (preview_ordered()) {
+        const auto& list = stage_listing();
+        std::map<MotionTrack, std::size_t> ranks;
+        for (auto& n : list.tree.nodes)
+            if (n.kind == StageKind::Artwork && list.rank.contains(n.id))
+                ranks[{n.bank, n.row}] = list.rank.at(n.id);
+        auto rank = [&](auto& a) {
+            auto i = ranks.find(a.first);
+            return i == ranks.end() ? std::size_t(-1) : i->second;
+        };
+        // Xsheets list rows in authored paint order. A CLIP layer tree
+        // lists the frontmost item first. Keep the native direction on drag.
+        const bool front_first = project.clip_file();
+        std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) {
+            return front_first ? rank(a) > rank(b) : rank(a) < rank(b);
+        });
+    } else if (!project.stage().nodes.empty()) {
         std::map<MotionTrack, std::size_t> rank;
         for (auto id : project.stage().descendants(0)) {
             auto& node = *project.stage().find(id);
@@ -144,6 +280,14 @@ void App::timeline_background_button(Id parent, Rect b) {
         TimelineBackground, parent, b, tr("film.bg"), timeline_background(), [this] { toggle_timeline_background(); },
         !motion, tr(separate_background() ? "mix.backdrop" : "pager.bg"));
 }
+std::span<const MediaClip> App::preview_media() const {
+    if (project.sheet() && project.media().tracks().size() > 1) {
+        const auto& sorted = stage_listing().ordered_media;
+        if (!sorted.empty())
+            return sorted;
+    }
+    return project.media().tracks();
+}
 TrackAppearance App::video_appearance(const MediaClip& clip) const {
     TrackAppearance style;
     style.visible = clip.visible;
@@ -151,7 +295,7 @@ TrackAppearance App::video_appearance(const MediaClip& clip) const {
         style.visible = false;
         return style;
     }
-    if ((motion && !stage_filtered() && !both_banks) || clip.view != MediaView::Underlay)
+    if ((motion && !mixed_timeline()) || clip.view != MediaView::Underlay)
         return style;
     const auto& mix = track_appearances();
     const auto it = mix.find({bank, {}, 0, project.current_timeline(), clip.id});
@@ -168,10 +312,8 @@ void App::invalidate_tracks(bool save) {
     if (free_transform && free_transform->placement)
         free_transform->placement->invalidate_preview();
     composition.clear();
-    if (both_banks || stage_filtered()) {
-        clear_exposures();
-        preloaded_at.reset();
-    }
+    clear_exposures();
+    preloaded_at.reset();
     redraw(20703);
     redraw(TimeStart);
     if (scene().contains(Canvas))
@@ -187,6 +329,9 @@ void App::update_track(const TrackKey& key, const TrackAppearance& value, bool s
     if (!track_popover || track_popover->serial != project_serial || (!both_banks && key.bank != bank) ||
         key.timeline != project.current_timeline())
         return;
+    store_track(key, value, save);
+}
+void App::store_track(const TrackKey& key, const TrackAppearance& value, bool save) {
     if (!track_mix)
         track_mix = home.preview(project.source_path());
     if (value == TrackAppearance{})
@@ -302,7 +447,10 @@ void App::track_preview_panel() {
     const bool custom = std::ranges::any_of(mix, [this](const auto& row) {
         return (both_banks || row.first.bank == bank) && row.first.timeline == project.current_timeline();
     });
-    label(TrackFlyoutTitle, TrackFlyout, {16, 8, width - 107, 30}, tr("mix.title"), 16);
+    label(TrackFlyoutTitle, TrackFlyout, {16, 8, width - 216, 30}, tr("mix.title"), 16);
+    button(
+        TrackRestoreOrder, TrackFlyout, {width - 204, 7, 122, 31}, tr("mix.restoreOrder"),
+        [this] { reset_display_order(); }, false, preview_ordered() && !motion);
     icon(
         TrackFlyoutReset, TrackFlyout, {width - 80, 6, 34, 34}, Glyph::Reset, tr("mix.reset"),
         [this] {
@@ -312,6 +460,7 @@ void App::track_preview_panel() {
                 return (both_banks || item.first.bank == bank) && item.first.timeline == project.current_timeline();
             });
             track_popover->swatches.reset();
+            ++stage_epoch;
             invalidate_tracks(true);
         },
         false, custom, 17);

@@ -270,7 +270,7 @@ void App::paint_footage(ui::Painter& p, int width, int height) {
     if (!media_ready() || !video_frame || video_frame->serial != project_serial ||
         (motion && !matches_video(video_frame, visible_motion_frame.value_or(motion_frame))))
         return;
-    for (const auto& t : project.media().tracks()) {
+    for (const auto& t : preview_media()) {
         auto style = video_appearance(t);
         if (!style.visible.value_or(t.visible) || !t.opacity || t.view != MediaView::Underlay)
             continue;

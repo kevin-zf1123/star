@@ -202,15 +202,42 @@ void cut_io::publish_native(WrittenDrawing& snapshot, const Bytes* original, con
     }
 }
 Project Project::open(const fs::path& selected, OpenOptions options, std::stop_token stop) {
+    return read_input(selected, options, stop, InputKind::Document);
+}
+Project Project::read_input(const fs::path& selected, OpenOptions options, std::stop_token stop, InputKind kind) {
     Project out;
     out.options_ = options;
     auto input = fs::canonical(selected);
-    if (ext(input) == ".clip" && fs::is_regular_file(input)) {
+    if (kind == InputKind::Document && ext(input) == ".clip" && fs::is_regular_file(input)) {
         poll(stop);
         if (auto clip = open_clip(input, options)) {
             poll(stop);
             return std::move(*clip);
         }
+    }
+    // Files copied into a track keep the encoded source and the original
+    // extension. Only an explicit document open creates an editable copy.
+    if (kind == InputKind::Document && media::editable_image(input) && fs::is_regular_file(input)) {
+        poll(stop);
+        bool simplified = false;
+        DocumentData image;
+        if (options.decode_picture)
+            image = options.decode_picture(input, options.encoding, simplified);
+        else if (options.decode_reference)
+            image = options.decode_reference(input);
+        else {
+            const auto format = ext(input).substr(1);
+            const auto codecs = default_batch_image_codecs();
+            const auto* decoder = codecs.find(format);
+            if (!decoder || !decoder->decode)
+                throw std::invalid_argument("reference.unsupported");
+            image = decoder->decode(format, read_file(input), stop).data;
+        }
+        poll(stop);
+        auto single = Project::picture(std::move(image), utf8(input.stem()), false, options);
+        single.imported_from_ = input;
+        single.simplified_picture_ = simplified;
+        return single;
     }
     if (cut_io::project_archive(input) && fs::is_regular_file(input)) {
         auto archive = StarPackage::open(input, stop, options.encoding);
