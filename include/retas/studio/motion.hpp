@@ -11,7 +11,8 @@ struct MotionSelection {
     enum class Mode { Sheet, Primary, Derived, Both, Solo, Custom };
     Mode mode{Mode::Sheet};
     std::set<MotionTrack> custom;
-    std::vector<MotionTrack> resolve(const ScoreData&, ScoreBank current, std::size_t row) const;
+    std::vector<MotionTrack> resolve(const ScoreData&, ScoreBank current, std::size_t row,
+                                     const TimelineStage* authored = nullptr) const;
 };
 struct MotionExposure {
     std::vector<DrawingId> drawings;
@@ -41,7 +42,7 @@ struct MotionPlan {
     bool accelerate{};
     static MotionPlan capture(const Project&, std::span<const MotionTrack>, std::size_t first, std::size_t last,
                               bool include_pixels = true, MotionSource source = MotionSource::Authored,
-                              std::span<const ExposureStyle> styles = {});
+                              std::span<const ExposureStyle> styles = {}, const TimelineStage* preview = nullptr);
     // Select only the exposure mixtures that are not already resident. The
     // returned subplan shares immutable tile backing and owns the native bytes.
     MotionPlan missing(const Project&, std::span<const std::size_t> mixtures) const;

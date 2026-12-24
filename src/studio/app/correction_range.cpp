@@ -115,6 +115,7 @@ bool App::correction_input(const ui::Event& event, Screen doc) {
             return false;
         if (form < 1 || form > 3)
             throw std::invalid_argument(tr("drawing_tools.operation_unavailable_on_this_plane"));
+        capture_join_targets(edit);
         const auto& data = *project.active().document;
         auto next = std::make_shared<CorrectionOutline>();
         next->kind = form;

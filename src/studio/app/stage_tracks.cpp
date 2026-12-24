@@ -46,8 +46,50 @@ void App::commit_composition(TimelineStage stage) {
     if (project.active_id())
         edits.observe(project_serial, project.active(), true);
 }
+void App::apply_workspace_stage() {
+    if (!project.sheet() || motion || gesture || dragging || helper_drag || stage_editor || project.sheet_locked())
+        return;
+    try {
+        const auto& layout = workspace_listing();
+        TimelineStage next;
+        next.nodes.reserve(layout.tree.nodes.size());
+        // The displayed children include filtered and folded rows. Write
+        // their complete sibling order, never the subset on the screen.
+        auto append = [&](auto&& self, StageId parent) -> void {
+            const auto& children = layout.siblings.at(parent);
+            auto add = [&](StageId id) {
+                auto node = *layout.tree.find(id);
+                if (!node.group() && stage_options().included) {
+                    const auto& state = stage_options();
+                    const bool on = state.included->contains(id) || layout.shown_paper.contains(id);
+                    if (node.kind == StageKind::Artwork && !state.pager_eyes.contains({node.bank, node.row}))
+                        node.look.visible = on && node.look.visible.value_or(true);
+                    else if (node.kind == StageKind::Video)
+                        node.look.visible = on && node.look.visible.value_or(true);
+                }
+                next.nodes.push_back(std::move(node));
+                if (next.nodes.back().group())
+                    self(self, id);
+            };
+            if (project.clip_file())
+                std::for_each(children.rbegin(), children.rend(), add);
+            else
+                std::ranges::for_each(children, add);
+        };
+        append(append, 0);
+        commit_composition(std::move(next));
+        message(tr("timeline.applied"));
+    } catch (const std::exception& e) {
+        message(tr(e.what()));
+    }
+}
+void App::apply_workspace_button(Id parent, Rect box) {
+    icon(
+        TimelineApply, parent, box, Glyph::Transfer, tr("timeline.applyWorkspace"), [this] { apply_workspace_stage(); },
+        false, !motion && !gesture && !project.sheet_locked(), 16);
+}
 void App::stage_group(std::span<const StageId> selection, bool camera) {
-    if (!project.sheet() || motion || selection.empty())
+    if (!project.sheet() || !timing_edit || motion || selection.empty())
         return;
     try {
         auto stage = stage_listing().tree;
@@ -103,6 +145,73 @@ void App::stage_control(Id parent, Rect box) {
         },
         project.stage().animated(), !motion, 16);
 }
+StageTransfer App::stage_transfer(StageId target, bool multi) const {
+    StageTransfer move;
+    const auto& list = stage_listing();
+    if (!list.tree.find(target))
+        return move;
+    move.items = multi ? outer_selection(list.tree, stage_options().selection, target) : std::vector{target};
+    if (move.items.empty())
+        return move;
+    std::ranges::sort(move.items, {}, [&](auto id) { return list.rank.at(id); });
+    move.common_parent = list.tree.find(move.items.front())->parent;
+    auto visit = [&](auto&& self, StageId id) -> void {
+        const auto& n = *list.tree.find(id);
+        if (n.group()) {
+            move.camera |= n.kind == StageKind::Camera;
+            for (auto child : list.siblings.at(id))
+                self(self, child);
+        } else if (n.kind == StageKind::Video) {
+            auto* clip = project.media().find(n.media);
+            move.locked |= !clip || clip->locked;
+        } else
+            move.locked |= project.track_locked(n.bank, n.row);
+    };
+    for (auto id : move.items) {
+        if (list.tree.find(id)->parent != move.common_parent)
+            move.common_parent.reset();
+        visit(visit, id);
+    }
+    return move;
+}
+std::string_view App::stage_target_problem(const StageTransfer& move, StageId parent) const {
+    const auto& tree = stage_listing().tree;
+    if (move.items.empty() || (parent && (!tree.find(parent) || !tree.find(parent)->group())))
+        return "timing.stale";
+    for (auto p = tree.find(parent); p; p = tree.find(p->parent)) {
+        if (std::ranges::find(move.items, p->id) != move.items.end())
+            return "stage.cycle";
+        if (move.camera && p->kind == StageKind::Camera)
+            return "stage.nestedCamera";
+    }
+    if (timing_edit && (move.locked || project.sheet_locked()))
+        return "timing.lockedTrack";
+    return {};
+}
+ui::MenuItem App::stage_destinations(const StageTransfer& move) const {
+    ui::MenuItem menu{tr("stage.move"), "move"};
+    const auto& tree = stage_listing().tree;
+    auto add = [&](StageId id, std::string title) {
+        const bool current = move.common_parent == id;
+        const bool allowed = !motion && !current && stage_target_problem(move, id).empty();
+        menu.children.push_back({std::move(title), "to:" + std::to_string(id), {}, allowed, current});
+    };
+    add(0, tr("stage.root"));
+    for (const auto& n : tree.nodes)
+        if (n.group() && std::ranges::find(move.items, n.id) == move.items.end()) {
+            auto path = tree.path(n.id);
+            add(n.id, (path.empty() ? "" : path + " / ") + n.title);
+        }
+    return menu;
+}
+void App::stage_destination(const StageTransfer& move, std::string_view cmd) {
+    if (!cmd.starts_with("to:") || motion || !project.sheet())
+        return;
+    StageId parent{};
+    const auto result = std::from_chars(cmd.data() + 3, cmd.data() + cmd.size(), parent);
+    if (result.ec == std::errc{} && result.ptr == cmd.data() + cmd.size())
+        move_stage_rows(move, parent);
+}
 void App::stage_menu(Id control, Point anchor, StageId target) {
     if (!project.sheet() || motion)
         return;
@@ -112,7 +221,8 @@ void App::stage_menu(Id control, Point anchor, StageId target) {
         select_stage(control, anchor);
         return;
     }
-    auto list = outer_selection(tree, stage_options().selection, target);
+    auto transfer = stage_transfer(target);
+    const auto& list = transfer.items;
     const auto camera_ok = std::ranges::none_of(tree.nodes, [&](auto& n) {
         return n.kind == StageKind::Camera && std::ranges::any_of(list, [&](auto id) {
                    return id == n.id || tree.under(n.id, id) || tree.under(id, n.id);
@@ -126,82 +236,73 @@ void App::stage_menu(Id control, Point anchor, StageId target) {
         actions.push_back({tr(clip->locked ? "stage.mediaUnlock" : "stage.mediaLock"), "lock", {}, true, clip->locked});
         actions.push_back({tr("media.title"), "media"});
     }
-    actions.push_back({tr("stage.title") + "…",
-                       "edit",
-                       {},
-                       item->kind != StageKind::Video || (project.media().find(item->media)->info.video() &&
-                                                          !project.media().find(item->media)->locked)});
+    actions.push_back(
+        {tr("stage.title") + "…",
+         "edit",
+         {},
+         timing_edit && (item->kind != StageKind::Video || (project.media().find(item->media)->info.video() &&
+                                                            !project.media().find(item->media)->locked))});
     actions.push_back({tr("stage.show") + "…", "show"});
-    actions.push_back({tr("stage.group") + "  (" + std::to_string(list.size()) + ")", "group"});
-    actions.push_back({tr("stage.createCamera"), "camera", {}, camera_ok});
-    actions.push_back({tr("stage.selectGroup"), "pick"});
+    actions.push_back({tr("timeline.applyWorkspace"), "applyWorkspace", {}, !project.sheet_locked()});
+    actions.push_back({tr("stage.group") + "  (" + std::to_string(list.size()) + ")", "group", {}, timing_edit});
+    actions.push_back({tr("stage.createCamera"), "camera", {}, timing_edit && camera_ok});
+    actions.push_back({tr("stage.selectGroup"), "pick", {}, timing_edit});
     if (item->group())
-        actions.push_back({tr("stage.ungroup"), "ungroup"});
-    ui::MenuItem move{tr("stage.move"), "move"};
-    move.children.push_back({tr("stage.root"), "to:0", {}, true, !item->parent});
-    for (auto& n : tree.nodes)
-        if (n.group() && std::ranges::none_of(list, [&](auto key) { return key == n.id || tree.under(n.id, key); })) {
-            auto path = tree.path(n.id);
-            move.children.push_back({(path.empty() ? "" : path + " / ") + n.title,
-                                     "to:" + std::to_string(n.id),
-                                     {},
-                                     true,
-                                     item->parent == n.id});
-        }
+        actions.push_back({tr("stage.ungroup"), "ungroup", {}, timing_edit});
+    auto move = stage_destinations(transfer);
     if (move.children.size() > 1 || item->parent)
         actions.push_back(std::move(move));
     if (item->kind == StageKind::Artwork)
         actions.push_back({tr("stage.settings"), "timing"});
-    scene().context_menu(
-        control, anchor, std::move(actions),
-        [this, control, anchor, target, list = std::move(list), serial = project_serial,
-         page = project.current_timeline()](std::string_view cmd) {
-            if (serial != project_serial || page != project.current_timeline() || !project.sheet() || motion)
-                return;
-            try {
-                auto tree = stage_listing().tree;
-                const auto* node = tree.find(target);
-                if (!node)
-                    return;
-                if (cmd == "edit")
-                    edit_stage(target);
-                else if (cmd == "media")
-                    open_media(node->media);
-                else if (cmd == "lock") {
-                    if (auto t = project.media().find(node->media)) {
-                        auto draft = *t;
-                        draft.locked = !draft.locked;
-                        if (project.media().update(std::move(draft)))
-                            media_change();
-                    }
-                } else if (cmd == "group" || cmd == "camera")
-                    stage_group(list, cmd == "camera");
-                else if (cmd == "ungroup") {
-                    tree.dissolve(target);
-                    commit_composition(std::move(tree));
-                } else if (cmd == "show" || cmd == "pick") {
-                    select_stage(control, anchor);
-                    if (stage_selector && cmd == "pick") {
-                        stage_selector->grouping = true;
-                        stage_selector->selection.clear();
-                        for (auto id : list)
-                            if (auto n = tree.find(id); n && !n->group())
-                                stage_selector->selection.insert(id);
-                    }
-                } else if (cmd == "timing") {
-                    focus_bank(node->bank, node->row);
-                    timing_menu(control, anchor, node->row, frame);
-                } else if (cmd.starts_with("to:")) {
-                    StageId parent{};
-                    if (std::from_chars(cmd.data() + 3, cmd.data() + cmd.size(), parent).ec != std::errc{})
-                        return;
-                    tree.move(list, parent);
-                    commit_composition(std::move(tree));
-                }
-            } catch (const std::exception& e) {
-                message(tr(e.what()));
-            }
-        });
+    scene().context_menu(control, anchor, std::move(actions),
+                         [this, control, anchor, target, transfer = std::move(transfer), serial = project_serial,
+                          page = project.current_timeline(),
+                          revision = project.timing_revision()](std::string_view cmd) {
+                             if (serial != project_serial || page != project.current_timeline() || !project.sheet() ||
+                                 motion || revision != project.timing_revision())
+                                 return;
+                             const auto& list = transfer.items;
+                             try {
+                                 auto tree = stage_listing().tree;
+                                 const auto* node = tree.find(target);
+                                 if (!node)
+                                     return;
+                                 if (cmd == "applyWorkspace")
+                                     apply_workspace_stage();
+                                 else if (cmd == "edit")
+                                     edit_stage(target);
+                                 else if (cmd == "media")
+                                     open_media(node->media);
+                                 else if (cmd == "lock") {
+                                     if (auto t = project.media().find(node->media)) {
+                                         auto draft = *t;
+                                         draft.locked = !draft.locked;
+                                         if (project.media().update(std::move(draft)))
+                                             media_change();
+                                     }
+                                 } else if (cmd == "group" || cmd == "camera")
+                                     stage_group(list, cmd == "camera");
+                                 else if (cmd == "ungroup" && timing_edit) {
+                                     tree.dissolve(target);
+                                     commit_composition(std::move(tree));
+                                 } else if (cmd == "show" || cmd == "pick") {
+                                     select_stage(control, anchor);
+                                     if (stage_selector && cmd == "pick") {
+                                         stage_selector->grouping = true;
+                                         stage_selector->selection.clear();
+                                         for (auto id : list)
+                                             if (auto n = tree.find(id); n && !n->group())
+                                                 stage_selector->selection.insert(id);
+                                     }
+                                 } else if (cmd == "timing") {
+                                     focus_bank(node->bank, node->row);
+                                     timing_menu(control, anchor, node->row, frame);
+                                 } else if (cmd.starts_with("to:"))
+                                     stage_destination(transfer, cmd);
+                             } catch (const std::exception& e) {
+                                 message(tr(e.what()));
+                             }
+                         });
 }
 bool App::focus_stage(std::size_t index, Id control, const ui::Event& e) {
     auto& rows = stage_listing().lines;
@@ -285,7 +386,12 @@ void App::stage_line(ui::Painter& p, const StageLine& row, Rect box, bool vertic
                                                                  : Glyph::Movie)
                 : opts.folded.contains(row.id) ? Glyph::Forward
                                                : Glyph::Down;
-    float inset = vertical ? 0 : std::min(row.level * 8.f, box.w * .25f);
+    if (!video) {
+        glyph(p, {box.x, box.y, 18, box.h}, track_eye(row) ? Glyph::Eye : Glyph::EyeOff, ink, 14);
+        box.x += 18;
+        box.w -= 18;
+    }
+    float inset = vertical || video ? 0 : std::min(row.level * 8.f, box.w * .25f);
     box.x += inset;
     box.w -= inset;
     glyph(p, {box.x, box.y, 18, box.h}, mark, t && t->locked ? ui::Color::rgb(0xd99c41) : ink, 13);

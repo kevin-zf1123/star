@@ -37,8 +37,8 @@ ArtTargets selected_art(const DocumentData& data, const ArtChecks& marked, ArtUs
                     whole = true;
                     break;
                 }
-        if (layer.opaque || !layer.common.flags[1] || !layer.appearance.visible() ||
-            (purpose != ArtUse::Clipboard && layer.common.flags[0]))
+        if (layer.opaque || !layer.common.flags[1] || !layer.common.opacity || !layer.appearance.visible() ||
+            (purpose != ArtUse::Clipboard && (layer.common.flags[0] || layer.appearance.group_locked)))
             continue;
         if ((purpose == ArtUse::Warp || purpose == ArtUse::Transform) && layer.common.resolution != data.base.dpi)
             continue;
@@ -49,7 +49,8 @@ ArtTargets selected_art(const DocumentData& data, const ArtChecks& marked, ArtUs
                     continue;
             } else if (!whole && !marked.planes.contains({id, plane.common.runtime_identity}))
                 continue;
-            if (plane.opaque || !plane.common.flags[1] || (purpose != ArtUse::Clipboard && plane.common.flags[0]))
+            if (plane.opaque || !plane.common.flags[1] || !plane.common.opacity ||
+                (purpose != ArtUse::Clipboard && plane.common.flags[0]))
                 continue;
             if (purpose != ArtUse::Clipboard && layer.appearance.lock_alpha &&
                 (purpose != ArtUse::Warp || !plane.raster))

@@ -1,6 +1,8 @@
 #include "clip_frames.hpp"
+#include "../../document/layer_groups.hpp"
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
+#include "clip_look.hpp"
 #include "clip_media_write.hpp"
 #include "clip_output.hpp"
 #include "clip_tiles.hpp"
@@ -15,18 +17,11 @@
 
 namespace retas::studio::media {
 namespace clip_detail {
-namespace {
-void retain(bool ok) {
-    if (!ok)
-        throw CopyRequired();
-}
 bool same_contents(const retas::Layer& a, const retas::Layer& b) {
     if (a.family != b.family || a.opaque != b.opaque || a.common.x != b.common.x || a.common.y != b.common.y ||
         a.common.width != b.common.width || a.common.height != b.common.height ||
         a.common.resolution != b.common.resolution || a.specific != b.specific || a.planes.size() != b.planes.size() ||
-        a.appearance.tone != b.appearance.tone || a.appearance.mask != b.appearance.mask ||
-        a.appearance.mask_inverted != b.appearance.mask_inverted ||
-        a.appearance.mask_enabled != b.appearance.mask_enabled || a.appearance.monochrome != b.appearance.monochrome ||
+        a.appearance.tone != b.appearance.tone || a.appearance.monochrome != b.appearance.monochrome ||
         a.appearance.tint != b.appearance.tint || a.appearance.material != b.appearance.material)
         return false;
     for (std::size_t i = 0; i < a.planes.size(); ++i) {
@@ -41,6 +36,11 @@ bool same_contents(const retas::Layer& a, const retas::Layer& b) {
             return false;
     }
     return true;
+}
+namespace {
+void retain(bool ok) {
+    if (!ok)
+        throw CopyRequired();
 }
 std::string uuid_key(std::string value) {
     value = ascii_lower(value);
@@ -303,14 +303,35 @@ class NativeWriter {
             retain(!name.empty() && (id != cel || cel == input.root));
             retain(file.change("UPDATE Layer SET LayerName=? WHERE MainId=?", name, id) == 1);
         }
-        if (layer.common.flags[1] != old.common.flags[1] || layer.appearance.visible() != old.appearance.visible()) {
+        if (layer.common.flags[1] != old.common.flags[1]) {
             retain(file.change("UPDATE Layer SET LayerVisibility=(LayerVisibility & ~1) | ? WHERE MainId=?",
-                               int(layer.common.flags[1] && layer.appearance.visible()), id) == 1);
+                               int(bool(layer.common.flags[1])), id) == 1);
             refresh_preview = true;
         }
         if (layer.common.flags[0] != old.common.flags[0])
             retain(file.change("UPDATE Layer SET LayerLock=(LayerLock & ~1) | ? WHERE MainId=?",
                                int(bool(layer.common.flags[0])), id) == 1);
+        if (layer.appearance.lock_alpha != old.appearance.lock_alpha)
+            retain(
+                file.change(
+                    "UPDATE Layer SET LayerLock=((CASE WHEN LayerLock IS NULL THEN 0 ELSE LayerLock END)&~2) | ? WHERE MainId=?",
+                    layer.appearance.lock_alpha ? 2 : 0, id) == 1);
+        if (layer.appearance.draft != old.appearance.draft) {
+            file.ensure("Layer", {"DraftLayer"});
+            retain(file.change("UPDATE Layer SET DraftLayer=? WHERE MainId=?", int(layer.appearance.draft), id) == 1);
+        }
+        if (layer.appearance.label != old.appearance.label)
+            tiles->label(id, layer.appearance.label);
+        const bool mask_changed = layer.appearance.mask != old.appearance.mask ||
+                                  layer.appearance.mask_inverted != old.appearance.mask_inverted ||
+                                  layer.common.x != old.common.x || layer.common.y != old.common.y || resized;
+        if ((native.mask || layer.appearance.mask) &&
+            (mask_changed || layer.appearance.mask_enabled != old.appearance.mask_enabled)) {
+            const auto& a = layer.appearance;
+            tiles->mask(id, a.mask.get(), layer.common.x, layer.common.y, a.mask_inverted, a.mask_enabled, &native,
+                        mask_changed);
+            refresh_preview = true;
+        }
         if (layer.common.opacity != old.common.opacity) {
             retain(file.change("UPDATE Layer SET LayerOpacity=? WHERE MainId=?",
                                (std::clamp(layer.common.opacity, 0, 100) * 256 + 50) / 100, id) == 1);
@@ -326,7 +347,8 @@ class NativeWriter {
                        1);
             refresh_preview = true;
         }
-        if (!same_contents(layer, old)) {
+        const bool unchanged = same_contents(layer, old);
+        if (!unchanged) {
             if (native.vector) {
                 retain(vector_layer(layer));
                 vectors(id, layer, &old);
@@ -338,8 +360,14 @@ class NativeWriter {
                               Homography{material->from_unit};
                 auto pose = image_placement(matrix, material->source->width, material->source->height);
                 retain(file.change("UPDATE Layer SET ResizableImageInfo=? WHERE MainId=?", pose, id) == 1);
+            } else if (native.type == 2) {
+                // Painting over the colour source makes it a pixel layer.
+                // Changing just the mask keeps the CSP fill recipe intact.
+                retain(file.change("UPDATE Layer SET LayerType=?,GradationFillInfo=NULL,"
+                                   "DrawToRenderOffscreenType=0,DrawToRenderMipmapType=0 WHERE MainId=?",
+                                   layer.appearance.mask ? 3 : 1, id) == 1);
             } else
-                retain(native.type == 1);
+                retain(native.type == 1 || native.type == 3);
             const auto surface = layer_source(d, i);
             tiles->rewrite(id, native.raster, native.thumbnail, surface);
             retain(file.change("UPDATE Layer SET LayerRenderOffscrOffsetX=?,"
@@ -347,7 +375,7 @@ class NativeWriter {
                                -native.offset_x, -native.offset_y, id) == 1);
             refresh_preview = true;
         }
-        updated.remember(layer, entry.address);
+        updated.remember(layer, entry.address, unchanged ? native.fill : nullptr);
     }
     bool under(Id child, Id parent) const {
         for (std::size_t depth = 0; depth < input.nodes.size(); ++depth) {
@@ -423,11 +451,11 @@ class NativeWriter {
             row.vector = vector_layer(l);
             row.type = row.vector ? 0 : 1;
             row.line_color = row.vector;
-            row.visible = l.common.flags[1] && l.appearance.visible();
+            row.visible = l.common.flags[1];
             row.opacity = unsigned((std::clamp(l.common.opacity, 0, 100) * 256 + 50) / 100);
             row.mode = l.appearance.blend;
             row.clipped = l.appearance.clipped;
-            locked = bool(l.common.flags[0]);
+            locked = int(bool(l.common.flags[0])) | (int(l.appearance.lock_alpha) << 1);
         }
         file.row("Layer(MainId,CanvasId,LayerName,LayerType,LayerLock,LayerClip,LayerMasking,LayerOffsetX,"
                  "LayerOffsetY,LayerRenderOffscrOffsetX,LayerRenderOffscrOffsetY,LayerOpacity,LayerComposite,"
@@ -443,6 +471,15 @@ class NativeWriter {
                 vectors(id, l, nullptr);
             auto surface = layer_source(*d, index);
             tiles->layer(int(id), &surface, 0);
+            if (l.appearance.label)
+                tiles->label(id, l.appearance.label);
+            if (l.appearance.draft) {
+                file.ensure("Layer", {"DraftLayer"});
+                retain(file.change("UPDATE Layer SET DraftLayer=1 WHERE MainId=?", id) == 1);
+            }
+            if (l.appearance.mask)
+                tiles->mask(id, l.appearance.mask.get(), l.common.x, l.common.y, l.appearance.mask_inverted,
+                            l.appearance.mask_enabled);
         } else
             tiles->layer(int(id), nullptr, 0);
         refresh_preview = true;
@@ -451,7 +488,7 @@ class NativeWriter {
     std::set<Bytes> removed;
     void detach(Id id) {
         auto& layer = input.nodes.at(id);
-        retain(id != input.paper_id && id != input.root && !layer.first && !layer.mask && !layer.animation &&
+        retain(id != input.paper_id && id != input.root && !layer.first && !layer.animation &&
                input.parent.contains(id));
         for (const auto& [_, other] : input.nodes)
             retain(other.link.empty() || uuid_key(other.link) != uuid_key(layer.uuid));
@@ -644,9 +681,24 @@ class NativeWriter {
                     start_animation(id, film.name);
                     return id;
                 }
+        // An empty animation folder has no cel that could supply a native
+        // binding. Its stage node still identifies it, even if a different
+        // folder contains another track with exactly the same name.
+        auto available = [this](Id key) {
+            return std::ranges::find(folders, key) == folders.end() &&
+                   std::ranges::none_of(previous.unassigned, [key](auto& item) { return item.second == key; });
+        };
+        if (!track.stationary && book.selected < book.timelines.size()) {
+            const auto* row = book.timelines[book.selected].stage.track(ScoreBank::Derived, folders.size());
+            if (row && row->source && available(row->source)) {
+                auto item = input.nodes.find(row->source);
+                if (item != input.nodes.end() && item->second.animation)
+                    return item->first;
+            }
+        }
         Id id{};
         for (const auto& [key, l] : input.nodes)
-            if (l.animation && !track.stationary && l.name == track.name) {
+            if (l.animation && !track.stationary && l.name == track.name && available(key)) {
                 retain(!id);
                 id = key;
             }
@@ -657,38 +709,120 @@ class NativeWriter {
         }
         return id;
     }
-    void order_art(Id folder, const std::vector<Id>& sequence) {
-        if (sequence.size() == 1 && sequence.front() == folder)
-            return;
-        retain(input.nodes.at(folder).folder);
-        std::set<Id> desired(sequence.begin(), sequence.end());
-        retain(desired.size() == sequence.size());
-        // When a CSP cel has nested folders STAR shows its flattened
-        // drawing order. Keep untouched nested parents intact.
-        if (std::ranges::any_of(sequence,
-                                [&](Id id) { return input.parent.contains(id) && input.parent.at(id) != folder; })) {
-            for (auto id : sequence)
-                if (!input.parent.contains(id))
-                    append(folder, id);
-            return;
+    std::set<Id> written_groups;
+    Id art_folder(Id cel, Id prior_cel, const LayerGroup& g) {
+        auto original = previous.folders.find({prior_cel, g.id});
+        if (first_cel == cel && original == previous.folders.end())
+            original = previous.folders.find({input.root, g.id});
+        Id id{};
+        LayerGroup defaults;
+        defaults.visible = true;
+        defaults.blend = 0;
+        if (original == previous.folders.end()) {
+            id = create_layer(g.name, g.collapsed ? 17 : 1, false);
+            defaults.collapsed = g.collapsed;
+        } else {
+            id = original->second.id;
+            retain(id != input.root && id != cel && input.nodes.contains(id) && under(id, cel));
         }
-        auto before = children(folder);
-        std::vector<Id> after;
-        std::size_t next = 0;
-        for (auto id : before) {
-            if (desired.contains(id))
-                after.push_back(sequence.at(next++));
-            else
-                after.push_back(id);
+        const auto& old = original == previous.folders.end() ? defaults : original->second.saved;
+        auto& native = input.nodes.at(id);
+        retain(native.folder && !native.animation && !native.auxiliary() && written_groups.insert(id).second);
+        if (g.name != native.name)
+            retain(file.change("UPDATE Layer SET LayerName=? WHERE MainId=?", g.name, id) == 1);
+        if (g.visible != old.visible)
+            retain(file.change("UPDATE Layer SET LayerVisibility=(LayerVisibility & ~1) | ? WHERE MainId=?",
+                               int(g.visible), id) == 1);
+        if (g.opacity != old.opacity)
+            retain(file.change("UPDATE Layer SET LayerOpacity=? WHERE MainId=?", (int(g.opacity) * 256 + 50) / 100,
+                               id) == 1);
+        if (g.blend != old.blend)
+            retain(file.change("UPDATE Layer SET LayerComposite=? WHERE MainId=?",
+                               g.blend == LayerAppearance::pass_through ? 0 : int(g.blend), id) == 1);
+        if (g.clipped != old.clipped)
+            retain(file.change("UPDATE Layer SET LayerClip=? WHERE MainId=?", int(g.clipped), id) == 1);
+        if (g.collapsed != old.collapsed)
+            retain(file.change("UPDATE Layer SET LayerFolder=(LayerFolder & ~16) | ? WHERE MainId=?",
+                               g.collapsed ? 16 : 0, id) == 1);
+        if (g.locked != old.locked)
+            retain(file.change("UPDATE Layer SET LayerLock=(LayerLock & ~1) | ? WHERE MainId=?", int(g.locked), id) ==
+                   1);
+        if (g.label != old.label)
+            tiles->label(id, g.label);
+        const bool redraw = g.mask != old.mask || g.mask_inverted != old.mask_inverted || resized;
+        if ((g.mask || native.mask) && (redraw || g.mask_enabled != old.mask_enabled))
+            tiles->mask(id, g.mask.get(), 0, 0, g.mask_inverted, g.mask_enabled, &native, redraw);
+        refresh_preview |= g.visible != old.visible || g.opacity != old.opacity || g.blend != old.blend ||
+                           g.clipped != old.clipped || redraw || g.mask_enabled != old.mask_enabled;
+        updated.folders[{cel, g.id}] = {id, g};
+        return id;
+    }
+    void order_art(Id cel, Id prior_cel, const DocumentData& d, const std::vector<std::vector<Id>>& entries) {
+        if (entries.size() == 1 && entries[0] == std::vector<Id>{cel} && d.groups.empty())
+            return;
+        retain(input.nodes.at(cel).folder);
+        const retas::folders::Tree tree(d);
+        std::map<Id, std::vector<Id>> desired, before;
+        std::set<Id> placed;
+        auto visit = [&](auto&& self, Id parent, std::uint64_t folder) -> void {
+            auto& order = desired[parent];
+            for (auto item : tree.at(folder).children) {
+                if (item.folder) {
+                    const auto id = art_folder(cel, prior_cel, tree.at(item.folder).value);
+                    retain(placed.insert(id).second);
+                    order.push_back(id);
+                    self(self, id, item.folder);
+                } else
+                    for (auto id : entries.at(item.layer)) {
+                        retain(placed.insert(id).second);
+                        order.push_back(id);
+                    }
+            }
+        };
+        visit(visit, cel, 0);
+        // Snapshot every old sibling chain before rewriting the first one.
+        // A reparented node's NextIndex belongs to its old parent until then.
+        for (const auto& [parent, _] : desired)
+            before[parent] = children(parent);
+        for (auto id : placed)
+            if (auto old = input.parent.find(id); old != input.parent.end() && !before.contains(old->second))
+                before[old->second] = children(old->second);
+        for (const auto& [parent, old] : before) {
+            const auto& sequence = desired[parent];
+            std::vector<Id> after;
+            std::size_t next = 0;
+            for (auto id : old) {
+                // Keep unrecognized layers, paper, and light-table records
+                // in their original slots. Only owned artwork can migrate.
+                if (!placed.contains(id))
+                    after.push_back(id);
+                else if (next < sequence.size())
+                    after.push_back(sequence.at(next++));
+            }
+            auto insert = std::ranges::find_if(after, [&](Id id) { return input.nodes.at(id).auxiliary(); });
+            after.insert(insert, sequence.begin() + std::ptrdiff_t(next), sequence.end());
+            if (after != old) {
+                connect(parent, std::move(after));
+                refresh_preview = true;
+            }
         }
-        auto insert = std::ranges::find_if(after, [&](Id id) {
-            auto& n = input.nodes.at(id);
-            return n.light_table || n.type == 800 || n.type == 10016;
-        });
-        after.insert(insert, sequence.begin() + std::ptrdiff_t(next), sequence.end());
-        if (after != before) {
-            connect(folder, std::move(after));
-            refresh_preview = true;
+    }
+    void remove_art_folders() {
+        std::set<Id> pending;
+        for (const auto& [_, g] : previous.folders)
+            if (!written_groups.contains(g.id) && input.nodes.contains(g.id))
+                pending.insert(g.id);
+        while (!pending.empty()) {
+            const auto size = pending.size();
+            for (auto it = pending.begin(); it != pending.end();) {
+                if (input.nodes.at(*it).first) {
+                    ++it;
+                    continue;
+                }
+                detach(*it);
+                it = pending.erase(it);
+            }
+            retain(pending.size() < size);
         }
     }
     Id art(const DocumentData& d, bool current, Id owner, std::string_view label = {}) {
@@ -731,7 +865,7 @@ class NativeWriter {
             return l.planes.size() > 1 || (prev == previous.art.end() && prior_binding(l) != previous.art.end());
         };
         const auto prior_cel = cel;
-        if (!input.nodes.at(cel).folder && (d.layers.size() > 1 || split(d.layers.front()))) {
+        if (!input.nodes.at(cel).folder && (!d.groups.empty() || d.layers.size() > 1 || split(d.layers.front()))) {
             // A bare CSP cel must become a folder before inserting its siblings.
             retain(cel != owner && input.parent.at(cel) == owner && !label.empty());
             auto siblings = children(owner);
@@ -741,7 +875,7 @@ class NativeWriter {
             connect(owner, std::move(siblings));
             connect(cel, {prior_cel});
         }
-        std::vector<Id> sequence;
+        std::vector<std::vector<Id>> entries;
         auto write_one = [&](const DocumentData& source, std::size_t index, auto it, bool selected) {
             auto& l = source.layers[index];
             Id id{};
@@ -764,12 +898,13 @@ class NativeWriter {
                 id = create_layer(title, 0, false, &source, index);
                 updated.remember(l, {id, cel, owner});
             }
-            sequence.push_back(id);
+            entries.back().push_back(id);
             if (current && selected)
                 active = id;
         };
         for (std::size_t i = 0; i < d.layers.size(); ++i) {
             const auto& l = d.layers[i];
+            entries.emplace_back();
             auto it = previous.art.find(l.common.runtime_identity);
             if (!split(l)) {
                 write_one(d, i, it, int(i) == d.current_layer);
@@ -804,7 +939,7 @@ class NativeWriter {
                 }
             }
         }
-        order_art(cel, sequence);
+        order_art(cel, prior_cel, d, entries);
         if (cel != owner && input.nodes.at(cel).name != label) {
             retain(!label.empty());
             retain(file.change("UPDATE Layer SET LayerName=? WHERE MainId=?", label, cel) == 1);
@@ -817,7 +952,8 @@ class NativeWriter {
         } else
             for (const auto& track : book.tracks) {
                 const auto owner = source_track(track);
-                retain(owner && input.nodes.contains(owner) && owner != input.root);
+                retain(owner && input.nodes.contains(owner) && owner != input.root &&
+                       std::ranges::find(folders, owner) == folders.end());
                 for (const auto& film : track.films) {
                     auto id = art(film.drawing, film.current, owner, film.name);
                     if (!film.light_key.empty())
@@ -834,10 +970,30 @@ class NativeWriter {
                 }
                 folders.push_back(owner);
             }
+        for (const auto& loose : book.loose) {
+            auto& owner = updated.unassigned[loose.parent];
+            if (!owner) {
+                if (auto prior = previous.unassigned.find(loose.parent); prior != previous.unassigned.end())
+                    owner = prior->second;
+                else {
+                    owner = create_layer("其他", 17, true);
+                    input.nodes.at(owner).visible = false;
+                    retain(file.change("UPDATE Layer SET LayerVisibility=0 WHERE MainId=?", owner) == 1);
+                    append(input.root, owner);
+                }
+            }
+            auto cell = art(loose.film.drawing, false, owner, loose.film.name);
+            if (!loose.film.light_key.empty())
+                lights.try_emplace(loose.film.light_key, cell);
+        }
         remove_art();
+        remove_art_folders();
         if (active && input.active != active) {
-            file.change("UPDATE Layer SET LayerSelect=0 WHERE CanvasId=1 AND LayerSelect=1");
-            retain(file.change("UPDATE Layer SET LayerSelect=1 WHERE MainId=?", active) == 1);
+            file.change("UPDATE Layer SET LayerSelect=LayerSelect & ~1 WHERE CanvasId=1 AND (LayerSelect & 1)!=0");
+            retain(
+                file.change(
+                    "UPDATE Layer SET LayerSelect=(CASE WHEN LayerSelect IS NULL THEN 0 ELSE LayerSelect END) | 1 WHERE MainId=?",
+                    active) == 1);
             retain(file.change("UPDATE Canvas SET CanvasCurrentLayer=? WHERE MainId=?", active, input.canvas_id) == 1);
         }
     }
@@ -1473,26 +1629,7 @@ class NativeWriter {
             return;
         if (book.paper)
             tiles->background(*book.paper);
-        auto draw = [&](const DocumentData& d) {
-            PreviewOptions opts;
-            opts.drawing_plane_inks = true;
-            opts.drawing_vector_antialias = true;
-            tiles->preview_layer(PreviewScene(d, nullptr, {}, opts), 256);
-        };
-        if (book.still)
-            draw(*book.still);
-        else {
-            const auto& page = book.timelines.at(book.selected);
-            for (std::size_t i = 0; i < book.tracks.size(); ++i) {
-                const auto& track = book.tracks[i];
-                if (!track.visible)
-                    continue;
-                const auto& label = page.columns.at(i).at(page.current);
-                auto it = std::ranges::find(track.films, label, &ImportedFilm::name);
-                if (it != track.films.end())
-                    draw(it->drawing);
-            }
-        }
+        tiles->preview_art(book);
         tiles->preview();
     }
 
@@ -1555,7 +1692,28 @@ public:
             }
         update_media(media_changed || media_pose);
         composition();
+        // Group identities created by the current edit are now bound to
+        // their actual CLIP layer ids. There is no timing track for spares.
+        for (const auto& [key, id] : updated.unassigned) {
+            Id parent = input.root;
+            if (key && book.still) {
+                if (auto found = updated.folders.find({input.root, key}); found != updated.folders.end())
+                    parent = found->second.id;
+            } else if (key && book.selected < updated.stages.size()) {
+                auto* n = updated.stages[book.selected].find(key);
+                if (n && n->group() && n->source)
+                    parent = n->source;
+            }
+            const auto prior = input.parent.at(id);
+            if (parent != prior) {
+                auto old = children(prior);
+                retain(std::erase(old, id) == 1);
+                connect(prior, std::move(old));
+                append(parent, id);
+            }
+        }
         extend_composition();
+        refresh_preview |= write_track_looks(file, updated, &chunks);
         preview();
         new_brushes.finish();
         if (book.light_table && (book.light_changed || first_cel || resized))

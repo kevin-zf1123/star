@@ -57,6 +57,8 @@ struct Progress {
 struct Plan {
     Options options;
     std::optional<ScoreData> score, core_score;
+    std::optional<ProjectMetadata> metadata;
+    std::vector<std::size_t> core_order;
     NativePreferenceEncoding encoding;
     std::vector<Film> films;
     std::set<fs::path> folders;

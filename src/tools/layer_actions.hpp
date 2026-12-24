@@ -2,7 +2,7 @@
 #include "retas/studio/gesture.hpp"
 
 namespace retas::studio {
-enum class FolderAction { Rename, Visible, Opacity, Blend, Ungroup };
+enum class FolderAction { Rename, Visible, Opacity, Blend, Ungroup, Label, Lock, MaskEnabled, InvertMask };
 std::uint64_t create_folder(Document&, std::string name, bool empty = false, std::uint64_t parent = 0,
                             const ArtChecks* checked = nullptr);
 void edit_folder(Document&, std::uint64_t id, FolderAction, unsigned value = 0, std::string name = {});

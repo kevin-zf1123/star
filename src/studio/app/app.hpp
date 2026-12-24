@@ -190,7 +190,7 @@ struct Preferences {
     void save_ir(const fs::path&) const;
     bool trackpad_pan{true}, trackpad_rotate{true}, trackpad_zoom{true}, trackpad_swipe{true};
     bool all_tracks{true}, timeline_thumbnails{true};
-    bool timeline_edits{true}, timeline_solo{};
+    bool timeline_edits{}, timeline_solo{};
     unsigned background_opacity{100};
     LightOptions table;
     LiquidSettings liquid;
@@ -373,6 +373,8 @@ struct ProjectSession {
     bool whole_transform{};
     VersionSession revisions;
     FileView file_view;
+    std::deque<CelImport> cel_imports;
+    std::future<ImportedFilm> reading_cel;
     CutWindow cut;
     std::map<ui::Id, BrowserView> browsers;
     SheetView xview;
@@ -471,8 +473,9 @@ struct ProjectSession {
     ShadowSync shadows;
     bool writing() const { return masks.busy() || shadows.busy() || !shadows.saves.empty() || writing_files(); }
     bool writing_files() const {
-        return revisions.inserting.valid() || file_view.writing.valid() || group_saving || !saving.empty() ||
-               autosave.job.valid() || autosave.score.valid() || autosave.media.valid() || work_job.valid();
+        return !cel_imports.empty() || revisions.inserting.valid() || file_view.writing.valid() || group_saving ||
+               !saving.empty() || autosave.job.valid() || autosave.score.valid() || autosave.media.valid() ||
+               work_job.valid();
     }
     std::map<DrawingId, Saving> saving;
     std::deque<std::pair<DrawingId, fs::path>> save_batch;
@@ -612,6 +615,14 @@ struct App : ProjectSession {
     void open_file_item(const fs::path&, CanvasTarget target = CanvasTarget::Main);
     void import_file_item(fs::path, fs::path, std::shared_ptr<void> lease = {});
     bool accept_file_drop(const ui::DroppedFile&);
+    std::map<ui::Id, std::function<std::optional<CelLanding>(ui::Point)>> cel_targets;
+    std::optional<CelLanding> cel_hover;
+    ui::Id hover_cel_rows{};
+    bool browsing_clip() const;
+    void clip_workspace(ui::Rect);
+    void import_cel(std::uint64_t serial, CelDestination, fs::path, std::shared_ptr<void>);
+    void poll_cel_imports();
+    bool accept_cel_drop(const ui::DroppedFile&);
     void poll_file_views();
     void file_workspace(ui::Rect);
     void file_editor(ui::Rect);
@@ -814,6 +825,13 @@ struct App : ProjectSession {
     void film_picker(ui::Rect);
     void film_filter(ui::Id, ui::Rect);
     void cut_dialog(ui::Rect);
+    void cut_preset_controls(ui::Id parent, float width);
+    void cut_preset_target(ui::Id parent, float width);
+    void edit_cut_preset();
+    void cut_preset_panel(ui::Rect);
+    void load_cut_preset(const std::filesystem::path&, bool local);
+    void write_cut_preset(bool external);
+    void poll_cut_preset();
     void single_paper_controls(ui::Id parent, float width);
     void choose_cut_parent();
     void publish_cut();
@@ -943,7 +961,12 @@ struct App : ProjectSession {
     void open_slot_editor(const OrbTool&);
     void shelf_drop(const OrbTool&, const OrbGroup&, std::size_t gap, bool copy, std::optional<ShelfBox> box = {});
     void remove_shelf_item(const OrbTool&);
-    void rename_shelf_item(const OrbTool&, std::string, bool create);
+    void rename_shelf_item(const OrbTool&, std::string);
+    struct ShelfCreation;
+    std::shared_ptr<ShelfCreation> shelf_creation;
+    void create_shelf_item(ui::Id view, const OrbTool&, ShelfBox box, bool factory);
+    void shelf_creation_modal(ui::Rect);
+    void confirm_shelf_creation();
     std::pair<ui::Id, ui::Point> drop_position(const ui::Event&);
     void poll_shelf_samples();
     struct ShelfDrop {
@@ -1176,7 +1199,7 @@ struct App : ProjectSession {
     std::optional<std::size_t> held_digit;
     bool pending_return{};
     bool motion{}, motion_timeline{true};
-    bool suppress_mapping{}, timing_edit{true}, timing_options{}, solo_track{};
+    bool suppress_mapping{}, timing_edit{}, timing_options{}, solo_track{};
     struct TimingView {
         ui::Id view{};
         std::uint64_t project{};
@@ -1215,18 +1238,35 @@ struct App : ProjectSession {
     void timeline_controls(ui::Id, ui::Id, ui::Rect);
     void follow_playhead(PanelView&, std::size_t, std::size_t, std::size_t, std::size_t);
     void change_paper_color(unsigned);
+    void change_paper(std::optional<ClipPaper>, bool record = true);
+    std::optional<ClipPaper> preview_paper;
+    void paper_controls(ui::Rect, bool full);
     void timeline_span(ui::Id, std::size_t);
     void timeline_zoom_changed(ui::Id, std::size_t);
-    mutable StageListing stage_cache;
-    const StageListing& stage_listing() const;
+    mutable StageListing stage_cache, workspace_cache;
+    const StageListing& stage_listing(bool edit) const;
+    const StageListing& stage_listing() const { return stage_listing(timing_edit); }
+    const StageListing& workspace_listing() const { return stage_listing(false); }
+    void apply_workspace_stage();
+    void reveal_pager_track(MotionTrack, const PagerFolders&, std::optional<Placement> origin);
+    void apply_workspace_button(ui::Id, ui::Rect);
     const StageDisplay& stage_options() const;
     bool stage_filtered() const;
     bool stage_shown(MotionTrack) const;
     bool stage_video(std::uint64_t) const;
     void reset_stage_display();
     void invalidate_stage();
+    void set_timeline_edit(bool);
+    const TimelineStage& display_stage() const;
+    bool group_paper(const StageNode&) const;
+    mutable std::map<DrawingId, std::pair<DrawingKey, bool>> group_paper_cache;
     void apply_composition(TimelineStage);
     void commit_composition(TimelineStage);
+    StageTransfer stage_transfer(StageId, bool multi = true) const;
+    std::string_view stage_target_problem(const StageTransfer&, StageId parent) const;
+    ui::MenuItem stage_destinations(const StageTransfer&) const;
+    void stage_destination(const StageTransfer&, std::string_view);
+    void move_stage_rows(const StageTransfer&, StageId parent, StageId neighbor = 0, bool after = false);
     std::optional<StageSelector> stage_selector;
     void select_stage(ui::Id, ui::Point anchor, ui::Id browser = 0);
     void stage_select_panel();
@@ -1262,7 +1302,7 @@ struct App : ProjectSession {
         enum Type { Ruler, Slider, Pan, Cell, Hand } type{};
         ui::Point start{};
         std::size_t page{}, row{}, track{}, frame{};
-        bool moved{}, multiple{}, extend{}, clone{};
+        bool moved{}, multiple{}, extend{}, clone{}, twice{};
         std::optional<TimelineEdge> edge;
         std::size_t edge_frame{};
         ScoreBank bank{};
@@ -1292,19 +1332,38 @@ struct App : ProjectSession {
     struct RowDrag {
         ui::Id control{}, view{};
         std::uint64_t project{}, epoch{};
-        std::size_t timeline{}, origin{}, gap{};
+        std::size_t timeline{}, origin{};
         StageId source{};
         ui::Point press{}, pointer{};
         bool moved{};
         Clock::time_point scroll{};
+        StageTransfer transfer;
+        StageDrop drop;
+        std::uint64_t timing{}, media{};
     };
     std::optional<RowDrag> row_drag;
     TrackKey display_key(const StageNode&) const;
     bool preview_ordered() const;
     bool mixed_timeline() const;
-    void move_display_row(StageId, std::size_t);
     void reset_display_order();
-    bool track_eye(const StageLine&, bool toggle = false);
+    bool track_eye(const StageLine&) const;
+    bool node_eye(const StageNode&, std::size_t at) const;
+    void timeline_eye(StageId, unsigned modifiers, std::optional<std::size_t> reveal = {});
+    bool show_exposure(MotionTrack, std::size_t at);
+    struct ExposureTap {
+        std::uint64_t serial{};
+        ui::Id view{};
+        std::size_t timeline{};
+        MotionTrack lane;
+        std::size_t cell{};
+        ui::Point point{};
+        Clock::time_point time{};
+    };
+    std::optional<ExposureTap> last_exposure_tap;
+    bool double_exposure_tap(const ui::Event&, ui::Id view, MotionTrack, std::size_t cell, bool twice);
+    bool artwork_visible() const;
+    void layer_eye(std::optional<std::size_t>, std::optional<std::size_t>, std::uint64_t group, unsigned);
+    void eye_button(ui::Id, ui::Id, ui::Rect, bool on, std::string, std::function<void(unsigned)>, bool enabled = true);
     void store_track(const TrackKey&, const TrackAppearance&, bool save);
     void scroll_display_row(Clock::time_point);
     void scroll_playhead(Clock::time_point);
@@ -1336,7 +1395,8 @@ struct App : ProjectSession {
     bool motion_options{}, motion_autoplay{};
     void request_playback_frame();
     bool poll_playback_frame();
-    ui::Picture playing_picture;
+    ui::Picture playing_picture, playing_paper;
+    std::optional<PreviewPixel> playing_paper_color;
     std::optional<FrameToken> playing_key;
     std::optional<std::size_t> visible_motion_frame;
     ExposureScope exposure_scope(bool playback);
@@ -1738,6 +1798,7 @@ struct App : ProjectSession {
     struct JoinFeedback;
     std::shared_ptr<JoinFeedback> join_feedback;
     void pressure_ir_panel(ui::Rect);
+    void capture_join_targets(StrokeOptions&) const;
     void join_contact(const StrokeOptions&, const ui::Event&, ui::Point, double pressure);
     void monitor_pressure(const ui::Event&);
     void poll_join_feedback();
@@ -2058,6 +2119,7 @@ struct App : ProjectSession {
                   bool flip_choices = false);
     void timing_settings(ui::Rect);
     void time_grid(ui::Rect);
+    bool panel_hand(unsigned modifiers) const;
     void onion_controls(ui::Rect);
     void seek_grid(std::size_t next, bool final);
     bool register_onion(int sign, ui::Id input, ui::Id error);
@@ -2438,6 +2500,9 @@ enum : ui::Id {
     PanelPin = 756,
     PanelSizer = 757,
     PanelOrientation = 758,
+    TimelinePreview = 27901,
+    TimelineEdit = 27902,
+    TimelineApply = 27903,
     TimelineChoice = 27981,
     TimelineCreate = 27983,
     ColorMode = 980,
@@ -2509,6 +2574,15 @@ enum : ui::Id {
     HomeClipboard = 23758,
     TimelinePaper = 23759,
     TimelinePaperLabel = 23760,
+    TimelinePaperEye = 23761,
+    TimelinePaperOpacity = 23762,
+    TimelinePaperPercent = 23763,
+    ClipFolderList = 39601,
+    ClipFolderRows = 39602,
+    ClipFolderSource = 39603,
+    ClipFolderExpand = 39604,
+    ClipFolderTitle = 39605,
+    ClipFolderDetail = 39606,
     SheetCancelExposure = 15041,
     ChooseBackdrop = 28900,
     ClearBackdrop = 28901,

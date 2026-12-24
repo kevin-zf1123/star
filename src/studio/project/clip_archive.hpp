@@ -4,6 +4,10 @@
 
 namespace retas::studio::clip_archive {
 using exchange::Json;
+Json write_composition(const TimelineStage&, bool recovery);
+TimelineStage read_composition(const Json&);
+Json frames(const AnimationPaper&);
+AnimationPaper read_frames(const Json&);
 inline Json paper(const ClipPaper& p) {
     return {{"name", p.name}, {"rgb", p.color}, {"visible", p.visible}, {"opacity", p.opacity}};
 }

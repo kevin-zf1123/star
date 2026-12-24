@@ -773,6 +773,11 @@ void App::draw_rulers(ui::Painter& p, Box r) {
     }
 }
 void App::layout() {
+    cel_targets.clear();
+    if (scene().contains(ClipFolderList) && file_view.open)
+        file_view.clip_scroll = scene().scroll_y(ClipFolderList);
+    if (cut.preset && cut.preset->draft && scene().contains(39720))
+        cut.preset->draft->scroll = scene().scroll_y(39720);
     poll_display();
     observe_edits();
     reconcile_documents();
@@ -897,6 +902,13 @@ void App::layout() {
         liquid.safe.y += menu_height;
         liquid.safe.h -= menu_height;
     }
+    if (wallpaper.image && appearance.opacity &&
+        (home.visible || !panels.layout.liquid || file_view.open || xview.open)) {
+        Widget backdrop{dynamic_id++, 0, Kind::Group, v, -5};
+        backdrop.hit_test = [](auto, auto) { return false; };
+        backdrop.paint = [this](auto& p, Box bounds) { paint_background(p, bounds, home.visible ? .35f : .6f); };
+        put(std::move(backdrop));
+    }
     if (home.visible && file_view.standalone) {
         file_workspace(area.content.inset(5));
     } else if (home.visible) {
@@ -906,14 +918,16 @@ void App::layout() {
         if (!liquid.menu && !motion)
             compact_exit();
     } else {
-        if (wallpaper.image && appearance.opacity) {
-            Widget backdrop{dynamic_id++, 0, Kind::Group, area.dock, -5};
-            backdrop.hit_test = [](auto, auto) { return false; };
-            backdrop.paint = [this](auto& p, Box b) { paint_background(p, b, .6f); };
-            put(std::move(backdrop));
-        }
         dock_workspace(area.dock);
         const auto left = area.safe.x, right = left + area.safe.w, bottom = area.safe.y + area.safe.h;
+        // The root drawing intentionally extends beneath the dock. Paint the
+        // whole status strip, including empty space between its controls,
+        // over both the working sheet and the motion-check surface.
+        const float status_top = area.dock.y + area.dock.h;
+        Widget strip{dynamic_id++, 0, Kind::Canvas, {v.x, status_top, v.w, v.y + v.h - status_top}, -2};
+        strip.hit_test = [](auto, auto) { return false; };
+        strip.paint = [this](auto& p, Box area) { p.box(area, ui::palette(scene().theme()).background); };
+        put(std::move(strip));
         const bool narrow = area.safe.w < 470;
         icon(
             HomeButton, 0, {left + 7, bottom - 30, 33, 27}, Glyph::Home, tr("home.return"), [this] { show_home(); },
@@ -1026,6 +1040,8 @@ void App::layout() {
         !settings_prompt && !configuration && !motion && !opening.valid() && !gesture && !helper_drag && !dragging &&
         !popup_view && !shortcuts_open && !file_view.modal())
         save_problem(v);
+    else if (shelf_creation)
+        shelf_creation_modal(v);
     else if (browser_editor)
         browser_settings(v);
     else if (export_rename)

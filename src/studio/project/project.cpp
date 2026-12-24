@@ -155,7 +155,7 @@ void Project::activate(DrawingId id) {
     active_ = id;
     blank_ = false;
 }
-void Project::select_plane(std::size_t layer, std::size_t plane) {
+void Project::select_plane(std::size_t layer, std::size_t plane, bool reveal) {
     if (!editable())
         throw std::logic_error("No editable drawing");
     auto& doc = *active().document;
@@ -169,7 +169,8 @@ void Project::select_plane(std::size_t layer, std::size_t plane) {
     if (change_owner) {
         for (auto& item : data.layers)
             item.common.flags[2] = 0;
-        doc.set_visibility(layer, {}, true, false);
+        if (reveal)
+            doc.set_visibility(layer, {}, true, false);
     }
     data.current_layer = int(layer);
     owner.common.flags[2] = 1;
@@ -177,7 +178,8 @@ void Project::select_plane(std::size_t layer, std::size_t plane) {
     for (auto& child : owner.planes)
         child.common.flags[2] = 0;
     target.common.flags[2] = 1;
-    doc.set_visibility(layer, plane, true, false);
+    if (reveal)
+        doc.set_visibility(layer, plane, true, false);
 }
 std::optional<DrawingId> Project::neighbor(DrawingId id, int direction, bool wrap) const {
     const auto& source = drawing(id);

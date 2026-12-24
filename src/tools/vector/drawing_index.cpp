@@ -411,7 +411,7 @@ Lines Index::region(VectorBounds b) const {
     data_->root->query(b, [&](Hit h) { data_->rows.at(h.line).tree->query(b, [&](Hit h) { out.insert(h.line); }); });
     return out;
 }
-Workspace Index::extract(const Document& doc, Lines selected) const {
+Workspace Index::extract(const Document& doc, Lines selected, std::optional<std::size_t> layer) const {
     std::vector<int> todo(selected.begin(), selected.end());
     for (std::size_t i = 0; i < todo.size(); ++i)
         for (auto neighbor : data_->rows.at(todo[i]).piece->neighbors)
@@ -422,7 +422,7 @@ Workspace Index::extract(const Document& doc, Lines selected) const {
     edit.base = source.base;
     edit.dga = true;
     edit.current_layer = 0;
-    const auto& original = source.layers.at(source.current_layer);
+    const auto& original = source.layers.at(layer.value_or(source.current_layer));
     auto& owner = edit.layers.emplace_back();
     owner.family = original.family;
     owner.common = original.common;
@@ -550,7 +550,10 @@ struct Relocation {
 }  // namespace
 std::shared_ptr<const Index> Index::publish(DocumentData& d, const Workspace& patch, Layer* relocated,
                                             CurveUpdate* edit) const {
-    auto& full = d.layers.at(d.current_layer);
+    return publish(d.layers.at(d.current_layer), patch, relocated, edit);
+}
+std::shared_ptr<const Index> Index::publish(Layer& full, const Workspace& patch, Layer* relocated,
+                                            CurveUpdate* edit) const {
     auto revised = stage(patch, patch.doc->data.layers.at(0), relocated, edit);
     revised->data_->write(full, nullptr);
     return revised;

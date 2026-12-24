@@ -1,6 +1,7 @@
 #pragma once
 #include "workspace.hpp"
 #include "retas/studio/project.hpp"
+#include "retas/studio/motion.hpp"
 #include <chrono>
 #include <optional>
 
@@ -14,6 +15,7 @@ struct FilmOption {
     std::string version;
     bool main{};
 };
+using PagerFolders = std::map<MotionTrack, std::string>;
 struct PagerPage {
     DrawingId id{};
     std::optional<Placement> place;
@@ -21,11 +23,18 @@ struct PagerPage {
     DrawingId owner{};
     std::optional<FilmOption> choice;
     bool apply_choice{};
+    std::shared_ptr<const PagerFolders> folders;
+    std::shared_ptr<const std::map<MotionTrack, StageLook>> restore_eyes;
+    std::optional<Placement> scope;
+    std::optional<MotionTrack> restore_opened;
+    bool select_group{};
 };
 struct PagerLane {
     FilmStage stage{};
     std::string track;
     std::vector<PagerPage> frames;
+    std::optional<MotionTrack> column;
+    std::string group;
 };
 struct PageDrag {
     ui::Id view{};
@@ -62,6 +71,8 @@ struct PagerKey {
     std::array<std::string, 3> suffixes;
     std::optional<std::size_t> column;
     std::optional<ScoreBank> source_bank;
+    std::uint64_t page{}, structure{}, view{};
+    std::size_t frame{};
     bool operator==(const PagerKey&) const = default;
 };
 struct PagerMotion {

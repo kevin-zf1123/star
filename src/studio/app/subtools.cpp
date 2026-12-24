@@ -48,7 +48,7 @@ std::string box_title(Tool owner) {
     }
 }
 void finish_edit(PanelView& panel) {
-    panel.shelf_edit = panel.shelf_new = panel.shelf_remove = false;
+    panel.shelf_edit = panel.shelf_remove = false;
     panel.shelf_text.clear();
     panel.shelf_pending.clear();
 }
@@ -271,7 +271,7 @@ void App::shelf_drop(const OrbTool& item, const OrbGroup& target, std::size_t ga
     message(tr(copy ? "shelf.copied" : "shelf.moved") + "  " + target.label());
 }
 
-void App::rename_shelf_item(const OrbTool& item, std::string name, bool create) {
+void App::rename_shelf_item(const OrbTool& item, std::string name) {
     if (name.empty() || name.find_first_not_of(" \t\r\n") == std::string::npos) {
         message(tr("shelf.name"));
         return;
@@ -279,35 +279,7 @@ void App::rename_shelf_item(const OrbTool& item, std::string name, bool create) 
     if (gesture || helper_drag || input_error)
         return;
     keys.store_tools(options);
-    const bool empty = create && item.slot.empty() && orb_choices(orb_group(item.tool), true).empty();
-    Subtool* slot = nullptr;
-    if (empty) {
-        auto* desc = native_output(item.tool);
-        if (!desc)
-            for (const auto& r : recipes())
-                if (r.tool == item.tool) {
-                    desc = &r;
-                    break;
-                }
-        if (!desc || item.tool == Tool::Ink) {
-            message(tr("toolIO.inactive"));
-            return;
-        }
-        // Moving or removing the last item does not leave a hidden preset.
-        // Start a new identity from the engine's factory settings in this box.
-        auto base = std::string(desc->id) + "/";
-        std::size_t n = 1;
-        while (keys.slot(base + std::to_string(n)))
-            ++n;
-        auto id = base + std::to_string(n);
-        keys.subtools.push_back({id, name, item.tool, {}, std::string(desc->id)});
-        slot = &keys.subtools.back();
-        slot->options.process = ProcessSettings::from(*desc);
-        if (line_correction(item.tool))
-            keys.init_correction(*slot, item.tool, options);
-        keys.tools.push_back({tool_code(item.tool), 0, 0, {}, id});
-    } else
-        slot = item.slot.empty() ? keys.ensure_slot(item.tool, options) : keys.edit_slot(item.slot);
+    auto* slot = item.slot.empty() ? keys.ensure_slot(item.tool, options) : keys.edit_slot(item.slot);
     if (!slot || !slot->original()) {
         message(tr("toolIO.inactive"));
         return;
@@ -316,41 +288,14 @@ void App::rename_shelf_item(const OrbTool& item, std::string name, bool create) 
         message(tr("brush.invalid"));
         return;
     }
-    if (create && !empty) {
-        auto id = keys.duplicate_tool(slot->id, name);
-        slot = keys.edit_slot(id);
-        const auto* output = slot->output();
-        auto input = slot->options.process.input;
-        auto material = slot->material;
-        auto style = slot->options.ink_style;
-        auto saved = slot->options.ink_title;
-        slot->quick.clear();
-        slot->stored.clear();
-        slot->options = StrokeOptions{};
-        slot->options.process = ProcessSettings::from(*output);
-        slot->material_size = 0;
-        slot->options.ink_style = style;
-        slot->options.ink_title = saved;
-        slot->configure(*output, input);
-        if (!material.empty())
-            if (auto* ink = keys.slot(material))
-                slot->bind_material(*ink);
-        if (line_correction(slot->target()))
-            keys.init_correction(*slot, slot->target(), options);
-    }
     slot->title = std::move(name);
-    const auto id = slot->id;
     if (slot->owns_tip()) {
         slot->options.ink_title = slot->title;
         write_brush_override(slot->as_preset());
         brush_book.save();
     }
-    if (create && slot->selectable())
-        choose_tool(slot->tool, id);
     queue_input_settings();
     panels.changed = rebuild = true;
-    if (create)
-        open_slot_editor({slot->tool, id, slot->title});
 }
 
 void App::remove_shelf_item(const OrbTool& item) {
@@ -779,7 +724,7 @@ void App::subtool_panel(Box bounds) {
                 message(tr("shelf.name"));
                 return;
             }
-            rename_shelf_item(item, v.shelf_text, v.shelf_new);
+            rename_shelf_item(item, v.shelf_text);
         }
         // Opening a manager may have closed the mobile popover.
         if (auto found = panels.layout.panels.find(view); found != panels.layout.panels.end())
@@ -807,29 +752,33 @@ void App::subtool_panel(Box bounds) {
         });
         return;
     }
-    auto edit = [this, item, view](bool create, bool remove) {
+    auto edit = [this, item, view](bool remove) {
         auto& v = panels.layout.panels.at(view);
         v.shelf_item = v.shelf_pending = item.key();
         v.shelf_edit = true;
-        v.shelf_new = create;
         v.shelf_remove = remove;
-        v.shelf_text = create ? std::string{} : item.title;
+        v.shelf_text = item.title;
         rebuild = true;
     };
-    constexpr std::size_t actions = 7;
+    constexpr std::size_t actions = 8;
     auto width = (w - 10) / actions;
     auto action = [&](unsigned col, Glyph symbol, const char* text, auto fn, bool enabled = true) {
         icon(shelfActions + col, PanelScroll, {5 + width * col, y_bottom, width - 1, 33}, symbol, tr(text),
              std::move(fn), false, enabled, 16);
     };
-    action(0, Add, "shelf.new", [edit] { edit(true, false); }, !input_error);
+    action(
+        0, Add, "shelf.new", [this, view, item, box = tab->box] { create_shelf_item(view, item, box, false); },
+        !input_error);
+    action(
+        7, Grid, "shelf.factory", [this, view, item, box = tab->box] { create_shelf_item(view, item, box, true); },
+        !input_error);
     action(
         1, Duplicate, "shelf.duplicate",
         [this, item, tag] { shelf_drop(item, palette_group(tag, item.tool), end_of_list, true); },
         !rows.empty() && !input_error);
     action(
         2, ImportIn, "shelf.import", [this, box = tab->box] { import_brushes(box); }, brush_book.ready && !input_error);
-    action(3, Pencil, "shelf.rename", [edit] { edit(false, false); }, !rows.empty() && !input_error);
+    action(3, Pencil, "shelf.rename", [edit] { edit(false); }, !rows.empty() && !input_error);
     action(
         4, Wrench, "shelf.details",
         [this, item] {
@@ -840,7 +789,7 @@ void App::subtool_panel(Box bounds) {
                 open_slot_editor(item);
         },
         !rows.empty());
-    action(5, Remove, "shelf.remove", [edit] { edit(false, true); }, !item.slot.empty() && !input_error);
+    action(5, Remove, "shelf.remove", [edit] { edit(true); }, !item.slot.empty() && !input_error);
     action(
         6, ExportOut, "shelf.export", [this, item] { export_subtool(item); },
         !rows.empty() && !dialog && !brush_book.exporting.valid() &&

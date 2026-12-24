@@ -334,6 +334,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                            {"reference", d.reference_only}});
         if (d.picture)
             entries.back()["pictureEdit"] = true;
+        if (d.loose_parent)
+            entries.back()["looseParent"] = *d.loose_parent;
         if (clip_dirty && p.clip_layout_ && a.data) {
             entries.back()["csp"] = p.clip_layout_->addresses(*a.data);
             auto planes = p.clip_layout_->plane_addresses(*a.data);
@@ -696,6 +698,8 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
                     else {
                         rebound = std::make_shared<media::ClipLayout>();
                         rebound->pages = previous.clip_layout_->pages;
+                        rebound->folders = previous.clip_layout_->folders;
+                        rebound->unassigned = previous.clip_layout_->unassigned;
                         rebound->stages = previous.clip_layout_->stages;
                         rebound->media = previous.clip_layout_->media;
                         rebound->sources = previous.clip_layout_->sources;
@@ -801,6 +805,8 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
             it->clip_name = row.value("clipName", "");
             it->clip_track = row.value("clipTrack", "");
             it->stationary = row.value("stationary", false);
+            if (row.contains("looseParent"))
+                it->loose_parent = row.at("looseParent").get<StageId>();
             auto b = row.at("bank").get<int>();
             if (b == 0 || b == 1)
                 it->bank = ScoreBank(b);

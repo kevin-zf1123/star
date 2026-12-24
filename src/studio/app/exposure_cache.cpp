@@ -21,7 +21,7 @@ App::ExposureScope App::exposure_scope(bool playback) {
     // The drawing inspector can hide footage for editing only. Keep the
     // playback cache transparent for the authored underlays.
     auto paper = paper_background(project);
-    scope.bounds.transparent = (paper && paper->a) || std::ranges::any_of(project.media().tracks(), [&](const auto& t) {
+    scope.bounds.transparent = paper.has_value() || std::ranges::any_of(project.media().tracks(), [&](const auto& t) {
                                    return t.info.video() && stage_video(t.id) && t.view == MediaView::Underlay &&
                                           t.opacity > 0 && (t.visible || video_appearance(t).visible.value_or(false));
                                });
@@ -131,7 +131,7 @@ void App::prefetch_motion(bool playback) {
     exposure_error.clear();
     warmed.reset();
     auto current = MotionPlan::capture(project, request.tracks, request.first, request.last, false,
-                                       MotionSource::Display, request.styles);
+                                       MotionSource::Display, request.styles, &display_stage());
     auto& result = current.result;
     queued_sources = result.sources;
     auto options = request.bounds;

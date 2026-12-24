@@ -139,12 +139,24 @@ struct Background {
             if (!pic)
                 throw std::runtime_error("media.decode");
             const auto pose = plan.stage.video_sample(track, double(frame), plan.paper_width, plan.paper_height);
+            PreviewReferenceOptions mapping;
+            if (const auto* node = plan.stage.video(track.id)) {
+                mapping.mode = node->look.mode;
+                const auto tint = node->look.tint.value_or(0);
+                mapping.monotone_color = Pixel::rgba8(tint >> 16, (tint >> 8) & 255, tint & 255);
+            }
             const media::ProjectedImage projected(pose.placement);
             auto [x, y] = pose.inset;
             projected.visit(
                 {x, y, std::max(0, w - 2 * x), std::max(0, h - 2 * y)}, [&](int) { poll_export(stop); },
                 [&](int i, int j, double u, double v) {
-                    const auto src = media::bicubic_pixel(*pic, u, v);
+                    auto src = media::bicubic_pixel(*pic, u, v);
+                    if (mapping.mode != PreviewReferenceMode::Color) {
+                        const auto color = preview_reference_behind({}, {src[0], src[1], src[2], 255}, mapping);
+                        src[0] = color.r;
+                        src[1] = color.g;
+                        src[2] = color.b;
+                    }
                     auto* dst = pixels.data() + (std::size_t(j) * w + i) * 4;
                     const auto alpha = unsigned(std::lround(pose.opacity * src[3]));
                     for (int k = 0; k < 3; ++k)
@@ -208,15 +220,16 @@ std::string movie_basename(const Project& project, std::span<const MotionTrack> 
 
 MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> tracks, std::size_t first, std::size_t last,
                              const MoviePreferences& options, std::shared_ptr<FrameStore> store,
-                             std::optional<MediaClip> native, std::span<const ExposureStyle> styles) {
+                             std::optional<MediaClip> native, std::span<const ExposureStyle> styles,
+                             const TimelineStage* preview) {
     MoviePlan job;
     const auto source = options.timeline ? MotionSource::Display : MotionSource::Authored;
-    job.artwork = MotionPlan::capture(p, tracks, first, last, true, source, styles);
+    job.artwork = MotionPlan::capture(p, tracks, first, last, true, source, styles, preview);
     job.show_shadow = options.show_shadow;
-    job.stage = p.stage();
+    job.stage = options.timeline && preview ? *preview : p.stage();
     job.paper_width = p.active_id() ? p.active().document->data.base.width() : job.artwork.result.width;
     job.paper_height = p.active_id() ? p.active().document->data.base.height() : job.artwork.result.height;
-    if (auto& color = p.clip_paper(); color && (color->visible || p.clip_file()))
+    if (auto& color = p.clip_paper(); color && color->visible)
         for (unsigned i = 0; i < 3; ++i) {
             auto a = color->opacity;
             job.paper[i] = std::uint8_t(((color->color[i] >> 24) * a + 255 * (256 - a) + 128) / 256);
@@ -230,9 +243,24 @@ MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> trac
     for (auto& clip : p.media().tracks()) {
         if (options.sound && clip.info.audio && !clip.muted && clip.gain > 0)
             job.sound.push_back(clip);
-        if (options.underlay && clip.info.video() && clip.visible && clip.opacity > 0 &&
-            clip.view == MediaView::Underlay)
-            job.underlay.push_back(clip);
+        if (options.underlay && clip.info.video() && clip.opacity > 0 && clip.view == MediaView::Underlay) {
+            const auto* node = job.stage.video(clip.id);
+            const auto multiplier = node ? node->look.opacity : 100;
+            if (multiplier && (node ? node->look.visible.value_or(clip.visible) : clip.visible)) {
+                auto& copy = job.underlay.emplace_back(clip);
+                copy.visible = true;
+                copy.opacity *= multiplier * .01;
+            }
+        }
+    }
+    if (!job.stage.nodes.empty() && job.underlay.size() > 1) {
+        std::map<std::uint64_t, std::size_t> order;
+        for (auto id : job.stage.descendants(0))
+            if (const auto* node = job.stage.find(id); node->kind == StageKind::Video)
+                order[node->media] = order.size();
+        auto rank = [&](const auto& t) { return order.contains(t.id) ? order.at(t.id) : order.size(); };
+        std::stable_sort(job.underlay.begin(), job.underlay.end(),
+                         [&](const auto& l, const auto& r) { return rank(l) < rank(r); });
     }
     if (options.sound && native)
         job.sound.push_back(std::move(*native));

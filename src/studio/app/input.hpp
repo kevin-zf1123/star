@@ -182,6 +182,7 @@ struct InputProfile {
     Subtool* edit_slot(std::string_view);
     Tool target(Tool group, std::string_view override_id = {}) const;
     std::string duplicate_tool(std::string_view source, std::string name);
+    std::string append_copy(Subtool);
     void add_brush(const brush::Preset&, StrokeOptions&);
     void store_tools(const StrokeOptions&);
     void select(std::string_view, StrokeOptions&);

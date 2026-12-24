@@ -1,33 +1,206 @@
 #include "retas/cel_folder.hpp"
 #include "app.hpp"
+#include "film_catalog.hpp"
 #include "../project/labels.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace retas::studio {
+std::vector<FilmGroup> film_groups(const Project& project, const StageListing* workspace) {
+    std::vector<FilmGroup> result;
+    std::map<std::string, std::size_t> slots;
+    auto group = [&](std::string key, std::string name, bool camera = false) -> FilmGroup& {
+        auto [it, created] = slots.try_emplace(key, result.size());
+        if (created)
+            result.push_back({std::move(key), std::move(name), camera});
+        return result.at(it->second);
+    };
+    auto other = [&]() -> FilmGroup& { return group("other", tr("film.other")); };
+    const auto& tree = workspace ? workspace->tree : project.stage();
+    std::map<FilmTrack, std::vector<const Drawing*>> physical;
+    std::set<fs::path> assigned;
+    std::set<DrawingId> placed;
+    std::vector<fs::path> loose;
+    std::map<StageId, std::vector<DrawingId>> loose_cels;
+    for (const auto& drawing : project.drawings()) {
+        if (drawing.loose_parent) {
+            loose_cels[*drawing.loose_parent].push_back(drawing.id);
+            placed.insert(drawing.id);
+            continue;
+        }
+        if (drawing.picture)
+            assigned.insert(drawing.picture->file);
+        const auto& file = drawing.document->path;
+        if (!file.empty() && !project.root().empty() && file.parent_path() == project.root() &&
+            drawing.reference_only && !drawing.registration && !drawing.bank) {
+            placed.insert(drawing.id);
+            continue;
+        }
+        if (!file.empty())
+            assigned.insert(file);
+        physical[{drawing.bank, drawing.track}].push_back(&drawing);
+    }
+    for (const auto& page : project.sheet_images())
+        assigned.insert(page.file);
+    if (!project.root().empty())
+        for (const auto& file : project.image_files())
+            if (file.parent_path() == project.root() && !assigned.contains(file))
+                loose.push_back(file);
+
+    auto column_key = [](const FilmTrack& value) {
+        const auto code = !value.bank ? "-/" : *value.bank == ScoreBank::Primary ? "K/" : "D/";
+        return code + value.name;
+    };
+    auto layers_in_order = [&](StageId parent) {
+        if (workspace)
+            if (auto it = workspace->siblings.find(parent); it != workspace->siblings.end())
+                return it->second;
+        auto rows = tree.children(parent);
+        if (project.clip_file())
+            std::ranges::reverse(rows);
+        return rows;
+    };
+    auto spare = [&](FilmGroup& tab, StageId id, const std::vector<std::string>& parents, const std::string& path) {
+        auto at = loose_cels.find(id);
+        if (at == loose_cels.end())
+            return;
+        FilmLane row{"loose/" + std::to_string(id), tr("film.unexposed"), path};
+        row.ids = std::move(at->second);
+        row.ancestors = parents;
+        row.node = id;
+        tab.lanes.push_back(std::move(row));
+        loose_cels.erase(at);
+    };
+    auto visit = [&](auto&& self, StageId id, FilmGroup* tab, std::vector<std::string> parents,
+                     std::string path) -> void {
+        auto& n = *tree.find(id);
+        if (n.group()) {
+            const bool camera = n.kind == StageKind::Camera;
+            auto key = "group/" + std::to_string(n.id);
+            if (!tab)
+                tab = &group(key, n.title, camera);
+            else {
+                tab->folders.push_back({key, n.title, parents, camera});
+                parents.push_back(key);
+                path += (path.empty() ? "" : " / ") + n.title;
+            }
+            for (auto child : layers_in_order(id))
+                self(self, child, tab, parents, path);
+            spare(*tab, id, parents, path);
+            return;
+        }
+        if (n.kind != StageKind::Artwork || !project.sheet())
+            return;
+        const auto count = layers(project.sheet()->data(), n.bank).size();
+        if (!tab && !project.clip_file() && n.row < count) {
+            // A Stylos cut can carry physical folders without a stage node.
+            // Only an explicit group overrides that folder.
+            return;
+        }
+        FilmLane row{"track/" + std::to_string(id), n.title, path};
+        row.ancestors = std::move(parents);
+        row.column = MotionTrack{n.bank, n.row};
+        row.node = id;
+        if (n.row < count) {
+            auto key = project.film_track(n.bank, n.row);
+            row.key = column_key(key);
+            if (auto found = physical.find(key); found != physical.end())
+                for (auto* film : found->second)
+                    if (placed.insert(film->id).second)
+                        row.ids.push_back(film->id);
+        } else if (n.row - count < project.draft_tracks().size()) {
+            for (auto [_, film] : project.draft_tracks()[n.row - count].keys)
+                if (film && placed.insert(film).second)
+                    row.ids.push_back(film);
+        }
+        (tab ? *tab : other()).lanes.push_back(std::move(row));
+    };
+    for (auto id : layers_in_order(0))
+        visit(visit, id, nullptr, {}, {});
+
+    // Keep the actual directory spelling even for nonstandard names. Track
+    // names and role assignments never determine the file's top-level tab.
+    for (const auto& d : project.drawings()) {
+        if (placed.contains(d.id))
+            continue;
+        const auto& file = d.document->path;
+        const FilmTrack key{d.bank, d.track};
+        std::vector<std::string> dirs;
+        if (!project.root().empty()) {
+            auto rel = file.empty() ? project.catalog_folder(key).value_or(fs::path{}) / path_of(d.name)
+                                    : file.lexically_relative(project.root());
+            if (!rel.empty() && !rel.has_root_path() && *rel.begin() != "..")
+                for (const auto& part : rel.parent_path())
+                    dirs.push_back(utf8(part));
+        }
+        auto& tab = dirs.empty() ? other() : group("directory/" + dirs.front(), dirs.front());
+        auto name = column_key(key);
+        std::string path;
+        std::vector<std::string> ancestors;
+        for (std::size_t i = 1; i + 1 < dirs.size(); ++i) {
+            path += (path.empty() ? "" : " / ") + dirs[i];
+            auto identity = tab.key + "/" + path;
+            if (std::ranges::find(tab.folders, identity, &FilmBranch::key) == tab.folders.end())
+                tab.folders.push_back({identity, dirs[i], ancestors});
+            ancestors.push_back(identity);
+        }
+        if (!path.empty())
+            name += "/" + path;
+        auto lane = std::ranges::find(tab.lanes, name, &FilmLane::key);
+        if (lane == tab.lanes.end()) {
+            auto& row = tab.lanes.emplace_back();
+            row.key = name;
+            row.title = d.clip_track.empty() ? d.track : d.clip_track;
+            row.path = std::move(path);
+            row.ancestors = std::move(ancestors);
+            row.column = project.film_column(key);
+            if (row.column)
+                if (auto* at = tree.track(row.column->first, row.column->second))
+                    row.node = at->id;
+            lane = std::prev(tab.lanes.end());
+        }
+        lane->ids.push_back(d.id);
+    }
+    // Retain real, empty Stylos folders as drop targets without inventing
+    // classifications for columns for which there is no directory.
+    if (project.sheet() && !project.root().empty() && !project.clip_file())
+        for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
+            const auto& rows = layers(project.sheet()->data(), bank);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                auto key = project.film_track(bank, i);
+                if (physical.contains(key))
+                    continue;
+                auto* node = tree.track(bank, i);
+                if (node && node->parent)
+                    continue;
+                auto folder = project.catalog_folder(key);
+                if (!folder)
+                    continue;
+                auto title = utf8(folder->parent_path().filename());
+                auto& tab = group("directory/" + title, title);
+                FilmLane row{column_key(key), utf8(folder->filename())};
+                row.column = MotionTrack{bank, i};
+                row.node = node ? node->id : 0;
+                tab.lanes.push_back(std::move(row));
+            }
+        }
+    while (!loose_cels.empty())
+        spare(other(), loose_cels.begin()->first, {}, {});
+    if (!loose.empty()) {
+        auto& lane = other().lanes.emplace_back();
+        lane.key = "root";
+        lane.title = tr("film.root");
+        lane.files = std::move(loose);
+    }
+    if (auto it = std::ranges::find(result, "other", &FilmGroup::key); it != result.end())
+        std::rotate(it, std::next(it), result.end());
+    return result;
+}
+
 namespace {
 using ui::Point;
 using ui::Rect;
-enum class FilmTab { Layout, Key, Animation, Background, Reference };
-constexpr std::array<const char*, 5> tab_names{"lo", "key", "inbetween", "bg", "ref"};
-constexpr std::array<const char*, 5> titles{"film.lo", "film.key", "film.inbetween", "film.bg", "film.ref"};
-FilmTab category(const Drawing& d) {
-    auto folder = d.document->path.parent_path();
-    for (const auto& name : {utf8(folder.filename()), utf8(folder.parent_path().filename()), d.track}) {
-        auto label = ascii_lower(name);
-        if (label == "layout" || label == "-lo" || label == "lo" || label == "レイアウト")
-            return FilmTab::Layout;
-        if (label == "bg" || label == "-bg" || label == "背景")
-            return FilmTab::Background;
-    }
-    if (d.pinned || (!d.bank && d.reference_only))
-        return FilmTab::Reference;
-    return d.bank == ScoreBank::Primary ? FilmTab::Key : FilmTab::Animation;
-}
-struct Lane {
-    std::string key, title, bank;
-    std::vector<DrawingId> ids;
-};
+using Lane = FilmLane;
 struct FilmGrid {
     bool vertical{};
     float length{}, cross{}, lane{}, step{}, header{}, bar{14}, rail{};
@@ -48,9 +221,9 @@ struct FilmGrid {
         return vertical ? Point{p.y - host.y, p.x - host.x} : Point{p.x - host.x, p.y - host.y};
     }
     float room() const { return length - header - rail; }
-    double maximum(const Lane& row) const { return std::max(0., double(row.ids.size()) - room() / step); }
+    double maximum(const Lane& row) const { return std::max(0., double(row.size()) - room() / step); }
     float thumb(const Lane& row) const {
-        return std::min(room(), std::max(24.f, room() * room() / (row.ids.size() * step)));
+        return std::min(room(), std::max(24.f, room() * room() / (std::max<std::size_t>(1, row.size()) * step)));
     }
     float track_thumb(std::size_t count) const {
         return std::min(cross, std::max(18.f, float(cross * visible / count)));
@@ -63,36 +236,42 @@ Rect film_check(Rect box) {
     return {box.x + box.w - side, box.y, side, side};
 }
 struct FilmDrag {
-    enum Type { None, Content, Slider, Tracks, Header } type{None};
+    enum Type { None, Content, Slider, Tracks, Header, Hand } type{None};
     Point start{};
     std::size_t page{}, row{};
     double offset{}, grab{};
-    bool moved{}, multiple{}, completion{};
+    bool moved{}, multiple{}, completion{}, twice{};
     DrawingId drawing{};
 };
 }  // namespace
 void App::film(Rect b) {
     const auto view = panels.building;
     auto& state = panels.layout.panels.at(view);
-    if (project.drawings().empty() || b.w < 54 || b.h < 40 || (state.vertical ? b.h : b.w) < 100)
+    if (b.w < 54 || b.h < 40 || (state.vertical ? b.h : b.w) < 100)
+        return;
+    auto groups = film_groups(project, project.sheet() ? &stage_listing() : nullptr);
+    if (groups.empty())
         return;
     const auto active_film = version_owner() ? version_owner() : project.active_id();
-    std::array<std::vector<const Drawing*>, tab_names.size()> grouped;
-    std::size_t current = std::size_t(FilmTab::Animation);
-    for (const auto& drawing : project.drawings()) {
-        const auto category_id = std::size_t(category(drawing));
-        grouped[category_id].push_back(&drawing);
-        if (drawing.id == active_film)
-            current = category_id;
+    const auto tabs = groups.size();
+    std::size_t current{};
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        const auto& group = groups[i];
+        if (group.key == state.film_category) {
+            current = i;
+            break;
+        }
+        if (std::ranges::any_of(group.lanes, [=](const auto& lane) {
+                return std::ranges::find(lane.ids, active_film) != lane.ids.end();
+            }))
+            current = i;
     }
-    const auto found = std::ranges::find(tab_names, state.film_category);
-    if (found != tab_names.end() && !grouped[found - tab_names.begin()].empty())
-        current = found - tab_names.begin();
-    if (grouped[current].empty())
-        current = std::ranges::find_if(grouped, [](const auto& group) { return !group.empty(); }) - grouped.begin();
-    const auto active = std::string(tab_names[current]);
-    const auto tabs = tab_names.size() - grouped.back().empty();
-    const bool tasks = current == std::size_t(FilmTab::Animation) && project.production() && project.sheet();
+    auto& group = groups[current];
+    const auto active = group.key;
+    const bool tasks =
+        project.production() && project.sheet() && std::ranges::any_of(group.lanes, [&](const auto& lane) {
+            return std::ranges::any_of(lane.ids, [&](auto id) { return film_completion(id) != nullptr; });
+        });
     if (b.h >= 64) {
         const bool second = tasks && b.w < 208 && b.h >= 148;
         float tab_space = b.w;
@@ -172,41 +351,81 @@ void App::film(Rect b) {
                 27801, PanelScroll, {tab_space, 0, 27, 24}, Glyph::VersionTree, tr("versions.title"),
                 [this] { show_versions(); }, false, !motion, 16);
         }
-        if (tab_space / tabs >= 46) {
+        auto title = [](const auto& item) {
+            return item.camera ? tr("stage.newCamera") + " · " + item.title : item.title;
+        };
+        auto choose = [this, view](const std::string& key) {
+            auto& v = panels.layout.panels.at(view);
+            v.film_category = key;
+            v.manual_page = true;
+            rebuild = true;
+        };
+        if (tab_space / tabs >= 56) {
             const float width = (tab_space - 8) / tabs;
             for (std::size_t i = 0; i < tabs; ++i)
                 button(
-                    18620 + i, PanelScroll, {4 + width * i, 0, width - 3, 24}, tr(titles[i]),
-                    [this, view, i] {
-                        auto& v = panels.layout.panels.at(view);
-                        v.film_category = tab_names[i];
-                        v.manual_page = true;
-                        rebuild = true;
-                    },
-                    i == current, !grouped[i].empty(), std::to_string(grouped[i].size()) + tr("previews.drawings"));
+                    i < 5 ? 18620 + i : dynamic_id++, PanelScroll, {4 + width * i, 0, width - 3, 24}, title(groups[i]),
+                    [choose, key = groups[i].key] { choose(key); }, i == current, true, title(groups[i]));
         } else {
-            std::vector<std::string> names;
-            std::vector<std::size_t> items;
-            for (std::size_t i = 0; i < tabs; ++i)
-                if (!grouped[i].empty()) {
-                    names.push_back(tr(titles[i]));
-                    items.push_back(i);
-                }
-            auto index = std::size_t(std::ranges::find(items, current) - items.begin());
-            dropdown(18625, PanelScroll, {3, 0, tab_space - 6, 25}, std::move(names), index,
-                     [this, view, items](auto n) {
-                         auto& v = panels.layout.panels.at(view);
-                         v.film_category = tab_names[items.at(n)];
-                         v.manual_page = true;
-                         rebuild = true;
-                     });
+            std::vector<std::string> names, keys;
+            for (const auto& tab : groups) {
+                names.push_back(title(tab));
+                keys.push_back(tab.key);
+            }
+            dropdown(18625, PanelScroll, {3, 0, tab_space - 6, 25}, std::move(names), current,
+                     [choose, keys = std::move(keys)](auto i) { choose(keys.at(i)); });
         }
         b.y += second ? 52 : 26;
         b.h -= second ? 52 : 26;
     }
+    auto folded = [&](const auto& item) {
+        return std::ranges::any_of(item.ancestors, [&](const auto& key) { return state.folded_films.contains(key); });
+    };
+    if (!group.folders.empty() && b.h >= 66) {
+        std::vector<std::pair<std::string, std::string>> branches;
+        for (auto& sub : group.folders)
+            if (!folded(sub)) {
+                auto label = std::string(state.folded_films.contains(sub.key) ? "▸ " : "▾ ");
+                if (sub.camera)
+                    label += tr("stage.newCamera") + " · ";
+                branches.emplace_back(sub.key, label + sub.name);
+            }
+        auto toggle = [this, view](const std::string& key) {
+            auto& v = panels.layout.panels.at(view);
+            if (!v.folded_films.erase(key))
+                v.folded_films.insert(key);
+            rebuild = true;
+        };
+        if (!branches.empty() && b.w >= 90 * branches.size()) {
+            const float width = (b.w - 6) / branches.size();
+            for (std::size_t i = 0; i < branches.size(); ++i)
+                button(
+                    i ? dynamic_id++ : 18626, PanelScroll, {3 + width * i, b.y, width - 3, 23}, branches[i].second,
+                    [toggle, key = branches[i].first] { toggle(key); },
+                    !state.folded_films.contains(branches[i].first));
+        } else if (!branches.empty()) {
+            std::vector<std::string> names{tr("stage.folders")};
+            for (auto& [_, title] : branches)
+                names.push_back(title);
+            dropdown(18626, PanelScroll, {3, b.y, b.w - 6, 23}, std::move(names), 0,
+                     [toggle, branches = std::move(branches)](auto i) {
+                         if (i)
+                             toggle(branches.at(i - 1).first);
+                     });
+        }
+        b.y += 25;
+        b.h -= 25;
+        std::erase_if(group.lanes, folded);
+    }
     if (b.h < 38 || (state.vertical && b.h < 75))
         return;
-    state.track_page = state.film_pages[active];
+    if (group.lanes.empty()) {
+        label(18627, PanelScroll, b, tr("film.empty"), 12, ui::Align::Center);
+        state.visible_tracks = 0;
+        return;
+    }
+    auto& page_offset = state.film_pages[active];
+    state.track_page = std::size_t(std::round(page_offset));
     if ((state.vertical ? b.h : b.w) >= 158) {
         auto prev = state.vertical ? Rect{0, b.y, b.w, 24} : Rect{0, b.y, 24, b.h};
         auto next = state.vertical ? Rect{0, b.y + b.h - 24, b.w, 24} : Rect{b.w - 24, b.y, 24, b.h};
@@ -222,31 +441,7 @@ void App::film(Rect b) {
             b.w -= 52;
         }
     }
-    auto lanes = std::make_shared<std::vector<Lane>>();
-    std::map<std::pair<std::optional<ScoreBank>, std::string>, std::size_t> index;
-    for (const auto* drawing : grouped[current]) {
-        const auto& d = *drawing;
-        auto [it, inserted] = index.try_emplace({d.bank, d.track}, lanes->size());
-        if (inserted) {
-            const auto code = d.bank ? (*d.bank == ScoreBank::Derived ? "D/" : "K/") : "-/";
-            auto name =
-                d.bank ? tr(*d.bank == ScoreBank::Derived ? "sheet_panels.ib" : "sheet_panels.key") : std::string{};
-            if (auto role = project.track_stage(d))
-                name = stage_title(*role);
-            lanes->push_back({code + d.track, d.track, name, {}});
-        }
-        lanes->at(it->second).ids.push_back(d.id);
-    }
-    if (project.sheet()) {
-        std::map<std::string, std::size_t> rank;
-        for (auto group : {bank, bank == ScoreBank::Derived ? ScoreBank::Primary : ScoreBank::Derived})
-            for (const auto& row : layers(project.sheet()->data(), group))
-                rank.try_emplace(std::string(group == ScoreBank::Derived ? "D/" : "K/") +
-                                     decode_native_preference_text(row.name, project.encoding()),
-                                 rank.size());
-        std::ranges::stable_sort(*lanes, {},
-                                 [&](const Lane& l) { return rank.contains(l.key) ? rank.at(l.key) : rank.size(); });
-    }
+    auto lanes = std::make_shared<std::vector<Lane>>(std::move(group.lanes));
     FilmGrid grid(b, state.vertical, lanes->size(), appearance.film_size / 100.f);
     const auto max_page = lanes->size() - grid.visible;
     state.track_page = std::min(state.track_page, max_page);
@@ -270,7 +465,8 @@ void App::film(Rect b) {
         if (n >= state.track_page + grid.visible)
             state.track_page = n + 1 - grid.visible;
     }
-    state.film_pages[active] = state.track_page;
+    if (!state.manual_page || page_offset > max_page)
+        page_offset = state.track_page;
     ui::Widget strip{ThumbStart, PanelScroll, ui::Kind::Canvas, b};
     strip.accepts_trackpad = true;
     strip.context_menu = true;
@@ -280,6 +476,8 @@ void App::film(Rect b) {
         const auto& state = panels.layout.panels.at(view);
         const auto c = ui::palette(scene().theme());
         const auto refs = project.references();
+        auto& wanted = browser_images.filmstrip[view];
+        wanted.clear();
         for (std::size_t k = 0; k < grid.visible; ++k) {
             const auto& row = lanes->at(state.track_page + k);
             const double offset = state.film_offsets.at(row.key);
@@ -290,10 +488,10 @@ void App::film(Rect b) {
             p.box(header, active ? c.hover : c.background, 5);
             auto h = p.clipped(header);
             auto mid = header.y + header.h * .5f;
-            h.text({header.x, mid - (row.bank.empty() ? 9.f : 17.f), header.w, 19}, row.title,
+            h.text({header.x, mid - (row.path.empty() ? 9.f : 17.f), header.w, 19}, row.title,
                    active ? c.accent : c.ink, 12, ui::Align::Center);
-            if (!row.bank.empty())
-                h.text({header.x, mid + 1, header.w, 15}, row.bank, c.secondary, 10, ui::Align::Center);
+            if (!row.path.empty())
+                h.text({header.x, mid + 1, header.w, 15}, row.path, c.secondary, 10, ui::Align::Center);
             const auto max = grid.maximum(row);
             const auto thumb = grid.thumb(row);
             const auto scroll = max ? float(offset / max) * (grid.room() - thumb) : 0.f;
@@ -302,11 +500,31 @@ void App::film(Rect b) {
             p.box(grid.rect(r, grid.header + scroll, y + 3, thumb, 8), max ? (active ? c.accent : c.secondary) : c.edge,
                   4);
             auto draw = p.clipped(body);
-            for (std::size_t i = std::size_t(offset); i < row.ids.size(); ++i) {
+            for (std::size_t i = std::size_t(offset); i < row.size(); ++i) {
                 const auto x = grid.header + float(i - offset) * grid.step;
                 if (x >= grid.length - grid.rail)
                     break;
                 const auto box = grid.rect(r, x, v, grid.step, grid.lane - grid.bar).inset(2);
+                if (!row.files.empty()) {
+                    const auto& file = row.files.at(i);
+                    const auto size = unsigned(std::max(1.f, std::max(box.w - 8, box.h - 21) * draw.scale()));
+                    BrowserImages::Key key{file, 0, size, 0, appearance.crop_film};
+                    wanted.insert(key);
+                    draw.box(box, c.background, 5, c.edge, 1);
+                    const auto it = browser_images.loaded.find(key);
+                    auto cell = draw.clipped(box);
+                    if (it != browser_images.loaded.end() && it->second.picture && box.h > 22 && box.w > 10) {
+                        const auto& pic = it->second.picture;
+                        const auto scale = std::min((box.w - 8) / pic->width, (box.h - 21) / pic->height);
+                        const auto width = scale * pic->width, height = scale * pic->height;
+                        cell.image({box.x + (box.w - width) * .5f, box.y + 3, width, height}, pic);
+                    } else
+                        cell.text(box, it == browser_images.loaded.end() ? "…" : "!", c.secondary, 13,
+                                  ui::Align::Center);
+                    cell.text({box.x + 2, box.y + box.h - 18, box.w - 4, 16}, utf8(file.filename()), c.ink, 11,
+                              ui::Align::Center);
+                    continue;
+                }
                 auto id = row.ids[i];
                 auto& d = project.drawing(id);
                 const bool selected = std::ranges::find(selection, id) != selection.end();
@@ -320,7 +538,8 @@ void App::film(Rect b) {
                     const auto width = scale * pic->width, height = scale * pic->height;
                     draw.image({box.x + (box.w - width) * .5f, box.y + 3, width, height}, pic);
                 }
-                auto name = (d.document->modified() ? "• " : "") + utf8(path_of(d.name).stem());
+                auto name = (d.document->modified() ? "• " : "") +
+                            (d.clip_name.empty() ? utf8(path_of(d.name).stem()) : d.clip_name);
                 if (!d.pinned && !d.number.empty() && (d.number != cel_folder_number(d.name, {65001})))
                     name = d.number + " · " + name;
                 if (d.pinned)
@@ -347,6 +566,14 @@ void App::film(Rect b) {
                 if (std::ranges::find(refs, id, &Reference::id) != refs.end())
                     light_table_badge(cell, {box.x + 3, box.y + 2, 16, 16});
             }
+        }
+        if (cel_hover && hover_cel_rows && panels.control(view, ThumbStart) == hover_cel_rows) {
+            auto edge = cel_hover->valid ? c.accent : ui::Color::rgb(0xe4544d);
+            auto shade = edge;
+            shade.a = .24f;
+            p.box(cel_hover->area.inset(2), shade, 6, edge, 2);
+            p.text(cel_hover->area.inset(5), tr(cel_hover->valid ? "film.addUnexposed" : "film.fixedTrack"), c.ink, 12,
+                   ui::Align::Center);
         }
         if (grid.rail) {
             const float thumb = grid.track_thumb(lanes->size());
@@ -383,6 +610,17 @@ void App::film(Rect b) {
                 return;
             const auto& row = lanes->at(under);
             auto i = std::size_t(std::floor(state.film_offsets.at(row.key) + (pt.x - grid.header) / grid.step));
+            if (!row.files.empty() && i < row.files.size()) {
+                std::vector<ui::MenuItem> menu;
+                canvas_menu(menu);
+                s.context_menu(
+                    id, e.position, std::move(menu), [this, file = row.files[i], serial = project_serial](auto action) {
+                        if (serial == project_serial)
+                            open_canvas({utf8(file.filename()), "project", file, 0, 0, {}, {}, serial},
+                                        action == "canvasFloat" ? CanvasTarget::Floating : CanvasTarget::Main);
+                    });
+                return;
+            }
             if (i >= row.ids.size())
                 return;
             const auto picked = row.ids[i];
@@ -422,8 +660,11 @@ void App::film(Rect b) {
             return;
         }
         auto page = [&](double at) {
-            state.track_page = std::size_t(std::clamp(std::round(at), 0., double(max_page)));
-            state.film_pages[active] = state.track_page;
+            if (!std::isfinite(at))
+                return;
+            const double next = std::clamp(at, 0., double(max_page));
+            state.track_page = std::size_t(std::round(next));
+            state.film_pages[active] = next;
             state.manual_page = true;
             s.invalidate(id);
         };
@@ -435,24 +676,31 @@ void App::film(Rect b) {
         };
         if (e.type == Wheel || e.type == Pan) {
             const auto& lane = lanes->at(under);
-            // A pan moves the content. A positive SDL wheel X scrolls the viewport right.
-            const auto dx = e.type == Pan ? e.wheel.x : -e.wheel.x;
-            const double d = e.type == Pan ? (grid.vertical ? e.wheel.y : dx) / grid.step : (dx ? dx : e.wheel.y);
-            if (pt.x < grid.header || pt.x >= grid.length - grid.rail ||
-                (surface_modifiers(e.modifiers) & keys.track_scroll_mask))
-                page(double(state.track_page) - (e.wheel.y ? e.wheel.y : dx));
-            else
-                browse(under, state.film_offsets.at(lane.key) - d);
+            double dx = e.type == Pan ? -e.wheel.x : e.wheel.x, dy = -e.wheel.y;
+            if (e.type == Wheel && !dx && (surface_modifiers(e.modifiers) & keys.track_scroll_mask))
+                std::swap(dx, dy);
+            const auto along = grid.vertical ? dy : dx;
+            const auto across = grid.vertical ? dx : dy;
+            if (across)
+                page(state.film_pages[active] + (e.type == Pan ? across / grid.lane : across));
+            if (along)
+                browse(under, state.film_offsets.at(lane.key) + (e.type == Pan ? along / grid.step : along));
             return;
         }
         if (e.type == Down) {
             *drag = {};
             drag->start = pt;
+            drag->twice = e.clicks >= 2;
             drag->row = under;
             drag->page = state.track_page;
             const auto& row = lanes->at(under);
             drag->offset = state.film_offsets.at(row.key);
             drag->multiple = (tasks && film_multiple) || bool(surface_modifiers(e.modifiers) & keys.select_mask);
+            if (e.button == 2 || panel_hand(surface_modifiers(e.modifiers))) {
+                drag->type = FilmDrag::Hand;
+                s.claim_drag();
+                return;
+            }
             if (pt.x >= grid.length - grid.rail && grid.rail) {
                 drag->type = FilmDrag::Tracks;
                 auto len = grid.track_thumb(lanes->size());
@@ -484,10 +732,16 @@ void App::film(Rect b) {
         const float dx = pt.x - drag->start.x, dy = pt.y - drag->start.y;
         if (!drag->moved && std::hypot(dx, dy) > ui::drag_threshold(e.device)) {
             drag->moved = true;
+            last_exposure_tap.reset();
             if (e.device == ui::Device::Touch)
                 s.cancel_context_press();
         }
-        if (drag->type == FilmDrag::Slider) {
+        if (drag->type == FilmDrag::Hand) {
+            if (drag->moved) {
+                page(double(drag->page) - dy / grid.lane);
+                browse(drag->row, drag->offset - dx / grid.step);
+            }
+        } else if (drag->type == FilmDrag::Slider) {
             const double length = grid.room() - grid.thumb(row);
             if (length > 0)
                 browse(drag->row, (pt.x - grid.header - drag->grab) * grid.maximum(row) / length);
@@ -504,12 +758,29 @@ void App::film(Rect b) {
         } else if (e.type == Up && drag->type == FilmDrag::Content && pt.x >= grid.header &&
                    pt.x < grid.length - grid.rail) {
             auto i = std::size_t(std::floor(drag->offset + (pt.x - grid.header) / grid.step));
+            if (i < row.files.size()) {
+                const auto file = row.files[i];
+                *drag = {};
+                open_canvas({utf8(file.filename()), "project", file, 0, 0, {}, {}, project_serial}, CanvasTarget::Main);
+                return;
+            }
             if (i < row.ids.size()) {
                 const auto picked = row.ids[i];
-                if (e.clicks >= 2 && !drag->completion && !project.drawing(picked).pinned) {
-                    edit_film_number(picked);
-                    *drag = {};
-                    return;
+                if (!drag->completion && !drag->multiple &&
+                    double_exposure_tap(e, view, row.column.value_or(MotionTrack{}), picked, drag->twice)) {
+                    const auto location = project.locate(picked, row.column ? row.column->first : bank);
+                    const auto at = location ? location->frame : frame;
+                    if (row.column && show_exposure(*row.column, at)) {
+                        *drag = {};
+                        selection.clear();
+                        activate(picked);
+                        return;
+                    }
+                    if (!project.drawing(picked).pinned) {
+                        edit_film_number(picked);
+                        *drag = {};
+                        return;
+                    }
                 }
                 if (drag->completion && picked == drag->drawing) {
                     if (std::ranges::find(selection, picked) != selection.end())
@@ -532,5 +803,33 @@ void App::film(Rect b) {
             *drag = {};
     };
     put(std::move(strip));
+    if (auto id = panels.control(view, ThumbStart); id && (project.sheet() || project.clip_file())) {
+        cel_targets[*id] = [this, key = *id, serial = project_serial, lanes, grid,
+                            view](Point p) -> std::optional<CelLanding> {
+            const auto box = scene().bounds(key);
+            const auto local = grid.local(p, box);
+            const auto* origin = session(serial);
+            if (!origin || local.y < 0 || local.y >= grid.lane * grid.visible || local.x >= grid.length - grid.rail)
+                return {};
+            const auto slot = std::size_t(local.y / grid.lane);
+            const auto page = panels.layout.panels.at(view).track_page;
+            if (page + slot >= lanes->size())
+                return {};
+            const auto& lane = lanes->at(page + slot);
+            CelDestination to;
+            const auto& pjt = origin->project;
+            bool valid = pjt.clip_file();
+            if (lane.column && pjt.sheet()) {
+                auto [bank, row] = *lane.column;
+                valid = row < layers(pjt.sheet()->data(), bank).size();
+                if (valid)
+                    to.track = pjt.film_track(bank, row);
+            } else if (lane.key.starts_with("loose/"))
+                to.parent = lane.node;
+            valid &= std::ranges::none_of(lane.ids, [&](auto id) { return pjt.drawing(id).stationary; });
+            return CelLanding{to, grid.rect(box, 0, float(slot) * grid.lane, grid.length - grid.rail, grid.lane),
+                              serial, valid};
+        };
+    }
 }
 }  // namespace retas::studio

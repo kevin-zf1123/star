@@ -23,7 +23,9 @@ target_include_directories(star_minizip SYSTEM PUBLIC "${star_minizip_root}")
 target_link_libraries(star_minizip PUBLIC ZLIB::ZLIB)
 add_library(retas_studio STATIC
   src/studio/media/clip_book.cpp
+  src/studio/media/clip_art.cpp
   src/studio/media/clip_light.cpp
+  src/studio/media/clip_look.cpp
   src/studio/media/clip_frames.cpp
   src/studio/media/clip_preview.cpp
   src/studio/media/clip_media.cpp
@@ -103,6 +105,7 @@ add_library(retas_studio STATIC
   src/studio/project/file_rename.cpp
   src/studio/project/local_files.cpp
   src/studio/project/cut.cpp
+  src/studio/project/cut_presets.cpp
   src/studio/project/catalog_text.cpp
   src/studio/project/delivery.cpp
   src/studio/project/color.cpp
@@ -121,6 +124,7 @@ add_library(retas_studio STATIC
   src/studio/project/storage.cpp
   src/studio/project/stroke_queue.cpp
   src/studio/project/gesture.cpp
+  src/studio/project/join_planes.cpp
   src/studio/project/pressure_ir.cpp
   src/studio/render/lettering.cpp
   src/studio/render/text_layout.cpp
@@ -206,6 +210,7 @@ if(APPLE)
 endif()
 add_library(retas_studio_frontend STATIC
   src/studio/app/file_view.cpp
+  src/studio/app/clip_browser.cpp
   src/studio/app/file_rename.cpp
   src/studio/app/finish_export.cpp
   src/studio/app/finish_artwork.cpp
@@ -249,6 +254,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/menu.cpp
   src/studio/app/pen_controls.cpp
   src/studio/app/subtools.cpp
+  src/studio/app/shelf_creation.cpp
   src/studio/app/tool_orbs.cpp
   src/studio/app/tool_palette.cpp
   src/studio/app/gradient_options.cpp
@@ -347,6 +353,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/track_appearance.cpp
   src/studio/app/dialogs.cpp
   src/studio/app/cut_panel.cpp
+  src/studio/app/cut_preset_panel.cpp
   src/studio/app/paper_form.cpp
   src/studio/app/single_paper.cpp
   src/studio/app/film_picker.cpp
@@ -374,6 +381,9 @@ set(RETAS_STUDIO_BUILD_NUMBER "58" CACHE STRING "STAR Apple bundle build number"
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+option(STAR_DEVELOPER_TOOLS "Enable Studio developer panels in a non-Debug build" OFF)
+target_compile_definitions(retas_studio_frontend PRIVATE
+  $<$<OR:$<CONFIG:Debug>,$<BOOL:${STAR_DEVELOPER_TOOLS}>>:STAR_DEVELOPER_TOOLS=1>)
 if(PAINTMAN_NATIVE_IMAGE_CODECS)
   target_compile_definitions(retas_studio_frontend PRIVATE STAR_MOVIE_JPEG=1)
 endif()

@@ -290,7 +290,7 @@ void App::drop_file(ui::DroppedFile file) {
         return;
     }
     if (file.phase != ui::DroppedFile::Phase::File) {
-        if (!dialog && !home.visible)
+        if (!dialog && !home.visible && !accept_cel_drop(file))
             accept_light_drop(file);
         return;
     }
@@ -317,11 +317,13 @@ void App::drop_file(ui::DroppedFile file) {
             rebuild = false;
             layout();
             // Only the file view under the drop may consume this import.
-            if (!accept_file_drop(file))
+            if (!accept_cel_drop(file) && !accept_file_drop(file))
                 message(tr("files.drop_here"));
             return;
         }
     }
+    if (!scene().modal() && !home.visible && accept_cel_drop(file))
+        return;
     if (!scene().modal() && !home.visible && accept_light_drop(file))
         return;
     if (!scene().modal() && accept_file_drop(file))

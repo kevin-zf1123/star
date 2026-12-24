@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "eraser_options.hpp"
+#include "tool_palette.hpp"
 #include "../../tools/process_geometry.hpp"
 #include "../render/warp_gpu.hpp"
 #include <algorithm>
@@ -114,7 +115,45 @@ std::string operation_name(const ToolRecipe& entry) {
         return display_title(entry.title);
     }
 }
+std::vector<const ToolRecipe*> routing_outputs(const ToolRecipe* original, const ToolRecipe* current) {
+    std::vector<const ToolRecipe*> outputs;
+    if (original && original->output == Output::NativeTool && !line_correction(original->tool))
+        outputs.push_back(original);
+    // Each line correction owns different settings, although all four
+    // dispatch to the original vector engine.
+    for (Tool t : {Tool::Width, Tool::Join, Tool::Smooth, Tool::Push})
+        outputs.push_back(native_output(t));
+    for (auto list : {direct_outputs(), recipes(), view_outputs()})
+        for (const auto& item : list) {
+            auto existing =
+                std::ranges::find(outputs, operation(item.output), [](auto* i) { return operation(i->output); });
+            if (existing == outputs.end())
+                outputs.push_back(&item);
+            else if (&item == current || (&item == original && (*existing) != current))
+                *existing = &item;
+        }
+    return outputs;
+}
 }  // namespace
+std::vector<OutputChoice> creation_outputs(const ToolRecipe* selected) {
+    auto methods = routing_outputs(nullptr, selected);
+    for (unsigned i = 0; i <= unsigned(Tool::Last); ++i)
+        if (auto* r = native_output(Tool(i)); r && r->output == Output::NativeTool && !line_correction(r->tool))
+            methods.push_back(r);
+    std::vector<OutputChoice> choices;
+    for (auto* r : methods)
+        choices.push_back({r, tr(family_name(*r)), operation_name(*r)});
+    return choices;
+}
+std::string form_title(const ToolRecipe& current, Form item) {
+    if (item == Form::Drag && (current.tool == Tool::Inspect || current.tool == Tool::SelectLine))
+        return tr("pointEntry.release");
+    if (item == Form::Line && (current.output == Output::GuideOval || current.output == Output::Concentric))
+        return tr("pointEntry.compass");
+    if (item == Form::Box && current.output == Output::PlaceText)
+        return tr("pointEntry.textBox");
+    return tr(input_name(item));
+}
 ProcessSettings App::process_for(Tool tool) const {
     const auto* current = keys.slot(contact_subtool);
     if (!current || current->target() != tool)
@@ -174,22 +213,7 @@ Tool App::routing_controls(Tool family, float w, float& y, ui::Id draft_parent) 
     auto form = slot ? slot->options.process.input : original->input;
     if (!slot && current->output == Output::NativeTool)
         form = profile.native_input(family, form, live);
-    std::vector<const ToolRecipe*> outputs;
-    if (original->output == Output::NativeTool && !line_correction(original->tool))
-        outputs.push_back(original);
-    // Each line correction owns different settings, although all four
-    // dispatch to the original vector engine.
-    for (Tool t : {Tool::Width, Tool::Join, Tool::Smooth, Tool::Push})
-        outputs.push_back(native_output(t));
-    for (auto list : {direct_outputs(), recipes(), view_outputs()})
-        for (const auto& item : list) {
-            auto existing =
-                std::ranges::find(outputs, operation(item.output), [](auto* i) { return operation(i->output); });
-            if (existing == outputs.end())
-                outputs.push_back(&item);
-            else if (&item == current || (&item == original && (*existing) != current))
-                *existing = &item;
-        }
+    auto outputs = routing_outputs(original, current);
     auto choice = [&](Id id, const char* title, std::vector<std::string> items, std::size_t n, auto fn) {
         const auto side = std::min(w * .34f, 83.f);
         label(id + 20, host, {13, y, side - 3, 30}, tr(title), 12);
@@ -342,14 +366,7 @@ Tool App::routing_controls(Tool family, float w, float& y, ui::Id draft_parent) 
     for (auto item : inputs) {
         if (item == form)
             chosen = names.size();
-        if (item == Form::Drag && (current->tool == Tool::Inspect || current->tool == Tool::SelectLine))
-            names.push_back(tr("pointEntry.release"));
-        else if (item == Form::Line && (current->output == Output::GuideOval || current->output == Output::Concentric))
-            names.push_back(tr("pointEntry.compass"));
-        else if (item == Form::Box && current->output == Output::PlaceText)
-            names.push_back(tr("pointEntry.textBox"));
-        else
-            names.push_back(tr(input_name(item)));
+        names.push_back(form_title(*current, item));
     }
     choice(base + 1, "studioTools.source", std::move(names), chosen, [set, current, inputs](std::size_t n) {
         if (n < inputs.size())

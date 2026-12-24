@@ -1,5 +1,5 @@
 #pragma once
-#include "clip.hpp"
+#include "clip_layout.hpp"
 #include "retas/capacity.hpp"
 #include <zlib.h>
 #if defined(_WIN32) && defined(_MSC_VER)
@@ -183,15 +183,18 @@ using Id = std::int64_t;
 struct Layer {
     Id first{}, next{}, type{}, raster{}, embedded{}, stroke{}, x{}, y{}, thumbnail{};
     std::string uuid, link, name, item;
-    Id offset_x{}, offset_y{}, mask{}, mask_x{}, mask_y{};
-    bool vector{}, folder{}, line_color{}, locked{};
+    Id offset_x{}, offset_y{}, mask{}, mask_x{}, mask_y{}, mask_thumbnail{};
+    std::optional<std::uint32_t> label;
+    bool collapsed{}, draft{}, alpha_lock{};
+    bool vector{}, folder{}, line_color{}, locked{}, unassigned{};
     bool visible{}, animation{}, use_mask{}, clipped{}, light_table{}, movie{}, audio{};
     unsigned mode{}, opacity{};
     std::array<std::uint8_t, 3> color{};
     Bytes placement, camera;
+    std::shared_ptr<const ClipLayout::Fill> fill;
     bool keyframes{}, keyframes_disabled{};
     std::array<double, 2> camera_center{};
-    bool auxiliary() const { return light_table || type == 10016 || type == 800 || audio || movie; }
+    bool auxiliary() const { return unassigned || light_table || type == 10016 || type == 800 || audio || movie; }
     Homography image_placement() const {
         supports(placement.size() >= 184);
         Reader reader(std::span{placement}.subspan(120));
@@ -438,7 +441,16 @@ struct ReaderState {
             l.name = rows.text("LayerName");
             l.offset_x = rows.integer("LayerOffsetX");
             l.offset_y = rows.integer("LayerOffsetY");
-            l.folder = rows.integer("LayerFolder") != 0;
+            const auto folder = rows.integer("LayerFolder");
+            l.folder = folder != 0;
+            l.collapsed = (folder & 16) != 0;
+            l.draft = rows.integer("DraftLayer") != 0;
+            l.alpha_lock = (rows.integer("LayerLock") & 2) != 0;
+            if (rows.integer("LayerUsePaletteColor")) {
+                const auto channel = [&](const char* field) { return std::uint32_t(rows.integer(field)) >> 24; };
+                l.label = (channel("LayerPaletteRed") << 16) | (channel("LayerPaletteGreen") << 8) |
+                          channel("LayerPaletteBlue");
+            }
             l.line_color = rows.integer("DrawColorEnable") != 0;
             l.type = rows.integer("LayerType");
             l.next = rows.integer("LayerNextIndex");
@@ -447,6 +459,7 @@ struct ReaderState {
             l.locked = rows.integer("LayerLock") & 1;
             l.mode = unsigned(rows.integer("LayerComposite"));
             l.mask = rows.integer("LayerLayerMaskMipmap");
+            l.mask_thumbnail = rows.integer("LayerLayerMaskThumbnail");
             l.use_mask = l.mask && (rows.integer("LayerVisibility", 1) & 2);
             l.clipped = rows.integer("LayerClip") != 0;
             auto alpha = rows.integer("LayerOpacity", 256);
@@ -480,6 +493,18 @@ struct ReaderState {
             };
             l.mask_x = xy("LayerMaskOffsetX", "LayerMaskOffscrOffsetX") + l.offset_x;
             l.mask_y = xy("LayerMaskOffsetY", "LayerMaskOffscrOffsetY") + l.offset_y;
+            if (l.type == 2) {
+                auto recipe = rows.data("GradationFillInfo");
+                if (!recipe.empty()) {
+                    const std::array handlers{
+                        rows.integer("DrawToRenderOffscreenType"),   rows.integer("DrawToRenderMipmapType"),
+                        rows.integer("MoveOffsetAndExpandType"),     rows.integer("FixOffsetAndExpandType"),
+                        rows.integer("RenderBoundForLayerMoveType"), rows.integer("SetRenderThumbnailInfoType"),
+                        rows.integer("DrawRenderThumbnailType")};
+                    l.fill = std::make_shared<const ClipLayout::Fill>(
+                        ClipLayout::Fill{std::move(recipe), handlers, l.offset_x, l.offset_y});
+                }
+            }
             l.x = xy("LayerOffsetX", "LayerRenderOffscrOffsetX");
             l.y = xy("LayerOffsetY", "LayerRenderOffscrOffsetY");
             l.color = {std::uint8_t(rows.integer("DrawColorMainRed") >> 24),

@@ -348,6 +348,7 @@ void App::detach_reference_views() {
     browser_images.trees.clear();
     browser_images.grids.clear();
     browser_images.detail.clear();
+    browser_images.filmstrip.clear();
     page_images.canvases.clear();
 }
 
@@ -359,7 +360,7 @@ void App::poll_picture_browser() {
     }
     const bool version_file = revisions.assignment && revisions.assignment->source == VersionAssignment::Source::File &&
                               !revisions.assignment->file.empty();
-    if (jobs.grids.empty() && jobs.detail.empty() && !jobs.task.valid() && !version_file) {
+    if (jobs.grids.empty() && jobs.detail.empty() && jobs.filmstrip.empty() && !jobs.task.valid() && !version_file) {
         jobs.loaded.clear();
         return;
     }
@@ -446,6 +447,12 @@ void App::poll_picture_browser() {
         for (auto i = start; i < end; ++i)
             request_image(grid.items->at(i), grid.edge);
     }
+    for (const auto& [view, keys] : jobs.filmstrip)
+        for (const auto& key : keys) {
+            wanted.insert(key);
+            if (!next && !jobs.loaded.contains(key))
+                next = key;
+        }
     std::erase_if(jobs.loaded, [&](auto& entry) { return !wanted.contains(entry.first); });
     if (jobs.task.valid()) {
         if (jobs.task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -479,8 +486,11 @@ void App::poll_picture_browser() {
             jobs.loaded[jobs.pending] = std::move(ready);
             if (!jobs.pending.thumbnail || (version_file && jobs.pending.file == revisions.assignment->file))
                 rebuild = true;
-            else
+            else {
                 redraw(BrowserGrid);
+                if (!jobs.filmstrip.empty())
+                    redraw(ThumbStart);
+            }
         }
         if (next && *next == jobs.pending)
             next.reset();

@@ -1,16 +1,42 @@
 #pragma once
 #include "retas/studio/motion.hpp"
+#include "track_appearance.hpp"
 #include <spiderui/ui.hpp>
 #include <optional>
 #include <map>
 #include <set>
+#include <string_view>
+#include <vector>
 
 namespace retas::studio {
 const char* stage_label(StageRole);
+struct StageTransfer {
+    std::vector<StageId> items;
+    std::optional<StageId> common_parent;
+    bool camera{}, locked{};
+};
+struct StageDrop {
+    enum Kind { None, Inside, Before, After, Up, Root } kind{};
+    StageId parent{}, neighbor{};
+    std::size_t marker{};
+    std::string_view problem;
+    bool edge() const { return kind == Before || kind == After; }
+};
 struct StageDisplay {
-    std::optional<std::set<StageId>> included;
+    std::optional<std::set<StageId>> included, edit_included;
+    auto& filter(bool edit) { return edit ? edit_included : included; }
+    const auto& filter(bool edit) const { return edit ? edit_included : included; }
     std::set<StageId> folded, selection;
     StageId anchor{}, focused{};
+    // These preferences live with the open timeline. They are never part
+    // of a CLIP export, a session recovery document or a score.
+    std::map<StageId, StageId> preview_parent;
+    std::map<StageId, std::vector<StageId>> preview_order;
+    std::map<MotionTrack, StageLook> pager_eyes;
+    // Manual hold-local paper switches survive a flipper changing groups.
+    std::map<MotionTrack, StageLook> paper_eyes;
+    std::optional<MotionTrack> last_opened;
+    TrackMix sliders;
 };
 struct StageLine {
     StageId id{};
@@ -33,7 +59,9 @@ struct StageListing {
     std::map<MotionTrack, std::size_t> slots;
     std::map<StageId, std::vector<StageId>> siblings;
     std::map<StageId, std::size_t> rank;
-    bool ordered{};
+    bool ordered{}, editing{};
+    std::set<StageId> paper, shown_paper;
+    TrackMix appearances;
     std::vector<MediaClip> ordered_media;
     bool matches(std::uint64_t id, std::uint64_t epoch, std::uint64_t revision, std::uint64_t movies,
                  std::uint64_t preview, std::size_t page, ScoreBank current, bool all) const {
@@ -50,6 +78,7 @@ struct StageSelector {
     std::set<StageId> selection, defaults, folded;
     std::set<StageRole> folded_roles;
     bool roles{}, grouping{}, apply_camera{true};
+    std::optional<MotionTrack> last_opened;
     float left{}, right{};
 };
 struct StageEditor {

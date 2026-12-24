@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "film_catalog.hpp"
 #include "../project/labels.hpp"
 #include <algorithm>
 #include <charconv>
@@ -75,7 +76,18 @@ std::size_t nearest(const std::vector<PagerPage>& pages, DrawingId active, std::
     return selected;
 }
 std::pair<std::size_t, std::size_t> position(const std::vector<PagerLane>& rows, DrawingId id, std::size_t frame,
-                                             const FilmDisplay* selected, const PagerPage* alternate) {
+                                             const FilmDisplay* selected, const PagerPage* alternate,
+                                             std::optional<MotionTrack> preferred = {}) {
+    if (preferred)
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].column == preferred ||
+                (!rows[i].frames.empty() && rows[i].column && rows[i].frames.front().folders &&
+                 rows[i].frames.front().folders->contains(*preferred) &&
+                 rows[i].frames.front().folders->contains(*rows[i].column) &&
+                 rows[i].frames.front().folders->at(*rows[i].column) == rows[i].frames.front().folders->at(*preferred)))
+                for (auto j = rows[i].frames.size(); j-- > 0;)
+                    if (rows[i].frames[j].place && rows[i].frames[j].place->frame <= frame)
+                        return {i, j};
     // The same image can be both an original and a substitution on one or
     // several inbetween holds. Locate by the timeline interval first.
     if (selected && selected->image == id) {
@@ -225,9 +237,92 @@ std::optional<std::size_t> column_of(const Project& p, ScoreBank bank, std::size
             return i;
     return {};
 }
+struct ExposedTrack {
+    MotionTrack column;
+    std::string group, title;
+    DrawingId drawing{};
+};
+struct ExposedTracks {
+    std::shared_ptr<PagerFolders> folders{std::make_shared<PagerFolders>()};
+    std::vector<ExposedTrack> tracks;
+};
+ExposedTracks at_playhead(const App& app, std::size_t frame) {
+    ExposedTracks result;
+    const auto& p = app.project;
+    if (!p.sheet() || frame >= std::size_t(p.frame_count()))
+        return result;
+    const auto& view = app.workspace_listing();
+    auto tabs = film_groups(p, &view);
+    if (!p.clip_file() && std::ranges::none_of(tabs, [](const auto& tab) { return tab.key != "other"; }))
+        return result;
+    std::set<MotionTrack> seen;
+    for (const auto& tab : tabs)
+        for (const auto& lane : tab.lanes) {
+            if (!lane.column || !seen.insert(*lane.column).second)
+                continue;
+            const auto [which, row] = *lane.column;
+            const auto& columns = layers(p.sheet()->data(), which);
+            if (row >= columns.size())
+                continue;
+            if (tab.key != "other")
+                result.folders->emplace(*lane.column, tab.key);
+            if (view.paper.contains(lane.node))
+                continue;
+            const auto id = p.displayed(which, row, frame);
+            if (!id || (tab.key == "other" && p.drawing(*id).stationary))
+                continue;
+            auto label = tab.title;
+            if (!lane.path.empty())
+                label += " / " + lane.path;
+            result.tracks.push_back({*lane.column, std::move(label), lane.title, *id});
+        }
+    return result;
+}
+
+PagerLane exposed_lane(const Project& p, const ExposedTrack& item, std::shared_ptr<const PagerFolders> folders) {
+    const auto [which, row] = item.column;
+    const auto& cells = layers(p.sheet()->data(), which).at(row).cells;
+    auto stage = p.track_stage(p.drawing(item.drawing))
+                     .value_or(which == ScoreBank::Primary ? FilmStage::Key : FilmStage::Animation);
+    PagerLane lane{stage, item.title, {}, item.column, item.group};
+    DrawingId prior{};
+    for (std::size_t f = 0; f < cells.size(); ++f) {
+        if (cells[f].marker & 8)
+            prior = 0;
+        if (!(cells[f].marker & 1))
+            continue;
+        const auto image = p.displayed(which, row, f).value_or(0);
+        if (std::exchange(prior, image) == image || !image)
+            continue;
+        auto& page = lane.frames.emplace_back();
+        page.id = image;
+        page.place = Placement{which, row, f};
+        page.folders = folders;
+        if (auto* display = p.display_at(which, row, f)) {
+            page.owner = display->owner;
+            page.choice = FilmOption{display->stage, display->image, display->version};
+        }
+    }
+    return lane;
+}
 std::optional<PageDrag::Target> stage_target(const Project& p, const PagerLane& row, std::optional<Placement> source,
                                              DrawingId start, std::size_t index) {
     using Target = PageDrag::Target;
+    if (row.column && source) {
+        const auto [which, track] = *row.column;
+        auto film = p.displayed(which, track, source->frame);
+        if (!film)
+            return {};
+        for (std::size_t j = row.frames.size(); j-- > 0;) {
+            auto page = row.frames[j];
+            if (page.id == *film && page.place && page.place->frame <= source->frame) {
+                page.place->frame = source->frame;
+                page.select_group = true;
+                return Target{j, std::move(page)};
+            }
+        }
+        return {};
+    }
     auto id = start;
     auto stage = row.stage;
     const auto from_binding = [&](DrawingId target) -> std::optional<Target> {
@@ -399,7 +494,11 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
                  name,
                  preferences_.liquid.suffixes,
                  column,
-                 current.bank};
+                 current.bank,
+                 project.current_timeline(),
+                 project.stage_version(),
+                 stage_epoch,
+                 frame};
     if (state.tracks && state.tracks_key == key)
         return state.tracks;
     std::set<DrawingId> exposed;
@@ -541,6 +640,53 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
                 return (a.place ? a.place->frame : SIZE_MAX) < (b.place ? b.place->frame : SIZE_MAX);
             });
     std::vector<PagerLane> active;
+    auto direct = at_playhead(*this, frame);
+    if (!direct.tracks.empty()) {
+        // Manual role links and designated corrections remain separate
+        // destinations. The other tracks are identified by their actual
+        // workspace folder and column, including repeated names like A.
+        std::set<DrawingId> listed;
+        // A cross-axis step visits a folder once even when several of its
+        // tracks expose artwork. The header still lists every eligible track.
+        std::map<std::string, std::size_t> representative;
+        const auto preferred = stage_options().last_opened;
+        const auto* focused = workspace_listing().tree.track(bank, timeline_row());
+        auto priority = [&](const ExposedTrack& item) {
+            return std::tuple{item.column == preferred, item.column == MotionTrack{bank, timeline_row()},
+                              focused && item.title == focused->title, item.drawing == current_id};
+        };
+        std::vector<const ExposedTrack*> choices;
+        for (const auto& item : direct.tracks) {
+            listed.insert(item.drawing);
+            if (auto f = direct.folders->find(item.column); f != direct.folders->end()) {
+                auto [slot, fresh] = representative.try_emplace(f->second, choices.size());
+                if (!fresh) {
+                    auto& prior = choices[slot->second];
+                    if (priority(*prior) < priority(item))
+                        prior = &item;
+                    continue;
+                }
+            }
+            choices.push_back(&item);
+        }
+        for (const auto* item : choices) {
+            auto row = exposed_lane(project, *item, direct.folders);
+            for (const auto& page : row.frames)
+                listed.insert(page.id);
+            if (!row.frames.empty())
+                active.push_back(std::move(row));
+        }
+        for (auto& group : groups)
+            std::erase_if(group, [&](const auto& page) {
+                if (page.choice && (page.choice->main || !page.choice->version.empty()))
+                    return false;
+                if (page.id == current.id && !listed.contains(page.id))
+                    return false;
+                if (listed.contains(page.id) || page.place)
+                    return true;
+                return !project.track_stage(project.drawing(page.id)).has_value();
+            });
+    }
     for (std::size_t i = 0; i < groups.size(); ++i)
         if (!groups[i].empty())
             active.push_back({FilmStage(i), name, std::move(groups[i])});
@@ -585,7 +731,41 @@ void App::toggle_background() {
         scene().invalidate(Canvas);
 }
 
+void App::reveal_pager_track(MotionTrack selected, const PagerFolders& groups, std::optional<Placement> origin) {
+    auto& state = stage_display[project.current_timeline()];
+    const auto& list = workspace_listing();
+    std::map<MotionTrack, bool> next;
+    if (const auto target = groups.find(selected); target != groups.end()) {
+        for (const auto& [lane, folder] : groups) {
+            auto* node = list.tree.track(lane.first, lane.second);
+            if (!node)
+                continue;
+            next[lane] = folder == target->second;
+        }
+    }
+    // A direct flipper choice wins over an earlier eye setting. Root
+    // artwork, including registration marks and camera guides, is untouched.
+    if (const auto* n = list.tree.track(selected.first, selected.second); n && !list.paper.contains(n->id))
+        next[selected] = true;
+    auto range = origin ? project.timeline_span(origin->bank, {origin->track, origin->frame}) : std::nullopt;
+    if (origin && !range)
+        return;
+    for (auto [key, show] : next) {
+        auto& look = state.pager_eyes[key];
+        if (range)
+            look.set_range(unsigned(range->source.second), unsigned(range->source.second + range->count), show);
+        else {
+            look.visible = show;
+            look.changes.clear();
+        }
+    }
+    state.last_opened = selected;
+    ++stage_epoch;
+    invalidate_tracks(false);
+    rebuild = true;
+}
 void App::pager_activate(const PagerPage& p) {
+    const auto initial = MotionTrack{bank, timeline_row()};
     if (!p.id || !project.active_id() || opening.valid() || motion || gesture || helper_drag || dragging)
         return;
     if (std::ranges::find(project.drawings(), p.id, &Drawing::id) == project.drawings().end())
@@ -635,6 +815,22 @@ void App::pager_activate(const PagerPage& p) {
         state.alternate = p;
     if (!bound)
         project.activate(p.id);
+    if (!p.reference && project.sheet()) {
+        if (p.restore_eyes) {
+            stage_display[project.current_timeline()].pager_eyes = *p.restore_eyes;
+            stage_display[project.current_timeline()].last_opened = p.restore_opened;
+            ++stage_epoch;
+            invalidate_tracks(false);
+        } else if (bound && p.place && !p.blank && !p.apply_choice &&
+                   (initial != MotionTrack{p.place->bank, p.place->track} || p.scope || p.select_group)) {
+            const auto destination = MotionTrack{p.place->bank, p.place->track};
+            if (p.folders)
+                reveal_pager_track(destination, *p.folders, p.scope);
+            else if (!stage_options().pager_eyes.empty() || !stage_shown(destination) ||
+                     (project.active_id() && !project.blank() && !track_appearances().empty()))
+                reveal_pager_track(destination, {}, p.scope);
+        }
+    }
     unbound = !bound;
     playing = false;
     if (!p.reference) {
@@ -780,7 +976,8 @@ void App::pager_input(Id view, const ui::Event& e) {
             return;
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         const auto [row, index] = position(*drag.lanes, project.active_id(), frame, shown,
-                                           !light && state.alternate ? &*state.alternate : nullptr);
+                                           !light && state.alternate ? &*state.alternate : nullptr,
+                                           light ? std::nullopt : stage_options().last_opened);
         drag.row = drag.start_row = row;
         drag.index = drag.start_index = index;
         const auto& lane = drag.lanes->at(row);
@@ -801,7 +998,12 @@ void App::pager_input(Id view, const ui::Event& e) {
                        light && project.active_id() != state.owner, project.blank()};
         if (!light && unbound && state.alternate && state.alternate->id == project.active_id())
             drag.origin = *state.alternate;
-        if (!light && !unbound && bank == ScoreBank::Derived && project.sheet() && !project.blank() &&
+        if (!light) {
+            drag.origin.restore_eyes =
+                std::make_shared<const std::map<MotionTrack, StageLook>>(stage_options().pager_eyes);
+            drag.origin.restore_opened = stage_options().last_opened;
+        }
+        if (!light && !lane.column && !unbound && bank == ScoreBank::Derived && project.sheet() && !project.blank() &&
             (lane.stage == FilmStage::Animation || lane.stage == FilmStage::Cover) &&
             preferences_.liquid.single_stage) {
             drag.single = true;
@@ -1019,6 +1221,10 @@ void App::pager_input(Id view, const ui::Event& e) {
                 drag.targets.push_back(stage_target(project, lane, state.sheet_anchor,
                                                     drag.origin.owner ? drag.origin.owner : drag.origin.id,
                                                     drag.start_index));
+            if (preferences_.liquid.single_stage)
+                for (auto& target : drag.targets)
+                    if (target)
+                        target->page.scope = state.sheet_anchor;
             drag.targets[drag.start_row] = PageDrag::Target{drag.start_index, drag.origin};
         }
         const auto distance = dy / strip.cross_pitch();
@@ -1131,21 +1337,24 @@ void App::pager_control(Id view, int& z) {
         const auto& rows = held && held->lanes ? *held->lanes : *data;
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         auto [row, index] =
-            position(rows, project.active_id(), frame, shown, !light && state.alternate ? &*state.alternate : nullptr);
+            position(rows, project.active_id(), frame, shown, !light && state.alternate ? &*state.alternate : nullptr,
+                     light ? std::nullopt : stage_options().last_opened);
         if (held && held->lanes) {
             row = held->row;
             index = held->index;
         }
         auto grip = strip.grip();
-        const auto text = rows.empty() ? tr(light ? "pager.light" : "pager.track")
-                                       : stage_title(shown ? shown->stage : rows[row].stage);
+        const auto text = rows.empty()               ? tr(light ? "pager.light" : "pager.track")
+                          : !rows[row].group.empty() ? rows[row].group
+                                                     : stage_title(shown ? shown->stage : rows[row].stage);
         const bool moving = held && held->axis == PageDrag::Move;
         const Box handle{grip.x + 7, grip.y + 5, grip.w - 10, grip.h - 10};
         p.box(handle, moving ? c.accent : ui::Color::rgb(0x8093a5, .20f), 10);
         glyph(p, {handle.x + 1, handle.y, 23, handle.h}, Glyph::Drag, moving ? c.on_accent : c.ink, 16);
         if (handle.w > 67)
             p.text({handle.x + 23, handle.y, handle.w - 26, handle.h},
-                   text + (vertical || rows.empty() || light ? "" : " · " + rows[row].track),
+                   text +
+                       (rows.empty() || light || (vertical && rows[row].group.empty()) ? "" : " · " + rows[row].track),
                    moving ? c.on_accent : c.ink, vertical ? 10 : 12, ui::Align::Left);
         glyph(p, strip.rotate(), Glyph::Orientation, c.ink, 18);
         glyph(p, strip.close(), Glyph::Collapse, c.secondary, 16);
@@ -1378,7 +1587,9 @@ void App::pager_settings(Box area) {
             draft.track_anchor = 0;
             paging_source.reset();
             light_refs.clear();
-            if (choice.place && project.sheet()) {
+            if (choice.folders && choice.id && choice.place && project.sheet()) {
+                pager_activate(choice);
+            } else if (choice.place && project.sheet()) {
                 bank = choice.place->bank;
                 track = choice.place->track;
                 seek(choice.place->frame);
@@ -1431,7 +1642,19 @@ void App::pager_settings(Box area) {
     });
     std::vector<std::string> track_names{tr("pager.currentTrack")};
     std::vector<PagerPage> destinations(1);
-    if (project.sheet()) {
+    const auto exposed = at_playhead(*this, frame);
+    if (!exposed.tracks.empty()) {
+        for (const auto& row : exposed.tracks) {
+            track_names.push_back(row.group + " / " + row.title);
+            auto& page = destinations.emplace_back();
+            page.id = row.drawing;
+            page.place = Placement{row.column.first, row.column.second, frame};
+            page.folders = exposed.folders;
+            page.select_group = true;
+            if (preferences_.liquid.single_stage && !unbound)
+                page.scope = Placement{bank, track, frame};
+        }
+    } else if (project.sheet()) {
         for (auto which : {ScoreBank::Derived, ScoreBank::Primary}) {
             const auto& list = layers(project.sheet()->data(), which);
             for (std::size_t i = 0; i < list.size(); ++i) {

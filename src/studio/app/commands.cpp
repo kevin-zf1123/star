@@ -171,6 +171,28 @@ std::optional<std::string_view> App::tool_choice(Tool group, std::string_view id
             return item.id;
     return std::nullopt;
 }
+bool App::artwork_visible() const {
+    if (!project.active_id() || project.blank())
+        return false;
+    const auto& data = project.active().document->data;
+    const auto* plane = data.active_plane();
+    if (!plane || !plane->common.flags[1] || !plane->common.opacity)
+        return false;
+    const auto& layer = data.layers.at(data.current_layer);
+    if (!layer.common.flags[1] || !layer.common.opacity || !layer.appearance.visible())
+        return false;
+    if (project.sheet() && (!unbound || draft_row) && !paging_source && !preview_source) {
+        auto which = draft_row ? ScoreBank::Derived : bank;
+        const auto row = timeline_row();
+        const auto& list = stage_listing();
+        auto* node = list.tree.track(which, row);
+        if (node && project.displayed(which, row, frame) == project.active_id()) {
+            if (!stage_shown({which, row}) || !node->look.opacity || !node_eye(*node, frame))
+                return false;
+        }
+    }
+    return true;
+}
 bool App::supports_output(Tool tool, const Subtool* source) const {
     if (tool == Tool::LightMove)
         return can_move_reference();
@@ -189,12 +211,14 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return project.editable();
     if (tool == Tool::Rectangle)
         return project.editable();
-    if (tool == Tool::Trace || tool == Tool::Object || tool == Tool::Text)
-        return project.editable();
-    if (tool == Tool::Ruler || tool == Tool::SelectRegion || tool == Tool::LayerPick)
+    if (tool == Tool::Trace || tool == Tool::Ruler || tool == Tool::SelectRegion || tool == Tool::LayerPick)
         return project.editable();
     if (tool == Tool::Wand)
         return project.editable() && can_select_wand(d);
+    if (!artwork_visible())
+        return false;
+    if (tool == Tool::Object || tool == Tool::Text)
+        return project.editable();
     if (source && multiple_vectors(tool, source->options.process) && mode != Mode::PaintMan && project.editable() &&
         d.dga)
         return std::ranges::any_of(d.layers, [](const Layer& layer) {
@@ -210,7 +234,8 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
     const bool line = d.dga && (plane->family == 0x21210001 || plane->family == 0x21220001);
     if (tool == Tool::Inspect)
         return mode != Mode::PaintMan && line && (owner.family == 0x22100000 || owner.family == 0x24400000);
-    if (!project.editable() || owner.common.flags[0] || plane->common.flags[0] || !owner.appearance.visible() ||
+    if (!project.editable() || owner.common.flags[0] || plane->common.flags[0] || owner.appearance.group_locked ||
+        !owner.appearance.visible() ||
         (owner.appearance.lock_alpha && !painting_mask(tool) &&
          ((!plane->raster || !plane->raster->can_edit()) || tool == Tool::Eraser || tool == Tool::Bucket ||
           tool == Tool::Transform || tool == Tool::Move)))

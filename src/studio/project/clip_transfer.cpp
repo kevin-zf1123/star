@@ -54,11 +54,16 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
         book.light_table = capture_light(names);
         book.light_changed = light_modified();
     }
+    for (const auto& film : drawings_)
+        if (!film.pinned && film.loose_parent)
+            book.loose.push_back({*film.loose_parent,
+                                  {film.clip_name.empty() ? film.number : film.clip_name, snapshot(film),
+                                   active_ == film.id, "film/" + std::to_string(film.id)}});
     if (!sheet()) {
-        const auto available = std::ranges::count_if(drawings_, [](const Drawing& item) { return !item.pinned; });
-        if (!active_ || available != 1)
+        const auto main = [](const Drawing& item) { return !item.pinned && !item.loose_parent; };
+        if (!active_ || std::ranges::count_if(drawings_, main) != 1)
             throw std::invalid_argument("clip.invalidDocument");
-        book.still = snapshot(active());
+        book.still = snapshot(*std::ranges::find_if(drawings_, main));
         return book;
     }
     book.selected = current_page_;
@@ -179,7 +184,7 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
     // Unexposed films are still part of the document. A later cel designation
     // in CSP must be able to select them without recreating their layers.
     for (const auto& d : drawings_) {
-        if (d.pinned || registered.contains(d.id))
+        if (d.pinned || d.loose_parent || registered.contains(d.id))
             continue;
         const auto bank = d.bank.value_or(current_bank);
         auto t = column({bank, ascii_lower(d.track)}, d.track, true);
@@ -208,6 +213,13 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
                 return true;
             n.row = at->second;
             n.bank = ScoreBank::Derived;
+            if (i == current_page_ && n.look.visible)
+                book.tracks.at(n.row).visible = *n.look.visible;
+            // CLIP permits the same track name in different folders. The
+            // working score uses unique aliases, including on empty tracks.
+            // Adding the first cel must not make its alias the native title.
+            if (i == current_page_ && !n.title.empty())
+                book.tracks.at(n.row).name = n.title;
             return false;
         });
         page.columns.resize(book.tracks.size());

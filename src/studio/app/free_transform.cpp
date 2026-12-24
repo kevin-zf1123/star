@@ -169,7 +169,7 @@ Homography App::transform_view() const {
 }
 
 void App::begin_transform(bool references, std::optional<ReferenceTarget> target) {
-    if (!project.active_id() || (!references && (project.blank() || !project.editable())) ||
+    if (!project.active_id() || (!references && (project.blank() || !project.editable() || !artwork_visible())) ||
         !scene().contains(Canvas) || paper.empty() || motion || playing || in_light_page() || alignment ||
         home.visible || file_view.open || xview.open || opening.valid() || gesture || releasing()) {
         message(tr("transform.unavailable"));

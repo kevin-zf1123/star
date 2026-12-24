@@ -47,7 +47,8 @@ struct PanelType {
     std::string title() const;
     ui::Point minimum;
 };
-std::span<const PanelType> panel_types();
+std::span<const PanelType> panel_types(bool include_unavailable = false);
+bool developer_panels();
 const PanelType& panel_type(Panel);
 
 // View settings belong to the workspace. Commands and document data stay on the app.
@@ -80,7 +81,7 @@ struct PanelView {
     // show another box and receive drops without changing the active tool.
     std::string toolbox, shown_box, shelf_item, shelf_text, shelf_pending, shelf_seen;
     std::map<std::string, std::string> shelf_last;
-    bool shelf_edit{}, shelf_new{}, shelf_remove{}, show_categories{};
+    bool shelf_edit{}, shelf_remove{}, show_categories{};
     std::string detail_section, property_owner;
     bool object_types_open{}, object_actions_open{};
     float category_scroll{};
@@ -92,7 +93,8 @@ struct PanelView {
     float layer_tools_scroll{};
     std::set<std::uint64_t> folded_layers, folded_groups;
     std::string film_category;
-    std::map<std::string, std::size_t> film_pages;
+    std::set<std::string> folded_films;
+    std::map<std::string, double> film_pages;
     std::map<std::string, double> film_offsets;
     bool manual_page{};
     std::optional<std::size_t> followed_frame;

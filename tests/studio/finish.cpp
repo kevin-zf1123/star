@@ -261,6 +261,51 @@ void check_names(const fs::path& path) {
     refused([&] { finish::Plan::capture(p, options).write(path / "cancelled", cancel); }, "ignored cancellation");
     require(!fs::exists(path / "cancelled"), "published incomplete output");
 }
+void authored_stage(const fs::path& root) {
+    auto p = sample(false);
+    p.add_drawing(derived, 1, 0, "1", true);
+    p.add_drawing(derived, 2, 1, "1", true);
+    const auto original = encode_score(p.sheet()->data());
+    TimelineStage timeline;
+    StageNode row;
+    row.title = "C";
+    row.row = 2;
+    row.look.opacity = 40;
+    row.look.mode = PreviewReferenceMode::Monotone;
+    row.look.tint = 0x7090bb;
+    const auto c = timeline.add(row);
+    row.title = "B";
+    row.row = 1;
+    row.look = {};
+    row.look.visible = false;
+    timeline.add(row);
+    row.title = "A";
+    row.row = 0;
+    row.look = {};
+    const auto a = timeline.add(row);
+    const auto camera = timeline.group(std::array{c, a}, "Camera", 102, 58);
+    timeline.find(camera)->value(StageAxis::Angle, 4, 9., true);
+    p.set_stage(std::move(timeline));
+    finish::Options options;
+    options.enabled = true;
+    auto captured = finish::Plan::capture(p, options);
+    require(captured.films.size() == 3, "visible-only delivery included a closed eye");
+    finish::Progress progress;
+    std::move(captured).write(root, progress);
+    require(read_file(root / "Shot.sxf") == original && encode_score(p.sheet()->data()) == original,
+            "finished cut mutated source exposures or stored stage data in the Xsheet");
+    const auto tsf = decode_tsf(read_file(root / "Shot.tsf"));
+    require(tsf.pages.at(1).name == ascii("C") && tsf.pages.at(2).name == ascii("A") &&
+                tsf.pages[1].cells[1].exposure == 1 && !fs::exists(root / "B"),
+            "finished cut lost authored order or cel binding");
+    auto q = Project::open(root);
+    const auto* lane = q.stage().track(derived, 2);
+    require(lane && lane->look.opacity == 40 && lane->look.tint == 0x7090bb &&
+                lane->look.mode == PreviewReferenceMode::Monotone && q.stage().path(lane->id) == "Camera" &&
+                q.stage().find(lane->parent)->motion[StageAxis::Angle].at(4) == 9. &&
+                q.stage().track(derived, 1)->look.visible == false && q.resolve(derived, 2, 1),
+            "delivered cut lost camera membership, motion, visibility or track appearance");
+}
 void check_alpha(const fs::path& root) {
     auto p = sample(false);
     finish::Options options;
@@ -456,6 +501,7 @@ int main(int argc, char** argv) try {
     check_preview(tmp.path / "preview");
     bitmap_preview();
     check_names(tmp.path / "ink");
+    authored_stage(tmp.path / "stage");
     check_alpha(tmp.path);
     check_fraction(tmp.path / "fractions");
     check_export_names(tmp.path / "names");

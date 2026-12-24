@@ -265,17 +265,11 @@ void approximate(JoinFit& fit, Point a, Point c, Point d, Point b, double lo, do
 // Restrict the intersection to the neighbourhood of the missing tips. Almost
 // parallel rays would otherwise create a long spike or erase a whole leg.
 bool corner_join(JoinFit& result, const Tail& left, const Tail& right, Point u, Point v, double weight, Budget budget) {
-    auto cross = [](Point p, Point q) { return p.x * q.y - p.y * q.x; };
     const auto a = left.samples.front().p, b = right.samples.front().p;
-    const auto det = cross(u, v);
-    if (norm(b - a) > junction_radius || std::abs(det) < 1.e-6)
+    const auto vertex = nearby_corner(snap(a), u, snap(b), v);
+    if (!vertex)
         return false;
-    // Both tips have to approach the same nearby corner. An intersection
-    // behind either tip belongs to the already drawn part of that line.
-    const auto l = cross(b - a, v) / det, r = cross(u, b - a) / det;
-    if (l < 0 || r < 0 || l > junction_radius || r > junction_radius)
-        return false;
-    const auto apex = point(snap(a + u * l));
+    const auto apex = point(*vertex);
     const auto start = point(left.cut.anchor), end = point(right.cut.anchor);
     if (norm(apex - start) < 2 || norm(apex - end) < 2)
         return false;
@@ -330,8 +324,64 @@ float edge_scale(Editor& e, const JoinBoundary& edge) {
         return 1;
     return std::bit_cast<float>(e.value(e.a.scales, forward ? scales.front() : scales.back()).scale_bits);
 }
+void mark_tail(Editor& e, const Tail& end, JoinPreview* preview) {
+    if (!preview)
+        return;
+    auto& path = preview->ends.emplace_back();
+    path.reserve(end.samples.size());
+    for (const auto& sample : end.samples) {
+        e.budget.charge();
+        path.push_back({e.layer.common.x + sample.p.x / 16., e.layer.common.y + sample.p.y / 16.});
+    }
+    const auto anchor = end.cut.anchor;
+    path.back() = {e.layer.common.x + anchor.x / 16., e.layer.common.y + anchor.y / 16.};
+}
 }  // namespace
 
+std::optional<Grid> nearby_corner(Grid first, Point out, Grid second, Point in) {
+    const auto u = unit(out), v = unit(in);
+    if (dot(u, v) >= corner_cosine)
+        return {};
+    auto cross = [](Point p, Point q) { return p.x * q.y - p.y * q.x; };
+    const auto a = point(first), b = point(second);
+    const auto det = cross(u, v);
+    if (norm(b - a) > junction_radius || std::abs(det) < 1.e-6)
+        return {};
+    // Both tips have to approach the same nearby corner. An intersection
+    // behind either tip belongs to the already drawn part of that line.
+    const auto l = cross(b - a, v) / det, r = cross(u, b - a) / det;
+    if (l < 0 || r < 0 || l > junction_radius || r > junction_radius)
+        return {};
+    return snap(a + u * l);
+}
+std::optional<JoinFit> fit_to_point(Editor& e, int line, bool start, Grid target, Point tangent, double reach,
+                                    double weight, JoinPreview* preview) {
+    auto side = tail(e, line, start, reach, -1);
+    if (!side)
+        return {};
+    const auto a = point(side->cut.anchor), b = point(target), tip = side->samples.front().p;
+    const auto chord = b - a;
+    if (norm(chord) < 2 || norm(tip - b) < .5)
+        return {};
+    auto u = side->inward * -1., v = unit(tangent);
+    // A read-only tip can sit slightly behind the selected tip. Interpolate the
+    // retained part once, without retracing the overlap or folding the handle.
+    if (norm(v) < .5 || dot(v, chord) <= 0)
+        v = unit(chord);
+    const auto along = dot(b - tip, unit(u + v));
+    const auto span = side->length + (along < 0 ? along : norm(b - tip));
+    if (span < 1 || dot(u, chord) <= 0)
+        return {};
+    Fit fit{a, b, u, v};
+    fit.collect(*side, true, span, weight);
+    const auto [c, d] = fit.controls();
+    JoinFit result{side->cut, {-1, -1, false, 0, target}, {}};
+    approximate(result, a, c, d, b, 0, 1, e.budget);
+    if (result.arcs.empty())
+        return {};
+    mark_tail(e, *side, preview);
+    return result;
+}
 std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int second, bool second_start, double reach,
                                 double endpoint_weight, JoinPreview* preview) {
     auto tip = [&](int id, bool start) {
@@ -351,18 +401,8 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
         return {};
     JoinFit result{left->cut, right->cut, {}};
     auto mark = [&] {
-        if (!preview)
-            return;
-        for (const auto* end : {&*left, &*right}) {
-            auto& path = preview->ends.emplace_back();
-            path.reserve(end->samples.size());
-            for (const auto& sample : end->samples) {
-                e.budget.charge();
-                path.push_back({e.layer.common.x + sample.p.x / 16., e.layer.common.y + sample.p.y / 16.});
-            }
-            const auto anchor = end->cut.anchor;
-            path.back() = {e.layer.common.x + anchor.x / 16., e.layer.common.y + anchor.y / 16.};
-        }
+        mark_tail(e, *left, preview);
+        mark_tail(e, *right, preview);
     };
     const auto u = left->tip_direction() * -1., v = right->tip_direction();
     if (dot(u, v) < corner_cosine && norm(u) > .5 && norm(v) > .5) {
@@ -390,11 +430,12 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     return result;
 }
 
-void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes) {
+namespace {
+void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes, int left, int right, float wa,
+                 float wb) {
     const auto& a = fit.left;
     const auto& b = fit.right;
-    const auto left = cut(e, a), right = cut(e, b);
-    const auto wa = edge_scale(e, a), wb = edge_scale(e, b);
+    const bool merge = b.line >= 0 && a.line != b.line;
     const bool fixed = wa == 1 && wb == 1;
     VectorModelCurve bridge;
     bridge.line = a.line;
@@ -434,7 +475,7 @@ void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
     }
     auto& destination = e.line(a.line).members;
     std::vector<VectorLineMember> tail;
-    if (a.line != b.line) {
+    if (merge) {
         tail = std::move(e.line(b.line).members);
         if (a.start == b.start) {
             std::reverse(tail.begin(), tail.end());
@@ -453,7 +494,7 @@ void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
         destination.insert(destination.end(), tail.begin(), tail.end());
     }
     e.reference();
-    if (a.line != b.line) {
+    if (merge) {
         Editor::remove(e.owner.lines, b.line);
         e.erase(e.a.lines, 5, b.line);
     }
@@ -461,5 +502,20 @@ void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
                                                e.budget.work, e.budget.stop, &e);
     e.slots[4].reset();
     e.cache(a.line, true);
+}
+}  // namespace
+
+void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes) {
+    const auto left = cut(e, fit.left), right = cut(e, fit.right);
+    bridge_tips(e, fit, planes, left, right, edge_scale(e, fit.left), edge_scale(e, fit.right));
+}
+void splice_to_point(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes) {
+    const auto tip_width = edge_scale(e, fit.left);
+    const auto left = cut(e, fit.left);
+    const auto target = fit.right.anchor;
+    const auto right = e.create(e.a.vertices, 0, VectorVertex{target.x, target.y, {}});
+    e.owner.vertices.push_back(right);
+    e.reference();
+    bridge_tips(e, fit, planes, left, right, edge_scale(e, fit.left), tip_width);
 }
 }  // namespace retas::vector_joint_detail

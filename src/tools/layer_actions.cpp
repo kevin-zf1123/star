@@ -295,6 +295,23 @@ void edit_folder(Document& doc, std::uint64_t id, FolderAction action, unsigned 
         case FolderAction::Blend:
             folder.blend = std::uint8_t(value);
             break;
+        case FolderAction::Label:
+            if (value > 0xffffff)
+                folder.label.reset();
+            else
+                folder.label = value;
+            break;
+        case FolderAction::Lock:
+            folder.locked = !folder.locked;
+            break;
+        case FolderAction::MaskEnabled:
+            if (folder.mask)
+                folder.mask_enabled = !folder.mask_enabled;
+            break;
+        case FolderAction::InvertMask:
+            if (folder.mask)
+                folder.mask_inverted = !folder.mask_inverted;
+            break;
         case FolderAction::Ungroup:
             tree.ungroup(id);
             break;

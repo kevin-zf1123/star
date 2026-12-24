@@ -31,5 +31,12 @@ struct JoinFit {
 std::optional<JoinFit> fit_tips(vector_graph_detail::Editor&, int first, bool first_start, int second,
                                 bool second_start, double reach, double endpoint_weight,
                                 JoinPreview* preview = nullptr);
+// Cross-plane contacts retain two independent graph owners and materials.
+// The tangent points from the fitted line into its neighbour, in raw units.
+std::optional<JoinFit> fit_to_point(vector_graph_detail::Editor&, int line, bool start, VectorFaceVertex target,
+                                    VectorPoint tangent, double reach, double weight, JoinPreview*);
+std::optional<VectorFaceVertex> nearby_corner(VectorFaceVertex first, VectorPoint out, VectorFaceVertex second,
+                                              VectorPoint in);
+void splice_to_point(vector_graph_detail::Editor&, const JoinFit&, const std::map<int, std::size_t>& planes);
 void splice_tips(vector_graph_detail::Editor&, const JoinFit&, const std::map<int, std::size_t>& planes);
 }  // namespace retas::vector_joint_detail

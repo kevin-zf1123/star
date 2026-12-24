@@ -252,7 +252,7 @@ struct LayerAppearance {
     std::optional<std::uint32_t> label;
     std::uint64_t group{};
     std::uint8_t group_blend{pass_through}, group_opacity{100};
-    bool group_visible{true};
+    bool group_visible{true}, group_locked{};
     // Coverage is 8 bit, in layer coordinates. An inverted empty mask reveals all.
     std::shared_ptr<const Raster> mask;
     bool mask_inverted{}, mask_enabled{true};
@@ -367,6 +367,11 @@ struct LayerGroup {
     std::string name;
     std::uint8_t blend{LayerAppearance::pass_through}, opacity{100};
     bool visible{true};
+    std::optional<std::uint32_t> label{};
+    bool collapsed{}, locked{}, clipped{};
+    // A folder mask applies once to the composited folder, in page coordinates.
+    std::shared_ptr<const Raster> mask{};
+    bool mask_enabled{true}, mask_inverted{};
     bool operator==(const LayerGroup&) const = default;
 };
 struct DocumentData {

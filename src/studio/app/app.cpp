@@ -470,6 +470,7 @@ void App::load(Project incoming, bool recent_position) {
     stage_selector.reset();
     stage_editor.reset();
     stage_cache = {};
+    workspace_cache = {};
     stage_display.clear();
     track_popover.reset();
     track_mix.reset();
@@ -503,6 +504,8 @@ void App::load(Project incoming, bool recent_position) {
     flip_x = flip_y = false;
     paper = {};
     main_frame = {};
+    group_paper_cache.clear();
+    preview_paper.reset();
     last_fit_scale = 0;
     if (parked.empty())
         renderer.discard_pending();
@@ -927,6 +930,8 @@ void App::idle() {
         service_parked();
         poll_checkpoint();
         poll_file_views();
+        poll_cel_imports();
+        poll_cut_preset();
         finish_work();
         finish_saves();
         finish_new_drawings();

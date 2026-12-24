@@ -151,6 +151,29 @@ void StageNode::key_movie(const MediaClip& clip, int paper_width, int paper_heig
     motion[Angle].base = std::atan2(uy, ux) * 180 / std::numbers::pi;
     motion[Opacity].base = 100 * clip.opacity;
 }
+std::optional<bool> StageLook::eye(std::size_t frame) const {
+    auto it = changes.upper_bound(unsigned(std::min<std::size_t>(frame, UINT32_MAX)));
+    if (it == changes.begin() || std::prev(it)->second == -1)
+        return visible;
+    return bool(std::prev(it)->second);
+}
+void StageLook::set_range(unsigned first, unsigned end, bool open) {
+    if (first >= end)
+        return;
+    auto after = changes.upper_bound(end);
+    int resume = after == changes.begin() ? -1 : std::prev(after)->second;
+    changes.erase(changes.lower_bound(first), after);
+    changes[first] = int(open);
+    changes[end] = resume;
+    int prior = -1;
+    for (auto it = changes.begin(); it != changes.end();)
+        if (it->second == prior)
+            it = changes.erase(it);
+        else {
+            prior = it->second;
+            ++it;
+        }
+}
 const StageNode* TimelineStage::find(StageId id) const {
     if (!id)
         return nullptr;
@@ -239,11 +262,13 @@ void TimelineStage::move(std::span<const StageId> list, StageId parent, StageId 
     }
     auto copy = *this;
     std::vector<StageNode> moving;
-    for (auto& n : copy.nodes)
-        if (chosen.contains(n.id)) {
-            n.parent = parent;
-            moving.push_back(std::move(n));
-        }
+    check_stage(chosen.size() == list.size());
+    moving.reserve(list.size());
+    for (auto id : list) {
+        auto& n = *copy.find(id);
+        n.parent = parent;
+        moving.push_back(std::move(n));
+    }
     std::erase_if(copy.nodes, [&](const auto& n) { return chosen.contains(n.id); });
     auto slot = std::ranges::find(copy.nodes, before, &StageNode::id);
     copy.nodes.insert(slot, std::make_move_iterator(moving.begin()), std::make_move_iterator(moving.end()));
@@ -278,7 +303,13 @@ StageId TimelineStage::group(std::span<const StageId> list, std::string name, in
     });
     if (where != next.nodes.end())
         std::rotate(where, std::prev(next.nodes.end()), next.nodes.end());
-    next.move(list, id);
+    // Grouping preserves the previous sibling order even if the user
+    // selected the rows in reverse.
+    std::vector<StageId> members;
+    for (const auto& n : nodes)
+        if (std::ranges::find(list, n.id) != list.end())
+            members.push_back(n.id);
+    next.move(members, id);
     nodes.swap(next.nodes);
     return id;
 }
@@ -301,6 +332,11 @@ void TimelineStage::validate() const {
         check_stage(n.id && n.kind <= StageKind::Camera && n.role <= StageRole::Other &&
                     index.emplace(n.id, &n).second);
         check_stage(n.title.size() <= 4096 && n.title.find('\0') == n.title.npos && n.bank <= ScoreBank::Derived);
+        check_stage(n.look.opacity <= 100 && n.look.mode <= PreviewReferenceMode::Halftone &&
+                    n.look.tint.value_or(0) <= 0xffffff && n.look.changes.size() <= 1'000'000 - keys);
+        keys += n.look.changes.size();
+        for (auto [frame, value] : n.look.changes)
+            check_stage(frame <= INT32_MAX && value >= -1 && value <= 1);
         if (n.kind == StageKind::Artwork)
             check_stage(tracks.emplace(n.bank, n.row).second);
         if (n.kind == StageKind::Video) {

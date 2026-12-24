@@ -39,5 +39,9 @@ std::optional<ImportedAnimation> read_clip_animation(const fs::path&, NativePref
 std::optional<ImportedAnimation> read_clip_still(const fs::path&, NativePreferenceEncoding);
 // Explicit document open can also bind local audio and movie tracks.
 std::optional<ImportedAnimation> read_clip_document(const fs::path&, NativePreferenceEncoding);
-Bytes encode_clip(const ImportedAnimation&, NativePreferenceEncoding, ClipLayout* written = nullptr);
+// A template reads the sheet structure, stationary artwork and potential
+// backing cels. No footage, light-table snapshots or moving art is needed.
+std::optional<ImportedAnimation> read_clip_template(const fs::path&, NativePreferenceEncoding, BaseInfo& canvas);
+Bytes encode_clip(const ImportedAnimation&, NativePreferenceEncoding, ClipLayout* written = nullptr,
+                  const ClipLayout* original = nullptr);
 }  // namespace retas::studio::media

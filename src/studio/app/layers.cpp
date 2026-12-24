@@ -106,6 +106,37 @@ struct StackDrag : std::enable_shared_from_this<StackDrag> {
         return hint;
     }
 };
+ui::Picture mask_thumbnail(const std::shared_ptr<const Raster>& mask, bool inverted) {
+    if (!mask)
+        return {};
+    const double ratio = 56. / std::max(mask->width, mask->height);
+    auto tile = std::make_shared<ui::Image>(std::max(1, int(std::lround(mask->width * ratio))),
+                                            std::max(1, int(std::lround(mask->height * ratio))));
+    for (unsigned y = 0; y < tile->height; ++y) {
+        for (unsigned x = 0; x < tile->width; ++x) {
+            auto coverage = mask->pixel(std::min(mask->width - 1, int((x + .5) / ratio)),
+                                        std::min(mask->height - 1, int((y + .5) / ratio)))
+                                .a /
+                            257;
+            auto* dst = tile->rgba.data() + 4 * (std::size_t(y) * tile->width + x);
+            dst[0] = dst[1] = dst[2] = std::uint8_t(inverted ? 255 - coverage : coverage);
+            dst[3] = 255;
+        }
+    }
+    return tile;
+}
+void draw_mask(ui::Painter& p, const ui::Picture& image, Box b, bool enabled, Color edge) {
+    p.box(b, Color::rgb(0x333539), 2, edge, 1);
+    const auto u = b.inset(2);
+    const auto scale = std::min(u.w / image->width, u.h / image->height);
+    const float w = image->width * scale, h = image->height * scale;
+    p.image({u.x + (u.w - w) * .5f, u.y + (u.h - h) * .5f, w, h}, image);
+    if (!enabled) {
+        const auto red = Color::rgb(0xff4040);
+        p.line({u.x, u.y}, {u.x + u.w, u.y + u.h}, red, 2);
+        p.line({u.x + u.w, u.y}, {u.x, u.y + u.h}, red, 2);
+    }
+}
 std::string folder_title(const LayerGroup& group) {
     return group.name.empty() ? tr("layers.folder_name") + " " + std::to_string(group.id) : group.name;
 }
@@ -282,7 +313,7 @@ void App::select_art_plane(std::size_t layer, std::size_t plane) {
     // when that subject came from the media strip or another exposure.
     if (free_transform && free_transform->material_frame)
         cancel_transform();
-    project.select_plane(layer, plane);
+    project.select_plane(layer, plane, false);
     media_selection = 0;
     resolve_tool();
     choose_shadow_tool();
@@ -599,6 +630,38 @@ void App::layer_group_bar(Box b, Id view, float& y) {
     put(std::move(opacity));
     label(27246, 27200, {w - 43, y, 47, 27}, std::to_string(folder->opacity) + "%", 12, ui::Align::Right);
     y += 30;
+    const float cell = std::min(35.f, w / (folder->mask ? 5 : 3));
+    const auto tag = folder->label;
+    Widget choose_tag{27248, 27200, Kind::Button, {5, y, cell, 30}};
+    choose_tag.enabled = editable;
+    choose_tag.accessible_name = choose_tag.tip = tr("layers.tag");
+    choose_tag.paint = [this, tag](auto& p, Box r) {
+        const auto c = ui::palette(scene().theme());
+        p.box(r.inset(5), tag ? Color::rgb(*tag) : c.background, 3, c.edge, 1);
+        if (!tag)
+            p.line({r.x + 6, r.y + r.h - 6}, {r.x + r.w - 6, r.y + 6}, c.secondary, 1.5f);
+    };
+    choose_tag.on_event = [this, tag, run](auto&, Id, const ui::Event& e) {
+        if (e.type == ui::Input::Action)
+            choose_color(tag.value_or(ink_colors[ink_index]), false,
+                         [run](unsigned color) { run(FolderAction::Label, color & 0xffffffu); });
+    };
+    put(std::move(choose_tag));
+    icon(
+        27249, 27200, {5 + cell, y, cell, 30}, Glyph::Close, tr("layers.noTag"),
+        [run] { run(FolderAction::Label, 0x1000000); }, false, editable && tag.has_value(), 15);
+    icon(
+        27250, 27200, {5 + 2 * cell, y, cell, 30}, Glyph::LayerLock, tr("layers.lock"),
+        [run] { run(FolderAction::Lock); }, folder->locked, editable, 16);
+    if (folder->mask) {
+        icon(
+            27251, 27200, {5 + 3 * cell, y, cell, 30}, Glyph::Mask, tr("layers.showMask"),
+            [run] { run(FolderAction::MaskEnabled); }, folder->mask_enabled, editable, 16);
+        icon(
+            27252, 27200, {5 + 4 * cell, y, cell, 30}, Glyph::MaskInvert, tr("layers.invertMask"),
+            [run] { run(FolderAction::InvertMask); }, folder->mask_inverted, editable, 16);
+    }
+    y += 34;
     button(27247, 27200, {5, y, w, 30}, tr("layers.ungroup"), [run] { run(FolderAction::Ungroup); }, false, editable);
     y += 35;
 }
@@ -664,6 +727,9 @@ void App::layer_panel(Box b) {
         state.editing_group = 0;
         state.folded_layers.clear();
         state.folded_groups.clear();
+        for (const auto& g : data.groups)
+            if (g.collapsed)
+                state.folded_groups.insert(g.id);
         state.layer_tools_scroll = 0;
     }
     if (state.editing_group &&
@@ -773,6 +839,91 @@ void App::layer_panel(Box b) {
     const auto port = panels.control(view, 27201).value();
     layer_contents({0, 0, b.w, std::max(8.f, b.h - toolHeight)}, port, width, compact, edit);
 }
+void App::eye_button(Id id, Id parent, Box b, bool visible, std::string title, std::function<void(unsigned)> action,
+                     bool enabled) {
+    Widget eye{id, parent, Kind::Button, b};
+    eye.plain = true;
+    eye.enabled = enabled;
+    eye.accessible_name = title;
+    eye.tip = title + "  ·  " + tr("layers.eyeKeys");
+    eye.paint = [this, visible, enabled](auto& p, Box area) {
+        auto c = ui::palette(scene().theme());
+        auto ink = visible ? c.ink : c.secondary;
+        if (!enabled)
+            ink.a *= .35f;
+        glyph(p, area, visible ? Glyph::Eye : Glyph::EyeOff, ink, 16);
+    };
+    eye.on_event = [this, action = std::move(action), held = 0u](auto&, Id, const ui::Event& event) mutable {
+        if (event.type == ui::Input::Down)
+            held = event.modifiers | liquid.modifiers.held;
+        if (event.type == ui::Input::Cancel || event.type == ui::Input::Blur)
+            held = 0;
+        if (event.type == ui::Input::Action)
+            action(std::exchange(held, 0u) | event.modifiers | liquid.modifiers.held);
+    };
+    put(std::move(eye));
+}
+
+void App::layer_eye(std::optional<std::size_t> layer, std::optional<std::size_t> plane, std::uint64_t folder,
+                    unsigned modifiers) {
+    if (!project.editable() || motion || gesture || helper_drag)
+        return;
+    const bool all = modifiers & (ui::Command | ui::Control);
+    const bool only = modifiers & ui::Alt;
+    auto& doc = *project.active().document;
+    cancel();
+    if (!all && !only) {
+        if (layer) {
+            auto& selected = doc.data.layers.at(*layer);
+            auto& flags = plane ? selected.planes.at(*plane).common.flags : selected.common.flags;
+            doc.set_visibility(*layer, plane, !flags[1]);
+        } else
+            edit_folder(doc, folder, FolderAction::Visible);
+    } else {
+        doc.transact(tr("layers.eyeChange"), [&](DocumentData& data) {
+            folders::Tree tree(data);
+            auto parent = layer ? data.layers.at(*layer).appearance.group : folder;
+            auto inside = [&](std::uint64_t key) { return !parent || tree.contains(parent, key); };
+            for (auto& group : data.groups) {
+                const bool ancestor = tree.contains(group.id, parent);
+                if (all && !only)
+                    group.visible = true;
+                else if (!all)
+                    group.visible = ancestor || (!layer && inside(group.id));
+                else if (ancestor || (!plane && inside(group.id)))
+                    group.visible = true;
+            }
+            for (std::size_t i = 0; i < data.layers.size(); ++i) {
+                auto& owner = data.layers[i];
+                // Project paper has its own controls. A clipboard drawing
+                // can also have a locked paper raster as its first layer.
+                if (i == 0 && owner.common.flags[0] && owner.common.name == ascii("Paper"))
+                    continue;
+                const bool selected = layer ? *layer == i : inside(owner.appearance.group);
+                if (all && only && !(plane ? selected : inside(owner.appearance.group)))
+                    continue;
+                const bool show = all || selected;
+                if (bool(owner.common.flags[1]) != show) {
+                    owner.common.flags[1] = show;
+                    owner.visibility_modified = true;
+                }
+                if (!show)
+                    continue;
+                for (std::size_t j = 0; j < owner.planes.size(); ++j) {
+                    auto& part = owner.planes[j];
+                    const bool on = all || !plane || j == *plane;
+                    if (bool(part.common.flags[1]) != on) {
+                        part.common.flags[1] = on;
+                        part.visibility_modified = true;
+                    }
+                }
+            }
+            folders::rebuild_effects(data);
+        });
+    }
+    resolve_tool();
+    refresh();
+}
 void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
     const auto view = panels.building;
     auto& state = panels.layout.panels.at(view);
@@ -847,18 +998,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
     const float disclosure = std::min(25.f, width * .17f);
     const float fold_x = width - disclosure;
     auto visibility = [&](std::size_t i, std::optional<std::size_t> j, bool on, float height) {
-        icon(
-            dynamic_id++, 27201, {3, y, eye, height}, on ? Glyph::Eye : Glyph::EyeOff,
-            tr(on ? "layers.hide" : "layers.show"),
-            [this, i, j, on, ready] {
-                if (!ready())
-                    return;
-                cancel();
-                project.active().document->set_visibility(i, j, !on);
-                resolve_tool();
-                refresh();
+        eye_button(
+            dynamic_id++, 27201, {3, y, eye, height}, on, tr(on ? "layers.hide" : "layers.show"),
+            [this, i, j, ready](unsigned mask) {
+                if (ready())
+                    layer_eye(i, j, 0, mask);
             },
-            false, edit, 16);
+            edit);
     };
     folders::Tree tree(data);
     auto visit = [&](auto&& self, folders::Id parent, unsigned depth) -> void {
@@ -873,16 +1019,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 const auto& group = f.value;
                 const bool closed = state.folded_groups.contains(id);
                 stack->entries.push_back({entry, parent, pos, f.children.size(), y, y + 32});
-                icon(
-                    dynamic_id++, 27201, {3, y, eye, 30}, group.visible ? Glyph::Eye : Glyph::EyeOff,
-                    tr("layers.groupVisible"),
-                    [this, id, ready] {
-                        if (!ready())
-                            return;
-                        edit_folder(*project.active().document, id, FolderAction::Visible);
-                        refresh();
+                eye_button(
+                    dynamic_id++, 27201, {3, y, eye, 30}, group.visible, tr("layers.groupVisible"),
+                    [this, id, ready](unsigned mask) {
+                        if (ready())
+                            layer_eye({}, {}, id, mask);
                     },
-                    false, edit, 16);
+                    edit);
                 icon(
                     dynamic_id++, 27201, {fold_x, y, disclosure, 30}, closed ? Glyph::Expand : Glyph::Down,
                     tr(closed ? "layers.expand_group" : "layers.fold_group"),
@@ -890,6 +1033,11 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         auto& folded = panels.layout.panels.at(view).folded_groups;
                         if (!folded.erase(id))
                             folded.insert(id);
+                        // Disclosure is a view operation. Store it on the next
+                        // CLIP save without adding a drawing undo step.
+                        auto& groups = project.active().document->data.groups;
+                        if (auto g = std::ranges::find(groups, id, &LayerGroup::id); g != groups.end())
+                            g->collapsed = folded.contains(id);
                         rebuild = true;
                     },
                     false, true, 14);
@@ -906,12 +1054,22 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 folder.selected = state.editing_group == id;
                 folder.accessible_name = name;
                 folder.tip = tr("layers.drag_group");
-                folder.paint = [this, name, opacity = group.opacity, on = folder.selected](auto& p, Box r) {
+                folder.paint = [this, name, opacity = group.opacity, on = folder.selected, tag = group.label,
+                                mask = mask_thumbnail(group.mask, group.mask_inverted), enabled = group.mask_enabled,
+                                locked = group.locked](auto& p, Box r) {
                     const auto c = ui::palette(scene().theme());
                     auto ink = on ? c.on_accent : c.ink;
-                    glyph(p, {r.x + 3, r.y, 23, r.h}, Glyph::Folder, ink, 16);
+                    if (tag)
+                        p.box({r.x + 1, r.y + 1, 5, r.h - 2}, Color::rgb(*tag), 2);
+                    float x = r.x + 7;
+                    glyph(p, {x, r.y, 23, r.h}, locked ? Glyph::LayerLock : Glyph::Folder, ink, 16);
+                    x += 24;
+                    if (mask && r.w > 98) {
+                        draw_mask(p, mask, {x, r.y + 3, 24, 24}, enabled, c.edge);
+                        x += 27;
+                    }
                     const auto text = name + (opacity == 100 ? std::string{} : "  " + std::to_string(opacity) + "%");
-                    p.text({r.x + 28, r.y, std::max(1.f, r.w - 52), r.h}, text, ink, 13);
+                    p.text({x, r.y, std::max(1.f, r.x + r.w - x - 24), r.h}, text, ink, 13);
                     glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, on ? ink : c.secondary, 14);
                 };
                 folder.on_event = [this, id, view, name](auto&, Id, const ui::Event& e) {
@@ -998,7 +1156,10 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             owner.tip = tr("layers.drag_owner");
             owner.selected = !state.editing_group && int(i) == data.current_layer;
             owner.paint = [this, i, line, edit, tag = l.appearance.label, reference = l.appearance.reference,
-                           draft = l.appearance.draft, active = owner.selected, plain](auto& p, Box r) {
+                           draft = l.appearance.draft, active = owner.selected, plain,
+                           mask = mask_thumbnail(l.appearance.mask, l.appearance.mask_inverted),
+                           enabled = l.appearance.mask_enabled, clipped = l.appearance.clipped,
+                           locked = l.common.flags[0] || l.appearance.group_locked](auto& p, Box r) {
                 auto c = ui::palette(scene().theme());
                 if (tag)
                     p.box({r.x + 1, r.y + 1, 5, r.h - 2}, Color::rgb(*tag), 2);
@@ -1019,6 +1180,20 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     x += tile + 5;
                 } else if (plain)
                     mark(Glyph::Grid);
+                if (mask && tile >= 16 && r.w > 100) {
+                    draw_mask(p, mask, {x, r.y + (r.h - tile) / 2, tile, tile}, enabled, c.edge);
+                    x += tile + 5;
+                }
+                if (locked)
+                    mark(Glyph::LayerLock);
+                if (clipped) {
+                    const auto y = r.y + .5f * r.h;
+                    p.line({x + 3, y - 6}, {x + 3, y + 3}, ink, 1.5f);
+                    p.line({x + 3, y + 3}, {x + 9, y + 3}, ink, 1.5f);
+                    p.line({x + 6, y}, {x + 9, y + 3}, ink, 1.5f);
+                    p.line({x + 6, y + 6}, {x + 9, y + 3}, ink, 1.5f);
+                    x += 13;
+                }
                 if (reference)
                     mark(Glyph::ReferenceLayer);
                 if (draft)

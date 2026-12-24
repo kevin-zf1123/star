@@ -21,6 +21,7 @@
 #include "../drawing_planes.hpp"
 #include "stroke_surface.hpp"
 #include "pressure_ir.hpp"
+#include "join_planes.hpp"
 #include "../../canvas/stroke_projection.hpp"
 #include "../../tools/vector/ink_stream.hpp"
 #include "../../tools/vector/stylos_append.hpp"
@@ -378,6 +379,39 @@ struct Gesture::State {
         delta.y += layer.common.y;
         result.document_damage = unite(result.document_damage, delta);
     }
+    bool finish_join(Document& doc, Rect area, const BinaryMask* mask, std::optional<Patch>* committed) {
+        const auto current = std::size_t(doc.data.current_layer);
+        JoinIndices indices{{current, spatial}};
+        auto changes = join_planes(doc, options, area, mask, indices);
+        if (changes.empty())
+            return false;
+        if (surface && changes.size() == 1 && changes.front().layer == current) {
+            spatial = std::move(changes.front().index);
+            auto& patch = changes.front().patch;
+            save_local(patch);
+            if (committed && surface->base)
+                *committed = render_local(patch, *surface->revised);
+            return true;
+        }
+        // This document is either the contact worker's shadow or the direct
+        // command's private candidate. Publish every graph in one undo step.
+        for (const auto& change : changes) {
+            auto& layer = doc.data.layers.at(change.layer);
+            Layer part;
+            auto revised = change.index->publish(layer, change.patch, &part);
+            for (std::size_t p = 0; p < layer.planes.size(); ++p) {
+                auto& ink = layer.planes[p].ink;
+                if (ink && ink->vector)
+                    ink = brush::vector_ink::reconcile(ink, part, p, change.patch.captured, revised->parents()).layer;
+            }
+            if (surface && change.layer == current)
+                surface->revised = std::move(revised);
+        }
+        commit_direct("Joint line");
+        if (surface && committed)
+            *committed = rebuild_drawing(doc.data);
+        return true;
+    }
     bool filter_finish(ContinuousViewPoint release, std::optional<Patch>* committed) {
         const auto& layer = owner->data.layers.at(owner->data.current_layer);
         const auto& c = layer.common;
@@ -387,7 +421,9 @@ struct Gesture::State {
         if (r.width <= 0 || r.height <= 0)
             return false;
         Document* doc = direct_correction ? direct_correction.get() : owner.get();
-        if (spatial) {
+        const bool scoped_join =
+            options.tool == Tool::Join && options.joint.correct_join && drawing_edit::Index::supported(layer);
+        if (spatial && !scoped_join) {
             int padding = 1;
             if (options.tool == Tool::Join) {
                 const auto& j = options.joint;
@@ -413,6 +449,8 @@ struct Gesture::State {
             mask_polygon(*contour, *options.range_polygon);
         }
         const auto mask = contour ? &*contour : options.range.get();
+        if (scoped_join)
+            return finish_join(*doc, r, mask, committed);
         auto check = [](const auto& result) {
             if (!result.handled || result.cancelled || !result.error.empty())
                 throw std::runtime_error(result.error.empty() ? "brush.target" : result.error);
@@ -633,11 +671,11 @@ struct Gesture::State {
         if (!plane ||
             (!multi && !select &&
              (layer.opaque || plane->opaque || !plane->common.flags[1] || !layer.common.flags[1] ||
-              layer.common.flags[0] || plane->common.flags[0])) ||
+              !layer.common.opacity || !plane->common.opacity || layer.common.flags[0] || plane->common.flags[0])) ||
             owner->has_floating_selection() || owner->has_floating_transform() || owner->has_frame_move() ||
             owner->has_vanishing_point_move() || owner->has_text_preview())
             throw std::invalid_argument("The active plane cannot be edited");
-        if (!multi && !select && !layer.appearance.visible())
+        if (!multi && !select && (!layer.appearance.visible() || layer.appearance.group_locked))
             throw std::invalid_argument("brush.target");
         if (!s.paint_mask && !multi && !select && layer.appearance.lock_alpha &&
             (!plane->raster || !plane->raster->can_edit() || erasing || s.clear_selection || s.tool == Tool::Bucket ||

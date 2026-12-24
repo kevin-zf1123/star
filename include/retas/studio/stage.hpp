@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <compare>
 #include <span>
+#include <map>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -58,6 +60,19 @@ struct MotionCurves {
     bool identity() const;
     bool operator==(const MotionCurves&) const = default;
 };
+// The base appearance and any hold-local changes are independent of
+// exposure keys and of a camera's animatable opacity channel.
+struct StageLook {
+    std::optional<bool> visible;
+    unsigned opacity{100};
+    PreviewReferenceMode mode{PreviewReferenceMode::Color};
+    std::optional<unsigned> tint;
+    // -1 returns to the base eye. Other values are explicit closed/open.
+    std::map<unsigned, int> changes;
+    std::optional<bool> eye(std::size_t frame) const;
+    void set_range(unsigned first, unsigned end, bool open);
+    bool operator==(const StageLook&) const = default;
+};
 struct StageNode {
     StageId id{}, parent{};
     StageKind kind{};
@@ -70,6 +85,7 @@ struct StageNode {
     MotionCurves motion;
     bool enabled{true};
     std::int64_t source{};  // native layer identity for in-place updates
+    StageLook look;
     bool operator==(const StageNode&) const = default;
     bool group() const { return kind == StageKind::Folder || kind == StageKind::Camera; }
     void value(StageAxis, double frame, double value, bool auto_key, Interpolation mode = Interpolation::Linear);
@@ -111,6 +127,7 @@ struct TimelineStage {
     std::string path(StageId) const;
     StageId add(StageNode);
     StageId group(std::span<const StageId>, std::string name, int width = 0, int height = 0);
+    // Insert the supplied rows as one block in bottom-to-top order.
     void move(std::span<const StageId>, StageId parent, StageId before = 0);
     void dissolve(StageId);
     void validate() const;

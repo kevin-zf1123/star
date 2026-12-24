@@ -46,6 +46,7 @@ void validate(std::span<const LayerGroup> groups) {
     std::map<Id, Id> parents;
     for (auto& g : groups) {
         check(g.id && g.id != UINT64_MAX && blend_mode(g.blend) && g.opacity <= 100 && valid_name(g.name) &&
+              (!g.label || *g.label <= 0xffffff) && (!g.mask || (g.mask->depth == 8 && !g.mask->color_order)) &&
               parents.try_emplace(g.id, g.parent).second);
     }
     for (auto& g : groups) {
@@ -155,6 +156,7 @@ void rebuild_effects(DocumentData& d) {
         groups.emplace(f.id, &f);
     for (auto& layer : d.layers) {
         auto& a = layer.appearance;
+        a.group_locked = false;
         if (!a.group)
             continue;
         auto id = a.group;
@@ -164,6 +166,7 @@ void rebuild_effects(DocumentData& d) {
         a.group_visible = true;
         for (; id; id = groups.at(id)->parent) {
             auto g = groups.at(id);
+            a.group_locked |= g->locked;
             if (!g->visible || !g->opacity)
                 a.group_visible = false;
         }
@@ -202,6 +205,7 @@ void Tree::publish(DocumentData& d) const {
         a.group = id;
         a.group_blend = LayerAppearance::pass_through;
         a.group_opacity = 100;
+        a.group_locked = false;
         a.group_visible = true;
         output.push_back(std::move(d.layers[i]));
     }

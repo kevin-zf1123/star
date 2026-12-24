@@ -56,10 +56,12 @@ public:
     std::size_t span_count() const;
     std::vector<Hit> query(VectorBounds) const;
     Lines region(VectorBounds) const;
-    Workspace extract(const Document&, Lines) const;
+    Workspace extract(const Document&, Lines, std::optional<std::size_t> layer = {}) const;
     std::shared_ptr<const Index> stage(const Workspace&, const Layer& replacement, Layer* relocated = nullptr,
                                        CurveUpdate* edit = nullptr) const;
     std::shared_ptr<const Index> publish(DocumentData&, const Workspace&, Layer* relocated = nullptr,
+                                         CurveUpdate* edit = nullptr) const;
+    std::shared_ptr<const Index> publish(Layer&, const Workspace&, Layer* relocated = nullptr,
                                          CurveUpdate* edit = nullptr) const;
     std::shared_ptr<const Index> append(const Layer& owner, const Layer& added) const;
     using ReplaceLine = std::function<bool(PlaneRender&, int)>;

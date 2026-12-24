@@ -8,14 +8,31 @@ namespace retas::studio::media {
 // through a rename, reorder, undo, and ordinary edits. On reopen, bind
 // fresh identities to the native layers while decoding the document.
 using ClipAddress = std::array<std::int64_t, 3>;  // layer, cel, timeline folder
+namespace clip_detail {
+bool same_contents(const retas::Layer&, const retas::Layer&);
+}
 struct ClipLayout {
+    struct Fill {
+        Bytes recipe;
+        std::array<std::int64_t, 7> handlers{};
+        std::int64_t x{}, y{};
+    };
     struct Entry {
         ClipAddress address{};
         retas::Layer saved;
         // Plane exports share their owner's native vertex pool.
         std::shared_ptr<const Bytes> geometry;
+        std::shared_ptr<const Fill> fill;
     };
     std::map<std::uint64_t, Entry> art;
+    // A STAR group id is local to a drawing. The cel address disambiguates
+    // equal group ids in different animation drawings.
+    struct Folder {
+        std::int64_t id{};
+        LayerGroup saved;
+    };
+    std::map<std::pair<std::int64_t, std::uint64_t>, Folder> folders;
+    std::map<StageId, std::int64_t> unassigned;
     // Reuse the embedded native snapshot across opacity and placement edits.
     // A new pinned revision is a different shared object.
     std::map<std::weak_ptr<const Bytes>, std::string, std::owner_less<void>> light_pins;
@@ -51,9 +68,9 @@ struct ClipLayout {
     };
     std::vector<Media> media;
     std::vector<MediaClip> sources;
-    void remember(const retas::Layer& layer, ClipAddress address) {
+    void remember(const retas::Layer& layer, ClipAddress address, std::shared_ptr<const Fill> fill = {}) {
         if (address[0] > 0 && address[1] > 0 && address[2] > 0)
-            art.insert_or_assign(layer.common.runtime_identity, Entry{address, layer, {}});
+            art.insert_or_assign(layer.common.runtime_identity, Entry{address, layer, {}, std::move(fill)});
     }
     std::vector<ClipAddress> addresses(const DocumentData& data) const {
         std::vector<ClipAddress> ids;

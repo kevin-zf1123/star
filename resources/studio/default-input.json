@@ -111,6 +111,21 @@
     {"id":"pen/thin","tool":"PEN ","title":"@tool.alt_pen","settings":{"PenWidthPx":2}},
     {"id":"pen/pressure","tool":"PEN ","title":"@tool.dyn_pen","settings":{"PenWidthPx":7,"PressureOn":1}},
     {"id":"eraser/part","tool":"ERAS","title":"@tool.local_eraser","selected":true,"settings":{}},
-    {"id":"eraser/line","tool":"ERAS","title":"@tool.full_eraser","settings":{"VecEraserType":1}}
+    {"id":"eraser/line","tool":"ERAS","title":"@tool.full_eraser","settings":{"VecEraserType":1}},
+    {
+      "id":"native/join/smart", "tool":"JINT", "process":"native/join", "title":"@shelf.smartJoin",
+      "selected":true, "sizeMetric":true, "settings":{},
+      "corrections":{"JointLineTool":{
+        "PenType":0, "PenWidthMm":5.0, "PenWidthPx":30, "PressureOn":1, "SyncViewScale":0,
+        "GapMm":8.0, "GapPx":5, "correctJoin":true, "different":true,
+        "correctionMm":5.0, "correctionPx":24, "endpointWeight":2.4,
+        "dynamics":{
+          "distance":{"flags":16,"minimum":0.0,"tiltMin":0.0,"tiltMax":1.0,"randomMin":0.0,"speedMin":0.0,"pressure":[[0.0,0.0],[1.0,1.0]]},
+          "weight":{"flags":16,"minimum":0.0,"tiltMin":0.0,"tiltMax":1.0,"randomMin":0.0,"speedMin":0.0,"pressure":[[0.0,0.0],[1.0,1.0]]}
+        }
+      }}
+    },
+    {"id":"native/join","tool":"JINT","process":"native/join","title":"@shelf.classicJoin","settings":{},
+     "corrections":{"JointLineTool":{"correctJoin":false}}}
   ]
 }

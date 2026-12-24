@@ -437,7 +437,7 @@ void App::show_files(bool open) {
     film_assignment.reset();
     candidate.reset();
     if (open) {
-        if (!v.external() && !ProjectFiles::available(project))
+        if (!v.external() && !ProjectFiles::available(project) && (!project.clip_file() || v.clip_directory))
             browse_pane(false, browser_root());
         v.from_sheet = xview.open;
         xview.open = false;
@@ -629,7 +629,7 @@ std::optional<FileTarget> App::file_target(ui::Point at, Id surface) {
 bool App::accept_file_drop(const ui::DroppedFile& drop) {
     if (!file_view.open || (home.visible && !file_view.standalone) || !scene().contains(FileArea))
         return false;
-    if (file_view.modal() || file_view.organizing())
+    if (file_view.modal() || file_view.organizing() || browsing_clip())
         return true;
     auto target = file_target(drop.position, drop.surface);
     if (!target) {
@@ -1094,7 +1094,8 @@ void App::poll_file_views() {
                     }
                 }
             }
-            if (live && v.open && (!side || v.split) && pane.dirty && !pane.scan.valid() && !v.writing.valid()) {
+            if (live && v.open && !browsing_clip() && (!side || v.split) && pane.dirty && !pane.scan.valid() &&
+                !v.writing.valid()) {
                 pane.loading = pane.directory;
                 pane.dirty = false;
                 pane.scan = pane.external() ? LocalFiles::list(pane.directory, pane.access)
@@ -1108,6 +1109,13 @@ void App::poll_file_views() {
 }
 
 bool App::file_keys(const ui::Event& e) {
+    if (browsing_clip()) {
+        if (e.type == ui::Input::KeyDown && e.key == ui::Key::Return && file_view.clip_film) {
+            open_canvas({{}, "project", {}, 0, file_view.clip_film, {}, {}, project_serial}, CanvasTarget::Main);
+            return true;
+        }
+        return false;
+    }
     if (file_view.modal())
         return false;
     using enum ui::Key;
@@ -1212,6 +1220,10 @@ void App::file_workspace(Rect b) {
     } else {
         switch_row(20821, FileArea, {6, 4, slot * 3 + 6, 33}, std::move(modes), 2, active_view);
     }
+    if (browsing_clip()) {
+        clip_workspace(b);
+        return;
+    }
     auto split = [this] { split_files(!file_view.split); };
     const auto split_tip = tr(v.split ? "files.single" : "files.split");
     const float toolbar = grid.top - 37;
@@ -1221,11 +1233,17 @@ void App::file_workspace(Rect b) {
     else
         button(FileSplit, FileArea, {w - 82, 4, 76, 32}, split_tip, split, v.split);
     const auto edge = toolbar > 4 ? w - 6 : w - split_width - 10;
-    icon(FileReload, FileArea, {edge - 31, toolbar, 31, 32}, Glyph::Refresh, tr("files.reload"), [this] {
-        file_view.dirty = file_view.second.dirty = true;
-        file_view.status.clear();
-        rebuild = true;
-    });
+    if (project.clip_file() && v.clip_directory && !v.standalone)
+        icon(ClipFolderSource, FileArea, {edge - 31, toolbar, 31, 32}, Glyph::Layers, tr("files.clipContent"), [this] {
+            file_view.clip_directory = false;
+            rebuild = true;
+        });
+    else
+        icon(FileReload, FileArea, {edge - 31, toolbar, 31, 32}, Glyph::Refresh, tr("files.reload"), [this] {
+            file_view.dirty = file_view.second.dirty = true;
+            file_view.status.clear();
+            rebuild = true;
+        });
     auto pick = [this] {
         const auto dir = file_view.current().directory;
         choose_image(

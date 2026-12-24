@@ -203,6 +203,18 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
         property_key("correctJoin", true, tr("correction.fit_hint"));
         check(24691, "correction.fit", j.correct_join);
         if (j.correct_join) {
+            property_key("joinScope", true, tr("correction.scope_hint"));
+            label(24751, PropertyBody, {left, y, w, 21}, tr("correction.scope"), 12);
+            y += 22;
+            dropdown(24752, PropertyBody, {left, y, w, 30},
+                     {tr("correction.scope_visible"), tr("correction.scope_layer"), tr("correction.scope_selected"),
+                      tr("correction.scope_reference"), tr("correction.scope_group"), tr("correction.scope_current")},
+                     int(j.scope), [&j, save](auto n) {
+                         j.scope = JoinScope(n);
+                         save();
+                     });
+            y += 36;
+            property_key("joinGap", true, tr("correction.gap"));
             length(24616, "correction.gap", {&j.gap_px, &j.gap_mm, metric, 100, 10});
             property_key("correctionDistance", true, tr("correction.distance_hint"));
             length(24692, "correction.distance", {&j.correction_px, &j.correction_mm, metric, 512, 50, .01});
@@ -322,6 +334,15 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
                if (tool == Tool::Join) {
                    joint = {};
                    controls.clear();
+                   if (slot && slot->id == "native/join/smart") {
+                       StrokeOptions seed;
+                       const auto factory = InputProfile::read({}, seed);
+                       if (auto* initial = factory.slot(slot->id)) {
+                           joint = initial->options.joint;
+                           controls = initial->options.join_controls;
+                           slot->size_metric = initial->size_metric;
+                       }
+                   }
                    panels.layout.panels.at(panel).join_panel = 0;
                }
                if (tool == Tool::Smooth)

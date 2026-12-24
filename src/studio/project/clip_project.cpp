@@ -175,7 +175,7 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
             // Keep the exact IDs just written. The next ordinary Save must
             // update the edited objects, even before a reopen of this file.
             auto next = result.working ? std::make_shared<media::ClipLayout>() : nullptr;
-            output = std::make_shared<const Bytes>(media::encode_clip(book, code, next.get()));
+            output = std::make_shared<const Bytes>(media::encode_clip(book, code, next.get(), layout.get()));
             if (next)
                 next->duplicates = std::move(instances);
             result.clip_layout = std::move(next);

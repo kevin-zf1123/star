@@ -243,14 +243,14 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
     menu.push_back({tr("timing.assign") + "  ·  " + std::to_string(f + 1), "assign", {}, can_assign_film(row)});
     if (draft) {
         auto& lane = project.draft_tracks()[row - native];
-        menu.push_back({tr("timing.visible"), "draft.show", {}, !board, lane.visible});
-        menu.push_back({tr("timing.removeDraft"), "draft.remove", {}, !locked && !motion});
+        menu.push_back({tr("timing.visible"), "draft.show", {}, timing_edit && !board, lane.visible});
+        menu.push_back({tr("timing.removeDraft"), "draft.remove", {}, timing_edit && !locked && !motion});
     } else if (bank == ScoreBank::Derived)
         menu.push_back({tr("versions.menu"), "display", {}, !motion && project.resolve(bank, row, f).has_value()});
-    menu.push_back({tr("timing.blank"), "blank", {}, !motion && !locked});
+    menu.push_back({tr("timing.blank"), "blank", {}, timing_edit && !motion && !locked});
     menu.push_back(cancel_exposure_item(bank, row, f, true));
-    menu.push_back({tr("draft.quick"), "quickDraft", {}, !motion && !board});
-    menu.push_back({tr("timing.draft"), "draft", {}, !motion && !board});
+    menu.push_back({tr("draft.quick"), "quickDraft", {}, timing_edit && !motion && !board});
+    menu.push_back({tr("timing.draft"), "draft", {}, timing_edit && !motion && !board});
     menu.push_back({tr("timing.lockTrack"),
                     "lock",
                     {},
@@ -262,20 +262,39 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
                     "addTimeline",
                     {},
                     !motion && !cut.job.valid()});
-    menu.push_back({tr("timeline.enable_timing_edits"), "edit", {}, !motion && !board, timing_edit});
+    menu.push_back({tr("timeline.enable_timing_edits"), "edit", {}, !motion, timing_edit});
+    menu.push_back({tr("timeline.applyWorkspace"), "applyWorkspace", {}, !motion && !board});
     menu.push_back({tr("versions.title"), "bindings", {}, !motion});
     if (!draft)
         menu.push_back({tr("roles.assign"), "trackRole", {}, !motion});
     menu.push_back({tr("versions.single"), "single", {}, !motion, preferences_.liquid.single_stage});
-    menu.push_back({tr("stage.title") + "…", "stage", {}, !motion});
-    menu.push_back({tr("stage.createCamera"), "camera", {}, !motion});
+    menu.push_back({tr("stage.title") + "…", "stage", {}, timing_edit && !motion});
+    const auto& tree = stage_listing().tree;
+    const auto* node = tree.track(draft ? ScoreBank::Derived : bank, row);
+    const auto moving = node ? stage_transfer(node->id, false) : StageTransfer{};
+    bool camera_ok = node && timing_edit && !motion;
+    for (auto p = node; p; p = tree.find(p->parent))
+        camera_ok &= p->kind != StageKind::Camera;
+    menu.push_back({tr("stage.createCamera"), "camera", {}, camera_ok});
+    if (node) {
+        auto destinations = stage_destinations(moving);
+        if (destinations.children.size() > 1)
+            menu.push_back(std::move(destinations));
+    }
     menu.push_back({tr("stage.show") + "…", "filter", {}, !motion});
-    menu.push_back({tr("stage.selectGroup"), "pick", {}, !motion});
+    menu.push_back({tr("stage.selectGroup"), "pick", {}, timing_edit && !motion});
     scene().context_menu(control, anchor, std::move(menu),
-                         [this, serial = project_serial, row, f, control, anchor](auto command) {
-                             if (serial != project_serial || !project.sheet())
+                         [this, serial = project_serial, page = project.current_timeline(),
+                          revision = project.timing_revision(), moving, row, f, control,
+                          anchor](std::string_view command) {
+                             if (serial != project_serial || !project.sheet() || page != project.current_timeline() ||
+                                 revision != project.timing_revision())
                                  return;
-                             if (command == "stage" || command == "camera") {
+                             if (command == "applyWorkspace")
+                                 apply_workspace_stage();
+                             else if (command.starts_with("to:"))
+                                 stage_destination(moving, command);
+                             else if (command == "stage" || command == "camera") {
                                  if (auto item = stage_listing().tree.track(bank, row)) {
                                      if (command == "camera")
                                          stage_group(std::array{item->id}, true);

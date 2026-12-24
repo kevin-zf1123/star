@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "film_catalog.hpp"
 #include "../media/clip.hpp"
 #include "../project/package.hpp"
 #include "retas/batch_image_codec.hpp"
@@ -80,6 +81,34 @@ struct Run {
         s().dispatch(ev);
         if (type == Input::Up)
             settle_ink();
+    }
+    void press_at(P at, unsigned modifiers = 0, Device device = Device::Mouse, unsigned clicks = 1) {
+        for (auto phase : {Input::Down, Input::Up}) {
+            ui::Event e{phase, device, 84};
+            e.position = at;
+            e.button = 1;
+            // SDL can report the click count on the press alone.
+            e.clicks = device == Device::Touch ? 0 : (phase == Input::Down ? clicks : 1);
+            e.modifiers = modifiers;
+            s().dispatch(e);
+        }
+        if (a.rebuild)
+            layout();
+    }
+    void status_above_drawing(const ui::Frame& frame, const ui::Picture& picture) {
+        const auto viewport = s().viewport();
+        const auto home = s().bounds(HomeButton);
+        P point{viewport.w * .5f, center(home).y};
+        const auto sheet = std::ranges::find_if(frame.draws, [&](const auto& draw) {
+            return draw.image && draw.image == picture && draw.clip.contains(point);
+        });
+        const auto strip = std::ranges::find_if(frame.draws, [&](const auto& draw) {
+            return draw.kind == ui::Primitive::Box && draw.rect.contains(point) && draw.rect.w == viewport.w &&
+                   draw.rect.h < 72 && draw.fill == ui::palette(s().theme()).background;
+        });
+        require(sheet != frame.draws.end(), "fixture did not move its artwork beneath the status bar");
+        require(strip != frame.draws.end() && sheet < strip, "status bar did not paint over the drawing");
+        require(s().hit(center(home)) == HomeButton, "status buttons lost pointer priority");
     }
     void settle_ink() {
         auto start = Clock::now();
@@ -3597,7 +3626,457 @@ struct Run {
         a.set_compact(false);
         layout();
     }
+    void group_document(const fs::path& source) {
+        stage = "inspect exposed groups and persistent paper on a CLIP copy";
+        const auto file = tmp / source.filename();
+        fs::copy_file(source, file, fs::copy_options::overwrite_existing);
+        a.load(Project::open(file));
+        a.set_timeline_edit(false);
+        a.show_banks(animation, false);
+        a.set_compact(false);
+        if (!a.project.sheet()) {
+            a.choose_layout(StudioLayout::standard());
+            const auto panel = a.panels.layout.first(Panel::Layers);
+            a.panels.layout.dock.float_view(panel, {428, 56, 415, 765});
+            layout();
+            wait_for_drawings();
+            const auto& data = a.project.active().document->data;
+            auto masks = std::ranges::count_if(data.layers, [](const auto& l) { return bool(l.appearance.mask); });
+            auto labels = std::ranges::count_if(data.groups, [](const auto& g) { return bool(g.label); });
+            require(!data.groups.empty() && masks > 0 && labels > 0, "missing native groups, labels or masks");
+            image("native-layer-tree");
+            a.panels.layout.dock.dock(panel, ui::DockLayout::document, ui::DockEdge::Right, .25f);
+            layout();
+            click(FileMode);
+            layout();
+            require(s().contains(ClipFolderRows), "CLIP files view missing on a still");
+            image("native-file-tree");
+            std::cout << "Layered still " << data.layers.size() << " layers " << data.groups.size() << " groups "
+                      << masks << " masks\n";
+            a.show_files(false);
+            a.load(cut());
+            layout();
+            return;
+        }
+        auto& p = a.project;
+        const auto prior = p.stage();
+        const auto sheet = p.sheet()->data();
+        const auto revision = p.sheet()->content_revision();
+        const auto tabs = film_groups(p, &a.workspace_listing());
+        require(tabs.size() > 1, "no grouped artwork on the supplied timeline");
+        std::cout << utf8(source.filename()) << " frames=" << p.frame_count() << " tabs=" << tabs.size();
+        std::map<MotionTrack, std::string> grouped;
+        std::map<MotionTrack, bool> fixed;
+        const auto paper = a.workspace_listing().paper;
+        std::size_t check = 0, largest = 0;
+        for (const auto& tab : tabs) {
+            std::cout << " [" << tab.title << " " << tab.lanes.size() << "]";
+            for (const auto& lane : tab.lanes)
+                if (lane.column) {
+                    auto n = a.workspace_listing().tree.find(lane.node);
+                    require(n != nullptr, "film references a missing native track");
+                    if (tab.key == "other")
+                        fixed[*lane.column] = a.node_eye(*n, 0);
+                    else
+                        grouped[*lane.column] = tab.key;
+                }
+        }
+        for (std::size_t f = 0; f < std::size_t(p.frame_count()); ++f) {
+            std::set<std::string> folders;
+            for (const auto& [column, group] : grouped)
+                if (!paper.contains(prior.track(column.first, column.second)->id) &&
+                    p.displayed(column.first, column.second, f))
+                    folders.insert(group);
+            if (folders.size() > largest) {
+                largest = folders.size();
+                check = f;
+            }
+        }
+        require(largest >= 2, "the sample has no simultaneously exposed groups");
+        for (const auto& [column, group] : grouped)
+            if (!paper.contains(prior.track(column.first, column.second)->id) &&
+                p.displayed(column.first, column.second, check)) {
+                a.bank = column.first;
+                a.seek_timeline(column.second, check);
+                break;
+            }
+        layout();
+        auto lanes = a.pager_lanes(false);
+        std::set<std::string> visited;
+        for (const auto& lane : *lanes) {
+            if (!lane.column || !grouped.contains(*lane.column))
+                continue;
+            auto key = *lane.column;
+            require(!paper.contains(prior.track(key.first, key.second)->id) && visited.insert(grouped.at(key)).second,
+                    "duplicate flipper group or a paper track counted as a drawing");
+            auto hold = p.displayed(key.first, key.second, check);
+            require(hold && !lane.frames.empty() && lane.frames.front().folders, "unexposed flipper target");
+            PagerPage page{*hold, Placement{key.first, key.second, check}};
+            page.folders = lane.frames.front().folders;
+            page.select_group = true;
+            a.pager_activate(page);
+            require(a.frame == check && a.stage_options().last_opened == key && p.active_id() == *hold,
+                    "changing a group moved the playhead or failed to activate an exposed cel");
+            const auto& list = a.workspace_listing();
+            for (const auto& [track, group] : grouped) {
+                const auto* n = list.tree.track(track.first, track.second);
+                require(n && a.node_eye(*n, check) == (group == grouped.at(key)),
+                        "paper or grouped eye did not follow its group");
+            }
+            for (const auto& [track, visible] : fixed)
+                require(a.node_eye(*list.tree.track(track.first, track.second), check) == visible,
+                        "changing a group changed a root guide or background");
+        }
+        require(visited.size() == largest, "missing exposed folder");
+        for (auto id : paper) {
+            const auto* n = prior.find(id);
+            require(n, "missing group paper");
+            const MotionTrack key{n->bank, n->row};
+            const auto group = grouped.at(key);
+            auto it = std::ranges::find_if(*lanes, [&](const auto& lane) {
+                return lane.column && grouped.contains(*lane.column) && grouped.at(*lane.column) == group;
+            });
+            if (it == lanes->end())
+                continue;
+            a.reveal_pager_track(*it->column, grouped, {});
+            const auto once = std::exchange(a.preferences_.liquid.single_stage, true);
+            auto origin = Placement{a.bank, a.timeline_row(), check};
+            a.timeline_eye(id, 0);
+            require(!a.node_eye(*a.workspace_listing().tree.find(id), check), "paper eye ignored the selected hold");
+            a.reveal_pager_track(*it->column, grouped, origin);
+            require(!a.node_eye(*a.workspace_listing().tree.find(id), check),
+                    "changing flipper groups restored paper hidden for a single hold");
+            a.timeline_eye(id, 0);
+            require(a.node_eye(*a.workspace_listing().tree.find(id), check), "paper could not be shown again");
+            a.preferences_.liquid.single_stage = false;
+            a.timeline_eye(id, 0);
+            a.reveal_pager_track(*it->column, grouped, {});
+            require(!a.node_eye(*a.workspace_listing().tree.find(id), check),
+                    "switching restored manually hidden paper");
+            a.preferences_.liquid.single_stage = once;
+        }
+        auto after = p.sheet()->data();
+        after.general.current_frame = sheet.general.current_frame;
+        after.general.current_layer = sheet.general.current_layer;
+        require(p.stage() == prior && after == sheet && p.sheet()->content_revision() == revision,
+                "workspace group switch edited the file");
+        std::cout << " frame=" << check + 1 << " switched=" << visited.size() << " root=" << fixed.size()
+                  << " paper=" << paper.size() << std::endl;
+        a.load(cut());
+        layout();
+    }
+    void stage_drag() {
+        stage = "move track headers between native folders and cameras";
+        const auto history = a.preferences_.history;
+        const auto initial_mode = a.timing_edit;
+        const auto size = a.appearance.timeline_size;
+        a.preferences_.history.enabled = false;
+        a.edits.configure(a.preferences_.history);
+        a.set_compact(false);
+        StudioLayout desk;
+        auto time = desk.make(Panel::Timing);
+        desk.dock.dock(time, ui::DockLayout::document, ui::DockEdge::Below, .52f);
+        a.choose_layout(std::move(desk));
+        a.appearance.timeline_size = 100;
+        CutSpec spec;
+        spec.tracks = 4;
+        spec.frames = 12;
+        spec.width = 120;
+        spec.height = 96;
+        spec.drawings = 2;
+        spec.vector = false;
+        auto source = Project::create_cut(spec);
+        for (unsigned t = 1; t < spec.tracks; ++t)
+            if (!source.resolve(animation, t, 0))
+                source.add_drawing(animation, t, 0, std::to_string(t + 1), true);
+        const auto path = tmp / "drag-folders.clip";
+        (void)source.publish_clip(path, animation, false).get();
+        a.load(Project::open(path));
+        a.select_tool(Tool::Pen);
+        a.show_banks(animation, false);
+        a.seek_timeline(0, 0);
+        layout();
+        wait_for_drawings();
+        auto& p = a.project;
+        auto original = encode_score(p.sheet()->data());
+        auto active = p.active_id();
+        auto graph = a.stage_listing().tree;
+        std::array<StageId, 4> ids{};
+        for (unsigned i = 0; i < ids.size(); ++i) {
+            auto* row = graph.track(animation, i);
+            require(row != nullptr, "missing native folder test track");
+            ids[i] = row->id;
+        }
+        const auto [one, two, three, four] = ids;
+        const auto outer = graph.group(std::array{one}, "Outer");
+        const auto inner = graph.group(std::array{one}, "Inner");
+        const auto camera = graph.group(std::array{two}, "Camera A", 120, 96);
+        graph.find(camera)->motion[StageAxis::PositionX].set({6, 80});
+        a.commit_composition(std::move(graph));
+        layout();
+        const auto grid = a.panels.control(time, TimeStart).value();
+        auto& panel = a.panels.layout.panels.at(time);
+        auto label = [&](StageId id, float fraction = .5f) {
+            auto& list = a.stage_listing().lines;
+            auto it = std::ranges::find(list, id, &StageLine::id);
+            require(it != list.end(), "hidden stage row");
+            auto index = std::size_t(it - list.begin());
+            require(index >= panel.track_page && index < panel.track_page + panel.visible_tracks,
+                    "stage row outside fixture");
+            auto b = s().bounds(grid);
+            const auto step = panel.vertical ? std::min(85.f, (b.w - 48) / panel.visible_tracks)
+                                             : std::min(34.f, (b.h - 33) / panel.visible_tracks);
+            const auto u = (float(index - panel.track_page) + fraction) * step;
+            return panel.vertical ? P{b.x + (panel.slider_left ? 48 : 35) + u, b.y + 12} : P{b.x + 76, b.y + 20 + u};
+        };
+        auto drop = [&](StageId source, P to, Device device, StageDrop::Kind kind, std::string capture = {},
+                        bool rejected = false) {
+            auto first = label(source);
+            pointer(Input::Down, device, first);
+            require(a.row_drag && a.row_drag->source == source, "header failed to capture drop");
+            pointer(Input::Move, device, to);
+            require(a.row_drag && a.row_drag->moved && a.row_drag->drop.kind == kind &&
+                        a.row_drag->drop.problem.empty() != rejected,
+                    "incorrect stage drop indicator");
+            if (!capture.empty())
+                image(capture);
+            pointer(Input::Up, device, to);
+            layout();
+            require(!a.row_drag && p.active_id() == active && encode_score(p.sheet()->data()) == original,
+                    "moving track headers changed the Xsheet or edit target");
+        };
+        a.set_timeline_edit(false);
+        layout();
+        auto mode = [&](bool edit) {
+            auto control = a.panels.control(time, edit ? TimelineEdit : TimelinePreview);
+            require(control.has_value(), "missing direct timeline mode switch");
+            click(*control, Device::Mouse);
+            require(a.timing_edit == edit, "timeline mode switch did not update");
+        };
+        auto previous = p.stage();
+        const auto revision = p.stage_version();
+        const bool remember = std::exchange(a.preferences_.liquid.single_stage, false);
+        auto visible = [&](StageId id, unsigned at = 0) { return a.node_eye(*a.stage_listing().tree.find(id), at); };
+        auto eye = [&](StageId id, unsigned flags = 0) {
+            auto point = label(id);
+            point.x = s().bounds(grid).x + 8;
+            require(s().hit(point) == grid, "eye missed the track header");
+            press_at(point, flags);
+        };
+        auto cell = [&](StageId id) {
+            auto point = label(id);
+            point.x = s().bounds(grid).x + 143;
+            return point;
+        };
+        eye(two, ui::Alt);
+        require(visible(two) && !visible(one) && !visible(three) && !visible(four) && !a.artwork_visible(),
+                "Option eye did not isolate the track or left hidden artwork editable");
+        press_at(cell(one), 0, Device::Mouse, 2);
+        require(visible(one) && visible(two) && !visible(three) && !visible(four) && a.artwork_visible() &&
+                    p.active_id() == active,
+                "double click did not reopen exactly the target track");
+        press_at(cell(one), 0, Device::Mouse, 2);
+        require(visible(one) && visible(two), "double click toggled a visible track off");
+        eye(three, ui::Command);
+        require(visible(one) && visible(two) && visible(three) && visible(four),
+                "Command eye failed to reveal every artwork track");
+        a.set_stage_filter(std::set<StageId>{one, two});
+        layout();
+        mode(true);
+        require(a.stage_listing().slots.size() == 4, "workspace filter followed the user into exposure editing");
+        mode(false);
+        require(a.stage_listing().slots.size() == 2 && !a.stage_shown({animation, 3}),
+                "leaving the exposure timeline forgot the personal filter");
+        a.set_stage_filter({});
+        layout();
+        drop(four, label(camera), Device::Pen, StageDrop::Inside, "track-preview");
+        eye(two, ui::Alt);
+        eye(four, ui::Control | ui::Alt);
+        require(visible(two) && visible(four) && !visible(one) && !visible(three) &&
+                    a.stage_options().last_opened == MotionTrack{animation, 3},
+                "group eye used the authored parent or changed an unrelated folder");
+        eye(one, ui::Control);
+        const auto span = p.timeline_span(animation, {0, 0});
+        require(span && span->count < spec.frames, "timed group fixture is missing a second cel");
+        const PagerFolders groups{{{animation, 0}, "outer"}, {{animation, 1}, "camera"}, {{animation, 3}, "camera"}};
+        a.reveal_pager_track({animation, 1}, groups, Placement{animation, 0, 0});
+        require(!visible(one) && visible(two) && visible(three) && visible(four) && visible(one, span->count),
+                "per-cel flipper eye changed another exposure or the ungrouped guide");
+        const auto switched = a.display_stage();
+        const auto playback = MotionPlan::capture(p, std::array{MotionTrack{animation, 0}}, 0, span->count, false,
+                                                  MotionSource::Display, {}, &switched)
+                                  .result;
+        require(playback.unique.at(playback.frames.front()).drawings.empty() &&
+                    !playback.unique.at(playback.frames.back()).drawings.empty(),
+                "motion check ignored the hold boundary of a flipper group");
+        a.stage_display[p.current_timeline()].pager_eyes.clear();
+        a.track_mix = TrackMix{};
+        a.invalidate_tracks(false);
+        a.preferences_.liquid.single_stage = remember;
+        layout();
+        require(p.stage() == previous && p.stage_version() == revision && a.preview_ordered() &&
+                    a.display_stage().find(four)->parent == camera,
+                "preview reparenting changed the real camera");
+        const std::array selected{MotionTrack{animation, 3}};
+        const auto draft = MotionPlan::capture(p, selected, 6, 6, false, MotionSource::Display, {}, &a.display_stage());
+        const auto real = MotionPlan::capture(p, selected, 6, 6, false, MotionSource::Authored, {}, &a.display_stage());
+        require(!draft.result.unique.front().samples.front().neutral() &&
+                    real.result.unique.front().samples.front().neutral(),
+                "preview camera leaked into authored motion or did not affect playback");
+        const auto appearance = a.display_key(*a.workspace_listing().tree.find(four));
+        TrackAppearance look;
+        look.mode = PreviewReferenceMode::Monotone;
+        look.tint = 0x456789;
+        look.opacity = 37;
+        look.visible = false;
+        a.store_track(appearance, look, true);
+        layout();
+        require(a.workspace_listing().tree.find(four)->look.opacity == 37 && p.stage() == previous,
+                "workspace appearance changed authored data");
+        mode(true);
+        require(!a.preview_ordered() && a.display_stage().find(four)->parent == 0 &&
+                    a.display_stage().find(four)->look == StageLook{},
+                "editing included a preview folder or style");
+        mode(false);
+        require(a.display_stage().find(four)->parent == camera, "mode switch lost the personal preview");
+        click(a.panels.control(time, TimelineApply).value(), Device::Mouse);
+        const auto& applied = *p.stage().find(four);
+        require(applied.parent == camera && applied.look.opacity == 37 && applied.look.visible == false &&
+                    applied.look.mode == PreviewReferenceMode::Monotone && applied.look.tint == 0x456789 &&
+                    encode_score(p.sheet()->data()) == original,
+                "workspace apply lost appearance or changed holds");
+        require(a.replay_edit(false) && p.stage() == previous, "applying the workspace was not one undo");
+        a.store_track(appearance, {}, true);
+        a.reset_display_order();
+        layout();
+        require(!a.preview_ordered() && a.display_stage().find(four)->parent == 0, "restore left a preview camera");
+        mode(true);
+        eye(one, ui::Alt);
+        require(visible(one) && !visible(two) && a.replay_edit(false) && p.stage() == previous,
+                "a grouped eye in exposure mode could not be undone in one step");
+        layout();
+        pointer(Input::Down, Device::Touch, label(outer));
+        pointer(Input::Up, Device::Touch, label(outer));
+        layout();
+        require(a.stage_options().folded.contains(outer), "could not collapse destination group");
+        drop(four, label(outer), Device::Mouse, StageDrop::Inside, "track-into-folder");
+        require(p.stage().find(four)->parent == outer && !a.stage_options().folded.contains(outer),
+                "dropping on a folded folder changed only preview order");
+        const auto moved = p.stage();
+        require(a.replay_edit(false) && p.stage() == previous, "undo did not restore the previous folder tree");
+        require(a.replay_edit(true) && p.stage() == moved, "redo lost the new parent");
+        layout();
+        drop(four, label(inner), Device::Pen, StageDrop::Inside);
+        require(p.stage().find(four)->parent == inner, "pen did not enter the inner folder");
+        auto b = s().bounds(grid);
+        drop(four, {b.x + b.w - 147, b.y + b.h - 30}, Device::Touch, StageDrop::Up, "track-up");
+        require(p.stage().find(four)->parent == outer, "failed to move up one level");
+        drop(four, {b.x + b.w - 45, b.y + b.h - 30}, Device::Touch, StageDrop::Root);
+        require(!p.stage().find(four)->parent, "failed to move back to the root");
+        previous = p.stage();
+        drop(outer, label(inner), Device::Mouse, StageDrop::Inside, {}, true);
+        require(previous == p.stage(), "nested a folder inside its own subtree");
+        drop(three, label(camera), Device::Touch, StageDrop::Inside, "track-into-camera");
+        require(p.stage().find(three)->parent == camera, "touch drop failed to join camera");
+        drop(four, label(two, .1f), Device::Mouse, StageDrop::Before, "track-before");
+        auto sequence = a.stage_listing().siblings.at(camera);
+        require(sequence == std::vector<StageId>{four, two, three}, "native CLIP order reversed at a cross-group drop");
+        const auto arranged = p.stage();
+        drop(three, label(four), Device::Mouse, StageDrop::Before);
+        require(!a.preview_ordered() && p.stage() != arranged && a.stage_listing().siblings.at(camera).front() == three,
+                "authored sibling move was only applied to the preview");
+        require(a.replay_edit(false) && p.stage() == arranged, "sibling order did not undo");
+        layout();
+        a.panels.layout.dock.dock(time, ui::DockLayout::document, ui::DockEdge::Right, .52f);
+        layout();
+        require(panel.vertical, "the vertical test needs a side-docked timeline");
+        drop(four, label(inner), Device::Pen, StageDrop::Inside, "track-vertical");
+        require(p.stage().find(four)->parent == inner, "vertical drop did not change parents");
+        a.panels.layout.dock.dock(time, ui::DockLayout::document, ui::DockEdge::Below, .52f);
+        layout();
+        auto other = p.stage();
+        const auto second = other.group(std::array{outer}, "Camera B", 120, 96);
+        a.commit_composition(std::move(other));
+        layout();
+        const auto protected_tree = p.stage();
+        drop(camera, label(inner), Device::Mouse, StageDrop::Inside, "track-nested-camera", true);
+        require(p.stage() == protected_tree && p.stage().under(inner, second), "invalid nested camera was accepted");
+        // A single artwork row uses the timing context menu.
+        ui::Event right{Input::Down, Device::Mouse, 88};
+        right.position = label(four);
+        right.button = 3;
+        s().dispatch(right);
+        auto menu = s().paint();
+        require(s().popup() == grid &&
+                    std::ranges::find(menu.draws, tr("stage.move"), &ui::Draw::text) != menu.draws.end(),
+                "single artwork row is missing Move to folder");
+        s().dismiss();
+        layout();
+        auto exposed = [&](const Project& cut) {
+            std::map<std::string, std::vector<std::string>> result;
+            for (const auto& n : cut.stage().nodes)
+                if (n.kind == StageKind::Artwork)
+                    for (std::size_t f = 0; f < cut.frame_count(); ++f) {
+                        auto film = cut.resolve(n.bank, n.row, f);
+                        result[n.title].push_back(film ? cut.drawing(*film).name : "");
+                    }
+            return result;
+        };
+        const auto holds = exposed(p);
+        const auto title = p.stage().find(four)->title;
+        p.finish_cut(p.publish_clip(path, animation, true).get());
+        auto saved = Project::open(path);
+        auto& tree = saved.stage();
+        const auto row = std::ranges::find(tree.nodes, title, &StageNode::title);
+        require(row != tree.nodes.end() && tree.path(row->id) == "Camera B / Outer / Inner" && exposed(saved) == holds,
+                "CLIP round trip lost hierarchy or changed the exposures");
+        const auto found = std::ranges::find(tree.nodes, "Camera A", &StageNode::title);
+        require(found != tree.nodes.end() && found->motion[StageAxis::PositionX].at(6) == 80,
+                "moving rows erased camera keys");
+        stage = "a manually hidden group paper on just one hold";
+        auto sheets = Project::create_cut(spec);
+        auto paper_id = sheets.add_drawing(animation, 1, 0, "1", false);
+        sheets.add_drawing(animation, 2, 0, "1", false);
+        auto& paper_data = sheets.drawing(paper_id).document->data;
+        auto& pixels = *paper_data.active_plane()->raster;
+        for (int y = 0; y < pixels.height; ++y)
+            for (int x = 0; x < pixels.width; ++x)
+                pixels.set_pixel(x, y, Pixel::rgba8(201, 220, 245, 82));
+        a.load(std::move(sheets));
+        a.set_timeline_edit(false);
+        a.show_banks(animation, false);
+        a.seek_timeline(0, 0);
+        auto grouped = a.workspace_listing().tree;
+        const auto first = grouped.track(animation, 0)->id, plate = grouped.track(animation, 1)->id;
+        const auto third = grouped.track(animation, 2)->id;
+        grouped.group(std::array{first, plate}, "With paper");
+        grouped.group(std::array{third}, "Other folder");
+        a.commit_composition(std::move(grouped));
+        const auto first_hold = p.timeline_span(animation, {0, 0});
+        require(a.workspace_listing().paper.contains(plate) && first_hold && first_hold->count < spec.frames,
+                "a solid, full-duration translucent paper was not identified");
+        const PagerFolders tabs{{{animation, 0}, "first"}, {{animation, 1}, "first"}, {{animation, 2}, "next"}};
+        const auto saved_single = std::exchange(a.preferences_.liquid.single_stage, true);
+        a.timeline_eye(plate, 0);
+        a.reveal_pager_track({animation, 2}, tabs, {});
+        a.reveal_pager_track({animation, 0}, tabs, {});
+        require(!visible(plate) && visible(plate, first_hold->count), "flipping overrode the hold-local paper eye");
+        a.set_stage_filter(std::set<StageId>{first});
+        require(a.stage_shown({animation, 1}) && !visible(plate) && visible(plate, first_hold->count),
+                "filtering the group discarded its paper or a manual eye");
+        a.timeline_eye(first, ui::Command);
+        require(!visible(plate), "show all should leave group paper alone");
+        a.preferences_.liquid.single_stage = saved_single;
+        a.preferences_.history = history;
+        a.edits.configure(history);
+        a.appearance.timeline_size = size;
+        a.set_timeline_edit(initial_mode);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        layout();
+    }
     void camera_controls() {
+        a.set_timeline_edit(true);
         stage = "track grouping, camera handles, keyframe undo and preview filters";
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
@@ -3718,7 +4197,8 @@ struct Run {
         layout();
         require(n && a.stage_selector->selection.size() == n - 1, "remove selected track did not shrink the list");
         click(StageAccept);
-        require(a.stage_filtered() && a.stage_options().included->size() == n - 1, "display filter failed");
+        require(a.stage_filtered() && a.stage_options().filter(a.timing_edit)->size() == n - 1,
+                "selecting a subset did not update the current timeline's filter");
         const auto archived = tmp / "grouped.star";
         auto score = encode_score(a.project.sheet()->data());
         a.project.finish_cut(a.project.publish_cut(archived, animation, true).get());
@@ -3802,7 +4282,8 @@ struct Run {
             auto b = s().bounds(control(27201));
             auto pos = P{b.x + 14, b.y + 14};
             auto eye = s().hit(pos);
-            require(eye && s().get(eye).tip == tr(i ? "layers.show" : "layers.hide"), "visibility icon moved");
+            require(eye && s().get(eye).accessible_name == tr(i ? "layers.show" : "layers.hide"),
+                    "visibility icon moved");
             click(eye, Device::Mouse);
             require(s().contains(control(15724)) && s().bounds(control(27201)).y == original.y,
                     "shadow control displaced layer list");
@@ -4529,9 +5010,10 @@ struct Run {
         image("separating");
         a.animate_picker(Clock::now() + 1s);
         image("corrections");
-        require(r.child->items.front().tool == Tool::Width && r.child->items.at(1).tool == Tool::Join &&
-                    r.child->items.at(2).tool == Tool::Smooth,
-                "line correction subtools");
+        require(r.child->items.front().tool == Tool::Width && r.child->items.at(1).slot == "native/join/smart" &&
+                    r.child->items.at(2).slot == "native/join" && r.child->items.at(3).tool == Tool::Smooth &&
+                    r.child->items.at(4).tool == Tool::Push,
+                "line corrections lost their smart or classic connector");
         press(tool.center);
         require(r.child->closing && r.child->parent_index == subIndex && r.next_child == 0,
                 "second branch opened over first");
@@ -4948,6 +5430,7 @@ struct Run {
         layout();
     }
     void film_drop() {
+        a.set_timeline_edit(true);
         stage = "drag film to split light table, canvas and timeline";
         auto p = cut();
         p.activate(p.drawings()[1].id);
@@ -5216,6 +5699,7 @@ struct Run {
             fixture.add_drawing(animation, 1, i, std::to_string(i + 1), true);
         fixture.add_drawing(keybank, 1, 0, "P1", true);
         fixture.seek(animation, 0, 0);
+        fixture.finish_cut(fixture.publish_cut(tmp / "film-tabs", animation, true).get());
         a.load(std::move(fixture));
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
@@ -5251,14 +5735,87 @@ struct Run {
         require(state.film_offsets.at("D/A") == x && state.film_offsets.at("D/B") > 0 && a.frame == 0 &&
                     a.project.active_id() == first,
                 "second film slider changed first row or drawing");
-        click(*a.panels.control(film, 18621));
-        require(state.film_category == "key" && state.visible_tracks == 1 && a.project.active_id() == first,
-                "switching film bank selected a drawing");
-        click(*a.panels.control(film, 18622));
-        require(state.film_category == "inbetween" && state.film_offsets.at("D/A") == x &&
-                    a.project.active_id() == first,
+        const auto groups = film_groups(a.project);
+        auto tab = [&](std::string_view title) {
+            auto it = std::ranges::find(groups, title, &FilmGroup::title);
+            require(it != groups.end(), "missing physical film folder");
+            auto group = a.panels.control(film, 18620 + std::size_t(it - groups.begin()));
+            require(group && s().get(*group).text == title, "film tab did not keep the original folder name");
+            click(*group);
+            require(state.film_category == it->key, "wrong film tab selected");
+        };
+        tab("Key Animation");
+        require(state.visible_tracks == 2 && a.project.active_id() == first && state.film_offsets.contains("K/A"),
+                "switching film bank lost its empty folder or selected a drawing");
+        tab("Inbetween");
+        require(state.film_offsets.at("D/A") == x && a.project.active_id() == first,
                 "returning to film bank reset its slider");
         image("film-tracks");
+        stage = "filmstrip wheel defaults to the page and the hand preserves the active drawing";
+        a.panels.layout.dock.move_float(a.panels.layout.dock.stack(film), {300, 260, 452, 169});
+        layout();
+        require(state.visible_tracks == 1, "one-track scroll fixture too large");
+        range = s().bounds(*a.panels.control(film, ThumbStart));
+        scroll.position = center(range);
+        scroll.type = Input::Wheel;
+        scroll.device = Device::Mouse;
+        scroll.wheel = {0, -1};
+        s().dispatch(scroll);
+        require(state.track_page == 1 && state.film_offsets.at("D/A") == x && a.project.active_id() == first,
+                "vertical wheel changed the active film or the horizontal film offset");
+        scroll.type = Input::Pan;
+        scroll.device = Device::Trackpad;
+        scroll.wheel = {0, 7};
+        for (unsigned i = 0; i < 19; ++i)
+            s().dispatch(scroll);
+        require(state.track_page == 0, "fractional trackpad deltas were lost between filmstrip rows");
+        const auto tool = a.options.tool;
+        a.select_tool(Tool::Hand);
+        layout();
+        auto at = center(range);
+        auto finish = P{at.x + 82, at.y - 72};
+        pointer(Input::Down, Device::Pen, at);
+        pointer(Input::Move, Device::Pen, finish);
+        pointer(Input::Up, Device::Pen, finish);
+        require(state.track_page == 1 && state.film_offsets.at("D/A") < x && a.project.active_id() == first &&
+                    !a.film_drop,
+                "hand failed to pan the filmstrip on both axes");
+        a.select_tool(tool);
+        a.panels.layout.dock.move_float(a.panels.layout.dock.stack(film), {300, 260, 452, 226});
+        layout();
+        stage = "reopen a hidden exposure by double-clicking the filmstrip";
+        auto flags = std::exchange(a.preferences_.liquid.single_stage, false);
+        auto key = MotionTrack{animation, 0};
+        auto visible = [&] { return a.node_eye(*a.stage_listing().tree.track(animation, 0), 0); };
+        const auto revision = a.project.sheet()->content_revision();
+        const auto prior_mode = a.timing_edit;
+        for (auto editing : {false, true}) {
+            a.set_timeline_edit(editing);
+            const auto authored = a.project.stage();
+            a.timeline_eye(a.stage_listing().tree.track(animation, 0)->id, 0);
+            require(!visible(), "filmstrip target did not start hidden");
+            state.film_offsets["D/A"] = 0;
+            layout();
+            auto film_box = s().bounds(*a.panels.control(film, ThumbStart));
+            P first_film{film_box.x + 108, film_box.y + 32};
+            press_at(first_film, 0, Device::Touch);
+            require(!visible(), "single film tap unexpectedly revealed a hidden track");
+            press_at(first_film, 0, Device::Touch);
+            require(visible() && a.project.active_id() == first && a.project.sheet()->content_revision() == revision &&
+                        !a.cut.visible(),
+                    "second film tap opened numbering or changed a hold instead of revealing its track");
+            if (editing)
+                require(a.project.stage().track(animation, 0)->look.visible == true,
+                        "double tap changed only the workspace in exposure editing mode");
+            else
+                require(a.stage_options().last_opened == key && a.project.stage() == authored,
+                        "double tap in the workspace updated the authored timeline or lost the last group");
+        }
+        a.set_timeline_edit(prior_mode);
+        a.preferences_.liquid.single_stage = flags;
+        state.film_offsets["D/A"] = x;
+        state.manual_page = true;
+        layout();
         auto check_arrow = [&](Id local, Glyph expected) {
             auto id = a.panels.control(film, local).value();
             auto b = s().bounds(id);
@@ -6613,6 +7170,286 @@ struct Run {
                 "directory could not be found without a bookmark");
         a.home = std::move(original);
     }
+    void working_strip_import() {
+        stage = "drop into empty tracks in folder and ZIP workspaces";
+        const auto file = tmp / "Scanned.png";
+        auto image_data = make_document(72, 38);
+        image_data.active_plane()->raster->set_pixel(0, 0, Pixel::rgba8(50, 133, 186));
+        const auto codecs = default_batch_image_codecs();
+        write_file_atomic(file, codecs.find("png")->encode("png", image_data, {}, {}));
+        for (bool zip : {false, true}) {
+            a.set_compact(false);
+            a.choose_layout(StudioLayout::standard());
+            CutSpec spec;
+            spec.width = 72;
+            spec.height = 38;
+            spec.tracks = 2;
+            spec.vector = false;
+            auto p = Project::create_cut(spec);
+            auto path = tmp / (zip ? "import-test.zip" : "import-test");
+            p.finish_cut(p.publish_cut(path, animation, true).get());
+            a.load(Project::open(path, a.opts.open));
+            a.show_banks(animation, false);
+            layout();
+            wait_for_drawings();
+            const auto id = a.project.active_id();
+            const auto score = encode_score(a.project.sheet()->data());
+            const auto count = a.project.drawings().size();
+            const auto serial = a.project_serial;
+            Id panel;
+            if (zip) {
+                a.set_compact(true);
+                layout();
+                a.place_orb(Panel::Filmstrip, {250, 480});
+                panel = a.liquid.active;
+                auto& orb = a.panels.layout.orbs.at(panel);
+                orb.open = true;
+                orb.panel_size = {490, 234};
+            } else {
+                panel = a.panels.layout.first(Panel::Filmstrip);
+                a.panels.layout.dock.float_view(panel, {415, 208, 490, 254});
+            }
+            auto& state = a.panels.layout.panels.at(panel);
+            state.film_category = "directory/Inbetween";
+            state.vertical = false;
+            layout();
+            s().paint();
+            require(state.visible_tracks == 2, "missing empty track in a working cut");
+            auto box = s().bounds(*a.panels.control(panel, ThumbStart));
+            P at{box.x + 131, box.y + box.h * .71f};
+            a.drop_file({{}, at, 0, {}, ui::DroppedFile::Phase::Hover});
+            require(a.cel_hover && a.cel_hover->valid && a.cel_hover->to.track == FilmTrack{animation, "B"} &&
+                        !a.paper_deck,
+                    "empty Stylos lane was not a drop target");
+            image(zip ? "drop-compact-working" : "drop-folder-working");
+            for (int i = 0; i < 2; ++i)
+                a.drop_file({utf8(file), at});
+            auto until = Clock::now() + 10s;
+            while (!a.cel_imports.empty() && Clock::now() < until) {
+                a.poll_cel_imports();
+                std::this_thread::yield();
+            }
+            require(a.project_serial == serial && a.project.drawings().size() == count + 2 &&
+                        a.project.active_id() == id && encode_score(a.project.sheet()->data()) == score,
+                    "import did not keep both scans or changed the project");
+            const auto groups = film_groups(a.project, &a.workspace_listing());
+            auto tab = std::ranges::find(groups, state.film_category, &FilmGroup::key);
+            require(tab != groups.end() && tab->lanes.size() == 2 && tab->lanes.back().ids.size() == 2 &&
+                        tab->lanes.back().title == "B",
+                    "imported scans moved out of the empty lane");
+            layout();
+            a.save_all();
+            until = Clock::now() + 15s;
+            while ((a.writing() || a.cut.job.valid() || !a.save_batch.empty()) && Clock::now() < until) {
+                a.poll_checkpoint();
+                a.finish_saves();
+                a.finish_publish();
+                std::this_thread::yield();
+            }
+            if (a.project.modified() || !a.save_error.empty())
+                throw std::runtime_error("save after drop failed " + a.save_error);
+            auto q = Project::open(path, a.opts.open);
+            require(q.drawings().size() == count + 2 && !q.resolve(animation, 1, 0) &&
+                        !q.resolve(animation, 1, q.frame_count() - 1) &&
+                        std::ranges::count_if(q.drawings(),
+                                              [](const auto& d) {
+                                                  return d.track == "B" && d.bank == animation && d.registration &&
+                                                         !d.reference_only &&
+                                                         d.document->data.active_plane()->raster->pixel(0, 0) ==
+                                                             Pixel::rgba8(50, 133, 186);
+                                              }) == 2,
+                    "a separate, editable unexposed cel did not survive save and reopen");
+        }
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        layout();
+    }
+    void preset_editor() {
+        stage = "build a custom cut, save and reuse a portable template";
+        auto previous = a.opts.settings;
+        a.opts.settings = tmp / "preset-editor/preferences.json";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        a.new_dialog();
+        a.cut.parent = tmp;
+        a.cut.fields = {"New-layout", "1", "1", "240", "176", "144", "24", "18", "1", "3", "2"};
+        a.cut.films.format = FilmPicker::clip_format;
+        a.cut.vector = false;
+        layout();
+        auto choose = [&](Id widget, std::size_t index) {
+            require(index < s().get(widget).items.size(), "missing template selection");
+            s().set_value(widget, double(index));
+            auto fn = s().get(widget).on_event;
+            fn(s(), widget, ui::Event{Input::Change});
+            layout();
+        };
+        auto type = [&](Id widget, std::string text) {
+            s().set_text(widget, std::move(text));
+            auto fn = s().get(widget).on_event;
+            fn(s(), widget, ui::Event{Input::Change});
+            s().focus(0);
+            layout();
+        };
+        auto finish = [&] {
+            auto& job = a.cut.preset_job.pending;
+            require(job.valid(), "preset action did not start");
+            job.wait();
+            a.poll_cut_preset();
+            if (!a.cut.error.empty())
+                throw std::runtime_error(a.cut.error);
+            layout();
+        };
+        click(39701);
+        click(39717, Device::Pen);
+        type(39722, "Linework");
+        click(39718);
+        type(39722, "Second");
+        type(39714, "Two tracks");
+        require(s().get(39729).items == std::vector<std::string>{"A", "Linework / Second"},
+                "nested target path missing in template editor");
+        choose(39729, 1);
+        choose(39727, 0);
+        require(s().get(39729).items[1] == "Second", "unparent failed in template editor");
+        choose(39727, 1);
+        image("cut-layout-editor");
+        click(39732);
+        finish();
+        auto local = cut_presets::location(a.opts.settings, "Two tracks");
+        require(fs::is_regular_file(local) && s().get(39704).value == 1 &&
+                    a.cut.preset->structure->stage.nodes.size() == 3,
+                "saved preset could not be reused");
+        auto export_file = tmp / "Portable.starcut";
+        fs::copy_file(local, export_file);
+        choose(39700, 0);
+        require(!a.cut.preset->structure && s().get(15948).kind == ui::Kind::TextField, "plain track count missing");
+        a.cut.fields[0] = "Target-A";
+        a.cut.fields[7] = "96";
+        choose(39700, 1);
+        finish();
+        require(a.cut.fields[0] == "Target-A" && a.cut.fields[7] == "18" && a.cut.fields[8] == "2",
+                "loading preset overwrote the cut name or failed to restore parameters");
+        click(39701);
+        type(39722, "Changed");
+        click(39731);
+        require(s().get(39704).items[1] == "Linework / Second", "cancelled preset change was applied");
+        a.load_cut_preset(export_file, false);
+        finish();
+        image("cut-from-preset");
+        click(15904);
+        require(a.opening.valid(), "could not create a grouped cut");
+        a.opening.wait();
+        a.idle();
+        layout();
+        const auto made = tmp / "Target-A.clip";
+        require(fs::is_regular_file(made) && a.project.drawings().size() == 3 && a.project.resolve(animation, 1, 2) &&
+                    !a.project.resolve(animation, 0, 0),
+                "new cut put cels in the wrong group");
+        a.new_dialog();
+        a.cut.fields[0] = "Target-B";
+        a.load_cut_preset(made, false);
+        finish();
+        require(a.cut.fields[0] == "Target-B" && a.cut.fields[7] == "18" && a.cut.fields[9] == "1" &&
+                    a.cut.preset->structure->fixed.empty() && a.cut.preset->structure->stage.nodes.size() == 3,
+                "CLIP template retained its old cels or missed the group structure");
+        click(15902);
+        a.opts.settings = previous;
+        a.load(cut());
+        layout();
+    }
+    void clip_browser_import() {
+        stage = "drop images onto CLIP folders and filmstrip tracks";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        const auto path = tmp / "clip-files.clip";
+        CutSpec spec;
+        spec.width = 200;
+        spec.height = 120;
+        spec.tracks = 2;
+        spec.frames = 16;
+        spec.drawings = 1;
+        spec.vector = false;
+        auto draft = Project::create_cut(spec);
+        draft.add_drawing(animation, 1, 0, "1", false);
+        draft.seek(animation, 0, 0);
+        (void)draft.publish_clip(path, animation, false).get();
+        a.load(Project::open(path));
+        a.show_banks(animation, false);
+        a.seek_timeline(0, 0);
+        const auto panel = a.panels.layout.first(Panel::Filmstrip);
+        auto& placement = a.panels.layout;
+        placement.dock.float_view(panel, {546, 243, 417, 261});
+        layout();
+        wait_for_drawings();
+        const auto png = tmp / "Extra.png";
+        auto src = make_document(80, 64);
+        src.active_plane()->raster->set_pixel(30, 30, Pixel::rgba8(217, 80, 44));
+        auto codecs = default_batch_image_codecs();
+        write_file_atomic(png, codecs.find("png")->encode("png", src, {}, {}));
+        const auto first = a.project.active_id();
+        const auto sheet = encode_score(a.project.sheet()->data());
+        const auto initial = a.project.drawings().size();
+        auto drop = [&](P where, std::string shot) {
+            const auto old = a.project.drawings().size();
+            a.drop_file({{}, where, 0, {}, ui::DroppedFile::Phase::Hover});
+            require(a.cel_hover && a.cel_hover->valid && !a.paper_deck, "missing unexposed cel drop target");
+            auto key = a.cel_hover->to;
+            image(shot);
+            a.drop_file({utf8(png), where});
+            auto until = Clock::now() + 5s;
+            while (!a.cel_imports.empty() && Clock::now() < until) {
+                a.poll_cel_imports();
+                std::this_thread::yield();
+            }
+            if (a.project.drawings().size() != old + 1)
+                throw std::runtime_error("failed to import cel " + a.file_view.status);
+            require(a.project.active_id() == first && sheet == encode_score(a.project.sheet()->data()),
+                    "drop moved the exposure or the active drawing");
+            auto& added = a.project.drawings().back();
+            require(key.track.bank ? added.track == key.track.name && added.bank == key.track.bank
+                                   : added.loose_parent == key.parent,
+                    "drop landed on the wrong track");
+            const auto& data = added.document->data;
+            require(data.base.width() == 200 && data.base.height() == 120 &&
+                        data.active_plane()->raster->pixel(90, 58).a,
+                    "image was not centered on the original paper");
+            layout();
+        };
+        auto strip = s().bounds(a.panels.control(panel, ThumbStart).value());
+        drop({strip.x + 40, strip.y + 22}, "drop-film-horizontal");
+        placement.dock.float_view(panel, {624, 143, 280, 475});
+        placement.panels.at(panel).vertical = true;
+        layout();
+        strip = s().bounds(a.panels.control(panel, ThumbStart).value());
+        require(placement.panels.at(panel).vertical, "filmstrip did not turn vertical");
+        drop({strip.x + 22, strip.y + 50}, "drop-film-vertical");
+        placement.dock.dock(panel, ui::DockLayout::document, ui::DockEdge::Right, .2f);
+        layout();
+        click(FileMode);
+        layout();
+        require(a.browsing_clip() && s().contains(ClipFolderRows), "CLIP contents were replaced by disk entries");
+        auto row = [&](int n, float x) {
+            auto b = s().bounds(ClipFolderRows);
+            return P{b.x + x, b.y + 17 + 35 * n};
+        };
+        drop(row(0, 91), "drop-clip-root");
+        drop(row(1, 142), "drop-clip-track");
+        require(a.project.drawings().size() == initial + 4, "lost repeated imports");
+        auto where = row(2, 125);
+        press_at(where, 0, Device::Mouse, 2);
+        layout();
+        require(!a.file_view.open && !a.project.blank(), "double click did not open a CLIP cel");
+        auto& p = a.project;
+        p.finish_cut(p.publish_clip(path, animation, true).get());
+        auto q = Project::open(path);
+        require(q.drawings().size() == initial + 4 && q.sheet()->data().derived_layers.size() == 2 &&
+                    std::ranges::count_if(q.drawings(), [](const Drawing& d) { return bool(d.loose_parent); }) == 1,
+                "drop changed CLIP columns on reopen");
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        layout();
+    }
     void root_artwork() {
         stage = "open JPEG, PSD and CLIP from folder and ZIP roots";
         a.set_compact(false);
@@ -6650,6 +7487,39 @@ struct Run {
             const auto id = a.project.active_id();
             layout();
             wait_for_drawings();
+            const auto original_score = encode_score(a.project.sheet()->data());
+            const auto original_stage = a.project.stage();
+            const auto original_count = a.project.drawings().size();
+            const auto catalogue = film_groups(a.project, &a.workspace_listing());
+            auto other = std::ranges::find(catalogue, "other", &FilmGroup::key);
+            require(other != catalogue.end(), "root gallery missing from filmstrip");
+            auto loose = std::ranges::find(other->lanes, "root", &FilmLane::key);
+            require(loose != other->lanes.end() && !loose->column, "loose art has an invented exposure column");
+            auto picture =
+                std::ranges::find_if(loose->files, [](const fs::path& f) { return f.filename() == "Cover.JPG"; });
+            require(picture != loose->files.end(), "root photograph missing from Other");
+            const auto film = a.panels.layout.first(Panel::Filmstrip);
+            a.panels.layout.dock.float_view(film, {170, 230, 600, 228});
+            auto& strip = a.panels.layout.panels.at(film);
+            strip.film_category = "other";
+            strip.manual_page = true;
+            layout();
+            auto box = s().bounds(a.panels.control(film, ThumbStart).value());
+            P hit{box.x + 97 + 94 * float(picture - loose->files.begin()), box.y + 30};
+            press_at(hit);
+            require(a.opening.valid(), "clicking a loose photo did not open a separate drawing");
+            a.opening.wait();
+            a.idle();
+            layout();
+            require(a.project_serial != original && a.project.editable() && !a.project.sheet(),
+                    "root photo unexpectedly became a timing sheet");
+            a.close_session();
+            a.focus_project(original);
+            a.choose_layout(StudioLayout::standard());
+            layout();
+            require(a.project.drawings().size() == original_count && a.project.stage() == original_stage &&
+                        encode_score(a.project.sheet()->data()) == original_score,
+                    "browsing a root image changed registrations or exposures");
             click(FileMode);
             for (auto file : {"Cover.JPG", "Sketch.psd", "Board.clip"}) {
                 const auto name = fs::path(file);
@@ -9185,6 +10055,16 @@ struct Run {
                     s().bounds(Canvas) == original_view,
                 "glass obscured the panned paper or canvas stole panel input");
         image("canvas-under-glass");
+        const auto prior_pan = a.pan;
+        const auto point = P{s().viewport().w * .5f, center(s().bounds(HomeButton)).y};
+        a.pan = {point.x - center(a.canvas_view).x, point.y - center(a.canvas_view).y};
+        s().invalidate();
+        const auto at_bottom = s().paint(1);
+        status_above_drawing(at_bottom, a.assembled);
+        image("canvas-under-status");
+        a.pan = prior_pan;
+        s().invalidate();
+        s().paint(1);
         const auto old_paper = a.paper;
         const auto old_pose = a.paper_transform;
         auto aligned = [&] {
@@ -9361,6 +10241,7 @@ struct Run {
                 "too-small exposures should omit their numbers");
     }
     void timeline_navigation() {
+        a.set_timeline_edit(true);
         stage = "timeline slider, view range, context actions and two-finger zoom";
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
@@ -9549,7 +10430,9 @@ struct Run {
         mouse.position = cell(7);
         mouse.button = 3;
         s().dispatch(mouse);
-        require(s().popup() == a.panels.control(view, TimeStart), "missing secondary click menu");
+        require(s().popup() == a.panels.control(view, TimeStart) &&
+                    a.timeline_selection == std::set<App::TimelineCell>{{0, 12}} && a.frame == 15,
+                "secondary click did not select the new cell before showing the menu");
         key(Key::Down);
         key(Key::Return);
         require(!s().popup() && a.range_end == 12, "out point must use context location");
@@ -9898,6 +10781,7 @@ struct Run {
             require(paper != output.draws.end() && glass != output.draws.end() && paper < glass &&
                         !s().bounds(Canvas).contains(at) && s().hit(at) != Canvas && a.playing,
                     "playback left the glass backdrop or captured the timeline");
+            status_above_drawing(output, a.playing_picture);
             image("playback-behind-glass");
             a.pan = pan;
             a.zoom = zoom;
@@ -12862,7 +13746,7 @@ struct Run {
         grab({76, 10});
         grab({77 + 85.f * row, 78});
         panel.vertical = false;
-        a.move_display_row(lane->id, row + 2);
+        a.move_stage_rows(a.stage_transfer(lane->id), 0, lines.at(row + 1).id, true);
         require(a.preview_media().size() == 2 && a.preview_media()[0].id == other &&
                     a.project.media().tracks()[0].id == movie && a.project.media().revision() == version,
                 "video display order changed the media list or did not follow the timeline");
@@ -13164,7 +14048,27 @@ struct Run {
             auto paper = a.panels.control(id, TimelinePaper);
             require(paper.has_value(), "no paper-color footer on compact grid");
             const auto old = a.project.paper_color();
-            click(*paper, Device::Mouse);
+            auto visible = a.panels.control(id, TimelinePaperEye);
+            auto opacity = a.panels.control(id, TimelinePaperOpacity);
+            require(visible && opacity, "compact timeline lacks paper visibility or opacity");
+            const auto old_page = a.project.clip_paper();
+            require(old_page && old_page->visible, "fixture started without paper");
+            click(*visible, Device::Touch);
+            require(!a.project.clip_paper()->visible && paper_background(a.project)->a == 0,
+                    "paper eye retained its matte");
+            click(*a.panels.control(id, TimelinePaperEye), Device::Pen);
+            auto slider = s().bounds(*a.panels.control(id, TimelinePaperOpacity));
+            auto dot = center(slider);
+            pointer(Input::Down, Device::Pen, dot);
+            require(a.preview_paper && a.preview_paper->opacity == 128 && a.project.clip_paper() == old_page,
+                    "paper opacity did not preview while the pen was held");
+            pointer(Input::Up, Device::Pen, dot);
+            layout();
+            require(!a.preview_paper && a.project.clip_paper()->opacity == 128 && a.replay_edit(false) &&
+                        a.project.clip_paper() == old_page,
+                    "one paper adjustment was not a single undo");
+            layout();
+            click(*a.panels.control(id, TimelinePaper), Device::Mouse);
             require(s().contains(ColorPickDial), "timeline paper has no color picker");
             auto dial = s().bounds(ColorPickDial);
             P sample{dial.x + .43f * dial.w, dial.y + .33f * dial.h};
@@ -14646,7 +15550,7 @@ struct Run {
         };
         auto row = [&](const char* k) -> Id {
             for (auto& [_, id] : a.panels.controls.at(view))
-                if (s().get(id).tip == tr(k))
+                if (s().get(id).tip == tr(k) || s().get(id).accessible_name == tr(k))
                     return id;
             return 0;
         };
@@ -14695,6 +15599,17 @@ struct Run {
         require(group_eye.x == layer_eye.x && group_check.x == layer_check.x && group_eye.x < group_check.x &&
                     s().bounds(row("layers.fold_group")).x > group_check.x + 32,
                 "folder/child eye and check columns shifted with indentation");
+        press_at(center(group_eye));
+        wait();
+        require(!dest.layers.front().appearance.visible() && !a.artwork_visible() && !a.supports(Tool::Pen),
+                "a selected drawing remained editable inside a hidden group");
+        const auto hidden = a.project.key(first);
+        require(a.edit_command("EDIT_CLEAR") && a.project.current(hidden),
+                "clearing a hidden target changed the document");
+        press_at(center(layer_eye), ui::Command | ui::Alt);
+        wait();
+        require(dest.layers.front().appearance.visible() && a.artwork_visible() && a.supports(Tool::Pen),
+                "group reveal failed to restore the hidden layer and its ancestors");
         auto find_group = row("layers.drag_group");
         click(find_group);
         layout();
@@ -16982,11 +17897,76 @@ struct Run {
         for (auto& preset : members)
             a.shelf_drop(preset, orb_group(Tool::Pen), SIZE_MAX, false);
         require(a.orb_choices(box, true).empty(), "last moved subtool still appears in original box");
-        a.rename_shelf_item({Tool::Mix, {}, {}}, "Fresh mix", true);
+        a.create_shelf_item(source, {Tool::Mix, {}, {}}, {Tool::Mix, {}}, false);
+        layout();
+        require(a.shelf_creation && s().modal() == Dlg, "missing new subtool dialog in an empty toolbox");
+        auto name = s().get(39204).on_event;
+        s().set_text(39204, "Fresh mix");
+        name(s(), 39204, {Input::Change});
+        image("new-subtool");
+        click(39210);
         auto added = a.orb_choices(box, true);
         require(added.size() == 1 && added.front().title == "Fresh mix" &&
                     a.keys.slot(added.front().slot)->target() == Tool::Mix,
                 "new subtool appeared outside empty box");
+        stage = "name, input, output and factory controls in the destination toolbox";
+        auto choose_row = [&](Id id, std::string title) {
+            auto& field = s().get(id);
+            auto it = std::ranges::find(field.items, title);
+            if (it == field.items.end())
+                throw std::runtime_error("Missing tool option " + title);
+            s().set_value(id, it - field.items.begin());
+            auto fn = field.on_event;
+            fn(s(), id, {Input::Change});
+            layout();
+        };
+        auto name_new = [&](std::string text) {
+            s().set_text(39204, text);
+            auto fn = s().get(39204).on_event;
+            fn(s(), 39204, {Input::Change});
+        };
+        const auto original_count = a.keys.subtools.size();
+        click(ctl(pen, 26760));
+        require(s().modal() == Dlg && s().contains(39207), "the New action did not open the input dialog");
+        name_new("Test boxed join");
+        choose_row(39205, tr("shelf.correction"));
+        choose_row(39206, tr("layout.connect_lines"));
+        choose_row(39207, tr(input_name(Form::Box)));
+        auto destination = a.panels.layout.panels.at(pen).shown_box;
+        require(s().get(39204).text == "Test boxed join", "changing output overwrote an entered name");
+        image("custom-subtool");
+        click(39210);
+        const auto boxed_id = std::string(a.keys.current(Tool::Join));
+        const auto* boxed = a.keys.slot(boxed_id);
+        require(!s().modal() && boxed && boxed->title == "Test boxed join" &&
+                    toolbox_id(boxed->shelf(), boxed->shelf_group) == destination &&
+                    boxed->options.joint.range.pen_type == 1 && boxed->options.process.input == Form::Box,
+                "created subtool lost its name, input or destination");
+        a.keys.edit_slot("native/join/smart")->options.joint.gap_mm = 1.7;
+        click(ctl(pen, 26767));
+        choose_row(39205, orb_group(Tool::Join).label());
+        choose_row(39206, tr("shelf.smartJoin"));
+        image("default-subtool");
+        click(39210);
+        auto added_smart = std::string(a.keys.current(Tool::Join));
+        StrokeOptions live;
+        auto reopened = InputProfile::decode(a.keys.encoded(a.options), live);
+        reopened.contact(added_smart, live);
+        require(a.keys.subtools.size() == original_count + 2 && added_smart != boxed_id && live.physical_width &&
+                    live.joint.gap_mm == 8 && live.joint.correction_mm == 5 && live.joint.range.pen_width_mm == 5 &&
+                    live.joint.range.pen_type == 0 && live.join_controls.at(JoinParameter::Weight).flags == 16 &&
+                    reopened.slot("native/join/smart")->options.joint.gap_mm == 1.7 &&
+                    reopened.slot(boxed_id)->options.process.input == Form::Box,
+                "adding a default reused a personal tool or lost the saved input");
+        reopened.contact("native/join", live);
+        require(!live.joint.correct_join && live.join_controls.empty(),
+                "switching to the classic connector retained pressure fitting");
+        click(ctl(pen, 26760));
+        name_new(" ");
+        click(39210);
+        require(a.shelf_creation && !s().get(39208).text.empty(), "blank tool name was accepted");
+        click(39209);
+        require(!a.shelf_creation && a.keys.subtools.size() == original_count + 2, "cancel created a partial subtool");
         a.key_editor.reset();
         a.shortcuts_open = false;
         a.set_compact(true);
@@ -17128,7 +18108,7 @@ struct Run {
         // The four core line corrections stay directly accessible.
         const auto& ring = a.liquid.satellites.at(correction);
         auto join = std::ranges::find_if(
-            ring, [&](Id button) { return s().get(button).accessible_name == tool_name(Tool::Join); });
+            ring, [&](Id button) { return s().get(button).accessible_name == tr("shelf.smartJoin"); });
         require(join != ring.end(), "join missing from the correction ring");
         tap_member(correction, std::size_t(join - ring.begin()));
         require(a.options.tool == Tool::Join && a.orb_family(hand).tag == "hand", "pin followed the other tool");
@@ -17623,6 +18603,7 @@ struct Run {
     }
     void track_preview_controls() {
         stage = "per-track edit overlays and actual composited pixels";
+        a.set_timeline_edit(false);
         auto example = example_cut();
         CutSpec spec;
         spec.name = "Preview";
@@ -17722,7 +18703,8 @@ struct Run {
         require(a.other_exposures().size() == 1 && a.other_exposures().front().id == b, "zero-opacity layer present");
         set(rowC + 2, 100);
         click(TrackFlyoutRow + 1);
-        require(a.project.current(current) && a.project.editable(), "hiding a track masked its active drawing");
+        require(a.project.current(current) && a.project.editable() && !a.artwork_visible() && !a.supports(Tool::Pen),
+                "hiding a track switched drawings or allowed a stroke on the hidden cel");
         key(Key::Escape);
         require(!a.track_popover && !s().modal() && a.project.current(current) &&
                     encode_score(a.project.sheet()->data()) == before && !a.project.modified() &&
@@ -17779,6 +18761,7 @@ struct Run {
         layout();
     }
     void combined_timeline() {
+        a.set_timeline_edit(false);
         stage = "combined timeline, independent banks and live layers";
         const auto all = a.preferences_.all_tracks;
         const auto alpha = a.preferences_.background_opacity, ink = a.ink_colors[a.ink_index];
@@ -17909,21 +18892,28 @@ struct Run {
                 "a preview action edited the source sheet");
         a.open_pager_settings();
         layout();
-        require(s().contains(25216) && s().get(25216).items.size() >= 5, "missing pager track choices");
-        auto choose_track = [&](int index) {
-            s().set_value(25216, index);
+        require(s().contains(25216) && s().get(25216).items.size() == 4, "expected only three exposed tracks");
+        auto choose_track = [&](std::string_view name) {
+            const auto& choices = s().get(25216).items;
+            const auto item = std::ranges::find(choices, name);
+            require(item != choices.end(), "pager did not show the folder path");
+            s().set_value(25216, item - choices.begin());
             auto f = s().get(25216).on_event;
             f(s(), 25216, {Input::Change});
             click(25214, Device::Mouse);
         };
         const auto active_frame = a.frame;
-        choose_track(4);
+        choose_track("Key Animation / B");
         require(a.track == 1 && a.bank == keybank && a.frame == active_frame && a.project.active_id() == upper,
                 "pager track choice did not keep the frame");
         a.open_pager_settings();
         layout();
-        choose_track(1);
+        choose_track("Inbetween / A");
         require(a.track == 0 && a.bank == animation && a.frame == active_frame, "pager did not return to animation");
+        require(!a.track_eye(a.stage_listing().lines.at(0)) && a.track_eye(a.stage_listing().lines.at(2)),
+                "pager did not synchronize the workspace eyes");
+        a.show_banks(animation, true);
+        layout();
         stage = "combined timeline, independent banks and live layers";
         press({b.x + 38, b.y + 37});
         require(a.bank == keybank && a.both_banks && a.project.active_id() == original && pixel(90) == blue &&
@@ -18085,52 +19075,62 @@ struct Run {
         a.hide_panels = false;
         a.reset_view();
         a.select_tool(Tool::Join);
-        a.keys.native_units[Tool::Join] = false;
-        a.keys.joint.correct_join = true;
-        a.keys.joint.gap_px = 22;
-        a.keys.joint.correction_px = 72;
-        a.keys.joint.range.pen_type = 0;
-        a.keys.joint.range.pen_width_px = 47;
-        a.keys.joint.range.pressure_on = 0;
-        auto& curve = a.options.join_controls[JoinParameter::Distance];
+        auto* smart = a.keys.edit_slot(a.keys.current(Tool::Join));
+        require(smart && smart->id == "native/join/smart" && smart->size_metric == true &&
+                    smart->options.joint.correct_join && smart->options.joint.allow_different &&
+                    smart->options.joint.range.pen_width_mm == 5 && smart->options.joint.gap_mm == 8 &&
+                    smart->options.joint.correction_mm == 5 && smart->options.joint.endpoint_weight == 2.4 &&
+                    smart->options.join_controls.at(JoinParameter::Distance).flags == 16 &&
+                    smart->options.join_controls.at(JoinParameter::Weight).flags == 16,
+                "default intelligent line connection did not have independent pressure settings");
+        smart->size_metric = false;
+        auto& joint = smart->options.joint;
+        joint.gap_px = 22;
+        joint.correction_px = 72;
+        joint.range.pen_type = 0;
+        joint.range.pen_width_px = 47;
+        joint.range.pressure_on = 0;
+        auto& curve = smart->options.join_controls[JoinParameter::Distance];
         curve.flags = 16;
         curve.pressure.points = {{0, 0}, {1, 1}};
         layout();
         wait_for_drawings();
-        a.menu_action("SHOW/pressure-ir");
-        layout();
-        const auto view = a.panels.layout.first(Panel::PressureIR);
-        auto get = [&](Id local) { return a.panels.control(view, local).value(); };
-        auto set = [&](Id local, double value) {
-            auto id = get(local);
-            s().set_value(id, value);
-            auto fn = s().get(id).on_event;
-            fn(s(), id, {Input::Change});
+        if (developer_panels()) {
+            a.menu_action("SHOW/pressure-ir");
             layout();
-        };
-        require(view && s().contains(get(39102)), "Developer menu did not open the pressure monitor");
-        auto test = center(s().bounds(get(39102)));
-        pointer(Input::Down, Device::Mouse, test);
-        pointer(Input::Move, Device::Mouse, {test.x, test.y - 28});
-        pointer(Input::Up, Device::Mouse, test);
-        set(39106, 1);
-        set(39107, 1);
-        set(39103, 2.5);
-        set(39104, 27);
-        click(get(39109));
-        set(39103, 1.25);
-        click(get(39108));
-        auto config = Preferences::read(a.opts.settings);
-        require(config.ir_settings.knee == 1.25 && config.ir_default.knee == 2.5 && config.ir_default.slope == 27 &&
-                    config.ir_settings.log_time && config.ir_settings.log_amplitude,
-                "pressure IR saved settings and defaults were coupled");
-        click(get(39110));
-        require(s().get(get(39103)).value == 2.5, "IR reset did not use the stored default");
-        image("pressure-ir-log");
-        set(39106, 0);
-        set(39107, 0);
-        set(39103, 3.);
-        set(39104, 20.);
+            const auto view = a.panels.layout.first(Panel::PressureIR);
+            auto get = [&](Id local) { return a.panels.control(view, local).value(); };
+            auto set = [&](Id local, double value) {
+                auto id = get(local);
+                s().set_value(id, value);
+                auto fn = s().get(id).on_event;
+                fn(s(), id, {Input::Change});
+                layout();
+            };
+            require(view && s().contains(get(39102)), "Developer menu did not open the pressure monitor");
+            auto test = center(s().bounds(get(39102)));
+            pointer(Input::Down, Device::Mouse, test);
+            pointer(Input::Move, Device::Mouse, {test.x, test.y - 28});
+            pointer(Input::Up, Device::Mouse, test);
+            set(39106, 1);
+            set(39107, 1);
+            set(39103, 2.5);
+            set(39104, 27);
+            click(get(39109));
+            set(39103, 1.25);
+            click(get(39108));
+            auto config = Preferences::read(a.opts.settings);
+            require(config.ir_settings.knee == 1.25 && config.ir_default.knee == 2.5 && config.ir_default.slope == 27 &&
+                        config.ir_settings.log_time && config.ir_settings.log_amplitude,
+                    "pressure IR saved settings and defaults were coupled");
+            click(get(39110));
+            require(s().get(get(39103)).value == 2.5, "IR reset did not use the stored default");
+            image("pressure-ir-log");
+            set(39106, 0);
+            set(39107, 0);
+            set(39103, 3.);
+            set(39104, 20.);
+        }
         auto pen = [&](Input type, double y, float pressure, unsigned ms, double x = 200.) {
             ui::Event ev{type, Device::Pen, 19};
             const auto xy = a.transform_view().map({x, y});
@@ -18185,7 +19185,7 @@ struct Run {
         require(a.highlighted_ends().empty() && art.data.layers.at(art.data.current_layer).specific == before,
                 "cancelled preview changed native geometry");
         stage = "axis-only pressure on a rectangular join range";
-        a.keys.joint.range.pen_type = 1;
+        joint.range.pen_type = 1;
         layout();
         pen(Input::Down, 55, .25f, 0, 181);
         pen(Input::Move, 164, .25f, 50, 220);
@@ -18197,7 +19197,7 @@ struct Run {
         require(a.highlighted_ends().empty() && art.data.layers.at(art.data.current_layer).specific == before,
                 "cancelling a rectangular join changed the drawing");
         stage = "retract polygon join vertices";
-        a.keys.joint.range.pen_type = 2;
+        joint.range.pen_type = 2;
         layout();
         unsigned ms = 2000;
         for (auto pt : {P{180, 55}, P{220, 55}, P{220, 165}, P{180, 165}}) {
@@ -18211,6 +19211,67 @@ struct Run {
         a.back_polygon();
         require(a.polygon_pending() && a.highlighted_ends().empty(), "retracted polygon retained old join ends");
         a.cancel();
+        stage = "live cross-plane join on a shifted correction layer";
+        auto page = Project::create(400, 230, 254, 1);
+        auto& drawing = *page.active().document;
+        auto& layers = drawing.data.layers;
+        auto another = Project::create(400, 230, 254, 1);
+        layers.push_back(another.active().document->data.layers.front());
+        layers[1].family = 0x24400000;
+        layers[1].common.flags[4] = 1;
+        layers[1].common.opacity = 50;
+        layers[1].common.color = 0xffffffffffffcb20ull;
+        layers[1].common.x = 9;
+        layers[1].common.y = -4;
+        const auto main = layers[0].planes.size() - 1;
+        for (std::size_t i : {0u, 1u}) {
+            page.select_plane(i, i ? 0 : main);
+            StrokeOptions opts;
+            opts.pen.sampling = opts.pen.pressure = opts.pen.magnet = false;
+            opts.pen.width_px = 4;
+            auto pt = [=](double t) {
+                return ContinuousViewPoint{std::lerp(i ? 205. : 40., i ? 350. : 194., t), i ? 106. : 101.};
+            };
+            Gesture g(page, opts, {pt(0), 1});
+            for (int n = 1; n < 32; ++n)
+                g.feed({pt(n / 32.), 1});
+            require(g.finish({pt(1.), 1}), "cross-plane preview fixture");
+        }
+        const auto stationary = layers[0].specific, initial = layers[1].specific;
+        a.load(std::move(page));
+        a.reset_view();
+        a.choose_tool(Tool::Join, "native/join/smart");
+        for (auto both : {false, true}) {
+            auto& connector = a.keys.edit_slot("native/join/smart")->options.joint;
+            connector.range.pen_type = both ? 1 : 0;
+            if (both)
+                a.toggle_art(0, main);
+            layout();
+            wait_for_drawings();
+            pen(Input::Down, 88, .8f, ms, both ? 186. : 200.);
+            pen(Input::Move, 119, .8f, ms + 30, both ? 216. : 200.);
+            auto until = Clock::now() + 5s;
+            do {
+                a.idle();
+                s().paint();
+                if (a.highlighted_ends().size() == (both ? 2u : 1u))
+                    break;
+                std::this_thread::yield();
+            } while (Clock::now() < until);
+            const auto ends = a.highlighted_ends();
+            require(ends.size() == (both ? 2u : 1u) && (both || ends.front().front().x > 200) &&
+                        layers[0].specific == stationary && layers[1].specific == initial,
+                    "preview changed the reference or highlighted the wrong side of a correction join");
+            image(both ? "join-checked" : "join-single");
+            pen(Input::Up, 119, 0, ms + 70, both ? 216. : 200.);
+            settle_ink();
+            require(layers[1].specific != initial && (layers[0].specific != stationary) == both,
+                    "queued join did not commit exactly the checked sides");
+            require(a.command(RETAS_UNDO) == RETAS_OK && layers[0].specific == stationary &&
+                        layers[1].specific == initial,
+                    "cross-plane worker left part of a join on undo");
+            ms += 250;
+        }
         a.opts.settings = settings;
         a.opts.demo = demo;
         a.choose_layout(StudioLayout::standard());
@@ -18285,6 +19346,10 @@ struct Run {
         };
         const auto original = lines();
         require(original.size() == 2, "correction range fixture");
+        a.choose_tool(Tool::Join, "native/join");
+        auto classic = [&]() -> StrokeOptions& { return a.keys.edit_slot("native/join")->options; };
+        require(!classic().joint.correct_join && classic().join_controls.empty(),
+                "classic connector inherited the default correction dynamics");
         use(Tool::Join);
         toggle(24600);
         enter(24612, "38");
@@ -18298,55 +19363,63 @@ struct Run {
         enter(24627, "7");
         toggle(24629);
         toggle(24614);
-        require(!s().get(control(24618)).enabled && !s().get(control(24621)).enabled && a.keys.joint.gap_px == 8 &&
-                    a.keys.joint.line_width_px == 3,
+        require(!s().get(control(24618)).enabled && !s().get(control(24621)).enabled && classic().joint.gap_px == 8 &&
+                    classic().joint.line_width_px == 3,
                 "gather did not retain standard values");
         toggle(24601);
         toggle(24614);
         enter(24618, "1.3");
         enter(24622, "0.5");
         enter(24627, "2.1");
-        require(a.keys.joint.gap_px == 8 && a.keys.joint.gap_mm == 1.3 && a.keys.joint.line_width_mm == .5 &&
-                    a.keys.joint.smooth_dist_mm == 2.1 && a.keys.joint.smooth_line &&
-                    a.keys.joint.range.sync_view_scale && a.keys.joint.range.pressure_on &&
-                    a.keys.joint.range.pen_width_px == 38,
+        require(classic().joint.gap_px == 8 && classic().joint.gap_mm == 1.3 && classic().joint.line_width_mm == .5 &&
+                    classic().joint.smooth_dist_mm == 2.1 && classic().joint.smooth_line &&
+                    classic().joint.range.sync_view_scale && classic().joint.range.pressure_on &&
+                    classic().joint.range.pen_width_px == 38,
                 "join parameter changed the inactive unit");
         image("join-options");
         toggle(24691);
+        require(classic().joint.scope == JoinScope::Visible, "join did not default to visible vector planes");
+        set(24752, int(JoinScope::References));
+        require(classic().joint.scope == JoinScope::References &&
+                    a.keys.slot("native/join/smart")->options.joint.scope == JoinScope::Visible,
+                "join scope changed a different subtool");
         enter(24694, "3.2");
         enter(24698, "6");
-        require(a.keys.joint.correct_join && a.keys.joint.correction_mm == 3.2 && a.keys.joint.endpoint_weight == 6 &&
-                    a.keys.joint.gap_mm == 1.3,
+        require(classic().joint.correct_join && classic().joint.correction_mm == 3.2 &&
+                    classic().joint.endpoint_weight == 6 && classic().joint.gap_mm == 1.3,
                 "curve fitting overwrote the reach between lines");
         toggle(24600);
         enter(24694, "27");
-        require(a.keys.joint.correction_px == 27 && a.keys.joint.correction_mm == 3.2,
+        require(classic().joint.correction_px == 27 && classic().joint.correction_mm == 3.2,
                 "correction length did not preserve both units");
         image("weighted-join");
         constexpr Id response = (Id(1) << 43) + 1024;
         toggle(24748);
         set(response + 3, 1);
         set(response + 6, 17);
-        require(a.options.join_controls.at(JoinParameter::Distance).flags == 16 &&
-                    std::abs(a.options.join_controls.at(JoinParameter::Distance).minimum - .17) < 1.e-6 &&
-                    !a.options.join_controls.contains(JoinParameter::Weight),
+        require(classic().join_controls.at(JoinParameter::Distance).flags == 16 &&
+                    std::abs(classic().join_controls.at(JoinParameter::Distance).minimum - .17) < 1.e-6 &&
+                    !classic().join_controls.contains(JoinParameter::Weight),
                 "pressure response edited another control");
         image("join-pressure-distance");
         toggle(24749);
         set(response + 1, 1);
         set(response + 3, 1);
         set(response + 9, 175);
-        auto& weight = a.options.join_controls.at(JoinParameter::Weight);
+        auto& weight = classic().join_controls.at(JoinParameter::Weight);
         require(weight.flags == 32 && weight.tilt_max == 1.75 && weight.tilt.points.size() == 2,
                 "tilt response failed to publish independently");
         StrokeOptions reloaded_join;
         auto restored = InputProfile::decode(a.keys.encoded(a.options), reloaded_join);
-        require(reloaded_join.join_controls.at(JoinParameter::Weight).tilt_max == 1.75 &&
-                    reloaded_join.join_controls.at(JoinParameter::Distance).pressure.points.size() == 2 &&
-                    restored.joint.correction_px == 27,
+        require(restored.slot("native/join")->options.join_controls.at(JoinParameter::Weight).tilt_max == 1.75 &&
+                    restored.slot("native/join")
+                            ->options.join_controls.at(JoinParameter::Distance)
+                            .pressure.points.size() == 2 &&
+                    restored.slot("native/join")->options.joint.correction_px == 27 &&
+                    restored.slot("native/join")->options.joint.scope == JoinScope::References,
                 "join dynamics did not survive reloading preferences");
         toggle(24749);
-        a.options.join_controls.clear();
+        classic().join_controls.clear();
         toggle(24601);
         toggle(24691);
         toggle(24605);
@@ -18393,9 +19466,9 @@ struct Run {
                 "width amount or factors lost");
         StrokeOptions saved;
         auto loaded = InputProfile::read(a.binding_path(), saved);
-        require(loaded.joint == a.keys.joint && loaded.smooth == a.keys.smooth && saved.width == a.options.width &&
-                    saved.push.power == 11 && saved.push.area_mm == a.options.push.area_mm &&
-                    saved.push.mode == LinePushMode::FixedFarEnd,
+        require(loaded.slot("native/join")->options.joint == classic().joint && loaded.smooth == a.keys.smooth &&
+                    saved.width == a.options.width && saved.push.power == 11 &&
+                    saved.push.area_mm == a.options.push.area_mm && saved.push.mode == LinePushMode::FixedFarEnd,
                 "line properties did not survive a fresh profile read");
         auto pt = [&](float x, float y) {
             auto r = a.paper;
@@ -18536,7 +19609,7 @@ struct Run {
         layout();
         require(a.brush_width(Tool::Pen, 1) == 21, "brush resize ignored the routed line-push radius");
         method(26670, tr("layout.connect_lines"));
-        require(a.brush_width(Tool::Join, 1) == 23 && a.keys.joint.range.pen_width_px == 38,
+        require(a.brush_width(Tool::Join, 1) == 23 && classic().joint.range.pen_width_px == 38,
                 "a routed join overwrote the base join radius or did not reload");
         method(26670, tr("layout.smooth_line"));
         require(s().get(control(24632)).text == "17" && selected_method(25511) == tr(input_name(Form::Lasso)) &&
@@ -18568,7 +19641,7 @@ struct Run {
         require(lines().size() == 4, "separate endpoints for the join gesture");
         use(Tool::Join);
         toggle(24600);
-        if (!a.keys.joint.gather_vector_edge)
+        if (!classic().joint.gather_vector_edge)
             toggle(24614);
         for (int mode = 0; mode < 4; ++mode) {
             toggle(24603 + mode);
@@ -18684,7 +19757,7 @@ struct Run {
         click(919);
         auto profile = InputProfile::read(a.binding_path(), saved);
         require(profile.transform_frame_mask == 2 && profile.transform_points_mask == 4 &&
-                    !profile.transform_ring_mask && profile.joint == a.keys.joint,
+                    !profile.transform_ring_mask && profile.slot("native/join")->options.joint == classic().joint,
                 "saving transform modifiers lost mappings or correction settings");
     }
     void non_canvas_history() {
@@ -19651,6 +20724,9 @@ struct Run {
         paper_actions();
         advanced_selection();
         sheet_image_fixture();
+        clip_browser_import();
+        preset_editor();
+        working_strip_import();
         project_files();
         unlink_files_and_cancel_exposures();
         splitter_cursors();
@@ -19678,6 +20754,7 @@ struct Run {
         automatic_originals();
         track_preview_controls();
         combined_timeline();
+        stage_drag();
         correction_tools();
         join_preview();
         point_controls();
@@ -19758,7 +20835,7 @@ int main(int argc, char** argv) {
         const bool on_paths = argc == 4 && std::string_view(argv[2]) == "--paths";
         const bool on_detail = argc == 4 && std::string_view(argv[2]) == "--detail";
         const bool on_edits = (argc == 3 || argc == 4) && std::string_view(argv[2]) == "--edits";
-        const bool on_stage = argc == 4 && std::string_view(argv[2]) == "--stage-ui";
+        const bool on_stage = argc >= 4 && std::string_view(argv[2]) == "--stage-ui";
         const bool on_open_ui = argc == 4 && std::string_view(argv[2]) == "--open-ui";
         const bool on_play_ui = argc == 4 && std::string_view(argv[2]) == "--play-ui";
         const bool on_controls = argc == 4 && std::string_view(argv[2]) == "--controls";
@@ -19921,6 +20998,9 @@ int main(int argc, char** argv) {
                 } else if (on_files) {
                     r.moved_recent();
                     r.root_artwork();
+                    r.clip_browser_import();
+                    r.preset_editor();
+                    r.working_strip_import();
                     r.project_files();
                     r.unlink_files_and_cancel_exposures();
                     r.combined_timeline();
@@ -19941,6 +21021,9 @@ int main(int argc, char** argv) {
                     r.line_batch();
                     r.local_browser();
                 } else if (on_stage) {
+                    for (int i = 4; i < argc; ++i)
+                        r.group_document(fs::absolute(path_of(argv[i])));
+                    r.stage_drag();
                     r.camera_controls();
                     r.browse_layered_reference();
                     r.dual_gallery(r.tmp / "subview.clip");

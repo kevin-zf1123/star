@@ -47,6 +47,10 @@ std::pair<int, int> paper_size(const Project& p) {
 void App::edit_stage(StageId id) {
     if (!project.sheet() || motion || !id || gesture)
         return;
+    if (!timing_edit) {
+        message(tr("timeline.editHint"));
+        return;
+    }
     auto& tree = stage_listing().tree;
     auto n = tree.find(id);
     if (!n)

@@ -52,7 +52,8 @@ struct MoviePlan {
     std::string title;
     static MoviePlan capture(const Project&, std::span<const MotionTrack>, std::size_t first, std::size_t last,
                              const MoviePreferences&, std::shared_ptr<FrameStore>,
-                             std::optional<MediaClip> native_audio, std::span<const ExposureStyle> styles = {});
+                             std::optional<MediaClip> native_audio, std::span<const ExposureStyle> styles = {},
+                             const TimelineStage* preview = nullptr);
     fs::path write(const MovieTarget&, MovieStatus&, const fs::path& worker, unsigned threads) &&;
 };
 class MovieQueue {

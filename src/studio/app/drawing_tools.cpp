@@ -383,6 +383,7 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
             edit.joint = keys.joint;
             edit.smooth = keys.smooth;
             keys.contact(contact_subtool, edit, effective_tool);
+            capture_join_targets(edit);
             range_stroke = std::make_shared<RangeStroke>(doc, edit, effective_tool, keys, at, pressure_value,
                                                          paper.w / doc.data.base.width());
         } else if (range_stroke)
@@ -739,6 +740,12 @@ bool App::edit_command(std::string_view command) {
         return false;
     auto& doc = *project.active().document;
     auto& data = doc.data;
+    if ((command == "EDIT_CLEAR" || command == "EDIT_CUT" || command == "EDIT_SELECTPASTE" ||
+         command == "EDIT_JOINTLINE" || command == "FILTER_DUST") &&
+        !artwork_visible()) {
+        message(tr("layers.hiddenTarget"));
+        return true;
+    }
     const bool implicit = !doc.region_selection.active() && preferences_.implicit_canvas;
     const bool mixed = !checked_art().empty();
     // Do not publish a synthetic selection or make Select All a separate

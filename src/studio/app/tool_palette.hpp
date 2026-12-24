@@ -3,6 +3,12 @@
 #include "input.hpp"
 
 namespace retas::studio {
+struct OutputChoice {
+    const ToolRecipe* recipe;
+    std::string group, label;
+};
+std::vector<OutputChoice> creation_outputs(const ToolRecipe* selected);
+std::string form_title(const ToolRecipe&, Form);
 inline ToolSymbol mark_for(const InputProfile& keys, std::string_view id) {
     if (auto style = keys.tool_symbols.find(id); style != keys.tool_symbols.end())
         return style->second;

@@ -1,6 +1,8 @@
 #include "retas/brush/engine.hpp"
 #include "retas/capacity.hpp"
 #include "vector_joint_line.hpp"
+#include "vector_joint_end.hpp"
+#include "vector_joint_plan.hpp"
 #include "vector_graph_edit.hpp"
 #include "../geometry/vector_curve_query.hpp"
 #include "vector_joint_connect.hpp"
@@ -31,27 +33,6 @@ int sar(int a, int b) {
     const auto n = std::bit_cast<std::int32_t>(std::uint32_t(a) + std::uint32_t(b));
     return n >= 0 ? n / 2 : -int((-(std::int64_t)n + 1) / 2);
 }
-P pos(Editor& e, int id) {
-    const auto& v = e.vertex(id);
-    return {v.x, v.y};
-}
-struct End {
-    int line, model, sub, vertex;
-    bool start, physical_start;
-    std::size_t plane;
-};
-End endpoint(Editor& e, int lc, bool start, std::size_t plane) {
-    const auto& l = e.line(lc);
-    if (l.members.empty())
-        throw std::invalid_argument("JointLine requires nonempty LC members");
-    const auto member = start ? l.members.front() : l.members.back();
-    const auto& m = e.model(member.model);
-    if (m.subcurves.empty())
-        throw std::invalid_argument("JointLine requires nonempty MC subcurves");
-    const bool physical = (member.selector != 0) == start;
-    const int sc = physical ? m.subcurves.front() : m.subcurves.back();
-    return {lc, member.model, sc, physical ? e.sub(sc).vertex_a : e.sub(sc).vertex_b, start, physical, plane};
-}
 bool attached(Editor&, const End&);
 VectorBounds bounds(const Curve& c) {
     VectorBounds b{std::min(c.start.x, c.end.x), std::min(c.start.y, c.end.y),
@@ -79,14 +60,15 @@ Curve live_curve(Editor& e, const VectorModelCurve& model, int sub) {
     const auto& curve = e.sub(sub);
     return {pos(e, curve.vertex_a), {curve.control_x, curve.control_y}, pos(e, curve.vertex_b), bool(model.flags & 1)};
 }
-std::optional<QueryHit> query(Editor& e, std::size_t current, const Curve* probe, P point, int radius, int excluded) {
+std::optional<QueryHit> query(Editor& e, std::size_t current, const Curve* probe, P point, int radius, int excluded,
+                              bool local_only = false) {
     std::optional<QueryHit> result;
     float first = 1;
     int distance = radius * radius;
     const auto roi = probe ? bounds(*probe) : VectorBounds{};
     for (std::size_t p = 0; p < e.layer.planes.size(); ++p) {
         const auto& plane = e.layer.planes[p];
-        if (!plane.common.flags[1] || !line_tag(plane.family))
+        if ((local_only && p != current) || !plane.common.flags[1] || !line_tag(plane.family))
             continue;
         const auto sibling = p == current ? std::vector<int>{} : vector_line_plane_references(plane);
         const auto& lines = p == current ? e.owner.lines : sibling;
@@ -131,17 +113,8 @@ std::optional<QueryHit> query(Editor& e, std::size_t current, const Curve* probe
     }
     return result;
 }
-P inward_handle(Editor& e, const End& end, bool tangent) {
-    const auto& sub = e.sub(end.sub);
-    if (tangent && !(e.model(end.model).flags & 1)) {
-        const P handle{sub.control_x, sub.control_y};
-        if (handle != pos(e, end.vertex))
-            return handle;
-    }
-    return pos(e, end.physical_start ? sub.vertex_b : sub.vertex_a);
-}
-std::optional<QueryHit> directed_query(Editor& e, const End& end, const Scope& scope, int length,
-                                       bool junction = false) {
+std::optional<QueryHit> directed_query(Editor& e, const End& end, const Scope& scope, int length, bool junction = false,
+                                       bool local_only = false) {
     const auto seed = pos(e, end.vertex);
     if (e.vertex(end.vertex).subcurves.size() > 1 || !scope.point(seed, e.budget))
         return {};
@@ -161,7 +134,7 @@ std::optional<QueryHit> directed_query(Editor& e, const End& end, const Scope& s
                       integer(double(seed.y) + std::trunc(binary64(double(uy) * reach)))};
     if (extension != seed) {
         const Curve probe{seed, {}, extension, true};
-        if (auto h = query(e, end.plane, &probe, seed, 0, end.sub); h && scope.point(h->point, e.budget))
+        if (auto h = query(e, end.plane, &probe, seed, 0, end.sub, local_only); h && scope.point(h->point, e.budget))
             return h;
     }
     // A nearest-point fallback can pull a tip backwards across a bar it
@@ -264,108 +237,50 @@ void merge(Editor& e, const End& keep, const End& drop, const std::map<int, std:
 // pair. Resolve their current owner from the graph, not from the old line id.
 unsigned pair_ends(Editor& e, std::size_t plane, const Scope& scope, int gap, const JointLineSettings& settings,
                    const std::map<int, std::size_t>& owners, VectorBounds& dirty, const ToolHistory* history,
-                   double reach) {
-    using Ink = const brush::Stroke*;
-    std::map<int, Ink> material;
-    if (auto ink = e.layer.planes.at(plane).ink; ink && !settings.allow_different) {
-        for (const auto& stroke : ink->strokes)
-            if (stroke && stroke->path)
-                material.emplace(stroke->path->geometry.line, stroke.get());
-    }
-    auto tip = [&](int id) -> Ink {
-        auto it = material.find(id);
-        return it == material.end() ? nullptr : it->second;
-    };
-    auto compatible = [&](int a, int b) {
-        if (settings.allow_different)
-            return true;
-        if (e.line(a).color != e.line(b).color)
-            return false;
-        auto x = tip(a), y = tip(b);
-        if (!x || !y)
-            return x == y;
-        if (x->color != y->color)
-            return false;
-        if (x->style == y->style)
-            return true;
-        if (!x->style || !y->style || x->name != y->name)
-            return false;
-        const auto& left = *x->style;
-        const auto& right = *y->style;
-        if (left.hardness != right.hardness || left.thickness != right.thickness || left.angle != right.angle ||
-            left.tips.size() != right.tips.size())
-            return false;
-        for (std::size_t n = 0; n < left.tips.size(); ++n) {
-            const auto& l = left.tips[n];
-            const auto& r = right.tips[n];
-            if (l == r)
+                   double reach, std::set<int>& joined) {
+    std::vector<Contact> local;
+    const auto* plan = history ? history->plan : nullptr;
+    const std::vector<Contact>* pairs = &local;
+    if (plan) {
+        const auto found = plan->contacts.find(plane);
+        if (found == plan->contacts.end())
+            return 0;
+        pairs = &found->second;
+    } else {
+        std::map<int, const brush::Stroke*> material;
+        if (auto ink = e.layer.planes.at(plane).ink; ink && !settings.allow_different)
+            for (const auto& stroke : ink->strokes)
+                if (stroke && stroke->path)
+                    material.emplace(stroke->path->geometry.line, stroke.get());
+        std::vector<Tip> tips;
+        const bool moved = history && !history->moved.empty();
+        for (int id : e.owner.lines) {
+            e.budget.charge();
+            const auto& line = e.line(id);
+            if (line.members.empty())
                 continue;
-            if (!l || !r || l->width != r->width || l->height != r->height)
-                return false;
-            e.budget.charge(l->pixels.size() + l->tones.size() + 1);
-            if (l->pixels != r->pixels || l->tones != r->tones)
-                return false;
-        }
-        return true;
-    };
-    using Cell = std::pair<int, int>;
-    auto cell = [&](P p) -> Cell { return {int(std::floor(double(p.x) / gap)), int(std::floor(double(p.y) / gap))}; };
-    std::map<Cell, std::vector<std::size_t>> grid;
-    struct Candidate {
-        End end;
-        P point;
-    };
-    std::vector<Candidate> tips;
-    for (int id : e.owner.lines) {
-        e.budget.charge();
-        if (e.line(id).members.empty())
-            continue;
-        for (bool start : {true, false}) {
-            auto end = endpoint(e, id, start, plane);
-            const auto pt = pos(e, end.vertex);
-            if (e.vertex(end.vertex).subcurves.size() != 1 || !scope.point(pt, e.budget))
-                continue;
-            grid[cell(pt)].push_back(tips.size());
-            tips.push_back({end, pt});
-        }
-    }
-    // Keep one closest candidate per endpoint to bound memory even when
-    // many duplicate strokes share an endpoint. Sort ties in paint order.
-    std::vector<std::tuple<std::int64_t, std::size_t, std::size_t>> pairs;
-    for (std::size_t i = 0; i < tips.size(); ++i) {
-        const auto& a = tips[i];
-        const auto [x, y] = cell(a.point);
-        auto best = std::int64_t(gap) * gap;
-        auto nearest = tips.size();
-        for (int v = -1; v <= 1; ++v)
-            for (int u = -1; u <= 1; ++u) {
-                auto it = grid.find({x + u, y + v});
-                if (it == grid.end())
+            for (bool start : {true, false}) {
+                const auto end = endpoint(e, id, start, plane);
+                const auto pt = pos(e, end.vertex);
+                if (e.vertex(end.vertex).subcurves.size() != 1 || !scope.point(pt, e.budget))
                     continue;
-                for (auto j : it->second) {
-                    e.budget.charge(4);
-                    const auto& b = tips[j];
-                    if (i == j || (a.end.line == b.end.line && !settings.correct_join))
-                        continue;
-                    if (history && !history->moved.empty()) {
-                        auto moved = [&](const End& end) { return history->moved.contains({end.line, end.start}); };
-                        if (moved(a.end) == moved(b.end))
-                            continue;
-                    }
-                    const auto dx = std::int64_t(a.point.x) - b.point.x, dy = std::int64_t(a.point.y) - b.point.y;
-                    if (std::abs(dx) > gap || std::abs(dy) > gap)
-                        continue;
-                    auto distance = dx * dx + dy * dy;
-                    if (distance > best || (distance == best && j >= nearest) || !compatible(a.end.line, b.end.line))
-                        continue;
-                    best = distance;
-                    nearest = j;
-                }
+                const auto it = material.find(id);
+                tips.push_back({0,
+                                plane,
+                                id,
+                                end.vertex,
+                                pt,
+                                {},
+                                line.color,
+                                it == material.end() ? nullptr : it->second,
+                                true,
+                                true,
+                                moved && history->moved.contains({id, start})});
             }
-        if (nearest != tips.size())
-            pairs.emplace_back(best, std::min(i, nearest), std::max(i, nearest));
+        }
+        for (auto [i, j] : match_tips(tips, gap, settings, moved, e.budget))
+            local.push_back({tips[i].vertex, tips[j].vertex});
     }
-    std::ranges::sort(pairs);
     std::set<int> consumed;
     auto live = [&](int vertex) -> std::optional<End> {
         if (consumed.contains(vertex))
@@ -384,9 +299,37 @@ unsigned pair_ends(Editor& e, std::size_t plane, const Scope& scope, int gap, co
         return {};
     };
     unsigned count{};
-    for (auto [distance, i, j] : pairs) {
-        auto a = live(tips[i].end.vertex), b = live(tips[j].end.vertex);
-        if (!a || !b || (a->line == b->line && !settings.correct_join))
+    for (const auto& step : *pairs) {
+        auto a = live(step.vertex);
+        if (!a)
+            continue;
+        if (step.other < 0) {
+            std::optional<JoinFit> fit;
+            if (!step.junction)
+                fit = fit_to_point(e, a->line, a->start, step.target, step.tangent, reach, settings.endpoint_weight,
+                                   history ? history->preview : nullptr);
+            consumed.insert(step.vertex);
+            unite(dirty, e.line(a->line).archived_bounds);
+            if (fit)
+                splice_to_point(e, *fit, owners);
+            else {
+                // T branches use the native directed extension. Very short
+                // stubs can lack a cut interval. They still need to meet the
+                // other half without touching the reference's topology.
+                clear_endpoint(e, a->model, a->physical_start);
+                e.vertex(a->vertex).x = step.target.x;
+                e.vertex(a->vertex).y = step.target.y;
+                normalize(e, a->line, owners);
+            }
+            if (alive(e, a->line)) {
+                joined.insert(endpoint(e, a->line, a->start, plane).vertex);
+                unite(dirty, e.line(a->line).archived_bounds);
+            }
+            ++count;
+            continue;
+        }
+        auto b = live(step.other);
+        if (!b || (a->line == b->line && !settings.correct_join))
             continue;
         std::optional<JoinFit> fit;
         if (settings.correct_join) {
@@ -638,10 +581,17 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
     }
     const auto join_end = [&](const End& end, int length, bool interior_only = false) {
         use(end.plane);
-        const auto hit = directed_query(e, end, scope, length, interior_only);
+        const auto hit = directed_query(e, end, scope, length, interior_only, history && history->plan);
         if (!hit)
             return false;
         if (interior_only) {
+            if (history && history->plan && layer.appearance.mask) {
+                const auto visible = [&](P p) {
+                    return layer.appearance.coverage(int(std::floor(p.x / 16.)), int(std::floor(p.y / 16.))) != 0;
+                };
+                if (!visible(pos(e, end.vertex)) || !visible(hit->point))
+                    return false;
+            }
             // Fit only pairs of tips. For a T junction keep the ordinary
             // directed probe and split, leaving the through line in place.
             // Do not reattach a loop, weld an excluded end pair, or move
@@ -656,19 +606,7 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
             if (dx * gap_x + dy * gap_y <= 0 || std::hypot(gap_x, gap_y) > std::min(length, junction_radius))
                 return false;
             const auto bar = live_curve(e, e.model(hit->model), hit->sub);
-            double tx = double(bar.end.x) - bar.start.x, ty = double(bar.end.y) - bar.start.y;
-            if (!bar.linear) {
-                const auto t = double(hit->parameter);
-                const auto u = std::lerp(double(bar.control.x) - bar.start.x, double(bar.end.x) - bar.control.x, t);
-                const auto v = std::lerp(double(bar.control.y) - bar.start.y, double(bar.end.y) - bar.control.y, t);
-                if (u || v) {
-                    tx = u;
-                    ty = v;
-                }
-            }
-            // Reject grazing hits below 30 degrees, in either stroke order.
-            const double cross = dx * ty - dy * tx;
-            if ((!tx && !ty) || 4 * cross * cross < (dx * dx + dy * dy) * (tx * tx + ty * ty))
+            if (!transverse({dx, dy}, bar, hit->parameter))
                 return false;
             for (bool start : {true, false}) {
                 auto target = endpoint(e, hit->line, start, hit->plane);
@@ -732,9 +670,10 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
             if (!(reach > 0 && reach <= 65536.) || !(s.endpoint_weight >= 1 && s.endpoint_weight <= 32))
                 throw std::invalid_argument("Invalid vector join correction settings");
         }
+        std::set<int> joined;
         for (auto p : targets) {
             use(p);
-            const auto count = pair_ends(e, p, scope, raw_gap, s, planes, dirty, history, reach);
+            const auto count = pair_ends(e, p, scope, raw_gap, s, planes, dirty, history, reach, joined);
             if (count && history)
                 history->planes.insert(p);
             result.connectors += count;
@@ -744,13 +683,16 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
             return result;
         if (s.correct_join && (!history || history->moved.empty())) {
             for (auto p : targets) {
+                if (history && history->plan && !history->plan->read.contains(p))
+                    continue;
                 use(p);
                 const auto ids = e.owner.lines;
                 for (int id : ids) {
                     for (bool start : {true, false}) {
                         if (!alive(e, id) || e.line(id).members.empty())
                             break;
-                        if (join_end(endpoint(e, id, start, p), raw_gap, true)) {
+                        const auto branch = endpoint(e, id, start, p);
+                        if (!joined.contains(branch.vertex) && join_end(branch, raw_gap, true)) {
                             ++result.connectors;
                             result.performed = true;
                         }

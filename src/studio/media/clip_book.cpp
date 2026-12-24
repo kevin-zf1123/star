@@ -1,9 +1,12 @@
 #include "clip_frames.hpp"
+#include "clip_art.hpp"
+#include "../../document/layer_groups.hpp"
 #include <numbers>
 #include <mutex>
 #include "clip_vectors.hpp"
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
+#include "clip_look.hpp"
 #include "clip_timing.hpp"
 #include "media/clip_media.hpp"
 #include "media/projected_image.hpp"
@@ -186,7 +189,7 @@ std::vector<Id> children(const ReaderState& source, Id id) {
     return out;
 }
 TimelineStage composition(const ReaderState& source, const Sheet& sheet, const std::vector<Id>& owners,
-                          const std::map<Id, std::vector<std::uint64_t>>& video = {}) {
+                          const std::map<Id, std::vector<std::uint64_t>>& video = {}, bool keep_folders = false) {
     TimelineStage stage;
     std::map<Id, std::size_t> art;
     std::set<Id> include;
@@ -202,8 +205,25 @@ TimelineStage composition(const ReaderState& source, const Sheet& sheet, const s
         retain(id);
     Id fresh = 1;
     for (auto& [id, layer] : source.nodes) {
-        if (layer.type == 512)
-            retain(id);
+        // Unused production folders are legitimate destinations for a
+        // later track. Keep their names and order without inventing a cel.
+        if (layer.unassigned && source.parent.contains(id)) {
+            retain(source.parent.at(id));
+        } else if (layer.type == 512 ||
+                   (layer.folder && !layer.animation && !layer.auxiliary() && (keep_folders || !layer.first))) {
+            // An empty layer group inside a cel belongs to that drawing, not
+            // to the list of production tracks.
+            bool nested = false;
+            for (auto parent = id; source.parent.contains(parent);) {
+                parent = source.parent.at(parent);
+                if (source.nodes.at(parent).animation || art.contains(parent)) {
+                    nested = true;
+                    break;
+                }
+            }
+            if (!nested)
+                retain(id);
+        }
         fresh = std::max(fresh, id);
     }
     auto add = [&](auto&& self, Id id, StageId parent, StageRole role, unsigned depth) -> void {
@@ -310,30 +330,6 @@ struct Renderer {
             return {};
         }
     }
-    std::vector<std::pair<Id, bool>> contents(Id id, bool select_visible) const {
-        std::vector<std::pair<Id, bool>> todo{{id, true}}, out;
-        std::set<Id> seen;
-        while (!todo.empty()) {
-            auto [node, enabled] = todo.back();
-            todo.pop_back();
-            check(seen.insert(node).second);
-            const auto& l = file.nodes.at(node);
-            // Light-table snapshots and movie posters have ordinary image
-            // mipmaps, but are never independent drawings on the sheet.
-            if (l.auxiliary() || node == file.paper_id)
-                continue;
-            auto visible = enabled && ((node == id && select_visible) || l.visible);
-            if (l.first) {
-                supports(!l.animation);
-                auto at = todo.size();
-                for (auto n : children(file, node))
-                    todo.push_back({n, visible});
-                std::reverse(todo.begin() + at, todo.end());
-            } else if (l.type == 1 || l.vector || l.embedded || l.type == 1584)
-                out.push_back({node, visible});
-        }
-        return out;
-    }
     retas::Layer pixels(Id id, const BaseInfo& page, bool visible, unsigned opacity) {
         auto& l = file.nodes.at(id);
         LayerCreateOptions opt;
@@ -374,24 +370,9 @@ struct Renderer {
             layer.appearance.material = std::move(material);
             return layer;
         }
-        file.output = std::make_shared<spiderui::Image>(file.w, file.h);
-        {
-            try {
-                file.tiles(file.raster(l.raster), l.x, l.y, 256);
-            } catch (const Unsupported&) {
-                Query q(file.db, "SELECT o.BlockData FROM Mipmap m JOIN MipmapInfo n ON m.BaseMipmapInfo=n.MainId "
-                                 "JOIN Offscreen o ON n.Offscreen=o.MainId WHERE m.MainId=?");
-                q.bind(1, l.raster);
-                supports(q.step() && !file.chunks.items.contains(q.text("BlockData")));
-            }
-        }
-        for (int y = 0; y < target.height; ++y) {
-            const auto* src = file.output->rgba.data() + std::size_t(y) * file.w * 4;
-            for (int x = 0; x < target.width; ++x, src += 4)
-                if (src[3])
-                    target.set_pixel(x, y, Pixel::rgba8(src[0], src[1], src[2], src[3]));
-        }
-        file.output.reset();
+        read_pixels(file, l, target);
+        if (l.type == 2)
+            layer.appearance.purpose = LayerAppearance::Purpose::Gradient;
         return layer;
     }
     DocumentData film(Id owner, bool select_visible = false, ClipLayout* layout = nullptr, Id track = 0,
@@ -410,11 +391,17 @@ struct Renderer {
         }
         data.layers.clear();
         data.current_layer = 0;
+        const auto art = read_art(file, owner, select_visible, &data);
+        // Apply the external animation folder's opacity here. Nested artwork
+        // folders are composited separately, exactly once per group.
+        const auto outer_opacity = file.appearance(owner).opacity;
         int selected = -1, last_visible = 0;
-        for (auto [id, visible] : contents(owner, select_visible)) {
+        for (auto [id, visible, group] : art) {
             auto& node = file.nodes.at(id);
-            const auto opacity = raw_vector ? 256 : file.appearance(id).opacity;
-            supports(raw_vector || ((node.mode <= 26 || node.mode == 36) && !node.mask));
+            const auto opacity = raw_vector    ? 256u
+                                 : id == owner ? outer_opacity
+                                               : (outer_opacity * node.opacity + 128) / 256;
+            supports(raw_vector || node.mode <= 26 || node.mode == 36);
             const auto index = int(data.layers.size());
             if (visible)
                 last_visible = index;
@@ -422,8 +409,6 @@ struct Renderer {
                 selected = index;
             if (!node.vector) {
                 data.layers.push_back(pixels(id, data.base, visible, opacity));
-                if (layout)
-                    layout->remember(data.layers.back(), {id, owner, track ? track : owner});
                 continue;
             }
             data.dga = true;
@@ -450,8 +435,29 @@ struct Renderer {
             target.current_plane = 0;
             target.planes.push_back(std::move(child));
             bank.draw(data, id);
-            if (layout)
-                layout->remember(target, {id, owner, track ? track : owner});
+        }
+        for (std::size_t i = 0; i < art.size(); ++i) {
+            const auto& row = art[i];
+            auto& layer = data.layers[i];
+            const auto& node = file.nodes.at(row.id);
+            layer.common.flags[0] = node.locked;
+            auto& style = layer.appearance;
+            style.group = row.parent;
+            style.label = node.label;
+            style.lock_alpha = node.alpha_lock;
+            style.draft = node.draft;
+            if (!raw_vector && node.mask) {
+                style.mask = read_mask(file, node);
+                style.mask_enabled = node.use_mask;
+            }
+        }
+        folders::rebuild_effects(data);
+        if (layout) {
+            for (std::size_t i = 0; i < art.size(); ++i)
+                layout->remember(data.layers[i], {art[i].id, owner, track ? track : owner},
+                                 file.nodes.at(art[i].id).fill);
+            for (const auto& group : data.groups)
+                layout->folders[{owner, group.id}] = {Id(group.id), group};
         }
         if (data.layers.empty()) {
             data.dga = true;
@@ -500,7 +506,7 @@ spiderui::Picture vector_preview(ReaderState& source, Id owner) {
 namespace retas::studio::media {
 namespace {
 std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferenceEncoding code, bool document,
-                                           bool still_only = false) {
+                                           bool still_only = false, BaseInfo* template_canvas = nullptr) {
     using namespace clip_detail;
     try {
         Source file(input);
@@ -514,7 +520,9 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
         out.work_time_ms = state.work_time_ms;
         out.frames_on_paper = read_frames(state);
         out.expression = state.expression;
-        if (document) {
+        if (template_canvas) {
+            *template_canvas = make_document(int(state.w), int(state.h), 32, state.dpi).base;
+        } else if (document) {
             out.source_layout = std::make_shared<ClipLayout>();
             out.source_layout->pages = list.order;
         }
@@ -529,10 +537,51 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
             }
         }
         Renderer render(state, code);
+        // An invisible animation folder with no Track record is a native
+        // container for spare cels. It never supplies a held background.
+        auto read_unassigned = [&](const std::set<Id>& bound) {
+            if (!document)
+                return;
+            for (auto& [id, layer] : state.nodes) {
+                if (!layer.animation || layer.visible || !layer.folder || !layer.first || bound.contains(id) ||
+                    !state.parent.contains(id))
+                    continue;
+                const auto parent = state.parent.at(id);
+                const auto key = parent == state.root ? StageId{} : StageId(parent);
+                if (template_canvas) {
+                    layer.unassigned = true;
+                    continue;
+                }
+                if (!out.source_layout->unassigned.emplace(key, id).second)
+                    continue;
+                layer.unassigned = true;
+                for (auto child : children(state, id)) {
+                    const auto& cell = state.nodes.at(child);
+                    if (cell.auxiliary() || cell.name.empty())
+                        continue;
+                    out.loose.push_back(
+                        {key, {cell.name, render.film(child, true, out.source_layout.get(), id), false, cell.uuid}});
+                }
+            }
+        };
         if (list.order.empty()) {
             if (!document)
                 return {};
-            supports(out.paper || !render.contents(state.root, false).empty());
+            read_unassigned({});
+            if (template_canvas) {
+                // A still has no exposures to copy. Keep its group tree
+                // and paper, then supply one ordinary, empty animation track.
+                auto& page = out.timelines.emplace_back();
+                page.fps = 24;
+                page.columns.emplace_back(24);
+                page.stage = composition(state, {}, {}, {}, true);
+                StageNode lane;
+                lane.title = "A";
+                page.stage.add(lane);
+                out.tracks.push_back({"A"});
+                return out;
+            }
+            supports(out.paper || !out.loose.empty() || !read_art(state, state.root, false).empty());
             out.still = render.film(state.root, false, out.source_layout.get());
             read_light_table(state, out);
             return out;
@@ -540,6 +589,7 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
 
         if (still_only)
             return {};
+        auto looks = read_track_looks(state);
         // Discover all movie layers before collecting stationary art, even
         // when a movie is only used on a different timeline.
         std::vector<Sheet> sheets;
@@ -552,6 +602,11 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
         }
         std::vector<Id> owners;
         if (document) {
+            std::set<Id> bound;
+            for (const auto& sheet : sheets)
+                for (const auto& column : sheet.columns)
+                    bound.insert(column.owner);
+            read_unassigned(bound);
             // A static folder containing animation folders is a grouping
             // node. Traverse it once and keep its independent siblings.
             std::set<Id> parents;
@@ -572,13 +627,15 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
                 stack.pop_back();
                 check(visited.insert(id).second);
                 const auto& layer = state.nodes.at(id);
+                if (layer.unassigned)
+                    continue;
                 if (id == state.root || parents.contains(id) || layer.type == 512) {
                     auto entries = children(state, id);
                     stack.insert(stack.end(), entries.rbegin(), entries.rend());
                 } else if (id == state.paper_id) {
                     // Paper is a project backdrop, never an exposure.
                     continue;
-                } else if (layer.animation || !render.contents(id, false).empty())
+                } else if (layer.animation || !read_art(state, id, false).empty())
                     owners.push_back(id);
             }
         } else {
@@ -598,10 +655,24 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
                 lane.films.push_back({"1", render.film(owner, true, out.source_layout.get()),
                                       state.active_path.contains(owner), folder.uuid});
             } else {
-                for (auto id : children(state, owner)) {
+                auto cels = children(state, owner);
+                std::erase_if(cels, [&](Id id) {
+                    const auto& l = state.nodes.at(id);
+                    return l.name.empty() || l.auxiliary();
+                });
+                if (template_canvas) {
+                    // Read one potential solid backing only if it spans
+                    // the entire selected timeline. A long hold by itself
+                    // is insufficient to classify a drawing as paper.
+                    const auto& columns = sheets.at(out.selected).columns;
+                    auto at = std::ranges::find(columns, owner, &Lane::owner);
+                    if (cels.size() != 1 || at == columns.end() ||
+                        !std::ranges::all_of(
+                            at->frames, [&](const auto& name) { return name == state.nodes.at(cels.front()).name; }))
+                        cels.clear();
+                }
+                for (auto id : cels) {
                     const auto& layer = state.nodes.at(id);
-                    if (layer.name.empty() || layer.auxiliary())
-                        continue;
                     lane.films.push_back({layer.name, render.film(id, false, out.source_layout.get(), owner),
                                           state.active_path.contains(id), layer.uuid});
                 }
@@ -653,7 +724,7 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
         out.current = active.current;
         out.track = active.track;
         out.fps = int(std::lround(active.fps));
-        if (!media.empty()) {
+        if (!template_canvas && !media.empty()) {
             read_media(state, out, media);
             out.requires_copy = out.incomplete_media;
         }
@@ -669,6 +740,10 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
                 }
             auto& tree = out.timelines[p].stage;
             tree = composition(state, sheets[p], owners, video);
+            for (auto& node : tree.nodes)
+                if (auto found = looks.find({list.order.at(p), node.source}); found != looks.end() && !node.group())
+                    node.look = found->second;
+            tree.validate();
             for (auto& clip : out.media)
                 if (clip.timeline == p && clip.info.video()) {
                     auto* node = tree.video(clip.id);
@@ -695,7 +770,7 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
             if (out.source_layout)
                 out.source_layout->stages.push_back(out.timelines[p].stage);
         }
-        if (document)
+        if (document && !template_canvas)
             read_light_table(state, out);
         if (!document) {
             out.name = active.name;
@@ -716,6 +791,10 @@ std::optional<ImportedAnimation> read_clip_still(const fs::path& input, NativePr
 }
 std::optional<ImportedAnimation> read_clip_document(const fs::path& input, NativePreferenceEncoding code) {
     return read_book(input, code, true);
+}
+std::optional<ImportedAnimation> read_clip_template(const fs::path& input, NativePreferenceEncoding code,
+                                                    BaseInfo& canvas) {
+    return read_book(input, code, true, false, &canvas);
 }
 unsigned ClipPlayback::Page::exposure(unsigned frame, const std::set<StageId>& included, bool apply_camera) const {
     if (frame >= frames)

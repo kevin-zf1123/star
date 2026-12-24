@@ -838,7 +838,7 @@ void App::home_page(Box b) {
     const float shelf = portrait ? 323.f : 0.f;
     Widget page{21000, 0, Kind::Canvas, b, -2};
     page.paint = [this, colors, dark, side, shelf](Painter& p, Box r) {
-        paint_background(p, r, .35f);
+        paint_background(p, scene().viewport(), .35f);
         p.box({r.x, r.y, side, shelf ? shelf : r.h}, dark ? Color::rgb(0x222730) : Color::rgb(0xe9eef5));
         p.box(shelf ? Box{r.x, r.y + shelf, side, 1} : Box{r.x + side, r.y, 1, r.h}, colors.edge);
     };

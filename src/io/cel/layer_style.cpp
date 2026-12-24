@@ -15,6 +15,7 @@ constexpr unsigned linked = 0x534c5904;        // SLY 4, live masks and layer id
 constexpr unsigned materials = 0x534c5905;     // SLY 5, original image pixels and placement
 constexpr unsigned destinations = 0x534c5906;  // SLY 6, frame, balloon and effect-line destinations
 constexpr unsigned clipping = 0x534c5907;      // SLY 7, clipping to the base layer
+constexpr unsigned folder_style = 0x534c5908;  // SLY 8, folder labels, status and masks
 constexpr unsigned no_color = 0x01000000;
 std::uint32_t collection_count(std::size_t size) {
     if (size > INT32_MAX)
@@ -59,7 +60,10 @@ std::optional<unsigned> color(Reader& r) {
 }  // namespace
 Bytes encode_appearance(const DocumentData& d, bool live) {
     const bool images = !live && std::ranges::any_of(d.layers, [](const auto& l) { return l.image_material(); });
-    const bool clipped = std::ranges::any_of(d.layers, [](const auto& l) { return l.appearance.clipped; });
+    const bool styled_folders = std::ranges::any_of(
+        d.groups, [](const auto& g) { return g.label || g.collapsed || g.locked || g.clipped || g.mask; });
+    const bool clipped =
+        styled_folders || std::ranges::any_of(d.layers, [](const auto& l) { return l.appearance.clipped; });
     const bool roles = clipped || std::ranges::any_of(d.layers, [](const auto& l) {
                            return l.appearance.purpose != LayerAppearance::Purpose::Artwork;
                        });
@@ -78,13 +82,14 @@ Bytes encode_appearance(const DocumentData& d, bool live) {
         return {};
     std::set<std::uint64_t> sources;
     Writer w;
-    w.u32(clipped  ? clipping
-          : roles  ? destinations
-          : images ? materials
-          : links  ? linked
-          : tree   ? directory
-          : extra  ? extended
-                   : signature);
+    w.u32(styled_folders ? folder_style
+          : clipped      ? clipping
+          : roles        ? destinations
+          : images       ? materials
+          : links        ? linked
+          : tree         ? directory
+          : extra        ? extended
+                         : signature);
     w.u32(collection_count(d.layers.size()));
     for (const auto& l : d.layers) {
         auto& a = l.appearance;
@@ -179,6 +184,16 @@ Bytes encode_appearance(const DocumentData& d, bool live) {
             w.u8(group.blend);
             w.u8(group.opacity);
             w.u8(group.visible);
+            if (styled_folders) {
+                w.u32(group.label.value_or(no_color));
+                w.u8(unsigned(group.collapsed) | (unsigned(group.locked) << 1) | (unsigned(group.clipped) << 2) |
+                     (unsigned(group.mask_enabled) << 3) | (unsigned(group.mask_inverted) << 4));
+                if (group.mask)
+                    w.section(live ? storage_detail::encode_live_offscreen(*group.mask)
+                                   : encode_offscreen(*group.mask));
+                else
+                    w.u32(0);
+            }
         }
         for (auto& layer : d.layers)
             if (layer.appearance.group && !identifiers.contains(layer.appearance.group))
@@ -193,7 +208,7 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
             throw FormatError(r.offset(), "Invalid layer appearance or layer layout");
     };
     const auto version = r.u32();
-    const bool roles = version == destinations || version == clipping;
+    const bool roles = version == destinations || version == clipping || version == folder_style;
     const bool links = version == linked || version == materials || roles;
     const bool extra = version == extended || version == directory || links;
     std::set<std::uint64_t> sources;
@@ -210,7 +225,7 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
         a.label = color(r);
         a.tint = r.u32();
         auto flags = r.u8();
-        check(version == clipping || !(flags & 128));
+        check(version == clipping || version == folder_style || !(flags & 128));
         a.clipped = flags & 128;
         a.reference = flags & 1;
         a.draft = flags & 2;
@@ -324,6 +339,22 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
             const auto visible = r.u8();
             check(visible <= 1);
             g.visible = visible;
+            if (version == folder_style) {
+                g.label = color(r);
+                const auto flags = r.u8();
+                check(flags < 32);
+                g.collapsed = flags & 1;
+                g.locked = flags & 2;
+                g.clipped = flags & 4;
+                g.mask_enabled = flags & 8;
+                g.mask_inverted = flags & 16;
+                auto mask = r.section();
+                if (mask.remaining()) {
+                    g.mask = std::make_shared<Raster>(decode_offscreen(mask));
+                    check(!mask.remaining() && g.mask->tiles.size() <= remaining / g.mask->tile_bytes());
+                    remaining -= g.mask->tiles.size() * g.mask->tile_bytes();
+                }
+            }
         }
     } else {
         for (std::size_t i = 0; i < ready.size(); ++i) {
@@ -350,6 +381,7 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
         a.group_visible = true;
         for (auto id = a.group; id;) {
             auto& owner = groups[by_id.at(id)];
+            a.group_locked |= owner.locked;
             if (!owner.visible || !owner.opacity)
                 a.group_visible = false;
             id = owner.parent;

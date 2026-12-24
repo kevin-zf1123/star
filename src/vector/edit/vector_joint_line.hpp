@@ -9,11 +9,13 @@ class EncodedDrawing;
 }
 namespace retas::vector_joint_detail {
 struct JoinPreview;
+struct JoinLayer;
 struct ToolHistory {
     // Release snapping can join a moved endpoint only to a stationary
     // one. An ordinary pair brush leaves this set empty.
     std::set<std::pair<int, bool>> moved;
     JoinPreview* preview{};
+    const JoinLayer* plan{};
     bool verify_endpoint_output{};
     std::set<std::size_t> planes;
     VectorBounds raw{}, display{};

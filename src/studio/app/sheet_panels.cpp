@@ -87,8 +87,8 @@ void App::offer_mapping(bool explicit_request) {
     show_all_candidates = local.empty() || (candidate && std::ranges::find(local, *candidate) == local.end());
 }
 bool App::can_assign_film(std::size_t row) const {
-    return project.sheet() && timing_edit && !motion && !playing && !gesture && !opening.valid() && !busy() &&
-           !project.track_locked(bank, row) &&
+    return project.sheet() && (timing_edit || xview.open) && !motion && !playing && !gesture && !opening.valid() &&
+           !busy() && !project.track_locked(bank, row) &&
            std::ranges::any_of(project.drawings(), [](const auto& d) { return !d.pinned; });
 }
 std::vector<DrawingId> App::assignment_choices() const {

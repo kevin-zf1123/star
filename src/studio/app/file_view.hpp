@@ -33,7 +33,29 @@ struct FileTarget {
     fs::path folder;
     spiderui::Rect highlight;
 };
+struct CelDestination {
+    FilmTrack track;
+    StageId parent{};
+    bool operator==(const CelDestination&) const = default;
+};
+struct CelLanding {
+    CelDestination to;
+    spiderui::Rect area;
+    std::uint64_t serial{};
+    bool valid{true};
+};
+struct CelImport {
+    CelDestination to;
+    std::size_t timeline{};
+    fs::path source;
+    std::shared_ptr<void> access;
+};
 struct FileView : FilePane {
+    bool clip_directory{};
+    std::string clip_item;
+    std::set<std::string> clip_folds;
+    float clip_scroll{};
+    DrawingId clip_film{};
     enum class Editor { None, Folder, Number, Delete, Unlink, Rename };
     struct Rename : ExportNames {
         std::vector<fs::path> outputs;

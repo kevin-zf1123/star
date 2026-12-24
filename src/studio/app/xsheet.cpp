@@ -278,8 +278,7 @@ void App::sheet_grid(Id parent, Box rect) {
                                            {tr("timing.assign"),
                                             "assign",
                                             {},
-                                            timing_edit && !playing && !motion && !busy() &&
-                                                !project.track_locked(b, address.track) &&
+                                            !playing && !motion && !busy() && !project.track_locked(b, address.track) &&
                                                 !project.drawings().empty()}};
             const auto owner = project.resolve(b, address.track, address.frame);
             if (owner) {

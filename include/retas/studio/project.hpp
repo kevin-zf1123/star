@@ -79,6 +79,9 @@ struct Drawing {
     // Names too long for an SXF cell can still round-trip to the CLIP folder.
     std::string clip_name, clip_track;
     bool stationary{};
+    // An unassigned CLIP cel belongs to a folder, never to a timing column.
+    // Zero denotes the root. Empty means a normal registered film.
+    std::optional<std::uint64_t> loose_parent{};
     std::shared_ptr<const PictureEdit> picture;
 };
 // Film identity follows the actual drawing folder. A sheet column can be
@@ -265,6 +268,7 @@ struct PaperSettings {
     PaperTemplate layers{};
     ColorProfile profile;
 };
+struct CutStructure;
 struct CutSpec {
     std::string name{"C-001-0001"}, scene{"1"}, cut{"1"};
     int width{1920}, height{1080}, tracks{1}, frames{24}, drawings{1}, hold{1};
@@ -274,6 +278,7 @@ struct CutSpec {
     bool vector{true};
     PaperSettings paper;
     std::optional<AnimationPaper> frames_on_paper;
+    std::shared_ptr<const CutStructure> structure{};
 };
 // A decoded animation book is imported into a detached, editable cut.
 // Source names are kept separately from safe file components and SXF labels.
@@ -309,11 +314,23 @@ struct ClipPaper {
     bool visible{true};
     bool operator==(const ClipPaper&) const = default;
 };
+struct CutStructure {
+    TimelineStage stage;
+    // Fixed sheets have independent editable artwork and cover the entire cut.
+    std::map<StageId, DocumentData> fixed;
+    std::optional<ClipPaper> paper;
+    StageId drawing{};
+};
+struct LooseFilm {
+    StageId parent{};
+    ImportedFilm film;
+};
 struct ImportedAnimation {
     std::string name;
     std::filesystem::path source;
     int fps{}, current{}, track{};
     std::vector<ImportedTrack> tracks;
+    std::vector<LooseFilm> loose;
     ColorProfile color;
     std::vector<ImportedTimeline> timelines;
     std::size_t selected{};
@@ -421,7 +438,7 @@ class Project {
         else
             pages_[current_page_].score = std::move(score);
     }
-    std::vector<std::uint8_t> timeline_archive(bool recovery = false) const;
+    std::vector<std::uint8_t> timeline_archive(bool recovery = false, bool delivery = false) const;
     void restore_timelines(std::span<const std::uint8_t> bytes, bool recovery = false);
     void accept_timelines(const TimelineRevision&, const std::filesystem::path&);
     friend struct ProjectFiles;
@@ -555,6 +572,9 @@ public:
     static Project from_animation(ImportedAnimation, OpenOptions = {});
     const std::filesystem::path& import_origin() const { return imported_from_; }
     static Project create_cut(const CutSpec&, OpenOptions = {});
+    // An empty destination places a cel outside the Xsheet. New cels do not
+    // change the active exposure, playhead or any existing frame ranges.
+    std::vector<DrawingId> add_unexposed(FilmTrack destination, std::vector<ImportedFilm>, StageId parent = 0);
     DrawingId add_drawing(ScoreBank, std::size_t track, std::size_t frame, std::string number, bool vector);
     std::vector<MissingExposure> missing_in(DrawingRange) const;
     std::future<NewDrawings> prepare_drawings(DrawingRange, const CutSpec&) const;
@@ -586,6 +606,7 @@ public:
     }
     const std::optional<ClipPaper>& clip_paper() const { return clip_paper_; }
     bool set_paper_color(std::uint32_t rgb);
+    bool set_paper(std::optional<ClipPaper>);
     std::uint32_t paper_color() const;
     const std::optional<AnimationPaper>& animation_paper() const { return frames_on_paper_; }
     bool changed_timeline_settings() const { return page_generation_ != saved_pages_; }
@@ -633,7 +654,7 @@ public:
     DrawingId active_id() const { return active_; }
     bool editable() const { return active_ && !blank_ && !active().reference_only; }
     bool blank() const { return blank_; }
-    void select_plane(std::size_t layer, std::size_t plane);
+    void select_plane(std::size_t layer, std::size_t plane, bool reveal = true);
     std::optional<DrawingId> neighbor(DrawingId, int direction, bool wrap = false) const;
     std::optional<Placement> locate(DrawingId, ScoreBank preferred) const;
     bool current(DrawingKey) const;
@@ -641,6 +662,8 @@ public:
     MediaTimeline& media() { return media_; }
     const MediaTimeline& media() const { return media_; }
     const ProjectMetadata& metadata() const { return metadata_; }
+    // A finished cut carries only the delivered sheet's composition.
+    ProjectMetadata delivery_metadata() const;
     void save_profile(const std::filesystem::path&, const ColorProfile&);
     bool modified() const;
     void hide_drawing() { blank_ = true; }
@@ -749,6 +772,9 @@ public:
     std::span<const FilmVersion> film_versions() const { return versions_; }
     const TrackRoles& track_roles() const { return track_roles_; }
     FilmTrack film_track(ScoreBank, std::size_t row) const;
+    // The recorded physical folder, relative to the cut. An empty
+    // catalog is still a valid destination for an unexposed drawing.
+    std::optional<std::filesystem::path> catalog_folder(const FilmTrack&) const;
     std::optional<std::pair<ScoreBank, std::size_t>> film_column(const FilmTrack&) const;
     std::optional<FilmStage> track_stage(const Drawing&) const;
     bool assign_track(const FilmTrack&, std::optional<TrackRole>);

@@ -189,7 +189,7 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
         auto it = video_frame->pictures.find(t.id);
         if (it == video_frame->pictures.end())
             continue;
-        const auto exposure = project.stage().video_sample(t, frame, page.width(), page.height(), false);
+        const auto exposure = display_stage().video_sample(t, frame, page.width(), page.height(), false);
         const auto opacity = unsigned(std::lround(255 * exposure.opacity * style.opacity / 100.));
         PreviewReferenceOptions mapping;
         mapping.mode = style.mode;
@@ -255,22 +255,30 @@ void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homogr
     sheet.projected_image(image, (view * placement).m, opacity);
 }
 void App::paint_footage(ui::Painter& p, int width, int height) {
-    static const ui::Picture white = [] {
-        auto image = std::make_shared<ui::Image>(1, 1);
-        std::ranges::fill(image->rgba, 255);
-        return image;
-    }();
-    auto background = white;
-    if (auto color = paper_background(project); color && color->a) {
-        auto image = std::make_shared<ui::Image>(1, 1);
+    const auto color = paper_background(project);
+    const auto background = color.value_or(PreviewPixel{255, 255, 255, 255});
+    const bool translucent = background.a < 255;
+    const unsigned w = translucent ? std::max(1, (width + 15) / 16) : 1;
+    const unsigned h = translucent ? std::max(1, (height + 15) / 16) : 1;
+    if (!playing_paper || playing_paper_color != color || playing_paper->width != w || playing_paper->height != h) {
+        // One texel per check keeps the board out of cached exposures.
+        auto image = std::make_shared<ui::Image>(w, h);
         image->color_space = 1;
-        unsigned k = 0;
-        for (unsigned value : {color->r, color->g, color->b})
-            image->rgba[k++] = std::uint8_t((value * color->a + 255 * (255 - color->a) + 127) / 255);
-        image->rgba[3] = 255;
-        background = std::move(image);
+        auto* dst = image->rgba.data();
+        const auto tint = Pixel::rgba8(background.r, background.g, background.b, background.a);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x) {
+                const auto v = (x + y) % 2 ? 213 : 242;
+                const auto ink = over(Pixel::rgba8(v, v, v), tint);
+                *dst++ = ink.r >> 8;
+                *dst++ = ink.g >> 8;
+                *dst++ = ink.b >> 8;
+                *dst++ = 255;
+            }
+        playing_paper_color = color;
+        playing_paper = std::move(image);
     }
-    p.transformed_image(paper, background, paper_transform);
+    p.transformed_image(paper, playing_paper, paper_transform, {1, 1, 1, 1}, ui::Sampling::Nearest);
     if (!media_ready() || !video_frame || video_frame->serial != project_serial ||
         (motion && !matches_video(video_frame, visible_motion_frame.value_or(motion_frame))))
         return;
@@ -283,7 +291,7 @@ void App::paint_footage(ui::Painter& p, int width, int height) {
             continue;
         int w = project.active_id() ? project.active().document->data.base.width() : width;
         int h = project.active_id() ? project.active().document->data.base.height() : height;
-        auto& stage = project.stage();
+        const auto& stage = display_stage();
         auto pose = stage.video_sample(t, visible_motion_frame.value_or(motion_frame), w, h);
         auto [ix, iy] = pose.inset;
         auto area = paper;

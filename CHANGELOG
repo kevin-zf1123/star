@@ -3,18 +3,34 @@ STAR 0.5.58
 Files and drawings
 - Find renamed files and cut folders from Home and Open Recent. Check file identity before opening a path that may have been reused. If automatic lookup fails, choose the entry again to locate it.
 - Double-click a file or sub view image to open it in the main canvas. The context menu can also open it in a floating canvas.
+- Read and save nested CLIP layer groups, masks, labels, clipping and locks. Keep unedited native gradient fills when exporting a separate CLIP.
+- Browse the folders, cels and layers inside a CLIP. Drop images onto a filmstrip track or into the file tree to add unexposed cels. Keep loose cels outside the Xsheet.
+- Build cuts from custom tracks, folders, cameras or a CLIP timeline. Reuse guide artwork and paper with fresh cels and holds. Edit and share presets as .starcut files.
+- Match empty tracks by native layer ID when several groups use the same track name.
 - Draw on RGB photos with the pen. Save scans to companion CLIP documents while preserving the source pixels, original cel number and exposures.
 - Save supported CLIP and layered RGB PSD documents in place, including files opened inside a ZIP. Keep PSD pixels beyond the paper edge and preserve transparency locks. Check the previous revision before replacing it and restore the archive link when reopening a workspace.
 
 Canvas and window controls
 - Use the chain button to switch panel follow behavior. Dock a floating canvas as a main tab or drag it back out.
 - Keep the main canvas behind panels when a floating window has focus. Keep the drawing in place when switching modes, rearranging the workspace or rotating a tablet with orientation lock.
-- Drag the top handle to move the desktop window and double-click to maximize or restore. Green toggles full screen. Option or Alt with green toggles maximization. Keep controls on screen after moves, resizes and display changes.
+- Drag the desktop title strip to move the window or double-click it to maximize or restore. The glass buttons stay visible. Green toggles full screen. Option or Alt with green toggles maximization.
+- Extend the background and paper behind the centered window title. Keep the title readable over light and dark artwork and draw the status bar above the paper. Keep the window controls on screen across displays.
 - Release an interrupted pen pan and keep the macOS activation contact out of the drawing.
 
-Line correction
+Timelines and cels
+- Switch between Preview and Sheet edit in both workspaces. Drag tracks into or out of folders and cameras, or between rows. Preview changes affect the canvas and playback. Sheet edits affect the saved composition and finished output.
+- Apply workspace order, folders, camera assignments, visibility, tint and opacity to the exposure timeline in one undo step. Keep cel numbers, holds and keyframes.
+- Browse filmstrip tabs by folder. Find ungrouped tracks and loose images from the project or ZIP root in Other. Pan or scroll the filmstrip and timeline along either axis.
+- Flip through groups exposed at the playhead. Keep root guides in view and respect manually hidden paper. The flipper and workspace share visibility changes, optionally for just one hold.
+- Use modified clicks on an eye to show all, isolate one or reveal a group. Double-click a cel to reveal its track. Right-click an unselected cell to target it. Change paper visibility and opacity below the timeline.
+- Block edits to hidden layers and planes even when selected.
+
+Tools
+- Choose a name, input and output when creating a subtool. Add independent copies from the built-in library. Organize the Panels menu by purpose.
+- Default to Connect lines (Smart) with a 5 mm sweep, 8 mm gap and 5 mm correction range. Keep the classic connector available.
+- Choose which vector planes can guide a join. Extend only the active line to an unchecked guide. Checked editable planes can meet at a common seam without exchanging ink, including on vector correction layers.
 - Set independent pressure, tilt, speed and random controls for join distance, correction distance and end weight. Highlight the original sections that will be fitted. Adjust all selected joins together and commit once on lift.
-- Open Developer > Pen pressure IR to test the time response, compare linear and logarithmic scales, save startup settings or set and restore personal defaults.
+- Keep Developer > Pen pressure IR available in developer builds. Distribution builds retain the pressure response without the diagnostic panel.
 
 Builds
 - Fix Linux and FreeBSD compiler errors and match the FreeBSD JPEG ABI.

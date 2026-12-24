@@ -42,6 +42,8 @@ final class RSUITests: XCTestCase {
         case layerBlend = 25602, layerReference = 25604, layerDraft = 25605
         case addMask = 25613, editMask = 25616, dropMask = 25620
         case timeline = 14814, playbackOptions = 214
+        case timelinePreview = 27901, timelineEdit = 27902, applyWorkspace = 27903
+        case paperEye = 23761, paperOpacity = 23762, paperPercent = 23763
         case zoom = 20740, span = 20741, playView = 20742
         case first = 853, last = 854, startPlay = 863, playScope = 21733, hint = 861
         case ring = 14500, next = 14812, xsheet = 14813
@@ -61,6 +63,9 @@ final class RSUITests: XCTestCase {
         case outputCorrection = 23842, outputShadow = 23844, cancelFinish = 23870
         case apply = 15307
         case dialogTitle = 15901, confirm = 15904, newCut = 21002
+        case editCutTracks = 39701, cutTemplate = 39702, cutImport = 39703, cutDestination = 39704
+        case cutNewFolder = 39717, cutNewTrack = 39718, cutNewCamera = 39719, cutParent = 39727
+        case cutRows = 39720, cutApply = 39733, cutDismiss = 39731, cutTarget = 39729
     }
 
     private func item(_ control: Control) -> XCUIElement {
@@ -93,14 +98,14 @@ final class RSUITests: XCTestCase {
         if demo { menu() } else { ready(.newCut) }
     }
 
-    func testDeveloperPressureIR() {
+    func testDeveloperPressureIR() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
         app.launch()
         ready(.compactExit).tap()
         let developer = app.buttons["Developer"].firstMatch
-        XCTAssertTrue(developer.waitForExistence(timeout: 4))
+        try XCTSkipUnless(developer.waitForExistence(timeout: 4), "Requires a developer build of STAR")
         developer.tap()
         // The context rows are painted by spiderUI within a single popup.
         developer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
@@ -715,6 +720,36 @@ final class RSUITests: XCTestCase {
         XCTAssertGreaterThan(ready(.alignButton).frame.width, width)
     }
 
+    func testTimelineModesAndPaper() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        menu()
+        ready(.timeline).tap()
+        let preview = ready(.timelinePreview)
+        XCTAssertTrue(preview.isSelected)
+        ready(.timelineEdit).tap()
+        XCTAssertTrue(ready(.timelineEdit).isSelected)
+        ready(.timelinePreview).tap()
+        XCTAssertTrue(ready(.timelinePreview).isSelected)
+        XCTAssertTrue(ready(.applyWorkspace).isHittable)
+        let eye = ready(.paperEye)
+        let original = eye.label
+        eye.tap()
+        XCTAssertTrue(eye.wait(for: \.label, toEqual: "Show · Paper color", timeout: 3))
+        eye.tap()
+        XCTAssertTrue(eye.wait(for: \.label, toEqual: original, timeout: 3))
+        let level = ready(.paperOpacity)
+        level.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let value = Double((level.value as? String ?? "").replacingOccurrences(of: "%", with: "")) ?? -1
+        XCTAssertTrue((45...55).contains(value), "Unexpected paper opacity \(String(describing: level.value))")
+        let record = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        record.name = "Timeline modes and paper"
+        record.lifetime = .keepAlways
+        add(record)
+    }
+
     func testTrackOverlayTintAndOpacity() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -910,6 +945,26 @@ final class RSUITests: XCTestCase {
             XCTAssertFalse(ready(.autoTablet).isSelected)
             ready(.cancelPressure).tap()
         }
+    }
+
+    func testEditCutStructureOnTablet() {
+        start(false)
+        ready(.newCut).tap()
+        XCTAssertTrue(ready(.cutTemplate).isHittable)
+        XCTAssertTrue(ready(.cutImport).isHittable)
+        ready(.editCutTracks).tap()
+        ready(.cutNewFolder).tap()
+        ready(.cutNewTrack).tap()
+        XCTAssertTrue(ready(.cutParent).isHittable)
+        XCTAssertTrue(ready(.cutTarget).isHittable)
+        ready(.cutApply).tap()
+        XCTAssertTrue(ready(.cutDestination).isHittable)
+        XCUIDevice.shared.orientation = .portrait
+        ready(.editCutTracks).tap()
+        XCTAssertTrue(ready(.cutNewCamera).isHittable)
+        ready(.cutDismiss).tap()
+        XCTAssertTrue(ready(.cutDestination).isHittable)
+        XCTAssertTrue(ready(.confirm).isHittable)
     }
 
     func testCreateSaveAndExportCut() {

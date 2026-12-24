@@ -1,4 +1,6 @@
 #include "../../src/studio/media/clip_output.hpp"
+#include "../../src/studio/project/cut_presets.hpp"
+#include "../../src/document/layer_groups.hpp"
 #include "../../src/studio/render/stage_window.hpp"
 #include "../../src/studio/media/clip_source.hpp"
 #include "../../src/studio/media/clip_timing.hpp"
@@ -7,6 +9,7 @@
 #include "retas/layer_plane.hpp"
 #include "../../src/document/selection/selection_raster.hpp"
 #include "retas/studio/session.hpp"
+#include "retas/studio/motion.hpp"
 #include "retas/studio/gesture.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "support.hpp"
@@ -37,11 +40,29 @@ void external_edit(const fs::path& sample, const fs::path& target, const char* c
     const auto result = sqlite3_open(":memory:", &raw);
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
     require(result == SQLITE_OK, "create test database");
-    require(sqlite3_deserialize(raw, "main", bytes.data() + file.offset(), size, size, 0) == SQLITE_OK,
+    // An external editor may grow the schema when adding columns and
+    // triggers. Retain all external resources and replace only the SQL chunk.
+    auto* copy = static_cast<unsigned char*>(sqlite3_malloc64(size));
+    require(copy != nullptr, "allocate test database");
+    std::copy_n(bytes.data() + file.offset(), size, copy);
+    require(sqlite3_deserialize(raw, "main", copy, size, size,
+                                SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE) == SQLITE_OK,
             "attach CLIP tables");
-    require(sqlite3_exec(raw, change, nullptr, nullptr, nullptr) == SQLITE_OK, "apply external CLIP edit");
-    db.reset();
-    write_file_atomic(target, bytes);
+    if (sqlite3_exec(raw, change, nullptr, nullptr, nullptr) != SQLITE_OK)
+        throw std::runtime_error("apply external CLIP edit on " + utf8(target.filename()) + " – " +
+                                 sqlite3_errmsg(raw));
+    sqlite3_int64 length{};
+    std::unique_ptr<unsigned char, decltype(&sqlite3_free)> saved(sqlite3_serialize(raw, "main", &length, 0),
+                                                                  sqlite3_free);
+    require(saved && length > 0, "serialize externally edited database");
+    Writer next;
+    next.raw(std::span(bytes).first(8));
+    next.u64(bytes.size() - size + std::size_t(length));
+    next.raw(std::span(bytes).subspan(16, file.offset() - 24));
+    next.u64(length);
+    next.raw({saved.get(), std::size_t(length)});
+    next.raw(std::span(bytes).subspan(file.offset() + size));
+    write_file_atomic(target, next.data);
 }
 
 DocumentData artwork(bool red) {
@@ -206,6 +227,458 @@ void encode(const fs::path& root) {
     require(read && read->timelines[0].first == -17 && read->timelines[0].fps == offset.fps &&
                 read->timelines[1].columns[0].size() == 2,
             "SXF padding or rounded FPS leaked into CSP output");
+}
+void layered_artwork(const fs::path& root) {
+    auto coverage = [](std::uint8_t inside) {
+        auto mask = std::make_shared<Raster>(513, 277, 8, 144);
+        for (auto [x, y] : {std::pair{128, 88}, std::pair{512, 276}}) {
+            auto block = std::make_shared<Bytes>(mask->tile_bytes(), 0);
+            (*block)[(y % 256) * 256 + x % 256] = inside;
+            mask->tiles[{x / 256, y / 256}] = std::move(block);
+        }
+        return mask;
+    };
+    auto make = [&] {
+        auto d = artwork(false);
+        auto red = artwork(true);
+        d.layers.push_back(red.layers.front());
+        d.current_layer = 1;
+        auto& style = d.layers.back().appearance;
+        style.mask = coverage(87);
+        style.mask_enabled = false;
+        style.label = 0x123abc;
+        style.group = 12;
+        d.layers.front().appearance.group = 11;
+        d.groups = {{11, 0, 0, "Character", 0, 21, true},
+                    {12, 11, 1, "Lineart", 0, 100, true},
+                    {13, 11, 2, "Empty", 0, 100, false}};
+        d.groups[0].label = 0xff5a5a;
+        d.groups[0].mask = coverage(184);
+        d.groups[1].label = 0x53d8ec;
+        d.groups[1].collapsed = true;
+        folders::rebuild_effects(d);
+        return d;
+    };
+    const auto path = root / "art-folders.clip";
+    ImportedAnimation picture;
+    picture.name = "Layers";
+    picture.paper = ClipPaper{};
+    picture.still = make();
+    auto& source = *picture.still;
+    write_file_atomic(path, media::encode_clip(picture, {65001}));
+    auto p = Project::open(path);
+    auto& doc = *p.active().document;
+    const auto& d = doc.data;
+    auto verify = [&](const DocumentData& fresh) {
+        require(fresh.groups.size() == 3 && fresh.layers.size() == 2 && fresh.current_layer == 1,
+                "missing active layer or empty group");
+        auto& parent = fresh.groups[0];
+        auto& child = fresh.groups[1];
+        auto& style = fresh.layers[1].appearance;
+        require(child.parent == parent.id && child.label == 0x53d8ec && child.collapsed && parent.label == 0xff5a5a &&
+                    parent.opacity == 21 && fresh.groups[2].parent == parent.id && !fresh.groups[2].visible &&
+                    style.label == 0x123abc && style.group == child.id && fresh.layers[0].common.opacity == 100 &&
+                    fresh.layers[1].common.opacity == 100,
+                "group style, depth or local opacity changed");
+        require(parent.mask && parent.mask->pixel(128, 88).a == 184 * 257 && style.mask && !style.mask_enabled &&
+                    style.mask->pixel(512, 276).a == 87 * 257 && !style.mask->pixel(0, 0).a &&
+                    fresh.layers[1].planes[0].raster->pixel(512, 276) == Pixel::rgba8(20, 124, 60, 160),
+                "disabled mask, folder mask or hidden RGB changed");
+        auto shown = PreviewScene(fresh).render_layers({120, 80, 40, 20});
+        require(shown.pixel(128, 88).a > 35 && shown.pixel(128, 88).a < 42 && !shown.pixel(129, 88).a,
+                "folder mask or opacity applied to the wrong coverage");
+    };
+    verify(d);
+    auto layout = cut_presets::from_clip(path, {65001});
+    require(layout.spec.structure && layout.spec.structure->stage.nodes.size() == 4 &&
+                layout.spec.structure->fixed.empty() && layout.spec.structure->paper && layout.spec.width == 513 &&
+                layout.spec.height == 277,
+            "a still template kept painted content or lost its folders and paper");
+    auto empty = Project::create_cut(layout.spec);
+    require(empty.drawings().size() == 1 && empty.frame_count() == 24 && empty.active().document->data.dga,
+            "a still template did not get a fresh animation track");
+    const auto before = d.groups.front().id;
+    doc.transact("Change mask and folder", [&](DocumentData& live) {
+        auto& a = live.layers.back().appearance;
+        a.mask_enabled = true;
+        a.mask = coverage(151);
+        a.label = 0x00face;
+        live.groups[1].name = "Red line";
+        live.groups[1].collapsed = false;
+        live.groups[1].label.reset();
+        live.groups[0].mask_enabled = false;
+        live.groups[0].opacity = 75;
+        auto new_parent = live.groups[2].id;
+        live.groups[1].parent = new_parent;
+        live.groups[2].visible = true;
+        folders::rebuild_effects(live);
+    });
+    for (int n = 0; n < 2; ++n)
+        p.finish_cut(p.publish_clip(path, ScoreBank::Derived, true).get());
+    auto reopened = Project::open(path);
+    const auto& result = reopened.active().document->data;
+    const auto& style = result.layers.back().appearance;
+    require(result.groups.size() == 3 && result.groups[0].id == before && result.groups[1].name == "Empty" &&
+                result.groups[2].name == "Red line" && result.groups[2].parent == result.groups[1].id &&
+                !result.groups[2].collapsed && !result.groups[2].label && !result.groups[0].mask_enabled &&
+                result.groups[0].opacity == 75 && style.label == 0x00face && style.mask_enabled &&
+                style.coverage(128, 88) == 151 && style.coverage(512, 276) == 151 && style.coverage(129, 88) == 0 &&
+                result.layers.back().planes.front().raster->same_pixels(*source.layers.back().planes.front().raster),
+            "repeated in-place saves lost the new hierarchy or baked a mask into the pixels");
+    auto& edited = *reopened.active().document;
+    edited.transact("Release group", [](DocumentData& live) {
+        folders::Tree tree(live);
+        tree.ungroup(live.groups.back().id);
+        tree.publish(live);
+        live.layers.back().appearance.mask.reset();
+    });
+    reopened.finish_cut(reopened.publish_clip(path, ScoreBank::Derived, true).get());
+    auto plain = Project::open(path);
+    const auto& ungrouped = plain.active().document->data;
+    require(ungrouped.groups.size() == 2 && !ungrouped.layers.back().appearance.mask &&
+                ungrouped.layers.back().appearance.group == ungrouped.groups.back().id,
+            "ungrouping or removing a native mask left stale content");
+    auto fill = root / "fill-source.clip";
+    write_file_atomic(fill, media::encode_clip(picture, {65001}));
+    external_edit(fill, fill,
+                  "UPDATE Layer SET LayerType=2,GradationFillInfo=x'12340506',DrawToRenderOffscreenType=60,"
+                  "LayerOffsetX=-44,LayerRenderOffscrOffsetX=44,LayerMaskOffscrOffsetX=44 WHERE LayerName='Red'");
+    auto painted = Project::open(fill);
+    painted.active().document->transact("Tint label",
+                                        [](auto& data) { data.layers.back().appearance.label = 0x51a0b1; });
+    painted.finish_cut(painted.publish_clip(fill, ScoreBank::Derived, true).get());
+    auto copy = root / "fill-export.clip";
+    (void)painted.publish_clip(copy, ScoreBank::Derived, false).get();
+    auto check_fill = [](const fs::path& file, bool native) {
+        using namespace media::clip_detail;
+        Chunks chunks(file);
+        auto db = database(chunks);
+        Query row(db.get(), "SELECT * FROM Layer WHERE LayerName='Red'");
+        require(row.step() && row.integer("LayerType") == (native ? 2 : 3) && row.integer("LayerLayerMaskMipmap") &&
+                    row.data("GradationFillInfo") == (native ? Bytes{0x12, 0x34, 5, 6} : Bytes{}) &&
+                    row.integer("DrawToRenderOffscreenType") == (native ? 60 : 0) && row.integer("LayerOffsetX") == -44,
+                "native fill lost its recipe, mask or original placement");
+    };
+    check_fill(copy, true);
+    painted.active().document->transact("Paint inside fill", [](auto& data) {
+        auto& plane = data.layers.back().planes.front();
+        plane.raster->set_pixel(6, 8, Pixel::rgba8(10, 20, 30));
+        plane.pixels_changed = true;
+    });
+    painted.finish_cut(painted.publish_clip(fill, ScoreBank::Derived, true).get());
+    check_fill(fill, false);
+    auto animation = book();
+    animation.tracks[0].films[0].drawing = make();
+    const auto cel_file = root / "cel-art-folders.clip";
+    write_file_atomic(cel_file, media::encode_clip(animation, {65001}));
+    auto shot = Project::open(cel_file);
+    verify(shot.active().document->data);
+    require(shot.timeline_count() == 2 && shot.sheet()->data().derived_layers.size() == 1,
+            "drawing folders were added to the timeline");
+}
+void cut_templates(const fs::path& root) {
+    constexpr auto bank = ScoreBank::Derived;
+    auto source = book();
+    source.timelines.resize(1);
+    auto& page = source.timelines.front();
+    auto& stage = page.stage;
+    source.paper = ClipPaper{"Warm", {0xff00ff00u, 0xeef0eef0u, 0xab00ab00u}, 219, true};
+    for (std::size_t row = 0; row < 3; ++row) {
+        if (row) {
+            auto& track = source.tracks.emplace_back();
+            track.name = "A";
+            // Ordinary drawings held for the whole original cut must be discarded.
+            track.films.push_back({"14", artwork(false)});
+            page.columns.emplace_back(12, "14");
+        }
+        StageNode node;
+        node.title = "A";
+        node.row = row;
+        auto id = stage.add(node);
+        stage.group(std::array{id}, row == 0 ? "Key" : row == 1 ? "Corrections" : "Other");
+    }
+    auto& hold = source.tracks.emplace_back();
+    hold.name = "Frame";
+    hold.stationary = true;
+    hold.films.push_back({"1", artwork(true)});
+    page.columns.emplace_back(12, "1");
+    StageNode guide;
+    guide.row = 3;
+    guide.title = hold.name;
+    stage.add(guide);
+    auto& tint = source.tracks.emplace_back();
+    tint.name = "Paper tint";
+    auto raster = make_document(513, 277, 32, 144.);
+    auto& plane = *raster.active_plane()->raster;
+    for (int y = 0; y < plane.height; ++y)
+        for (int x = 0; x < plane.width; ++x)
+            plane.set_pixel(x, y, Pixel::rgba8(255, 237, 70, 97));
+    tint.films.push_back({"1", std::move(raster)});
+    page.columns.emplace_back(12, "1");
+    guide.row = 4;
+    guide.title = tint.name;
+    guide.parent = stage.track(bank, 1)->parent;
+    stage.add(guide);
+    const auto file = root / "sample-layout.clip";
+    auto original = media::encode_clip(source, {65001});
+    write_file_atomic(file, original);
+    auto preset = cut_presets::from_clip(file, {65001});
+    auto& spec = preset.spec;
+    require(spec.structure && spec.structure->fixed.size() == 2 && spec.tracks == 5 && spec.structure->paper &&
+                spec.structure->paper->name == "Warm",
+            "template guessed that a full-length drawing was stationery");
+    auto structure = std::make_shared<CutStructure>(*spec.structure);
+    for (auto& n : structure->stage.nodes)
+        if (n.kind == StageKind::Artwork && n.title == "A" && structure->stage.path(n.id) == "Key")
+            structure->drawing = n.id;
+    spec.structure = structure;
+    spec.vector = false;
+    spec.frames = 37;
+    spec.hold = 3;
+    spec.drawings = 4;
+    spec.fps = 25;
+    preset.title = "Test layout";
+    auto destination = cut_presets::location(root / "preferences.json", preset.title);
+    fs::create_directories(destination.parent_path());
+    cut_presets::write(destination, preset);
+    auto bytes = read_file(destination);
+    bytes.pop_back();
+    refused([&] { (void)cut_presets::decode(bytes); }, "truncated stationary page accepted");
+    refused([&] { (void)cut_presets::location(root / "preferences.json", "../escape"); }, "cut preset path traversal");
+    auto restored = cut_presets::read(destination);
+    require(restored.title == preset.title && restored.spec.structure->stage == structure->stage &&
+                restored.spec.structure->fixed.size() == 2 && restored.spec.structure->paper == structure->paper &&
+                restored.format == 3 && restored.spec.structure->drawing == structure->drawing,
+            "preset lost its structure");
+    require(read_file(file) == original, "reading a template rewrote its source");
+    auto next = Project::create_cut(restored.spec);
+    auto inspect = [&](const Project& p, std::size_t added) {
+        require(p.timeline_count() == 1 && p.timeline_frames(0) == 37 && p.drawings().size() == 6 + added &&
+                    p.stage().nodes.size() == 8 && p.clip_paper() && p.clip_paper()->opacity == 219 &&
+                    p.sheet()->data().general.fps == 25,
+                "template lost paper, timing or groups");
+        unsigned fixed = 0, rows = 0;
+        for (const auto& node : p.stage().nodes) {
+            if (node.group())
+                continue;
+            if (node.title == "Frame" || node.title == "Paper tint") {
+                ++fixed;
+                auto id = p.resolve(bank, node.row, 0);
+                require(id && id == p.resolve(bank, node.row, 36) && p.drawing(*id).stationary,
+                        "fixed paper left the cut");
+                const auto& image = p.drawing(*id).document->data;
+                require(image.layers.size() == 1 && image.layers[0].planes[0].raster &&
+                            image.layers[0].planes[0].raster->pixel(135, 84).r > 220,
+                        "missing fixed template pixels");
+                continue;
+            }
+            require(node.title == "A", "duplicate native track name was replaced by a filesystem alias");
+            ++rows;
+            auto path = p.stage().path(node.id);
+            for (unsigned frame = 0; frame < 37; ++frame) {
+                auto id = p.resolve(bank, node.row, frame);
+                if (path == "Key") {
+                    require(id && p.drawing(*id).number == std::to_string(1 + std::min(3u, frame / 3)) &&
+                                !p.drawing(*id).document->data.layers[0].planes[0].raster->pixel(135, 84).a,
+                            "original art or exposure survived template instantiation");
+                } else
+                    require(!id && (path == "Corrections" || path == "Other"), "empty sibling gained an exposure");
+            }
+        }
+        require(fixed == 2 && rows == 3, "template track count");
+    };
+    inspect(next, 0);
+    auto path = root / "cut-from-template.clip";
+    next.finish_cut(next.publish_clip(path, bank, true).get());
+    auto p = Project::open(path);
+    inspect(p, 0);
+    p.finish_cut(p.publish_clip(path, bank, true).get());
+    auto q = Project::open(path);
+    inspect(q, 0);
+    auto row = std::ranges::find_if(
+        q.stage().nodes, [&](const StageNode& a) { return a.title == "A" && q.stage().path(a.id) == "Corrections"; });
+    require(row != q.stage().nodes.end(), "missing correction target");
+    q.add_unexposed(q.film_track(bank, row->row), {{"Imported", artwork(false)}});
+    q.finish_cut(q.publish_clip(path, bank, true).get());
+    auto check = Project::open(path);
+    inspect(check, 1);
+    auto file_track = std::ranges::find_if(check.stage().nodes, [&](const StageNode& a) {
+        return a.title == "A" && check.stage().path(a.id) == "Corrections";
+    });
+    require(file_track != check.stage().nodes.end() &&
+                std::ranges::any_of(check.drawings(),
+                                    [&](const Drawing& d) {
+                                        return d.track == check.film_track(bank, file_track->row).name &&
+                                               (d.clip_name == "Imported" || d.number == "Imported");
+                                    }),
+            "image was registered on a different same-named track");
+    // A standalone STAR package stores the composition alongside the native score.
+    auto custom = cut_presets::standard(2);
+    require(custom.paper && custom.paper->visible, "customizing tracks dropped the default paper");
+    auto camera = custom.stage.group(std::array{custom.drawing}, "Camera", 96, 80);
+    custom.stage.group(std::array{camera}, "Scene");
+    CutSpec basic;
+    basic.tracks = 2;
+    basic.width = 160;
+    basic.height = 100;
+    basic.bank = ScoreBank::Primary;
+    basic.structure = std::make_shared<CutStructure>(std::move(custom));
+    auto zip = root / "grouped-cut.zip";
+    auto pjt = Project::create_cut(basic);
+    pjt.finish_cut(pjt.publish_cut(zip, basic.bank, true).get());
+    auto reopen = Project::open(zip);
+    auto* target = reopen.stage().track(basic.bank, 0);
+    require(target && reopen.stage().path(target->id) == "Scene / Camera" && reopen.stage().camera() &&
+                reopen.sheet()->data().primary_layers.size() == 2 && reopen.resolve(basic.bank, 0, 0),
+            "package failed to retain template camera or authored bank");
+}
+void dropped_cels(const fs::path& root) {
+    const auto file = root / "unexposed.clip";
+    auto source = book();
+    for (auto& page : source.timelines) {
+        StageNode a;
+        a.title = "A";
+        auto id = page.stage.add(a);
+        page.stage.group(std::array{id}, "Scene");
+    }
+    write_file_atomic(file, media::encode_clip(source, {65001}));
+    auto p = Project::open(file);
+    const auto lane = p.film_track(ScoreBank::Derived, 0);
+    const auto group = p.stage().track(ScoreBank::Derived, 0)->parent;
+    const auto old = encode_score(p.sheet()->data());
+    const auto first = p.active_id();
+    const auto original_stage = p.stage();
+    const auto ids = p.add_unexposed(lane, {{"1", artwork(true)}, {"1", artwork(false)}});
+    const auto others = p.add_unexposed({}, {{"Original", artwork(false)}});
+    const auto extra = p.add_unexposed({}, {{"Location", artwork(true)}}, group);
+    require(ids.size() == 2 && others.size() == 1 && extra.size() == 1 && p.active_id() == first &&
+                p.drawings().size() == 6 && p.stage() == original_stage && encode_score(p.sheet()->data()) == old &&
+                p.modified(),
+            "dropping cels changed the active sheet, stage or cel");
+    const auto count = p.drawings().size();
+    refused([&] { p.add_unexposed(lane, {{"valid", artwork(true)}, {"invalid", make_document(50, 50)}}); },
+            "invalid batch was accepted");
+    require(p.drawings().size() == count && p.active_id() == first, "invalid batch partially registered cels");
+    auto inspect = [&](const fs::path& path) {
+        auto q = Project::open(path);
+        require(q.drawings().size() == 6 && q.timeline_count() == 2, "lost unexposed CLIP films");
+        const auto parent = q.stage().track(ScoreBank::Derived, 0)->parent;
+        require(
+            std::ranges::count_if(q.drawings(), [](const Drawing& d) { return d.loose_parent == StageId(0); }) == 1 &&
+                std::ranges::count_if(q.drawings(), [parent](const Drawing& d) { return d.loose_parent == parent; }) ==
+                    1,
+            "unassigned cels did not keep their folder");
+        for (std::size_t i = 0; i < 2; ++i) {
+            q.select_timeline(i);
+            const auto& columns = q.sheet()->data().derived_layers;
+            require(columns.size() == 1 && q.stage().nodes.size() == 2, "unassigned cels appeared as timeline rows");
+            const auto& expected = source.timelines[i].columns.front();
+            for (std::size_t f = 0; f < expected.size(); ++f) {
+                auto selected = q.resolve(ScoreBank::Derived, 0, f);
+                require((selected ? q.drawing(*selected).number : std::string{}) == expected[f],
+                        "a dropped cel replaced an exposure");
+            }
+        }
+    };
+    p.finish_cut(p.publish_clip(file, ScoreBank::Derived, true).get());
+    inspect(file);
+    auto repeated = Project::open(file);
+    repeated.finish_cut(repeated.publish_clip(file, ScoreBank::Derived, true).get());
+    inspect(file);
+    auto copy = root / "unexposed-copy.clip";
+    (void)repeated.publish_clip(copy, ScoreBank::Derived, false).get();
+    inspect(copy);
+
+    ImportedAnimation drawing;
+    drawing.name = "Single";
+    drawing.still = artwork(true);
+    const auto still = root / "unassigned-still.clip";
+    write_file_atomic(still, media::encode_clip(drawing, {65001}));
+    auto one = Project::open(still);
+    one.add_unexposed({}, {{"Loose", artwork(false)}});
+    one.finish_cut(one.publish_clip(still, ScoreBank::Derived, true).get());
+    auto opened = Project::open(still);
+    require(!opened.sheet() && opened.drawings().size() == 2 && opened.drawings().back().loose_parent == StageId(0) &&
+                opened.active().document->data.layers.size() == 1,
+            "dropping into a still created a track or painted the base");
+}
+void track_appearance(const fs::path& root) {
+    constexpr auto bank = ScoreBank::Derived;
+    const auto file = root / "track-appearance.clip";
+    const auto external = root / "external-appearance.clip";
+    auto source = book();
+    for (auto& page : source.timelines) {
+        StageNode node;
+        node.title = "A";
+        page.stage.add(node);
+    }
+    source.paper = ClipPaper{};
+    source.paper->opacity = 107;
+    source.paper->visible = false;
+    write_file_atomic(file, media::encode_clip(source, {65001}));
+    auto p = Project::open(file);
+    auto tree = p.stage();
+    auto& look = tree.nodes.front().look;
+    look.visible = false;
+    look.opacity = 37;
+    look.tint = 0x267bbe;
+    look.mode = PreviewReferenceMode::Monotone;
+    look.set_range(1, 3, true);
+    const auto expected = look;
+    const auto key = tree.nodes.front().source;
+    const auto sheet = encode_score(p.sheet()->data());
+    p.set_stage(std::move(tree));
+    require(encode_score(p.sheet()->data()) == sheet, "applied track look rewrote the score");
+    auto verify = [&](const fs::path& path) {
+        using namespace media::clip_detail;
+        Chunks parts(path);
+        auto db = database(parts);
+        Query row(db.get(), "SELECT LayerOpacity,LayerVisibility FROM Layer WHERE AnimationFolder=1");
+        require(row.step() && row.integer("LayerOpacity") == 95 && !(row.integer("LayerVisibility") & 1) && !row.step(),
+                "CLIP native appearance missing or compounded on save");
+        auto q = Project::open(path);
+        const auto* track = q.stage().track(bank, 0);
+        require(track && track->look == expected && q.clip_paper() == source.paper,
+                "CLIP lost per-hold eyes, opacity, tint or hidden paper");
+        auto drawing = q.resolve(bank, 0, 0);
+        require(drawing && q.drawing(*drawing).document->data.layers.front().common.opacity == 100,
+                "CLIP track multiplier was baked into the drawing");
+        auto tracks = MotionSelection{}.resolve(q.sheet()->data(), bank, 0, &q.stage());
+        require(tracks.size() == 1, "a visible hold was dropped with its hidden track");
+        const auto clip = MotionPlan::capture(q, tracks, 0, 3, false).result;
+        auto at = [&](std::size_t f) -> const MotionExposure& { return clip.unique.at(clip.frames.at(f)); };
+        require(at(0).drawings.empty() && at(1).drawings.size() == 1 && at(2).drawings.size() == 1 &&
+                    at(1).drawings != at(2).drawings && at(3).drawings.empty() && at(2).styles.front().opacity == 37 &&
+                    at(1).styles.front().tint == 0x267bbe,
+                "authored frames lost their timed appearance");
+        q.select_timeline(1);
+        const auto& other = q.stage().track(bank, 0)->look;
+        require(other.changes.empty() && other.opacity == 37 && other.mode == expected.mode && other.visible == false,
+                "shared track style or per-page eye isolation lost");
+    };
+    p.finish_cut(p.publish_clip(file, bank, true).get());
+    verify(file);
+    auto again = Project::open(file);
+    again.finish_cut(again.publish_clip(file, bank, true).get());
+    verify(file);
+    const auto standalone = root / "appearance-copy.clip";
+    (void)again.publish_clip(standalone, bank, false).get();
+    verify(standalone);
+    auto sql = "UPDATE Layer SET LayerOpacity=128, LayerVisibility=1 WHERE MainId=" + std::to_string(key);
+    external_edit(file, external, sql.c_str());
+    auto altered = Project::open(external);
+    const auto& actual = altered.stage().track(bank, 0)->look;
+    require(actual.visible == true && actual.opacity == 100 && actual.tint == expected.tint &&
+                altered.drawing(*altered.resolve(bank, 0, 0)).document->data.layers.front().common.opacity == 50,
+            "stale display settings overrode an external native edit");
+    auto reset = again.stage();
+    reset.nodes.front().look = {};
+    again.set_stage(std::move(reset));
+    again.finish_cut(again.publish_clip(file, bank, true).get());
+    auto plain = Project::open(file);
+    require(plain.stage().track(bank, 0)->look == StageLook{} &&
+                plain.drawing(*plain.resolve(bank, 0, 0)).document->data.layers.front().common.opacity == 100,
+            "clearing the multiplier retained stale native opacity");
 }
 void camera_animation(const fs::path& root) {
     using enum StageAxis;
@@ -1699,6 +2172,10 @@ int main(int argc, char** argv) {
         retas::studio::add_native_timelines(root);
         retas::studio::cropped_camera_samples();
         retas::studio::camera_animation(root);
+        retas::studio::layered_artwork(root);
+        retas::studio::dropped_cels(root);
+        retas::studio::cut_templates(root);
+        retas::studio::track_appearance(root);
         retas::studio::transparent_ink(root);
         retas::studio::legacy_resources(root);
         retas::studio::paper(root);

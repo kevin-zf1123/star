@@ -127,7 +127,7 @@ TileSource layer_source(const DocumentData& data, std::size_t index, std::option
     const auto& look = owner.appearance;
     if (!plane && !owner.opaque && owner.family == 0x10000100 && owner.planes.size() == 1 && !owner.common.x &&
         !owner.common.y && owner.common.opacity_mode == 1 && owner.common.resolution == data.base.dpi &&
-        !look.monochrome && !look.tone.enabled && !(look.mask && look.mask_enabled)) {
+        !look.monochrome && !look.tone.enabled) {
         const auto& p = owner.planes.front();
         if (!p.opaque && p.family == 0x10000001 && p.common.flags[1] && !p.common.flags[4] && !p.common.x &&
             !p.common.y && p.common.opacity_mode == 1 && p.common.opacity == 100 && p.raster && p.raster->can_edit() &&
@@ -144,6 +144,9 @@ TileSource layer_source(const DocumentData& data, std::size_t index, std::option
     layer.common.opacity = 100;
     layer.appearance.group = 0;
     layer.appearance.blend = 0;
+    // The CLIP mask has its own alpha offscreen. Never bake it into the ink.
+    layer.appearance.mask.reset();
+    layer.appearance.clipped = false;
     if (plane) {
         for (std::size_t j = 0; j < layer.planes.size(); ++j)
             layer.planes[j].common.flags[1] = static_cast<int>(j == *plane);
@@ -164,12 +167,55 @@ ClipTiles::ClipTiles(ClipStore& store, int width, int height) : file_(store), wi
     preview_height_ = std::max(1, height / scale_);
     preview_.resize(std::size_t(preview_width_) * preview_height_ * 4);
 }
-void ClipTiles::grid(int owner, int width, int height, const TileSource* source, unsigned opacity, Id existing) {
+void ClipTiles::grid(int owner, int width, int height, const TileSource* source, unsigned opacity, Id existing,
+                     bool mask_level) {
     const auto nx = (width + edge - 1) / edge, ny = (height + edge - 1) / edge;
     const unsigned count = unsigned(nx) * unsigned(ny);
     std::vector<unsigned> lengths(count, empty_block);
     Writer payload;
-    if (source) {
+    if (source && std::holds_alternative<MaskSurface>(*source)) {
+        mask_level = true;
+        const auto& coverage = std::get<MaskSurface>(*source);
+        const auto& pixels = coverage.pixels;
+        supports(pixels.depth == 8 && !pixels.color_order);
+        Bytes block(plane);
+        for (unsigned i = 0; i < count; ++i) {
+            const int left = int(i % nx) * edge, top = int(i / nx) * edge;
+            std::ranges::fill(block, 0);
+            for (int y = 0; y < edge && top + y < height; ++y) {
+                const auto sy = Id(top + y) - coverage.y;
+                if (sy < 0 || sy >= pixels.height)
+                    continue;
+                for (int x = 0; x < edge && left + x < width;) {
+                    auto sx = Id(left + x) - coverage.x;
+                    if (sx < 0) {
+                        x += int(std::min<Id>(-sx, edge - x));
+                        continue;
+                    }
+                    if (sx >= pixels.width)
+                        break;
+                    const auto n =
+                        std::min({edge - x, width - left - x, pixels.width - int(sx), edge - int(sx % edge)});
+                    auto dest = block.data() + edge * y + x;
+                    auto tile = pixels.tiles.find({int(sx / edge), int(sy / edge)});
+                    if (tile != pixels.tiles.end()) {
+                        check(tile->second && tile->second->size() == plane);
+                        const auto* begin = tile->second->data() + sy % edge * edge + sx % edge;
+                        std::copy_n(begin, n, dest);
+                    }
+                    if (coverage.inverted)
+                        for (int k = 0; k < n; ++k)
+                            dest[k] = 255 - dest[k];
+                    x += n;
+                }
+            }
+            auto start = payload.data.size();
+            const bool nonempty = std::ranges::any_of(block, [](auto b) { return b != 0; });
+            record(payload, i, nonempty ? compressed(block) : Bytes{}, plane);
+            lengths[i] = unsigned(payload.data.size() - start);
+        }
+        end_blocks(payload, count);
+    } else if (source) {
         const auto* raster = std::get_if<RasterSource>(source);
         static_assert(edge == retas::Raster::tile_side);
         Bytes block(plane * 5);
@@ -203,7 +249,9 @@ void ClipTiles::grid(int owner, int width, int height, const TileSource* source,
                         p = vector_render_detail::byte_sink::straight(Pixel::rgba8(s.r, s.g, s.b, s.a));
                     }
                     const auto alpha = std::uint8_t(p.a >> 8);
-                    if (!alpha)
+                    // A disabled mask or later alpha edit can reveal the
+                    // source pigment. Keep straight RGB at zero coverage too.
+                    if (!alpha && !(raster && (p.r || p.g || p.b)))
                         continue;
                     content = true;
                     const auto at = y * edge + x;
@@ -226,7 +274,7 @@ void ClipTiles::grid(int owner, int width, int height, const TileSource* source,
         }
         end_blocks(payload, count);
     }
-    auto attr = attributes(width, height, lengths, paper_);
+    auto attr = attributes(width, height, lengths, paper_, mask_level);
     if (existing) {
         Query q(file_.db(), "SELECT BlockData FROM Offscreen WHERE MainId=? AND LayerId=?");
         q.bind(1, existing);
@@ -257,7 +305,8 @@ void ClipTiles::mipmap(int id, int owner, int w, int h, const TileSource* source
     const auto first = level_ + 1;
     double scale = 100.;
     for (;;) {
-        grid(owner, w, h, scale == 100. ? source : nullptr, opacity);
+        grid(owner, w, h, scale == 100. ? source : nullptr, opacity, 0,
+             source && std::holds_alternative<MaskSurface>(*source));
         ++level_;
         const bool last = std::max(w, h) < edge;
         file_.row("MipmapInfo(MainId,CanvasId,LayerId,ThisScale,Offscreen,NextIndex)", level_, 1, owner, scale,
@@ -278,6 +327,12 @@ void ClipTiles::layer(int owner, const TileSource* source, unsigned opacity, boo
     auto thumbnail = allocate ? int(file_.allocate("LayerThumbnail")) : owner;
     mipmap(mip, owner, width_, height_, source, opacity);
     paper_ = false;
+    this->thumbnail(owner, thumbnail);
+    if (allocate && file_.change("UPDATE Layer SET LayerRenderMipmap=?,LayerRenderThumbnail=? WHERE MainId=?", mip,
+                                 thumbnail, owner) != 1)
+        throw std::invalid_argument("clip.saveCopy");
+}
+void ClipTiles::thumbnail(int owner, int thumbnail) {
     grid(owner, 512, 512, nullptr, 0);
     file_.row(
         "LayerThumbnail(MainId,CanvasId,LayerId,ThumbnailCanvasWidth,ThumbnailCanvasHeight,ThumbnailOffscreen,"
@@ -290,9 +345,6 @@ void ClipTiles::layer(int owner, const TileSource* source, unsigned opacity, boo
         "ThumbnailColorTypeBlack,ThumbnailColorTypeWhite,ThumbnailDrewUseCanvasAspect0,ThumbnailDrewUseCanvasAspect1)",
         thumbnail, 1, owner, width_, height_, offscreen_, -1, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 1,
         1, 1, 1);
-    if (allocate && file_.change("UPDATE Layer SET LayerRenderMipmap=?,LayerRenderThumbnail=? WHERE MainId=?", mip,
-                                 thumbnail, owner) != 1)
-        throw std::invalid_argument("clip.saveCopy");
 }
 void ClipTiles::rewrite(Id owner, Id base, Id thumbnail, const TileSource& source) {
     if (owner <= 0 || owner > INT_MAX || base <= 0)
@@ -319,7 +371,7 @@ void ClipTiles::rewrite(Id owner, Id base, Id thumbnail, const TileSource& sourc
         info = level.integer("NextIndex");
         if (surface <= 0 || level.step())
             throw std::invalid_argument("clip.saveCopy");
-        grid(int(owner), w, h, i ? nullptr : &source, 0, surface);
+        grid(int(owner), w, h, i ? nullptr : &source, 0, surface, std::holds_alternative<MaskSurface>(source));
         w = std::max(1, w / 2);
         h = std::max(1, h / 2);
     }
@@ -344,6 +396,74 @@ void ClipTiles::rewrite(Id owner, Id base, Id thumbnail, const TileSource& sourc
                      "ThumbnailLargerNeedRefresh1=50,ThumbnailMiddle2xNeedRefresh1=50,"
                      "ThumbnailLarger2xNeedRefresh1=50 WHERE MainId=?",
                      thumbnail);
+    }
+}
+void ClipTiles::label(Id owner, std::optional<std::uint32_t> rgb) {
+    file_.ensure("Layer", {"LayerUsePaletteColor", "LayerPaletteRed", "LayerPaletteGreen", "LayerPaletteBlue"});
+    auto component = [&](int shift) { return ((rgb.value_or(0) >> shift) & 255u) * 0x01010101u; };
+    supports(file_.change("UPDATE Layer SET LayerUsePaletteColor=?,LayerPaletteRed=?,LayerPaletteGreen=?,"
+                          "LayerPaletteBlue=? WHERE MainId=?",
+                          int(rgb.has_value()), component(16), component(8), component(0), owner) == 1);
+}
+void ClipTiles::mask(Id owner, const retas::Raster* pixels, int x, int y, bool inverted, bool enabled,
+                     const Layer* before, bool rewrite_pixels) {
+    supports(owner > 0 && owner <= INT_MAX);
+    file_.ensure("Layer", {"LayerLayerMaskMipmap", "LayerLayerMaskThumbnail", "LayerMaskOffsetX", "LayerMaskOffsetY",
+                           "LayerMaskOffscrOffsetX", "LayerMaskOffscrOffsetY"});
+    Id mip = before ? before->mask : 0, thumb = before ? before->mask_thumbnail : 0;
+    if (!pixels) {
+        supports(file_.change("UPDATE Layer SET LayerLayerMaskMipmap=0,LayerLayerMaskThumbnail=0,"
+                              "LayerVisibility=LayerVisibility & ~2, LayerSelect=LayerSelect & ~258,"
+                              "LayerType=CASE WHEN LayerType=3 THEN 1 ELSE LayerType END WHERE MainId=?",
+                              owner) == 1);
+        return;
+    }
+    if (!mip || rewrite_pixels) {
+        TileSource src = MaskSurface{*pixels, x, y, inverted};
+        if (mip)
+            rewrite(owner, mip, thumb, src);
+        else {
+            mip = file_.allocate("Mipmap");
+            thumb = file_.allocate("LayerThumbnail");
+            mipmap(int(mip), int(owner), width_, height_, &src, 0);
+            thumbnail(int(owner), int(thumb));
+        }
+        // The new base level is in page coordinates. Keep the existing
+        // transform and compensate it in the native mask offscreen origin.
+        supports(
+            file_.change(
+                "UPDATE Layer SET LayerLayerMaskMipmap=?,LayerLayerMaskThumbnail=?,"
+                "LayerMaskOffscrOffsetX=-(CASE WHEN LayerOffsetX IS NULL THEN 0 ELSE LayerOffsetX END)-(CASE WHEN LayerMaskOffsetX IS NULL THEN 0 ELSE LayerMaskOffsetX END),"
+                "LayerMaskOffscrOffsetY=-(CASE WHEN LayerOffsetY IS NULL THEN 0 ELSE LayerOffsetY END)-(CASE WHEN LayerMaskOffsetY IS NULL THEN 0 ELSE LayerMaskOffsetY END),"
+                "LayerType=CASE WHEN LayerType=1 THEN 3 ELSE LayerType END,"
+                "LayerSelect=(CASE WHEN LayerSelect IS NULL THEN 0 ELSE LayerSelect END) | 256 WHERE MainId=?",
+                mip, thumb, owner) == 1);
+    }
+    supports(
+        file_.change(
+            "UPDATE Layer SET LayerVisibility=((CASE WHEN LayerVisibility IS NULL THEN 1 ELSE LayerVisibility END)&~2) | ? WHERE MainId=?",
+            enabled ? 2 : 0, owner) == 1);
+}
+void ClipTiles::preview_art(const ImportedAnimation& book) {
+    auto draw = [&](const DocumentData& d) {
+        PreviewOptions opts;
+        opts.drawing_plane_inks = true;
+        opts.drawing_vector_antialias = true;
+        preview_layer(PreviewScene(d, nullptr, {}, opts), 256);
+    };
+    if (book.still)
+        draw(*book.still);
+    else {
+        const auto& page = book.timelines.at(book.selected);
+        for (std::size_t i = 0; i < book.tracks.size(); ++i) {
+            const auto& track = book.tracks[i];
+            if (!track.visible)
+                continue;
+            const auto& label = page.columns.at(i).at(page.current);
+            auto it = std::ranges::find(track.films, label, &ImportedFilm::name);
+            if (it != track.films.end())
+                draw(it->drawing);
+        }
     }
 }
 void ClipTiles::preview_layer(const PreviewScene& scene, unsigned opacity) {

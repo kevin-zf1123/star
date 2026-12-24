@@ -14,6 +14,35 @@ using ui::Kind;
 using ui::Input;
 using ui::Widget;
 using ui::Align;
+// Visibility is a sequence of holds. Merge the boundary sets once instead
+// of rewriting the whole interval map for each hold. Opening a folder may
+// override a drawing's eye, but a manually hidden sheet of paper stays off.
+void overlay_eyes(StageLook& base, const StageLook& overlay, const StageLook* paper = nullptr) {
+    auto resolve = [](std::optional<bool> prior, std::optional<bool> change, std::optional<bool> allowed) {
+        if (!change)
+            return prior;
+        return std::optional<bool>(*change && allowed.value_or(true));
+    };
+    const auto visible = resolve(base.visible, overlay.visible, paper ? paper->visible : std::nullopt);
+    auto result = base.changes;
+    result.insert(overlay.changes.begin(), overlay.changes.end());
+    if (paper)
+        result.insert(paper->changes.begin(), paper->changes.end());
+    auto prior = visible;
+    for (auto it = result.begin(); it != result.end();) {
+        const auto at = it->first;
+        const auto value = resolve(base.eye(at), overlay.eye(at), paper ? paper->eye(at) : std::nullopt);
+        if (value == prior)
+            it = result.erase(it);
+        else {
+            it->second = value == visible || !value ? -1 : int(*value);
+            prior = value;
+            ++it;
+        }
+    }
+    base.visible = visible;
+    base.changes = std::move(result);
+}
 StageRole mapped(FilmStage stage) {
     switch (stage) {
     case FilmStage::Layout:
@@ -130,18 +159,88 @@ const StageDisplay& App::stage_options() const {
     return it == stage_display.end() ? blank : it->second;
 }
 bool App::stage_filtered() const {
-    return stage_options().included.has_value();
+    return stage_options().filter(timing_edit).has_value();
 }
-const StageListing& App::stage_listing() const {
+void App::set_timeline_edit(bool editing) {
+    if (timing_edit == editing)
+        return;
+    if (motion)
+        motion_stop();
+    timing_edit = editing;
+    grid_drag.reset();
+    row_drag.reset();
+    media_drag.reset();
+    timeline_anchor.reset();
+    timeline_selection.clear();
+    replace_exposures.reset();
+    track_popover.reset();
+    if (project.sheet()) {
+        auto& state = stage_display[project.current_timeline()];
+        state.sliders.clear();
+        state.selection.clear();
+        state.focused = state.anchor = 0;
+    }
+    invalidate_stage();
+}
+bool App::group_paper(const StageNode& node) const {
+    if (!node.parent || node.kind != StageKind::Artwork || !project.sheet())
+        return false;
+    const auto& columns = layers(project.sheet()->data(), node.bank);
+    if (node.row >= columns.size() || columns[node.row].cells.empty())
+        return false;
+    const auto& cells = columns[node.row].cells;
+    const auto id = project.resolve(node.bank, node.row, 0);
+    if (!id)
+        return false;
+    for (std::size_t i = 1; i < cells.size(); ++i)
+        if ((cells[i].marker & 9) && project.resolve(node.bank, node.row, i) != id)
+            return false;
+    const auto key = project.key(*id);
+    auto& entry = group_paper_cache[*id];
+    if (entry.first == key)
+        return entry.second;
+    entry = {key, false};
+    const auto& data = project.drawing(*id).document->data;
+    if (data.layers.size() != 1)
+        return false;
+    const auto& layer = data.layers.front();
+    if (!layer.common.flags[1] || layer.planes.size() != 1 || layer.appearance.mask || layer.appearance.clipped)
+        return false;
+    const auto& plane = layer.planes.front();
+    if (!plane.raster || !plane.common.flags[1] || plane.common.x + layer.common.x || plane.common.y + layer.common.y)
+        return false;
+    const auto& r = *plane.raster;
+    if ((r.depth != 32 && r.depth != 64) || r.width != data.base.width() || r.height != data.base.height())
+        return false;
+    const auto sample = r.pixel(0, 0);
+    if (!sample.a || !layer.common.opacity || !plane.common.opacity)
+        return false;
+    for (int y = 0; y < r.height; ++y)
+        for (int x = 0; x < r.width;) {
+            if (r.depth == 32) {
+                auto row = r.read_row8(x, y);
+                for (int i = 0; i < row.count; ++i)
+                    if (row.at(i) != sample)
+                        return false;
+                x += row.count;
+            } else if (r.pixel(x++, y) != sample)
+                return false;
+        }
+    return entry.second = true;
+}
+const TimelineStage& App::display_stage() const {
+    return project.sheet() ? stage_listing().tree : project.stage();
+}
+const StageListing& App::stage_listing(bool edit) const {
+    auto& listing = edit ? stage_cache : workspace_cache;
     if (!project.sheet())
-        return stage_cache = {};
-    auto& listing = stage_cache;
+        return listing = {};
     const auto sheet = project.sheet()->content_revision();
     auto page = project.current_timeline();
     if (listing.matches(project_serial, project.stage_version(), sheet, project.media().revision(), stage_epoch, page,
                         bank, both_banks) &&
         listing.timing == project.timing_revision() && listing.roles == project.version_revision() &&
-        !listing.lines.empty())
+        listing.editing == edit && !listing.lines.empty())
         return listing;
     listing = {project_serial, project.stage_version(), sheet, project.media().revision(), stage_epoch, page, bank,
                both_banks};
@@ -150,19 +249,102 @@ const StageListing& App::stage_listing() const {
     auto& tree = listing.tree;
     tree = complete_tree(project);
     const auto& filter = stage_options();
-    std::set<StageId> include;
+    const auto& included = filter.filter(edit);
+    listing.editing = edit;
+    if (!edit && !filter.preview_parent.empty()) {
+        for (auto [child, parent] : filter.preview_parent) {
+            auto* node = tree.find(child);
+            if (node && (!parent || (tree.find(parent) && tree.find(parent)->group())) && node->parent != parent) {
+                node->parent = parent;
+                listing.ordered = true;
+            }
+        }
+        if (listing.ordered) {
+            // A later authored edit may have reversed an ancestor relation.
+            // Never traverse a cycle or a nested camera left by a stale view.
+            try {
+                tree.validate();
+            } catch (const std::invalid_argument&) {
+                tree = complete_tree(project);
+                listing.ordered = false;
+            }
+        }
+    }
+    const auto& mix = edit ? filter.sliders : (track_mix ? *track_mix : home.preview(project.source_path()));
+    listing.appearances = mix;
+    std::set<StageId> include, parents, active_groups;
+    for (const auto& n : tree.nodes) {
+        parents.insert(n.parent);
+        if (group_paper(n))
+            listing.paper.insert(n.id);
+        if (included && included->contains(n.id))
+            for (auto group = tree.find(n.parent); group && active_groups.insert(group->id).second;
+                 group = tree.find(group->parent)) {
+            }
+    }
+    for (auto& node : tree.nodes) {
+        if (node.group())
+            continue;
+        auto key = node.kind == StageKind::Video ? TrackKey{bank, {}, 0, page, node.media} : display_key(node);
+        auto& look = node.look;
+        if (auto style = mix.find(key); style != mix.end()) {
+            if (style->second.visible) {
+                look.visible = style->second.visible;
+                if (!edit)
+                    look.changes.clear();
+            }
+            look.opacity = style->second.opacity;
+            look.mode = style->second.mode;
+            look.tint = style->second.tint;
+        }
+        if (!edit && node.kind == StageKind::Artwork) {
+            const MotionTrack lane{node.bank, node.row};
+            const bool paper = listing.paper.contains(node.id);
+            if (paper)
+                if (auto manual = filter.paper_eyes.find(lane); manual != filter.paper_eyes.end())
+                    overlay_eyes(look, manual->second);
+            if (auto it = filter.pager_eyes.find(lane); it != filter.pager_eyes.end()) {
+                const auto& eyes = it->second;
+                std::optional<StageLook> limit;
+                if (paper)
+                    limit = look;
+                if (!eyes.visible && included && !included->contains(node.id) &&
+                    !(paper && active_groups.contains(node.parent))) {
+                    // A flipper can expose a filtered track for one hold.
+                    // Outside that hold it remains excluded by the workspace.
+                    look.visible = false;
+                    look.changes.clear();
+                }
+                overlay_eyes(look, eyes, limit ? &*limit : nullptr);
+            }
+        }
+        if (look != StageLook{}) {
+            auto& style = listing.appearances[key];
+            style.visible = look.visible;
+            style.opacity = look.opacity;
+            style.mode = look.mode;
+            style.tint = look.tint;
+        }
+    }
     for (auto& n : tree.nodes) {
         if (n.group()) {
-            if (!filter.included && tree.children(n.id).empty())
-                include.insert(n.id);
-            continue;
+            if (included || parents.contains(n.id))
+                continue;
+        } else {
+            auto override =
+                n.kind == StageKind::Artwork ? filter.pager_eyes.find({n.bank, n.row}) : filter.pager_eyes.end();
+            const auto show = included ? included->contains(n.id) ||
+                                             (listing.paper.contains(n.id) && active_groups.contains(n.parent))
+                                       : default_visible(n, bank, both_banks);
+            if (!show && (edit || override == filter.pager_eyes.end() ||
+                          (!override->second.visible.value_or(false) && override->second.changes.empty())))
+                continue;
         }
-        if (filter.included ? !filter.included->contains(n.id) : !default_visible(n, bank, both_banks))
-            continue;
+        if (listing.paper.contains(n.id))
+            listing.shown_paper.insert(n.id);
         for (auto p = &n; p && include.insert(p->id).second; p = tree.find(p->parent)) {
         }
     }
-    const auto& mix = track_appearances();
     // Keep the complete order even when an ancestor is collapsed or a
     // filter currently hides a lane. Only the visible row list is filtered.
     auto order = [&](auto&& self, StageId parent, unsigned depth) -> void {
@@ -172,12 +354,18 @@ const StageListing& App::stage_listing() const {
         children = tree.children(parent);
         if (project.clip_file())
             std::ranges::reverse(children);
-        if (!mix.empty()) {
+        if (!edit) {
             std::map<StageId, unsigned> position;
-            for (auto id : children) {
-                auto it = mix.find(display_key(*tree.find(id)));
-                if (it != mix.end() && it->second.position)
-                    position.emplace(id, *it->second.position);
+            if (auto custom = filter.preview_order.find(parent); custom != filter.preview_order.end()) {
+                for (auto id : custom->second)
+                    if (auto* node = tree.find(id); node && node->parent == parent)
+                        position.emplace(id, unsigned(position.size()));
+            } else if (!mix.empty()) {
+                for (auto id : children) {
+                    auto it = mix.find(display_key(*tree.find(id)));
+                    if (it != mix.end() && it->second.position)
+                        position.emplace(id, *it->second.position);
+                }
             }
             if (!position.empty()) {
                 listing.ordered = true;
@@ -192,7 +380,7 @@ const StageListing& App::stage_listing() const {
         }
     };
     order(order, 0, 0);
-    if (listing.ordered && project.media().tracks().size() > 1) {
+    if ((listing.ordered || !project.stage().nodes.empty()) && project.media().tracks().size() > 1) {
         listing.ordered_media = project.media().tracks();
         auto rank = [&](const MediaClip& clip) {
             auto node = tree.video(clip.id);
@@ -233,14 +421,19 @@ const StageListing& App::stage_listing() const {
     return listing;
 }
 bool App::stage_shown(MotionTrack key) const {
-    auto& selected = stage_options().included;
+    const auto& state = stage_options();
+    if (!timing_edit)
+        if (auto it = state.pager_eyes.find(key);
+            it != state.pager_eyes.end() && (it->second.visible.value_or(false) || !it->second.changes.empty()))
+            return true;
+    const auto& selected = state.filter(timing_edit);
     if (!selected)
         return true;
     auto n = stage_listing().tree.track(key.first, key.second);
-    return n && selected->contains(n->id);
+    return n && (selected->contains(n->id) || stage_listing().shown_paper.contains(n->id));
 }
 bool App::stage_video(std::uint64_t media) const {
-    auto& selected = stage_options().included;
+    const auto& selected = stage_options().filter(timing_edit);
     if (!selected)
         return true;
     auto n = stage_listing().tree.video(media);
@@ -249,6 +442,7 @@ bool App::stage_video(std::uint64_t media) const {
 void App::reset_stage_display() {
     ++stage_epoch;
     stage_cache = {};
+    workspace_cache = {};
     for (auto& [_, p] : panels.layout.panels)
         if (p.kind == Panel::Timing) {
             p.manual_page = false;
@@ -268,6 +462,10 @@ void App::invalidate_stage() {
 }
 void App::set_stage_filter(std::optional<std::set<StageId>> included) {
     auto& state = stage_display[project.current_timeline()];
+    if (!timing_edit) {
+        state.pager_eyes.clear();
+        state.last_opened.reset();
+    }
     if (included) {
         auto& tree = stage_listing().tree;
         bool key = false, ib = false;
@@ -286,7 +484,7 @@ void App::set_stage_filter(std::optional<std::set<StageId>> included) {
         both_banks = key && ib;
         solo_track = false;
         preferences_.all_tracks = true;
-        state.included = included;
+        state.filter(timing_edit) = included;
         if (first && !keep) {
             if (first->first != bank)
                 focus_bank(first->first, first->second);
@@ -294,7 +492,7 @@ void App::set_stage_filter(std::optional<std::set<StageId>> included) {
                 seek_timeline(first->second, frame);
         }
     } else {
-        state.included.reset();
+        state.filter(timing_edit).reset();
         state.folded.clear();
         both_banks = false;
     }
@@ -336,7 +534,7 @@ void App::select_stage(Id id, ui::Point anchor, Id browser) {
         for (auto& n : selector.tree.nodes)
             if (!n.group() && default_visible(n, bank, both_banks))
                 selector.defaults.insert(n.id);
-        selector.selection = stage_options().included.value_or(selector.defaults);
+        selector.selection = stage_options().filter(timing_edit).value_or(selector.defaults);
     }
     stage_selector = std::move(selector);
     rebuild = true;
@@ -592,8 +790,13 @@ void App::stage_select_panel() {
                 for (auto k : item.tracks) {
                     if (all)
                         pop.selection.erase(k);
-                    else
+                    else {
                         pop.selection.insert(k);
+                        if (!pop.browser)
+                            if (auto* n = pop.tree.find(k);
+                                n && n->kind == StageKind::Artwork && !stage_listing().paper.contains(n->id))
+                                pop.last_opened = MotionTrack{n->bank, n->row};
+                    }
                 }
             }
             rebuild = true;
@@ -615,8 +818,11 @@ void App::stage_select_panel() {
         } else if (value.grouping) {
             std::vector<StageId> ids(value.selection.begin(), value.selection.end());
             stage_group(ids, camera);
-        } else
+        } else {
             set_stage_filter(std::move(value.selection));
+            if (value.last_opened)
+                stage_display[project.current_timeline()].last_opened = value.last_opened;
+        }
     };
     if (pop.grouping) {
         button(
@@ -637,13 +843,15 @@ void App::stage_select_panel() {
                 },
                 pop.tree.camera() != nullptr);
         else
-            button(StageGrouping, StageSelect, {10, h - 42, std::min(195.f, w - 128), 32}, tr("stage.selectGroup"),
-                   [this] {
-                       auto& s = *stage_selector;
-                       s.selection = stage_options().selection;
-                       s.grouping = true;
-                       rebuild = true;
-                   });
+            button(
+                StageGrouping, StageSelect, {10, h - 42, std::min(195.f, w - 128), 32}, tr("stage.selectGroup"),
+                [this] {
+                    auto& s = *stage_selector;
+                    s.selection = stage_options().selection;
+                    s.grouping = true;
+                    rebuild = true;
+                },
+                false, timing_edit, tr("timeline.editHint"));
     }
 }
 }  // namespace retas::studio

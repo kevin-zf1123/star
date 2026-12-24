@@ -280,32 +280,47 @@ void App::update_menus() {
     heading("menu.palettes");
     add("STUDIO_LAYOUT", tr("panel_menu.workspace_layouts"));
     add("STUDIO_RECALL_WINDOWS", tr("dock.recall"), !panels.detached.empty());
-    auto& append = menu.back().children.emplace_back();
-    append.title = tr("dock.add_panel");
-    for (auto& p : panel_types())
-        if (p.kind != Panel::PressureIR)
+    // Keep Add panel and the visibility menu in the same order. A local
+    // item avoids retaining a reference into the growing menu vector.
+    const auto groups = {
+        std::initializer_list{Panel::Commands, Panel::Tools, Panel::Subtools, Panel::Properties, Panel::ToolDetail},
+        std::initializer_list{Panel::Wheel, Panel::Channels, Panel::Palette, Panel::Recent, Panel::Chart},
+        std::initializer_list{Panel::Document, Panel::Drawing, Panel::Layers, Panel::Navigator, Panel::Subview},
+        std::initializer_list{Panel::Timing, Panel::Exposure, Panel::Filmstrip, Panel::LightTable, Panel::Versions},
+        std::initializer_list{Panel::Assignments, Panel::Tasks, Panel::Batch},
+    };
+    ui::MenuItem append{tr("dock.add_panel")};
+    for (const auto& group : groups) {
+        if (!append.children.empty())
+            append.children.emplace_back();
+        for (auto kind : group) {
+            const auto& p = panel_type(kind);
             append.children.push_back({p.title(), "ADD/" + std::string(p.key)});
-    divider();
-    for (auto& p : panel_types()) {
-        if (p.kind == Panel::PressureIR)
-            continue;
-        auto present = panels.target(p.kind);
-        add("SHOW/" + std::string(p.key), p.title(), true, present && panels.shown(present));
+        }
     }
-    if (!panels.layout.liquid) {
-        const auto pager = panels.layout.standard_pager;
-        add("SHOW/pager", tr("pager.title"), project_serial && !motion && !grid && !file_view.open,
-            pager && panels.layout.orbs.at(pager).open && !hide_panels);
+    menu.back().children.push_back(std::move(append));
+    for (const auto& group : groups) {
+        divider();
+        for (auto kind : group) {
+            const auto& p = panel_type(kind);
+            auto present = panels.target(p.kind);
+            add("SHOW/" + std::string(p.key), p.title(), true, present && panels.shown(present));
+            if (kind == Panel::Filmstrip && !panels.layout.liquid) {
+                const auto pager = panels.layout.standard_pager;
+                add("SHOW/pager", tr("pager.title"), project_serial && !motion && !grid && !file_view.open,
+                    pager && panels.layout.orbs.at(pager).open && !hide_panels);
+            }
+        }
     }
-    divider();
-    add("STUDIO_CHART", tr("chart.title"));
-    add("WINDOW_BATCH", tr("key_manager.batch"));
     add("STUDIO_BATCH_LINES", tr("batch.lines"));
     add("STUDIO_REPLACE", tr("reference.replace"), bool(project.active_id()) && ready);
+    divider();
     add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
-    heading("menu.develop");
-    auto monitor = panels.target(Panel::PressureIR);
-    add("SHOW/pressure-ir", tr("ir.title"), true, monitor && panels.shown(monitor));
+    if (developer_panels()) {
+        heading("menu.develop");
+        auto monitor = panels.target(Panel::PressureIR);
+        add("SHOW/pressure-ir", tr("ir.title"), true, monitor && panels.shown(monitor));
+    }
     if (home.visible) {
         menu.resize(2);
         for (auto& group : menu) {

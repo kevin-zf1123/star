@@ -167,6 +167,7 @@ struct BrowserImages {
     std::uint64_t panel_owner{};
     std::set<std::pair<std::uint64_t, std::uint64_t>> borrowed;
     std::map<Key, Image> loaded;
+    std::map<spiderui::Id, std::set<Key>> filmstrip;
     Key pending;
     std::uint64_t serial{}, launch{};
     std::future<media::ReferenceImage> task;

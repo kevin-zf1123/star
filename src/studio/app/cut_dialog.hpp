@@ -2,6 +2,7 @@
 #include "retas/studio/project.hpp"
 #include "../render/text_layout.hpp"
 #include "../project/file_rename.hpp"
+#include "../project/cut_presets.hpp"
 #include <array>
 
 namespace retas::studio {
@@ -68,7 +69,33 @@ struct PaperForm {
     static void write(const std::filesystem::path&, std::span<const PaperPreset>);
     static std::filesystem::path path(const std::filesystem::path& settings);
 };
+
+struct CutPresetForm {
+    std::vector<std::filesystem::path> saved;
+    std::filesystem::path source;
+    std::string title;
+    std::shared_ptr<const CutStructure> structure;
+    PaperSettings paper;
+    struct Editor {
+        CutStructure layout;
+        std::string title;
+        StageId selected{};
+        float scroll{};
+        bool remove_pending{};
+    };
+    std::optional<Editor> draft;
+    bool busy{};
+};
+struct CutPresetJob {
+    enum Type { Open, Save, Export } type{};
+    std::weak_ptr<CutPresetForm> owner;
+    std::filesystem::path local;
+    std::future<cut_presets::Preset> pending;
+};
 struct CutWindow {
+    std::shared_ptr<CutPresetForm> preset;
+    CutPresetJob preset_job;
+    CutSpec creation_spec(std::shared_ptr<const CutStructure> layout) const;
     std::shared_ptr<struct AnimationPage> frame_edit;
     std::optional<AnimationPaper> frames_on_paper;
     bool creating_frames{};

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <sstream>
 
 namespace retas::studio {
 namespace {
@@ -98,6 +99,39 @@ std::string CutWindow::duration_summary() const {
         return "—";
     }
 }
+CutSpec CutWindow::creation_spec(std::shared_ptr<const CutStructure> layout) const {
+    auto v = [this](int i) { return i == 7 ? duration_frames() : positive(fields[i]); };
+    const int fps = v(6);
+    const auto count =
+        layout ? int(std::ranges::count(layout->stage.nodes, StageKind::Artwork, &StageNode::kind)) : v(8);
+    if (fps > UINT16_MAX || v(7) > score_max_frames || v(7) < 4 || !count || count > score_max_layers)
+        throw std::invalid_argument(tr("cut.range"));
+    if (std::int64_t(v(9) - 1) * v(10) >= v(7))
+        throw std::invalid_argument(tr("cut.too_short"));
+    double dpi{};
+    std::istringstream value(fields[5]);
+    value.imbue(std::locale::classic());
+    if (!(value >> dpi) || !value.eof() || !(dpi > 0 && dpi <= 12000))
+        throw std::invalid_argument(tr("cut.range"));
+    CutSpec spec{fields[0], fields[1], fields[2],          v(3), v(4),  count, v(7), v(9),
+                 v(10),     dpi,       std::uint16_t(fps), bank, vector};
+    spec.structure = std::move(layout);
+    if (spec.structure && preset)
+        spec.paper = preset->paper;
+    if (frames_on_paper) {
+        spec.frames_on_paper = frames_on_paper;
+        auto& paper = *spec.frames_on_paper;
+        if (std::lround(paper.width) != spec.width)
+            paper.width = spec.width;
+        if (std::lround(paper.height) != spec.height)
+            paper.height = spec.height;
+        if (!paper.valid() || paper.paper_width() > 20000 || paper.paper_height() > 20000)
+            throw std::invalid_argument("animationPaper.invalid");
+        spec.width = int(std::lround(paper.paper_width()));
+        spec.height = int(std::lround(paper.paper_height()));
+    }
+    return spec;
+}
 void App::cut_page(CutPage page) {
     if (dialog || opening.valid() || gesture || helper_drag || xview.adding.valid())
         return;
@@ -110,6 +144,7 @@ void App::cut_page(CutPage page) {
     close_popup_panel();
     cut.page = page;
     cut.films = {};
+    cut.preset.reset();
     cut.error.clear();
     cut.locals.clear();
     cut.selected = 0;
@@ -247,6 +282,8 @@ void App::cut_page(CutPage page) {
             base = "Drawing";
         cut.fields[0] = suggested_clip(cut.parent, base);
     } else if (page == Create) {
+        cut.preset = std::make_shared<CutPresetForm>();
+        cut.preset->saved = cut_presets::list(opts.settings);
         cut.films.format = 1;
         cut.parent = local_parent(false);
         cut.local = !cut.parent.empty();
@@ -482,6 +519,10 @@ void App::close_cut() {
     close_session();
 }
 void App::cut_dialog(Box viewport) {
+    if (cut.page == Create && cut.preset && (cut.preset->draft || cut.preset->busy)) {
+        cut_preset_panel(viewport);
+        return;
+    }
     if (cut.page == PaperFrames) {
         animation_paper_dialog(viewport);
         return;
@@ -506,7 +547,7 @@ void App::cut_dialog(Box viewport) {
     if (!liquid.walls.empty())
         viewport = viewport.clipped(liquid.walls);
     const auto w = std::min(viewport.w - 20, page == Single ? 620.f : 556.f);
-    const float desired = page == Create              ? 585
+    const float desired = page == Create              ? 644
                           : page == Menu              ? 612
                           : page == Single            ? (cut.films.format == FilmPicker::clip_format ? 766 : 718)
                           : page == CutPage::Timeline ? 335
@@ -838,60 +879,50 @@ void App::cut_dialog(Box viewport) {
                          cut.fields[0] = utf8(name.replace_extension());
                      rebuild = true;
                  });
-        mode_picker(45);
-        bank_picker(45);
+        if (!cut.preset)
+            cut.preset = std::make_shared<CutPresetForm>();
+        cut_preset_controls(body, inner);
+        mode_picker(89);
+        bank_picker(89);
         const char* names[]{
             "cut.scene", "cut.number", "dialogs.width_px", "dialogs.height_px",  "dialogs.resolution_dpi",
             "cut.fps",   "cut.frames", "cut.tracks",       "cut.first_drawings", "cut.hold"};
         for (int i = 0; i < 6; ++i)
-            field(i + 1, (i % 2) * (half + 12), 90 + 43.f * (i / 2), half, 110, tr(names[i]));
-        duration(219);
-        for (int i = 7; i < 10; ++i)
-            field(i + 1, ((i - 7) % 2) * (half + 12), 262 + 43.f * ((i - 7) / 2), half, 110, tr(names[i]));
+            field(i + 1, (i % 2) * (half + 12), 134 + 43.f * (i / 2), half, std::min(110.f, half * .55f), tr(names[i]));
+        duration(263);
+        if (cut.preset->structure)
+            label(15948, body, {0, 306, half, 35},
+                  cut.fields[8] + tr("cut.tracks_count") + "  ·  " + tr("film.fixed") + " " +
+                      std::to_string(cut.preset->structure->fixed.size()),
+                  12);
+        for (int i = cut.preset->structure ? 8 : 7; i < 10; ++i)
+            field(i + 1, ((i - 7) % 2) * (half + 12), 306 + 43.f * ((i - 7) / 2), half, std::min(110.f, half * .55f),
+                  tr(names[i]));
         button(
-            15955, body, {half + 12, 305, half, 35}, tr("animationPaper.title"),
+            15955, body, {half + 12, 349, half, 35}, tr("animationPaper.title"),
             [this] {
                 cut.page = CutPage::PaperFrames;
                 cut.creating_frames = true;
                 rebuild = true;
             },
             cut.frames_on_paper.has_value());
-        label(15909, body, {0, 348, inner, 25}, tr("cut.last_hold"), 12);
-        label(15910, body, {0, 374, inner, 24},
+        cut_preset_target(body, inner);
+        label(15910, body, {0, 434, inner, 24},
               tr(clip               ? "clip.working"
                  : cut.films.format ? "cut.working_contents"
                                     : "cut.directory_contents"),
               12);
 #ifdef __ANDROID__
-        label(15912, body, {0, 407, inner, 36}, tr("cut.local_cuts"), 12);
+        label(15912, body, {0, 466, inner, 36}, tr("cut.local_cuts"), 12);
 #else
-        button(15913, body, {0, 407, 134, 36}, tr("cut.destination"), [this] { choose_cut_parent(); });
+        button(15913, body, {0, 466, 134, 36}, tr("cut.destination"), [this] { choose_cut_parent(); });
         auto destination = cut.parent.empty() ? tr("cut.pick_parent")
                            : cut.local        ? tr("cut.local_cuts")
                                               : utf8(cut.parent);
-        label(15912, body, {141, 407, inner - 141, 36}, destination, 12);
+        label(15912, body, {141, 466, inner - 141, 36}, destination, 12);
 #endif
-        confirm(tr("cut.create_working"), [this, create_file] {
-            auto v = [this](int i) { return i == 7 ? cut.duration_frames() : positive(cut.fields[i]); };
-            int fps = v(6);
-            if (fps > UINT16_MAX || v(7) > score_max_frames || v(7) < 4 || v(8) > score_max_layers)
-                throw std::invalid_argument(tr("cut.range"));
-            if (std::int64_t(v(9) - 1) * v(10) >= v(7))
-                throw std::invalid_argument(tr("cut.too_short"));
-            CutSpec spec{cut.fields[0], cut.fields[1], cut.fields[2],      v(3),     v(4),      v(8), v(7), v(9),
-                         v(10),         double(v(5)),  std::uint16_t(fps), cut.bank, cut.vector};
-            if (cut.frames_on_paper) {
-                spec.frames_on_paper = cut.frames_on_paper;
-                auto& paper = *spec.frames_on_paper;
-                paper.width = spec.width;
-                paper.height = spec.height;
-                if (!paper.valid() || paper.paper_width() > 20000 || paper.paper_height() > 20000)
-                    throw std::invalid_argument("animationPaper.invalid");
-                spec.width = int(std::lround(paper.paper_width()));
-                spec.height = int(std::lround(paper.paper_height()));
-            }
-            create_file(std::move(spec));
-        });
+        confirm(tr("cut.create_working"),
+                [this, create_file] { create_file(cut.creation_spec(cut.preset->structure)); });
     } else if (page == Add) {
         mode_picker(2);
         label(15909, body, {half + 12, 2, half, 36},

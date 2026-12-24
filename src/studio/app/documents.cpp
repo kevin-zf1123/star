@@ -886,7 +886,7 @@ void App::passive_document(Id view, Box area) {
         if (wallpaper.image) {
             const bool shared = !panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
             auto background = clipped.clipped(r);
-            paint_background(background, shared ? panels.host : r);
+            paint_background(background, shared ? scene().viewport() : r);
         }
         if (!has_drawing(p, pos.drawing) || pos.hidden) {
             clipped.text(r, tr("commands.blank_exposure"), colors.secondary, 13, ui::Align::Center);

@@ -4,6 +4,9 @@
 #include "retas/filter_tool_settings.hpp"
 
 namespace retas {
+// The Studio tool resolves this search scope against the live checkmarks at
+// contact start. A reference may supply geometry without granting write access.
+enum class JoinScope { Visible, Layer, Selected, References, Group, Current };
 struct JointLineSettings {
     FilterToolRangeSettings range;
     double gap_mm{.5};
@@ -24,6 +27,7 @@ struct JointLineSettings {
     bool correct_join{};
     std::int32_t correction_px{24};
     double correction_mm{2.5}, endpoint_weight{4.};
+    JoinScope scope{JoinScope::Visible};
     bool operator==(const JointLineSettings&) const = default;
 };
 bool can_apply_joint_line(const DocumentData&, const JointLineSettings&, LineEditCaller caller = LineEditCaller::Tool);

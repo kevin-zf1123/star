@@ -566,7 +566,7 @@ Preferences config::decode_preferences(const Json& j) {
     prefs.all_tracks = j.value("showOtherTracks", true);
     prefs.background_opacity = unsigned(std::clamp(j.value("otherTrackOpacity", 100), 0, 100));
     prefs.timeline_thumbnails = j.value("timelineThumbnails", true);
-    prefs.timeline_edits = j.value("timelineEdits", true);
+    prefs.timeline_edits = j.value("timelineEditMode", false);
     prefs.timeline_solo = j.value("timelineSolo", false);
     if (auto it = j.find("lightTable"); it != j.end()) {
         auto& o = prefs.table;
@@ -857,7 +857,7 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     j["showOtherTracks"] = p.all_tracks;
     j["otherTrackOpacity"] = p.background_opacity;
     j["timelineThumbnails"] = p.timeline_thumbnails;
-    j["timelineEdits"] = p.timeline_edits;
+    j["timelineEditMode"] = p.timeline_edits;
     j["timelineSolo"] = p.timeline_solo;
     j["lightTable"] = {{"neighbors", p.table.neighbors},
                        {"startPercent", p.table.initial},
@@ -1066,7 +1066,7 @@ StudioLayout decode_layout(const Json& j) {
     }
     for (const auto& p : j.at("panels")) {
         auto type = p.at("type").get<std::string>();
-        auto known = panel_types();
+        auto known = panel_types(true);
         auto it = std::ranges::find_if(known, [&](const auto& t) { return type == t.key; });
         check(it != known.end());
         PanelView view{it->kind};
@@ -1228,6 +1228,16 @@ StudioLayout decode_layout(const Json& j) {
     if (layout.liquid)
         layout.seed_orbs();
     layout.dock.restore(std::move(state));
+    if (!developer_panels()) {
+        // A saved debug layout can also contain useful production panels.
+        // Close only its diagnostic views after validating the whole tree.
+        std::vector<ui::Id> hidden;
+        for (auto& [id, view] : layout.panels)
+            if (view.kind == Panel::PressureIR)
+                hidden.push_back(id);
+        for (auto id : hidden)
+            layout.close(id);
+    }
     layout.orient_timelines();
     return layout;
 }

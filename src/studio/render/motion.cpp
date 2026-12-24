@@ -4,7 +4,8 @@
 #include <algorithm>
 
 namespace retas::studio {
-std::vector<MotionTrack> MotionSelection::resolve(const ScoreData& sheet, ScoreBank current, std::size_t row) const {
+std::vector<MotionTrack> MotionSelection::resolve(const ScoreData& sheet, ScoreBank current, std::size_t row,
+                                                  const TimelineStage* authored) const {
     if (mode == Mode::Solo)
         return {{current, row}};
     std::vector<MotionTrack> result;
@@ -16,7 +17,12 @@ std::vector<MotionTrack> MotionSelection::resolve(const ScoreData& sheet, ScoreB
         for (std::size_t i = 0; i < columns.size(); ++i) {
             // Stylos scores carry per-column visibility. Explicit selection
             // can bring a hidden column back for this playback only.
-            if (mode == Mode::Custom ? custom.contains({b, i}) : columns[i].field != 0)
+            bool visible = columns[i].field != 0;
+            if (auto node = authored ? authored->track(b, i) : nullptr)
+                visible = node->look.opacity &&
+                          (node->look.visible.value_or(visible) ||
+                           std::ranges::any_of(node->look.changes, [](auto& e) { return e.second == 1; }));
+            if (mode == Mode::Custom ? custom.contains({b, i}) : visible)
                 result.emplace_back(b, i);
         }
     }
@@ -34,7 +40,7 @@ std::size_t MotionFrames::step(std::size_t f, int direction, bool by_exposure) c
 }
 MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTrack> tracks, std::size_t first,
                                std::size_t last, bool include_pixels, MotionSource source,
-                               std::span<const ExposureStyle> styles) {
+                               std::span<const ExposureStyle> styles, const TimelineStage* preview) {
     auto* sheet = project.sheet();
     if (!sheet || first > last || last >= std::size_t(sheet->data().general.frame_count) || tracks.empty())
         throw std::invalid_argument("Choose a valid playback range and exposure tracks");
@@ -49,7 +55,7 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
     r.first = first;
     r.sheet_generation = sheet->state_generation();
     r.stage_version = project.stage_version();
-    auto& stage = project.stage();
+    const auto& stage = source == MotionSource::Display && preview ? *preview : project.stage();
     const bool animated = stage.animated();
     const auto reference = project.active_id() ? &project.active().document->data.base : nullptr;
     const int page_width = reference ? reference->width() : 0, page_height = reference ? reference->height() : 0;
@@ -73,9 +79,12 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
         std::stable_sort(indices.begin(), indices.end(), [&](auto a, auto b) { return positions[a] < positions[b]; });
     }
     std::vector<const StageNode*> nodes;
-    if (animated)
-        for (auto [bank, row] : tracks)
-            nodes.push_back(stage.track(bank, row));
+    bool styled = !styles.empty();
+    for (auto [bank, row] : tracks) {
+        const auto* node = stage.track(bank, row);
+        nodes.push_back(node);
+        styled |= node && node->look != StageLook{};
+    }
     std::map<MotionExposure, std::size_t> seen;
     struct Source {
         DrawingId id{};
@@ -86,8 +95,6 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
     for (std::size_t f = first; f <= last; ++f) {
         MotionExposure exposure;
         for (auto i : indices) {
-            if (!styles.empty() && !styles[i].opacity)
-                continue;
             auto [bank, row] = tracks[i];
             const auto& rows = layers(sheet->data(), bank);
             auto& held = current[i];
@@ -103,14 +110,30 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
                 held.id = id.value_or(0);
                 held.missing = !id && held_label(sheet->data(), bank, row, f, project.encoding()).has_value();
             }
+            // Advance the hold even when a scoped eye hides its first
+            // frame. It may become visible again before the next cel key.
+            ExposureStyle style = styles.empty() ? ExposureStyle{bank} : styles[i];
+            if (auto* node = nodes[i]) {
+                const auto& look = node->look;
+                if (styles.empty())
+                    style = {bank, look.opacity, look.mode, look.tint.value_or(0)};
+                if (!look.changes.empty()) {
+                    const bool fallback = row >= rows.size() || rows[row].field != 0;
+                    if (!look.eye(f).value_or(fallback))
+                        continue;
+                } else if (styles.empty() && look.visible == false)
+                    continue;
+            }
+            if (!style.opacity)
+                continue;
             exposure.missing |= held.missing;
             if (!held.id)
                 continue;
             if (animated)
                 exposure.samples.push_back(stage.sample(nodes[i], double(f), page_width, page_height));
             exposure.drawings.push_back(held.id);
-            if (!styles.empty())
-                exposure.styles.push_back(styles[i]);
+            if (styled)
+                exposure.styles.push_back(style);
             if (!captured.insert(held.id).second)
                 continue;
             auto& d = *project.drawing(held.id).document;

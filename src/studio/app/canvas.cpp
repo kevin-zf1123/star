@@ -12,7 +12,7 @@ std::optional<PreviewPixel> paper_background(const Project& project, std::option
     if (layer)
         return layer;
     const auto& paper = project.clip_paper();
-    if (!paper || (!paper->visible && !project.clip_file()))
+    if (!paper || !paper->visible)
         return PreviewPixel{};
     const auto& rgb = paper->color;
     if (paper->opacity == 256 && rgb == ClipPaper{}.color)
@@ -539,7 +539,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     // window has its own coordinates and fills its own drawing area.
     const bool shared = wallpaper.image && !panels.layout.liquid && !panels.host.empty() && canvas_surface(0);
     auto background = painter.clipped(viewport);
-    paint_background(background, shared ? panels.host : viewport);
+    paint_background(background, shared ? scene().viewport() : viewport);
     if (motion && playing_picture && visible_motion_frame) {
         motion_paint(painter, viewport);
         return;
@@ -611,21 +611,27 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         const bool switching = composition.switching && assembled && !blank && !composition.sources.empty() &&
                                composition.sources.front() == next.front() && frames &&
                                assembled->rgba.size() <= opts.cache_bytes.value_or(frames->limits().film) / 2;
+        auto background_color = blank ? paper_background(project) : it->second.background;
+        if (preview_paper) {
+            const auto& page = *preview_paper;
+            background_color = PreviewPixel{std::uint8_t(page.color[0] >> 24), std::uint8_t(page.color[1] >> 24),
+                                            std::uint8_t(page.color[2] >> 24),
+                                            std::uint8_t(page.visible ? (page.opacity * 255 + 128) / 256 : 0)};
+        }
         ui::Picture next_image;
         if (switching && composition.other_sources == next)
             next_image = composition.other;
         else if (!media_underlay()) {
-            if (!blank && refs.empty())
+            if (!blank && refs.empty() && !preview_paper)
                 next_image = it->second.picture;
             else
                 next_image = light_picture(blank ? std::span<const PreviewPixel>{} : std::span(it->second.pixels),
-                                           width, height, blank ? paper_background(project) : it->second.background,
-                                           refs, opts.threads);
+                                           width, height, background_color, refs, opts.threads);
         } else {
             auto output = blank ? std::vector<PreviewPixel>(std::size_t(width) * height) : it->second.pixels;
             layer_references(output, {0, 0, width, height}, refs);
             apply_media(output, {0, 0, width, height});
-            next_image = picture(output, width, height, blank ? paper_background(project) : it->second.background);
+            next_image = picture(output, width, height, background_color);
         }
         if (switching) {
             composition.other_sources = std::move(composition.sources);
@@ -851,8 +857,10 @@ void App::pointer(const ui::Event& raw_event) {
         return;
     }
     pen_rate.sample(e);
+#ifdef STAR_DEVELOPER_TOOLS
     if (join_feedback)
         monitor_pressure(e);
+#endif
     if (sweep_color(e))
         return;
     if (e.type == Down) {

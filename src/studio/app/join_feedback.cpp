@@ -1,9 +1,7 @@
 #include "app.hpp"
 #include "../../vector/edit/vector_joint_fit.hpp"
-#include "../../vector/edit/vector_joint_line.hpp"
+#include "../project/join_planes.hpp"
 #include "../../vector/geometry/vector_temporary_coordinates.hpp"
-#include "../../tools/vector/drawing_index.hpp"
-#include "retas/vector_eraser_stroke.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -21,49 +19,29 @@ constexpr Id irGraph = 39101, irPad = 39102, irKnee = 39103, irRate = 39104;
 
 struct JoinSource {
     std::shared_ptr<Document> original;
-    std::shared_ptr<const drawing_edit::Index> spatial;
-    std::vector<std::size_t> planes;
+    JoinIndices indices;
 
-    JoinSource(const Document& doc, std::shared_ptr<const drawing_edit::Index> index) : spatial(std::move(index)) {
+    JoinSource(const Document& doc, std::shared_ptr<const drawing_edit::Index> index) {
         DocumentData snapshot;
         snapshot.dga = doc.data.dga;
         snapshot.base = doc.data.base;
-        snapshot.layers.push_back(doc.data.layers.at(doc.data.current_layer));
-        snapshot.current_layer = 0;
+        snapshot.groups = doc.data.groups;
+        snapshot.current_layer = doc.data.current_layer;
+        snapshot.layers = doc.data.layers;
+        indices.emplace(snapshot.current_layer, std::move(index));
         original = std::make_shared<Document>(std::move(snapshot));
         original->region_selection = doc.region_selection;
         original->application_vector_selection_flags = doc.application_vector_selection_flags;
         original->vector_indication_active = doc.vector_indication_active;
         original->publish_attached_temporary_layers(doc.attached_temporary_layers());
-        planes = stylos_vector_eraser_targets(original->data);
     }
 
     vector_joint_detail::JoinPreview highlight(const StrokeOptions& edit, std::stop_token stop) {
         vector_joint_detail::JoinPreview preview;
-        auto& layer = original->data.layers.front();
+        const auto& layer = original->data.layers.at(original->data.current_layer);
         const auto area = edit.range_bounds;
         if (area.width <= 0 || area.height <= 0 || stop.stop_requested())
             return {};
-        if (!spatial && layer.common.resolution == original->data.base.dpi && drawing_edit::Index::supported(layer))
-            spatial = std::make_shared<const drawing_edit::Index>(layer);
-        auto* target = original.get();
-        std::optional<drawing_edit::Workspace> nearby;
-        if (spatial) {
-            const auto& joint = edit.joint;
-            const double gap = edit.physical_width ? joint.gap_mm * layer.common.resolution / 25.4 : joint.gap_px;
-            if (!(gap >= 0 && gap <= 4096))
-                return {};
-            auto lines = spatial->region(drawing_edit::grid(area, 1 + int(std::ceil(gap))));
-            std::erase_if(lines,
-                          [&](int id) { return std::ranges::find(planes, spatial->at(id).plane) == planes.end(); });
-            if (lines.empty() || stop.stop_requested())
-                return {};
-            nearby = spatial->extract(*original, std::move(lines));
-            target = nearby->doc.get();
-            if (!joint.allow_different)
-                for (auto p : planes)
-                    target->data.layers.front().planes.at(p).ink = layer.planes.at(p).ink;
-        }
         std::optional<BinaryMask> contour;
         if (edit.range_polygon) {
             auto carrier = vector_temporary_detail::common(*original, layer.common);
@@ -71,10 +49,9 @@ struct JoinSource {
             mask_polygon(*contour, *edit.range_polygon);
         }
         const auto* mask = contour ? &*contour : edit.range.get();
-        auto result = vector_joint_detail::preview_join(*target, edit.joint, edit.physical_width, area, mask,
-                                                        edit.pen.input_platform, stop, preview);
-        if (!result.handled || result.cancelled || !result.error.empty() || stop.stop_requested())
-            return {};
+        auto current = edit;
+        current.cancellation = stop;
+        join_planes(*original, current, area, mask, indices, &preview);
         return preview;
     }
 };
@@ -212,6 +189,11 @@ void App::monitor_pressure(const ui::Event& e) {
         f.feed({e.position.x, e.position.y, tablet_pressure(e), e.tilt_x, e.tilt_y, e.rotation, timestamp(e)});
 }
 
+void App::capture_join_targets(StrokeOptions& edit) const {
+    if (effective_tool == Tool::Join && edit.joint.correct_join)
+        edit.targets = std::make_shared<const ArtTargets>(
+            selected_art(project.active().document->data, checked_art(), ArtUse::Clipboard));
+}
 void App::join_contact(const StrokeOptions& edit, const ui::Event& e, ui::Point point, double pressure) {
     if (e.type == ui::Input::Up || (!edit.joint.correct_join && !edit.joint.pair_endpoints))
         return;

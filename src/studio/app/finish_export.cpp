@@ -268,6 +268,28 @@ static Plan build_plan(const Project& project, const Options& opts, bool paths_o
     if (auto sheet = project.sheet()) {
         plan.score = sheet->data();
         plan.core_score = opts.core_sheet ? plan.score : std::nullopt;
+        const auto& stage = project.stage();
+        if (!paths_only && (!stage.nodes.empty() || project.animation_paper() ||
+                            (project.clip_paper() && project.clip_paper() != ClipPaper{})))
+            plan.metadata = project.delivery_metadata();
+        if (plan.core_score && !stage.nodes.empty()) {
+            // Core renders the delivered animation columns in paint order.
+            // Keep their original indices until the last filename substitution.
+            std::set<std::size_t> seen;
+            const auto size = plan.core_score->derived_layers.size();
+            for (auto id : stage.descendants(0)) {
+                const auto* n = stage.find(id);
+                if (n->kind == StageKind::Artwork && n->bank == Bank::Derived && n->row < size &&
+                    seen.insert(n->row).second) {
+                    plan.core_order.push_back(n->row);
+                    if (n->look.visible)
+                        plan.core_score->derived_layers[n->row].field = *n->look.visible;
+                }
+            }
+            for (std::size_t i = 0; i < size; ++i)
+                if (!seen.contains(i))
+                    plan.core_order.push_back(i);
+        }
         for (auto bank : {Bank::Primary, Bank::Derived}) {
             const auto group = bank == Bank::Primary ? Group::Key : Group::Animation;
             if (!opts.selected[std::size_t(group)])
@@ -278,9 +300,15 @@ static Plan build_plan(const Project& project, const Options& opts, bool paths_o
                 const auto& row = rows[r];
                 auto name = decode_native_preference_text(row.name, plan.encoding);
                 auto physical = project.production() ? project.production()->catalog_track(r, name) : name;
-                if (row.field)
+                bool visible = row.field != 0;
+                if (const auto* node = stage.track(bank, r))
+                    visible =
+                        node->look.opacity &&
+                        (node->look.visible.value_or(visible) ||
+                         std::ranges::any_of(node->look.changes, [](auto& change) { return change.second == 1; }));
+                if (visible)
                     seen.enabled.insert(ascii_lower(physical));
-                if (!opts.skip_empty && !name.empty() && (!opts.enabled || row.field))
+                if (!opts.skip_empty && !name.empty() && (!opts.enabled || visible))
                     plan.folders.insert(location(group, physical));
                 for (std::size_t f = 0; f < row.cells.size(); ++f) {
                     if (!(row.cells[f].marker & 1))
@@ -295,7 +323,7 @@ static Plan build_plan(const Project& project, const Options& opts, bool paths_o
                         cell.marker = 8;
                         cell.label = {};
                     }
-                    if (opts.enabled && !row.field)
+                    if (opts.enabled && !visible)
                         continue;
                     if (auto id = project.resolve(bank, r, f)) {
                         const auto& film = project.drawing(*id);
@@ -529,7 +557,15 @@ Result Plan::write(const fs::path& target, Progress& progress) && {
         poll(stop);
         put(root / path_of(stem + ".sxf"), encode_score(*score));
         put(root / path_of(stem + ".mn6"), cut_io::new_root(*paper, score->general, encoding, 0));
+        if (metadata)
+            metadata->write(root / path_of(stem + ".sxf.retas.msgpack"), metadata->color());
         if (core_score) {
+            if (!core_order.empty()) {
+                auto native = std::move(core_score->derived_layers);
+                core_score->derived_layers.clear();
+                for (auto row : core_order)
+                    core_score->derived_layers.push_back(std::move(native.at(row)));
+            }
             put(root / path_of(stem + ".tsf"), timing(*core_score, *paper, groups, encoding));
             result.core = true;
         }

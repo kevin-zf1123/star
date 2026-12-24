@@ -98,7 +98,7 @@ void App::apply_live_preferences(Preferences next) {
     options.physical_width = next.physical_width;
     options.live_antialias = next.live_antialias && next.canvas_antialias;
     if (next.timeline_edits != preferences_.timeline_edits)
-        timing_edit = next.timeline_edits;
+        set_timeline_edit(next.timeline_edits);
     if (next.timeline_solo != preferences_.timeline_solo)
         solo_track = next.timeline_solo;
     preferences_ = std::move(next);

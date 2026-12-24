@@ -1738,6 +1738,183 @@ void fitted_joins() {
     require(closed.size() == 1 && std::ranges::all_of(degree, [](const auto& entry) { return entry.second == 2; }),
             "closed join has an open or duplicated vertex");
 }
+void cross_plane_joins() {
+    auto draw = [](Project& p, ContinuousViewPoint a, ContinuousViewPoint b) {
+        StrokeOptions pen;
+        pen.pen.width_px = 3;
+        pen.pen.sampling = pen.pen.pressure = pen.pen.magnet = false;
+        Gesture g(p, pen, {a, 1});
+        for (int n = 1; n < 40; ++n)
+            g.feed({{std::lerp(a.x, b.x, n / 40.), std::lerp(a.y, b.y, n / 40.)}, 1});
+        require(g.finish({b, 1}), "cross-plane join fixture");
+    };
+    auto seam = [](const Layer& layer, std::size_t plane, bool left) {
+        auto lines = brush::drawing_strokes(layer, plane);
+        require(lines.size() == 1 && !lines.front().spans.empty(), "a join crossed native owners");
+        std::pair<int, int> found{left ? INT_MIN : INT_MAX, 0};
+        for (const auto& s : lines.front().spans)
+            for (auto [x, y] : {std::pair{s.x0, s.y0}, std::pair{s.x1, s.y1}})
+                if (left ? x > found.first : x < found.first)
+                    found = {x, y};
+        return std::pair{found.first + layer.common.x * 16, found.second + layer.common.y * 16};
+    };
+    for (int fixture = 0; fixture < 4; ++fixture) {
+        const bool same = fixture < 2, active_paper = fixture != 2;
+        auto project = Project::create(320, 185, 254, 1);
+        auto& doc = *project.active().document;
+        auto& data = doc.data;
+        auto& layers = data.layers;
+        std::size_t peer = same ? 0 : 1;
+        if (!same)
+            layers.push_back(make_stylos_vector_drawing_layer(data.base, default_application_preferences()));
+        const auto paper = active_paper ? 0u : 1u;
+        layers[paper].family = 0x24400000;
+        layers[paper].common.color = 0xffffffffffffcb20ull;
+        layers[paper].common.flags[4] = 1;
+        layers[paper].common.opacity = 50;
+        layers[paper].common.x = 7;
+        layers[paper].common.y = -3;
+        auto main = layers[0].planes.size() - 1;
+        const auto from = (fixture & 1) ? 0u : main;
+        const auto to = (fixture & 1) ? main : 0u;
+        project.select_plane(0, from);
+        if (fixture & 1)
+            draw(project, {155, 76}, {18, 76});
+        else
+            draw(project, {18, 76}, {155, 76});
+        project.select_plane(peer, to);
+        draw(project, {166, 80}, {290, 80});
+        project.select_plane(0, from);
+        auto detail = make_plane(layers[paper], 0x11240001, ascii("Detail"), 0xffff0000ffff0000ull);
+        auto& bits = *detail.raster;
+        bits.tiles[{0, 0}] = std::make_shared<Bytes>(bits.tile_bytes(), 0);
+        (*bits.tiles.at({0, 0}))[23] = 0xff;
+        const auto raster = bits;
+        layers[paper].planes.push_back(std::move(detail));
+        const auto old = geometry(doc);
+        const auto stationary = brush::drawing_strokes(layers[peer], to);
+        const auto reference = layers[peer].specific;
+        const auto target = seam(layers[peer], to, false);
+        const auto original = seam(layers[0], from, true);
+        StrokeOptions options;
+        options.tool = Tool::Join;
+        options.joint.correct_join = true;
+        options.joint.allow_different = true;
+        options.joint.gap_px = 20;
+        options.joint.correction_px = 36;
+        options.range_bounds = {137 - layers[0].common.x, 61 - layers[0].common.y, 46, 40};
+        auto run = [&] {
+            Gesture join(project, options, {{145, 65}, 1});
+            return join.finish({{171, 99}, 1});
+        };
+        auto unchanged = [&] {
+            require(old == geometry(doc) && stationary == brush::drawing_strokes(layers[peer], to),
+                    "cross-plane join changed excluded geometry");
+        };
+        auto check = [&](bool both) {
+            const auto a = seam(layers[0], from, true), b = seam(layers[peer], to, false);
+            require(a == b && a != original && (both ? b != target : b == target), "wrong cross-plane seam");
+            if (!both)
+                require(stationary == brush::drawing_strokes(layers[peer], to) &&
+                            (same || reference == layers[peer].specific),
+                        "read-only reference mutated by a join");
+            const auto& correction = layers[paper];
+            require(correction.family == 0x24400000 && correction.common.flags[4] && correction.common.opacity == 50 &&
+                        correction.common.color == 0xffffffffffffcb20ull &&
+                        correction.planes.back().raster->same_pixels(raster) && data.current_layer == 0 &&
+                        layers[0].current_plane == int(from),
+                    "join changed correction paper, detail or selection");
+            require(geometry(doc).front().color == old.front().color &&
+                        brush::drawing_strokes(layers[peer], to).front().color == stationary.front().color,
+                    "cross-plane join transferred stroke colour");
+            auto reopened = decode_cel(encode_cel(data, SavePolicy::LegacyCanonical, false));
+            require(brush::drawing_strokes(reopened.layers[0], from) == geometry(doc) &&
+                        brush::drawing_strokes(reopened.layers[peer], to) == brush::drawing_strokes(layers[peer], to) &&
+                        reopened.layers[paper].planes.back().raster->same_pixels(raster),
+                    "cross-plane correction did not round-trip native DGA");
+            doc.undo();
+            unchanged();
+            doc.redo();
+            require(seam(layers[0], from, true) == a && seam(layers[peer], to, false) == b, "join redo split the seam");
+            doc.undo();
+        };
+        require(options.joint.scope == JoinScope::Visible && run(), "visible correction plane was not a target");
+        check(false);
+        options.joint.scope = JoinScope::Current;
+        require(!run(), "current-plane scope reached a neighbour");
+        options.joint.scope = JoinScope::Selected;
+        require(!run(), "selected-plane scope read an unchecked neighbour");
+        options.joint.scope = JoinScope::Layer;
+        require(run() == same, "layer scope crossed a layer boundary");
+        if (same)
+            doc.undo();
+        options.joint.scope = JoinScope::References;
+        require(!run(), "reference scope included unmarked artwork");
+        layers[peer].appearance.reference = true;
+        require(run(), "selected reference layer was ignored");
+        doc.undo();
+        layers[peer].appearance.reference = false;
+        options.joint.scope = JoinScope::Visible;
+        layers[peer].planes[to].common.flags[1] = 0;
+        require(!run(), "a hidden plane influenced a join");
+        layers[peer].planes[to].common.flags[1] = 1;
+        layers[peer].appearance.mask = std::make_shared<const Raster>(320, 185, 32, 254);
+        require(!run(), "a masked-out tip influenced a join");
+        layers[peer].appearance.mask.reset();
+        options.joint.allow_different = false;
+        require(!run(), "different inks ignored the material filter");
+        options.joint.allow_different = true;
+        doc.set_region_selection(rectangle_selection({142, 60, 17, 34}, {}, {320, 185}));
+        require(!run(), "join escaped the active selection");
+        doc.set_region_selection(cleared_selection());
+        options.targets = std::make_shared<const ArtTargets>(ArtTargets{{peer, {to}}});
+        options.joint.scope = JoinScope::Selected;
+        layers[peer].planes[to].common.flags[0] = 1;
+        require(run(), "locked plane should still supply a guide");
+        check(false);
+        layers[peer].planes[to].common.flags[0] = 0;
+        require(run(), "checked vector plane did not join");
+        check(true);
+        if (!same) {
+            layers[peer].common.flags[0] = 1;
+            require(run(), "locked correction layer did not supply a guide");
+            check(false);
+            layers[peer].common.flags[0] = 0;
+            layers[peer].common.opacity = 0;
+            require(!run(), "invisible layer joined despite zero opacity");
+            layers[peer].common.opacity = active_paper ? 100 : 50;
+            data.groups = {{1, 0, 0, "Drawing"}, {2, 1, 1, "Correction"}};
+            layers[0].appearance.group = 1;
+            options.joint.scope = JoinScope::Group;
+            require(!run(), "out-of-group plane influenced a join");
+            layers[peer].appearance.group = 2;
+            require(run(), "descendant correction plane was not in the current group");
+            doc.undo();
+            layers[peer].appearance.group_visible = false;
+            require(!run(), "a hidden correction folder influenced a join");
+        }
+        unchanged();
+    }
+    for (bool crossed : {false, true}) {
+        auto p = Project::create(320, 200, 254, 1);
+        auto& doc = *p.active().document;
+        auto& layer = doc.data.layers.front();
+        const auto main = layer.planes.size() - 1;
+        p.select_plane(0, 0);
+        draw(p, {20, 70}, {290, 70});
+        p.select_plane(0, main);
+        draw(p, {160, 185}, {160, crossed ? 68. : 72.});
+        const auto bar = brush::drawing_strokes(doc.data.layers.front(), 0);
+        StrokeOptions options;
+        options.tool = Tool::Join;
+        options.joint.correct_join = options.joint.allow_different = true;
+        options.joint.gap_px = 22;
+        options.range_bounds = {130, 43, 56, 53};
+        Gesture join(p, options, {{150, 60}, 1});
+        require(join.finish({{165, 75}, 1}) == !crossed && brush::drawing_strokes(doc.data.layers.front(), 0) == bar,
+                "cross-plane T changed the through stroke or snapped a crossed line");
+    }
+}
 void correction_ranges() {
     Temporary folder;
     auto p = Project::create(540, 260, 144, 1);
@@ -2444,6 +2621,7 @@ int main(int argc, char** argv) {
         correction_ranges();
         pressure_response();
         fitted_joins();
+        cross_plane_joins();
         point_edits();
         sweep_math();
         material_batches();

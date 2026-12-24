@@ -80,6 +80,11 @@ void load_corrections(const exchange::Json& presets, JointLineSettings& joint, L
         v.pair_endpoints = p.value("pairs", false);
         v.allow_different = p.value("different", false);
         v.correct_join = p.value("correctJoin", false);
+        int scope = 0;
+        field(p, "joinScope", scope);
+        if (scope > int(JoinScope::Current))
+            throw std::invalid_argument("studioTools.incompatible");
+        v.scope = JoinScope(scope);
         field(p, "correctionPx", v.correction_px);
         v.correction_mm = p.value("correctionMm", v.correction_mm);
         v.endpoint_weight = p.value("endpointWeight", v.endpoint_weight);
@@ -736,6 +741,7 @@ void save_corrections(Json& presets, const JointLineSettings& joint, const LineS
         presets["JointLineTool"].update(Json{{"pairs", joint.pair_endpoints},
                                              {"different", joint.allow_different},
                                              {"correctJoin", joint.correct_join},
+                                             {"joinScope", int(joint.scope)},
                                              {"correctionPx", joint.correction_px},
                                              {"correctionMm", joint.correction_mm},
                                              {"endpointWeight", joint.endpoint_weight},
@@ -926,6 +932,8 @@ void restore_slots(InputProfile& p, const Json& source, const Json& defaults, St
         auto& slot = p.subtools.emplace_back(read_slot(p, item, opts));
         if (p.slot(slot.id) != &slot)
             throw std::invalid_argument("Duplicate subtool");
+        if (slot.id == "native/join" && slot.title == "@layout.connect_lines")
+            slot.title = "@shelf.classicJoin";
         p.removed_defaults.erase(slot.id);
         if (auto record = item.find("registered"); record != item.end()) {
             auto initial = read_slot(p, *record, opts);
@@ -938,6 +946,27 @@ void restore_slots(InputProfile& p, const Json& source, const Json& defaults, St
             slot.source = brush::sut::decode_source(read_bytes(encoded->get_ref<const std::string&>()));
         if (item.value("selected", false) || !p.selected.contains(slot.tool))
             p.selected[slot.tool] = slot.id;
+    }
+    // Join used to have only a family-wide preset. Add missing factory
+    // entries without replacing the user's names, dynamics or shortcut IDs.
+    if (source.contains("subtools")) {
+        InputProfile factory;
+        StrokeOptions initial;
+        for (const auto& item : defaults.at("subtools")) {
+            if (item.at("tool") != "JINT")
+                continue;
+            auto id = item.at("id").get<std::string>();
+            if (p.slot(id) || p.removed_defaults.contains(id))
+                continue;
+            auto entry = read_slot(factory, item, initial);
+            if (id == "native/join" && source.contains("presets") && source.at("presets").contains("JointLineTool"))
+                p.init_correction(entry, Tool::Join, opts);
+            if (item.value("selected", false) &&
+                (!p.selected.contains(Tool::Join) || p.current(Tool::Join) == "native/join"))
+                p.selected[Tool::Join] = id;
+            p.selected.try_emplace(Tool::Join, id);
+            p.subtools.push_back(std::move(entry));
+        }
     }
     for (auto& desc : recipes()) {
         if (p.slot(desc.id) || p.removed_defaults.contains(desc.id))
@@ -1650,6 +1679,12 @@ std::string InputProfile::duplicate_tool(std::string_view source, std::string ti
     // The copy keeps its shortcut family, but Reset must recall the
     // combination it was registered with, including a different output.
     auto clone = *original;
+    clone.title = std::move(title);
+    return append_copy(std::move(clone));
+}
+std::string InputProfile::append_copy(Subtool clone) {
+    if (!clone.original() || !clone.output() || clone.title.empty())
+        throw std::invalid_argument("studioTools.incompatible");
     for (std::size_t n = 1;; ++n) {
         auto candidate = std::string(clone.original()->id) + "/" + std::to_string(n);
         if (!slot(candidate)) {
@@ -1657,13 +1692,13 @@ std::string InputProfile::duplicate_tool(std::string_view source, std::string ti
             break;
         }
     }
-    clone.title = std::move(title);
     clone.registered_output = clone.route;
     clone.registered_input = clone.options.process.input;
     clone.registered_points = clone.options.process.point_input;
-    subtools.push_back(clone);
-    tools.push_back({tool_code(clone.tool), 0, 0, {}, clone.id});
-    return clone.id;
+    const auto id = clone.id;
+    tools.push_back({tool_code(clone.tool), 0, 0, {}, id});
+    subtools.push_back(std::move(clone));
+    return id;
 }
 bool InputProfile::remove_subtool(std::string_view value) {
     auto* item = slot(value);
@@ -1677,7 +1712,7 @@ bool InputProfile::remove_subtool(std::string_view value) {
             return false;
     auto type = item->tool;
     const bool active = current(type) == id;
-    if (recipe(id))
+    if (recipe(id) || id == "native/join/smart")
         removed_defaults.insert(id);
     std::erase_if(tools, [&](auto& b) { return b.subtool == id; });
     std::erase_if(rules, [&](auto& r) { return r.subtool == id || r.target == id; });

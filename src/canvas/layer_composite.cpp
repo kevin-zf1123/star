@@ -292,7 +292,8 @@ void compose_layer(PreviewImage& back, const PreviewImage& top, const LayerAppea
         }
     }
 }
-void interpolate_layer(PreviewImage& back, const PreviewImage& top, unsigned amount, std::stop_token stop) {
+void interpolate_layer(PreviewImage& back, const PreviewImage& top, unsigned amount, std::stop_token stop,
+                       const Raster* mask, bool inverted) {
     auto box = back.bounds();
     if (amount > 100 || top.bounds() != box)
         throw std::invalid_argument("layers.invalid_appearance");
@@ -301,8 +302,12 @@ void interpolate_layer(PreviewImage& back, const PreviewImage& top, unsigned amo
             throw std::runtime_error("fill.cancelled");
         for (int x = box.x; x < box.x + box.width; ++x) {
             auto a = back.pixel(x, y), b = top.pixel(x, y);
+            unsigned cover = mask ? mask->pixel(x, y).a / 257 : 255;
+            if (mask && inverted)
+                cover = 255 - cover;
+            const unsigned contribution = cover * amount;
             auto mix = [&](unsigned i, unsigned j) {
-                return std::uint8_t(((100 - amount) * i + amount * j + 50) / 100);
+                return std::uint8_t(((25500 - contribution) * i + contribution * j + 12750) / 25500);
             };
             back.set_pixel(x, y, {mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a)});
         }

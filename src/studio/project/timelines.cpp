@@ -20,6 +20,8 @@ bool valid_name(std::string_view name) {
     return name.size() <= 1024 && name.find_first_not_of(" \t\r\n") != name.npos &&
            std::ranges::none_of(name, [](unsigned char c) { return c < 32 || c == 127; });
 }
+}  // namespace
+namespace clip_archive {
 Json write_composition(const TimelineStage& stage, bool recovery) {
     Json nodes = Json::array();
     for (auto& n : stage.nodes) {
@@ -29,6 +31,16 @@ Json write_composition(const TimelineStage& stage, bool recovery) {
                     {"height", n.height}, {"uniform", n.motion.uniform}, {"enabled", n.enabled}};
         if (recovery && n.source)
             row["source"] = n.source;
+        if (n.look != StageLook{}) {
+            auto& look = row["appearance"];
+            look = {{"opacity", n.look.opacity}, {"mode", unsigned(n.look.mode)}};
+            if (n.look.tint)
+                look["tint"] = *n.look.tint;
+            if (n.look.visible)
+                look["visible"] = *n.look.visible;
+            for (auto [frame, value] : n.look.changes)
+                look["eyes"].push_back({frame, value});
+        }
         auto& channels = row["channels"] = Json::array();
         for (auto& c : n.motion.channels) {
             Json k = Json::array();
@@ -59,6 +71,24 @@ TimelineStage read_composition(const Json& nodes) {
         n.width = r.at("width");
         n.height = r.at("height");
         n.enabled = r.at("enabled");
+        if (auto look = r.find("appearance"); look != r.end()) {
+            n.look.opacity = look->at("opacity").get<unsigned>();
+            n.look.mode = PreviewReferenceMode(look->at("mode").get<unsigned>());
+            if (look->contains("tint"))
+                n.look.tint = look->at("tint").get<unsigned>();
+            if (look->contains("visible"))
+                n.look.visible = look->at("visible").get<bool>();
+            if (auto eyes = look->find("eyes"); eyes != look->end()) {
+                if (!eyes->is_array() || eyes->size() > remaining)
+                    throw std::invalid_argument("stage.invalid");
+                remaining -= eyes->size();
+                for (const auto& marker : *eyes) {
+                    if (!marker.is_array() || marker.size() != 2 ||
+                        !n.look.changes.emplace(marker[0].get<unsigned>(), marker[1].get<int>()).second)
+                        throw std::invalid_argument("stage.invalid");
+                }
+            }
+        }
         n.motion.uniform = r.at("uniform");
         auto& channels = r.at("channels");
         if (!channels.is_array() || channels.size() != MotionCurves::count)
@@ -82,6 +112,45 @@ TimelineStage read_composition(const Json& nodes) {
     stage.validate();
     return stage;
 }
+Json frames(const AnimationPaper& f) {
+    return {{"base", {f.width, f.height}},
+            {"drawing", {f.drawing_width, f.drawing_height}},
+            {"offset", {f.offset_x, f.offset_y}},
+            {"margins", f.margins},
+            {"safe", f.safe},
+            {"anchor", f.anchor},
+            {"draw", f.drawing},
+            {"action", f.action},
+            {"show", f.show},
+            {"showAction", f.show_action},
+            {"designation", f.designation},
+            {"flags", f.flags}};
+}
+AnimationPaper read_frames(const Json& j) {
+    AnimationPaper f;
+    f.width = j.at("base").at(0);
+    f.height = j.at("base").at(1);
+    f.drawing_width = j.at("drawing").at(0);
+    f.drawing_height = j.at("drawing").at(1);
+    f.offset_x = j.at("offset").at(0);
+    f.offset_y = j.at("offset").at(1);
+    f.margins = j.at("margins").get<std::array<double, 4>>();
+    f.safe = j.at("safe").get<std::array<double, 4>>();
+    f.anchor = j.at("anchor");
+    f.drawing = j.at("draw");
+    f.action = j.at("action");
+    f.show = j.at("show");
+    f.show_action = j.at("showAction");
+    f.designation = j.at("designation");
+    f.flags = j.at("flags");
+    if (!f.valid())
+        throw std::invalid_argument("animationPaper.invalid");
+    return f;
+}
+}  // namespace clip_archive
+namespace {
+using clip_archive::read_composition;
+using clip_archive::write_composition;
 std::size_t cells(const ScoreDocument& sheet) {
     const auto& g = sheet.data().general;
     return std::size_t(g.layer_count) * g.frame_count;
@@ -122,7 +191,8 @@ void Project::set_stage(TimelineStage stage) {
     if (clip_file() && pages_.size() > 1) {
         auto shape = [](const StageNode& a, const StageNode& b) {
             return a.id == b.id && a.kind == b.kind && a.parent == b.parent && a.width == b.width &&
-                   a.height == b.height && a.title == b.title && a.role == b.role;
+                   a.height == b.height && a.title == b.title && a.role == b.role && a.look.visible == b.look.visible &&
+                   a.look.opacity == b.look.opacity && a.look.mode == b.look.mode && a.look.tint == b.look.tint;
         };
         if (!std::ranges::equal(target.nodes, stage.nodes, shape)) {
             std::map<std::size_t, TimelineStage> companions;
@@ -141,9 +211,12 @@ void Project::set_stage(TimelineStage stage) {
                             copy.motion = old->motion;
                             copy.enabled = old->enabled;
                             copy.source = old->source;
-                        } else
+                            copy.look.changes = old->look.changes;
+                        } else {
+                            copy.look.changes.clear();
                             for (auto& c : copy.motion.channels)
                                 c.keys.clear();
+                        }
                     }
                     for (auto& n : prior.nodes)
                         if (!n.group() && (n.kind == StageKind::Video || !next.track(n.bank, n.row))) {
@@ -202,11 +275,13 @@ bool Project::set_paper_color(std::uint32_t rgb) {
     if (rgb > 0xffffff)
         throw std::invalid_argument("paper.bad_color");
     auto page = clip_paper_.value_or(ClipPaper{});
-    page.visible = true;
-    if (!page.opacity)
-        page.opacity = 256;
     for (int i = 0; i < 3; ++i)
         page.color[i] = ((rgb >> (16 - i * 8)) & 255u) * 0x01010101u;
+    return set_paper(std::move(page));
+}
+bool Project::set_paper(std::optional<ClipPaper> page) {
+    if (page && page->opacity > 256)
+        throw std::invalid_argument("paper.bad_color");
     if (clip_paper_ == page)
         return false;
     clip_paper_ = std::move(page);
@@ -290,6 +365,12 @@ void Project::add_timeline(std::string name, int frames, int fps, bool copy_expo
     if (sheet()) {
         next.stage = stage();
         std::erase_if(next.stage.nodes, [](auto& n) { return n.kind == StageKind::Video; });
+        for (auto& n : next.stage.nodes) {
+            if (!copy_exposures)
+                n.look.changes.clear();
+            else
+                n.look.changes.erase(n.look.changes.lower_bound(unsigned(frames)), n.look.changes.end());
+        }
         for (auto& n : next.stage.nodes)
             for (auto& c : n.motion.channels) {
                 if (copy_exposures)
@@ -369,29 +450,25 @@ void Project::add_timeline(std::string name, int frames, int fps, bool copy_expo
     ++page_generation_;
 }
 
-std::vector<std::uint8_t> Project::timeline_archive(bool recovery) const {
+ProjectMetadata Project::delivery_metadata() const {
+    ProjectMetadata out;
+    out.timelines_ = timeline_archive(false, true);
+    out.color_ = metadata_.color();
+    return out;
+}
+
+std::vector<std::uint8_t> Project::timeline_archive(bool recovery, bool delivery) const {
     if (!sheet())
         return {};
-    Json archive = {{"version", 1}, {"current", current_page_}, {"pages", Json::array()}};
+    Json archive = {{"version", 1}, {"current", delivery ? 0 : current_page_}, {"pages", Json::array()}};
     archive["canvasPaper"] = clip_paper_ ? clip_archive::paper(*clip_paper_) : Json(nullptr);
-    if (frames_on_paper_) {
-        const auto& f = *frames_on_paper_;
-        archive["animationPaper"] = {{"base", {f.width, f.height}},
-                                     {"drawing", {f.drawing_width, f.drawing_height}},
-                                     {"offset", {f.offset_x, f.offset_y}},
-                                     {"margins", f.margins},
-                                     {"safe", f.safe},
-                                     {"anchor", f.anchor},
-                                     {"draw", f.drawing},
-                                     {"action", f.action},
-                                     {"show", f.show},
-                                     {"showAction", f.show_action},
-                                     {"designation", f.designation},
-                                     {"flags", f.flags}};
-    }
+    if (frames_on_paper_)
+        archive["animationPaper"] = clip_archive::frames(*frames_on_paper_);
     if (recovery)
         archive["changed"] = page_generation_ != saved_pages_;
     for (std::size_t i = 0; i < pages_.size(); ++i) {
+        if (delivery && i != current_page_)
+            continue;
         const auto& p = pages_[i];
         Json page = {{"name", p.info.name}, {"first", p.info.first}, {"primary", p.info.bank == ScoreBank::Primary}};
         page["sourceFps"] = p.info.source_fps;
@@ -403,7 +480,14 @@ std::vector<std::uint8_t> Project::timeline_archive(bool recovery) const {
             if (recovery)
                 page["dirty"] = p.score->modified();
         }
-        if (!p.stage.nodes.empty())
+        if (delivery && !p.stage.nodes.empty()) {
+            auto stage = p.stage;
+            std::erase_if(stage.nodes, [&](const auto& n) {
+                return n.kind == StageKind::Video ||
+                       (n.kind == StageKind::Artwork && n.row >= layers(p.score->data(), n.bank).size());
+            });
+            page["composition"] = write_composition(stage, false);
+        } else if (!p.stage.nodes.empty())
             page["composition"] = write_composition(p.stage, recovery);
         archive["pages"].push_back(std::move(page));
     }
@@ -444,28 +528,8 @@ void Project::restore_timelines(std::span<const std::uint8_t> bytes, bool recove
             page.stage = read_composition(*it);
         restored.push_back(std::move(page));
     }
-    if (auto it = archive.find("animationPaper"); it != archive.end()) {
-        const auto& j = *it;
-        AnimationPaper f;
-        f.width = j.at("base").at(0);
-        f.height = j.at("base").at(1);
-        f.drawing_width = j.at("drawing").at(0);
-        f.drawing_height = j.at("drawing").at(1);
-        f.offset_x = j.at("offset").at(0);
-        f.offset_y = j.at("offset").at(1);
-        f.margins = j.at("margins").get<std::array<double, 4>>();
-        f.safe = j.at("safe").get<std::array<double, 4>>();
-        f.anchor = j.at("anchor");
-        f.drawing = j.at("draw");
-        f.action = j.at("action");
-        f.show = j.at("show");
-        f.show_action = j.at("showAction");
-        f.designation = j.at("designation");
-        f.flags = j.at("flags");
-        if (!f.valid())
-            throw std::invalid_argument("animationPaper.invalid");
-        frames_on_paper_ = f;
-    }
+    if (auto it = archive.find("animationPaper"); it != archive.end())
+        frames_on_paper_ = clip_archive::read_frames(*it);
     if (auto it = archive.find("canvasPaper"); it != archive.end()) {
         if (it->is_null())
             clip_paper_.reset();

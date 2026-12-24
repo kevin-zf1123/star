@@ -236,6 +236,7 @@ inline constexpr Field layerFields[] = {
     {"SetRenderThumbnailInfoType", 1, 0, 0, 1, 0},
     {"DrawRenderThumbnailType", 1, 0, 0, 1, 0},
     {"MonochromeFillInfo", 4, 0, 0, 1, 0},
+    {"GradationFillInfo", 4, 0, 0, 1, 0},
     {"LayerColorTypeIndex", 1, 0, 0, 0, 0},
     {"LayerColorTypeBlackChecked", 1, 0, 0, 0, 0},
     {"LayerColorTypeWhiteChecked", 1, 0, 0, 0, 0},

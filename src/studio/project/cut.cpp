@@ -1,4 +1,5 @@
 #include "cut_io.hpp"
+#include "cut_presets.hpp"
 #include "package.hpp"
 #include "labels.hpp"
 #include "../media/image_types.hpp"
@@ -130,6 +131,20 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
     p.clip_paper_ = std::move(book.paper);
     p.work_time_ms_ = std::max<std::int64_t>(0, book.work_time_ms);
     p.frames_on_paper_ = std::move(book.frames_on_paper);
+    std::map<std::string, DrawingId> light_ids;
+    auto loose = [&] {
+        for (auto& item : book.loose) {
+            auto& film = item.film;
+            const auto extension = film.drawing.dga ? ".dga" : ".cel";
+            p.append(std::move(film.drawing), {}, film.name + extension);
+            auto& d = p.drawings_.back();
+            d.loose_parent = item.parent;
+            d.clip_name = d.number = film.name;
+            d.document->mark_recovered();
+            if (!film.light_key.empty())
+                light_ids.emplace(film.light_key, d.id);
+        }
+    };
     if (book.still) {
         const auto file = p.cut_name_ + (book.still->dga ? ".dga" : ".cel");
         p.append(std::move(*book.still), {}, file);
@@ -138,8 +153,10 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
         item.number = "1";
         item.position = 1;
         item.document->mark_recovered();
+        light_ids.emplace("film/still", item.id);
+        loose();
         if (book.light_table) {
-            p.restore_light(*book.light_table, {{"film/still", item.id}});
+            p.restore_light(*book.light_table, std::move(light_ids));
             p.stored_light_ = p.light_version();
         }
         return p;
@@ -184,7 +201,6 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
     }
     std::set<std::string> assigned;
     DrawingId selected_film{};
-    std::map<std::string, DrawingId> light_ids;
     std::map<std::string, std::size_t> preferred;
     for (std::size_t i = 0; i < book.tracks.size(); ++i) {
         const auto& track = book.tracks[i];
@@ -279,6 +295,7 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
                 row.cells[sequence.size()].marker = 8;
         }
     }
+    loose();
     if (p.drawings_.empty())
         throw std::invalid_argument("reference.unsupported");
     for (std::size_t i = 0; i < scores.size(); ++i) {
@@ -424,6 +441,27 @@ Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
     if (spec.drawings < 1 || spec.hold < 1 || std::int64_t(spec.drawings - 1) * spec.hold >= spec.frames ||
         !std::isfinite(spec.dpi) || spec.dpi <= 0 || spec.width < 1 || spec.height < 1)
         throw std::invalid_argument("Check paper size and fit all drawing starts inside the cut");
+    if (spec.structure) {
+        auto out = from_animation(cut_presets::instantiate(spec), options);
+        auto& page = out.pages_.front();
+        auto score = page.score->data();
+        score.general.scene = score_part(spec.scene);
+        score.general.cut = score_part(spec.cut);
+        if (spec.bank == ScoreBank::Primary) {
+            score.primary_layers.swap(score.derived_layers);
+            for (auto& d : out.drawings_)
+                d.bank = ScoreBank::Primary;
+            for (auto& node : page.stage.nodes)
+                if (node.kind == StageKind::Artwork)
+                    node.bank = ScoreBank::Primary;
+            page.info.bank = ScoreBank::Primary;
+        }
+        page.score = std::make_unique<ScoreDocument>(std::move(score));
+        if (options.history_depth)
+            page.score->set_history_limit(*options.history_depth);
+        out.seek(spec.bank, std::size_t(page.score->data().general.current_layer), 0);
+        return out;
+    }
     ScoreGeneral g;
     g.layer_count = spec.tracks;
     g.frame_count = spec.frames;
@@ -469,6 +507,118 @@ Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
     if (options.history_depth)
         out.sheet()->set_history_limit(*options.history_depth);
     return out;
+}
+std::vector<DrawingId> Project::add_unexposed(FilmTrack destination, std::vector<ImportedFilm> items, StageId parent) {
+    if (!active_id() || items.empty() || items.size() > 4096)
+        throw std::invalid_argument("film.invalidDrop");
+    const bool loose = !destination.bank;
+    const auto column = loose ? std::nullopt : film_column(destination);
+    if (loose) {
+        if (!clip_file())
+            throw std::invalid_argument("film.invalidDrop");
+        if (parent) {
+            bool found = false;
+            if (sheet()) {
+                const auto* folder = stage().find(parent);
+                found = folder && folder->group();
+            } else {
+                for (const auto& drawing : drawings_)
+                    if (!drawing.loose_parent && !drawing.pinned)
+                        found |= std::ranges::find(drawing.document->data.groups, parent, &LayerGroup::id) !=
+                                 drawing.document->data.groups.end();
+            }
+            if (!found)
+                throw std::invalid_argument("film.invalidDrop");
+        }
+    } else {
+        if (!column || parent)
+            throw std::invalid_argument("film.invalidDrop");
+        sheet()->require_unlocked(column->first, column->second);
+    }
+    const auto& canvas = active().document->data.base;
+    std::set<std::string> used, names;
+    int position{};
+    std::string display_track;
+    auto reserve = [&](const std::string& label) {
+        used.insert(ascii_lower(label));
+        if (const auto alias = animation_alias(label))
+            used.insert(*alias);
+    };
+    for (const auto& d : drawings_) {
+        if (d.pinned || (loose ? d.loose_parent != parent
+                               : (d.loose_parent || d.bank != destination.bank ||
+                                  ascii_lower(d.track) != ascii_lower(destination.name))))
+            continue;
+        if (!loose && d.stationary)
+            throw std::invalid_argument("film.fixedTrack");
+        reserve(d.number);
+        names.insert(ascii_lower(d.clip_name.empty() ? d.number : d.clip_name));
+        position = std::max(position, d.position);
+        if (!d.clip_track.empty())
+            display_track = d.clip_track;
+    }
+    // A blank with a missing file can still have a cel designation. Do not
+    // accidentally fill it by choosing the same number as a dropped picture.
+    if (column) {
+        for (const auto& page : pages_) {
+            const auto& score = page.score->data();
+            const auto& rows = layers(score, column->first);
+            if (column->second >= rows.size())
+                continue;
+            const auto& cells = rows[column->second].cells;
+            for (std::size_t f = 0; f < cells.size(); ++f)
+                if (cells[f].marker & 1)
+                    if (auto name = held_label(score, column->first, column->second, f, encoding())) {
+                        reserve(*name);
+                        names.insert(ascii_lower(*name));
+                    }
+        }
+    }
+    if (position > INT32_MAX - int(items.size()))
+        throw std::length_error("film.invalidDrop");
+    std::vector<DrawingId> added;
+    added.reserve(items.size());
+    const auto size = drawings_.size();
+    unsigned next = 1;
+    try {
+        for (auto& item : items) {
+            auto& d = item.drawing;
+            if (d.layers.empty() || !d.active_plane() || d.base.width() != canvas.width() ||
+                d.base.height() != canvas.height() || d.base.dpi != canvas.dpi)
+                throw std::invalid_argument("film.invalidDrop");
+            while (used.contains(std::to_string(next)) || names.contains(std::to_string(next)))
+                ++next;
+            auto label = std::to_string(next++);
+            reserve(label);
+            auto stem = item.name.empty() ? label : item.name;
+            if (stem.size() > 1024 || stem.find('\0') != std::string::npos || stem.starts_with("SYMBOL_"))
+                throw std::invalid_argument("film.invalidDrop");
+            auto name = stem;
+            for (unsigned n = 2; !names.insert(ascii_lower(name)).second; ++n)
+                name = stem + " " + std::to_string(n);
+            const auto suffix = d.dga ? ".dga" : ".cel";
+            auto file = loose ? name + suffix : destination.name + label + suffix;
+            cut_io::component(file);
+            append(std::move(d), {}, std::move(file));
+            auto& film = drawings_.back();
+            film.bank = destination.bank;
+            film.track = destination.name;
+            film.position = ++position;
+            film.number = loose ? name : label;
+            film.clip_track = display_track;
+            if (clip_file())
+                film.clip_name = name;
+            if (loose)
+                film.loose_parent = parent;
+            film.pending_registration = true;
+            film.document->mark_recovered();
+            added.push_back(film.id);
+        }
+    } catch (...) {
+        drawings_.resize(size);
+        throw;
+    }
+    return added;
 }
 DrawingId Project::add_drawing(ScoreBank bank, std::size_t track, std::size_t frame, std::string number, bool vector) {
     if (!sheet() || !active_)
@@ -630,9 +780,26 @@ std::size_t Project::attach_drawings(NewDrawings next) {
         drawings_.emplace_back(std::move(d));
     return size;
 }
+std::optional<fs::path> Project::catalog_folder(const FilmTrack& track) const {
+    if (!track.bank || root_.empty())
+        return {};
+    std::optional<fs::path> found;
+    for (const auto& [dir, _] : catalogs_) {
+        if (dir.parent_path().parent_path() != root_ || cut_io::drawing_bank(dir) != track.bank ||
+            ascii_lower(utf8(dir.filename())) != ascii_lower(track.name))
+            continue;
+        // An ambiguous directory must not become a guessed write target.
+        if (found)
+            return {};
+        found = dir.lexically_relative(root_);
+    }
+    return found;
+}
 fs::path Project::native_directory(const Drawing& item) const {
     if (!item.bank)
         return cut_io::component(item.track);
+    if (auto folder = catalog_folder({item.bank, item.track}))
+        return *folder;
     return cut_io::folder(*item.bank, item.track);
 }
 fs::path Project::drawing_destination(DrawingId id) const {

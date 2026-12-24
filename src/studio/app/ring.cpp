@@ -138,9 +138,11 @@ void App::show_ring(Id view, P origin, RingKind kind) {
             [this, row, frame] { timeline_action("in", row, frame); });
         add(Glyph::RangeEnd, tr("key_manager.set_playback_end"),
             [this, row, frame] { timeline_action("out", row, frame); });
-        add(Glyph::AddCel, tr("timeline.new_here"), [this, row, frame] { timeline_action("new", row, frame); });
-        add(Glyph::Pencil, tr("draft.quick"), [this, frame] { quick_draft(frame); });
-        add(Glyph::Close, tr("timing.blank"), [this, row, frame] { timeline_action("blank", row, frame); });
+        if (timing_edit) {
+            add(Glyph::AddCel, tr("timeline.new_here"), [this, row, frame] { timeline_action("new", row, frame); });
+            add(Glyph::Pencil, tr("draft.quick"), [this, frame] { quick_draft(frame); });
+            add(Glyph::Close, tr("timing.blank"), [this, row, frame] { timeline_action("blank", row, frame); });
+        }
         if (timing_edit && can_cancel_exposure(bank, row, frame))
             add(Glyph::Remove, tr("timing.cancel"),
                 [this, row, frame] { timeline_action("cancelExposure", row, frame); });

@@ -185,6 +185,8 @@ void App::fold(Id node, DockFold state) {
     panels.changed = rebuild = true;
 }
 void App::show_panel(Panel type, bool toggle) {
+    if (type == Panel::PressureIR && !developer_panels())
+        return;
     if (type == Panel::Document) {
         new_document();
         return;
@@ -960,7 +962,9 @@ void App::panel_contents(Panel type, Box local) {
         work_panel(local);
         break;
     case Panel::PressureIR:
+#ifdef STAR_DEVELOPER_TOOLS
         pressure_ir_panel(local);
+#endif
         break;
     case Panel::Tasks:
         task_panel(local);

@@ -25,7 +25,13 @@ Set the initial expression to color, gray or monochrome. Choose a blank layer, a
 
 Enter a preset name and choose **Register** to reuse the setup. The arrow pointing into the tray imports a STAR paper preset from JSON. The outward arrow exports a preset. Importing a duplicate name adds a numbered copy. To delete a saved preset, select it and confirm removal.
 
-**New cut** sets the cut name, scene and cut numbers, paper size in pixels, resolution, frame rate, duration, track count and initial exposure spacing. Choose a bank and the number of drawings on A. For example, five drawings on twos start at frames 1, 3, 5, 7 and 9. The last holds to the end. Use a blank mark to end its exposure earlier. Choose a project folder, `.zip`, `.star` or `.clip` next to the cut name.
+**New cut** sets the cut name, scene and cut numbers, paper size in pixels, resolution, frame rate, duration, track count and initial exposure spacing. Choose a bank and the initial cel count. By default, the first cel starts on track A at frame 1. Five drawings on twos start at frames 1, 3, 5, 7 and 9. The last holds to the end. Use a blank mark to end its exposure earlier. Choose a project folder, `.zip`, `.star` or `.clip` next to the cut name.
+
+Choose **Edit tracks** to add folders, cameras and drawing tracks. Select a folder before adding a child. Rename an item, reorder siblings or choose **Move to folder** to change its parent. Removing a folder keeps its tracks. If two folders contain a track named A, use the full path under **Exposure track** to choose where the new cels go.
+
+Choose **From CLIP** to start with the structure of a file’s active timeline. STAR keeps folders, paper, frame guides and fixed artwork, including a solid backing cel held throughout the cut. It discards the original animation drawings and exposure keys. The new cut uses the cel count and hold length you enter. Keep the original paper size and DPI when the preset includes fixed artwork. A still CLIP provides folders and paper for a new empty animation track.
+
+Choose **Apply** to use the layout for this cut. **Save preset** makes it available below the name field when creating another cut. Change its name before saving to make a copy. The outward arrow exports a `.starcut` file. The inward arrow imports one. The file includes the fixed artwork so it also works on another computer.
 
 For **Sec + frames**, enter whole seconds and the remaining frames. At 24 fps, 7 seconds plus 12 frames gives 180 frames. Switching back to a frame count preserves the duration. The same choice is available when adding a timeline.
 
@@ -64,6 +70,8 @@ Choose **File > Add timeline** again to try different timing with the same artwo
 | Export PNG | Creates a standard image from the current drawing. The editable file and history remain available. |
 
 Use **Save** to update the open CLIP. STAR matches each drawing to its original CSP layer even when several cels use the same layer name. Saving keeps the paper color and its stored visibility, timelines, supported reference media and light tables. A document created without paper stays transparent. An external change stops an ordinary save so you can review it first.
+
+The **Layers** panel shows nested CLIP folders and their color labels. A red cross identifies a disabled mask. Select the layer or folder to change its label or mask state. STAR saves color pixels and mask coverage separately. Editing only masks, labels or folders retains a native gradient fill. Painting over the fill saves the edited surface as a raster layer.
 
 Save and export use CSP’s native vector records. A saved CLIP contains no second copy of the drawing in STAR format. STAR keeps unchanged stroke records and writes edited geometry, pressure response, opacity and the angle selected by the brush. A stylus direction brush uses the angle for tilt direction. A barrel rotation brush uses it for rotation around the pen axis.
 
@@ -112,6 +120,10 @@ Open **File browser** on Home to work with local files before opening a cut. Rig
 Double-click an image in **Files** or a sub view to open it in the main canvas. On a touchscreen, double-tap it. Right-click for **Open in main canvas** and **Open in floating canvas**. These commands also work at the top level of a project directory or ZIP. Saving an image opened inside a ZIP updates that archive. STAR checks for a conflicting change before replacing a member.
 
 Local panes support creating folders, renaming, copying, moving and deleting. A drag between a cut and a local folder copies the selection. To import local files, select the files inside their folder. For an open cut, use its own **Files** tab to keep the catalog and in-memory paths synchronized.
+
+When a CLIP is open, **Files** lists its layer groups, animation folders, cels and layers. Expand a folder and double-click a cel or layer to open it on the main canvas. Choose **Browse disk folder** to switch to disk files. Choose **CLIP contents** to return.
+
+Drop images from another application onto a track in the **Filmstrip** or in the CLIP file tree. Each image becomes a separate unexposed cel, even when names repeat. You can also select the destination and choose **Add unexposed cels**. Dropping on an ordinary folder or the root keeps the cels outside tracks. Find root cels under **Other**. Importing keeps the source files, active cel and existing exposures intact. Fixed artwork tracks cannot receive cels.
 
 Open **Files** and choose **Split view** to browse two folders side by side. Each pane keeps its own selection and scroll position. Click the path above a pane to copy it. For a packaged cut the path starts with the archive name and location, followed by the folder inside it. Right-click a folder and choose **Open in other pane** to compare directories.
 
@@ -176,17 +188,30 @@ Choose **Reference** to see the scan on its own. **Split** keeps the editable gr
 
 In a sub view, choose **Xsheet > Reference**. You can keep that page open while drawing or read two different pages side by side. Each reader has its own page and zoom. Choose **Grid** or × to hide the reference in that sub view.
 
+### Choose which timeline to change
+
+Use the switch at the top of the timeline in either workspace.
+
+| Mode | What a track drag changes |
+| --- | --- |
+| **Preview** (default) | The workspace timeline controls the canvas and motion check. You can try another order or camera assignment without changing exposures, saved groups or finished output. |
+| **Sheet edit** | The exposure timeline shows the authored order and groups. Dragging changes the project. You can also move exposures and adjust hold lengths. Return to Preview to see your workspace arrangement again. |
+
+To keep a preview arrangement, choose **Apply workspace to exposure timeline** beside the switch. This copies order, groups, camera assignments, visibility, tint and opacity as one undoable edit. Cel numbers, exposure intervals and keyframes stay in place. Saving a CLIP writes its native hierarchy. For other projects STAR keeps group data in project metadata, outside the timing files.
+
+Right-click an unselected cell to select it and open its menu. Right-click inside a selection to act on that selection.
+
 ### Move exposures and use draft tracks
 
-To clear one exposure, right-click its first frame or any held frame on the Xsheet or timeline and choose **Remove exposure**. The menu shows the affected frames. STAR marks that interval blank and keeps the drawing file and other occurrences of the same drawing. **Undo sheet** restores the interval. On the timeline, enable timing edits first. Draft tracks use the same command.
+To clear one exposure, right-click its first frame or any held frame on the Xsheet or timeline and choose **Remove exposure**. The menu shows the affected frames. STAR marks that interval blank and keeps the drawing file and other occurrences of the same drawing. **Undo sheet** restores the interval. On the timeline, switch to **Sheet edit** first. Draft tracks use the same command.
 
-With **Enable timing edits** on, right-click a timeline cell and choose **Assign film** to place an existing drawing there. A right-click on the track name targets the playhead. Check the preview, expand the search to the entire cut if needed and confirm. If the number already identifies a different drawing on this track, enter an unused number. The new exposure lasts until the next drawing or blank.
+In **Sheet edit**, right-click a timeline cell and choose **Assign film** to place an existing drawing there. A right-click on the track name targets the playhead. Check the preview, expand the search to the entire cut if needed and confirm. If the number already identifies a different drawing on this track, enter an unused number. The new exposure lasts until the next drawing or blank.
 
 Move the pointer to the start or end of an exposure. A double arrow points left and right on a horizontal timeline, or up and down on a vertical timeline. Drag to change that end. The opposite end stays fixed and at least one frame remains. Shortening leaves a blank. Extending into another exposure asks for confirmation and preserves the rest of that exposure. Release outside the grid to cancel. Use sheet undo for assignments and trims.
 
 When a drawing number does not fit its first frame, STAR uses the space across the hold. If the whole number still does not fit, zoom in to see it. This applies to both timeline orientations.
 
-1. Turn on **Enable timing edits** in the timeline. Select a drawing or extend the selection with the range and multi-select modifiers. On a touch screen, select a cell before dragging it. A drag starting on an unselected cell pans the strip.
+1. Choose **Sheet edit** in the timeline. Select a drawing or extend the selection with the range and multi-select modifiers. On a touch screen, select a cell before dragging it. A drag starting on an unselected cell pans the strip.
 2. Drag from the middle of a selected exposure along the track or onto another track. The preview preserves the length of each hold and the spacing between holds. Hold Option or Alt to make an independent copy. At an occupied destination, **Cancel** is the default. Confirming replaces just the overlapping exposures and keeps their existing film files.
 3. Save the project to publish the change. Moving every exposure of A3 to B moves the film. If another exposure still needs A3, B gets a copy. STAR fills unused positive numbers first. With B1, B2 and B4 present, the next two drawings become B3 and B5.
 
@@ -222,15 +247,16 @@ Click the track selector in the timeline or choose **Show tracks**. Use **Folder
 - Toggle **View** on a timeline to play its visible interval. Turn it off to restore the manual interval. The ruler marks the effective endpoints. When the switch is on, the scrubber can still move the viewport past the previous manual endpoints. Each timeline remembers its switch. Hiding the timeline and resuming playback keeps the range and current frame. The playback dialog shows the effective start and end in both fields. Editing an endpoint switches back to manual playback with the other displayed endpoint intact. Toggling **View** off in the dialog restores the previous manual pair, including unsaved edits. Cancel discards the draft.
 - Select cells, then press **Option + I** and **Option + O** on Apple keyboards or **Alt + I** and **Alt + O** elsewhere. These set the first or last frame of the selection and turn off visible-range playback. The canvas keeps its own shortcuts. Right-click or hold a cell to set either end or choose **New drawing here**.
 - In a single bank, **All tracks** shows other exposed drawings and reference videos behind the active drawing. The adjacent slider controls their opacity. **Solo** hides them. In a CLIP document, **BG** toggles stationary layers and videos together. Use timeline options to toggle thumbnails. Select playback tracks in the motion-check settings independently.
-- Click the eye on a drawing or video row to change its preview visibility. In **Track overlays**, set color mode and opacity. A 50% master and a 40% row give 20% of the original opacity. **Full** preserves color, **Mono** applies a tint and **Half** mixes the tint with the source. STAR remembers these choices locally for each timeline and bank.
-- Drag a track label to change the preview order among siblings. Moving a folder moves its children together. **Track overlays > Xsheet order** restores the original order and keeps the visibility and color settings. The canvas and motion check follow the preview order. The Xsheet and finished drawing export retain their authored order.
-- Choose **Paper color** below the timeline to change the background for the project. STAR saves it in project metadata or in the native CLIP paper layer. Individual DGA files keep their original contents.
-- Use the Hand tool or hold Space to pan from a track name, video strip, ruler or empty part of the grid. You can also drag with the middle mouse button.
+- Click an eye to toggle a track or group. Command-click on Apple or Ctrl-click elsewhere to show all. Option-click or Alt-click to isolate one. Hold both modifiers to show all members of the group. These shortcuts leave paper alone. Double-clicking a cel on a hidden track in the timeline or filmstrip shows the track before opening the drawing.
+- In **Track overlays**, set the color mode and opacity. A 50% master and 40% track give 20% of the original opacity. **Full** preserves color, **Mono** applies a tint and **Half** mixes the tint with the source. In Preview these settings affect the workspace. In Sheet edit they change the authored appearance.
+- Drag a track label to the center of a folder or camera row to move it inside. Drop on an edge to insert between rows. The insertion mark names the destination. Use **Up one level** or **Top level** to move out. Moving a folder moves its children together. **Track overlays > Xsheet order** restores the workspace order and grouping while keeping eye and tint settings.
+- Use **Paper color**, its eye and the opacity control at the bottom of the timeline. STAR saves the paper in project metadata or the native CLIP paper layer. The individual DGA files keep their original contents.
+- Scroll horizontally or vertically in the timeline and filmstrip, or pan with the Hand tool, Space-drag or the middle button. In the filmstrip, scrolling moves the page and leaves the active drawing unchanged.
 - Save a frame range, set of tracks and loop option to one of ten **Quick playback** slots. Calling an empty or incompatible slot opens its settings. A slot with a saved range plays that range independently of the current viewport.
 
 ### Group tracks and animate a camera
 
-Select track headers with Ctrl or Command, or extend the selection with Shift. Open **Groups and camera > Group selected tracks**. On a touch screen, **Group multiple tracks** lets you choose the rows first. Tap a group header to collapse or expand it. Use **Move to folder** to change membership. **Ungroup** releases the children. These edits use the main undo history, including when optional workspace undo is off.
+Switch to **Sheet edit**. Select track headers with Ctrl or Command, or extend the selection with Shift. Open **Groups and camera > Group selected tracks**. On a touch screen, **Group multiple tracks** lets you choose the rows first. Tap a group header to collapse or expand it. Use **Move to folder** to change membership. **Ungroup** releases the children. These edits use the main undo history, including when optional workspace undo is off.
 
 Choose **New camera folder** for the selected tracks. To pan over artwork A while keeping the background still, put A inside the camera and leave BG outside. Camera folders can move independently. Each camera translates, rotates and scales uniformly. A camera cannot contain another camera.
 
@@ -248,7 +274,9 @@ In the canvas header, use the check mark for the current drawing. In the filmstr
 
 Open **Show cue lanes** to edit dialogue, camera instructions, direction and sound. Separate dialogue frames with a vertical bar and type `\|` for a literal bar. A cell holds six encoded bytes. Check the affected frames before replacing existing dialogue. Camera cues include notes, motion arrows, fades and dissolves. Changes to the sheet have their own undo history. A sound linked in the source sheet can also be opened as reference audio.
 
-The filmstrip separates keys, inbetweens and layout. Drag a film onto a timeline cell to assign an exposure. Drop it on the active canvas to register a light-table reference. Hold Alt or Option during a drop on the canvas to open that drawing instead. The size control beside the filmstrip tabs offers presets and **Fit artwork**.
+The filmstrip shows a tab for each top-level folder in CLIP and Stylos projects. Open a tab to expand its nested folders. A camera icon identifies a camera folder. **Other** holds ungrouped tracks and loose images at the root of a project folder or ZIP. Browsing or opening these images leaves the Xsheet unchanged.
+
+In **Sheet edit**, drag a cel onto a timeline cell to assign an exposure. Drop a cel on the canvas to add it to the light table. Hold Alt or Option during the drop to open that drawing instead. The size control beside the tabs offers presets and **Fit artwork**.
 
 ## Reference media and sub views
 
@@ -296,7 +324,9 @@ The thumbnail grid can use a saved preview. Opening a CLIP image renders the ful
 
 The main drawing stays visible under translucent panels during drawing and playback, even when a floating view has focus. Panel controls receive input above the paper. Folding, opening or moving a panel preserves the drawing position. On a tablet, orientation lock keeps the paper aligned with the physical screen during rotation.
 
-The desktop canvas extends to the top of the main window. To show the glass window controls, move the pointer to the top-left corner on macOS or the top-right corner on other desktops. The buttons on Windows run green, yellow, red from left to right. Red closes the window and yellow minimizes it. Green enters or leaves full screen. Hold Option on macOS or Alt on other desktops and click green to maximize or restore. You can also double-click the top center handle. Drag the handle or the grip beside the buttons to move the window. Drag an edge or corner to resize. The layout follows the moving edge. On desktops without support for custom window hit testing, use the system border.
+On the desktop the canvas and background extend behind the title strip. The centered title adapts to the lightness of the image. The status bar stays above the drawing. Drag the title strip to move the window. Double-click it to maximize or restore.
+
+The glass window buttons stay at the upper left on macOS and upper right on other desktops. Windows shows green, yellow and red from left to right. Red closes the window and yellow minimizes it. Green toggles full screen. Option-click green on macOS or Alt-click it elsewhere to maximize or restore. Drag an edge or corner to resize. Desktops without custom hit testing use system borders.
 
 When STAR is in the background on macOS, tapping the canvas activates the window. Lift the pen and start a new stroke to draw. Hold Space and drag with a pen to pan. If you release Space first, the pan lasts until the pen lifts.
 
@@ -404,7 +434,9 @@ Tap with four fingers or press **Tab** to toggle both the top menu and the edge 
 
 Choose **Panels > Cel flipper** in the standard workspace. In compact mode, long-press the timeline orb and choose **Track flipper** or drag the timeline away from an edge. Both use the last compact flipper size. Drag the lower-right corner to resize, drag the top grip to move and tap the orientation button to swap width and height. The standard workspace remembers its own position, size and orientation.
 
-Flick along the strip to switch drawings. Swipe across it to find the corresponding stage at the current sheet frame. Turn on **Switch only this exposure** to stay on the inbetween track and change just the displayed version for the hold.
+Flick along the strip to change cels. Swipe across it to cycle through workspace folders that have an exposure at the playhead, regardless of their names. The flipper starts from the last group you revealed in the timeline. The next swipe shows the chosen group and hides the others. The eye buttons update in both directions. Turn on **Switch only this exposure** to limit the change to the current hold.
+
+A solid paper cel held for the whole shot follows its group, even if the paper is translucent. Manually hiding it still takes priority. Camera guides and other artwork outside groups retain their workspace visibility. You can still pick a track from the flipper header or use manually assigned corrections.
 
 Drag slowly and hold the flipper while drawing. The edit belongs to the center thumbnail. By default, releasing steps back to the starting drawing after the stroke finishes, however long you hold. Tap the already selected timeline or light-table segment to keep the cel where you release. The switch and center cel outline turn yellow. Tap the same segment again to restore spring return. Tapping the other segment changes the source. Tap the header for **Choose track** or a different return policy. Choosing a track keeps the current frame.
 
@@ -438,6 +470,8 @@ For a fixed ratio, select **Settings > Brushes > Size steps > Exponential steps*
 
 Select a plane in **Layers**. The eye and selection boxes line up on the left. Use the arrow at the right to expand a layer or folder. If a brush, eraser or fill tool cannot write to the selected surface, its cursor shows a circle with a slash. The tool stays selected. Unlock or show the layer, or select a compatible plane to draw. Double-click a fixed-color line plane to choose a color directly or apply the current drawing color. Undo restores the prior color. A frame guide at 2.1 carries no paint surface. Use **New raster layer** to add one. Drawing with a compatible material pen on a vector plane keeps that plane selected. View mirroring, zoom and light-table placement leave the drawing unchanged.
 
+Hiding a layer, group or plane stops edits even if that row is still selected. Use the same eye shortcuts as on the timeline. Command or Ctrl shows all, Option or Alt isolates one and both keys together show the group. These shortcuts preserve paper visibility.
+
 Use **New plane** to add a trace color, including yellow, cyan or a custom swatch. Saving a swatch adds a choice for the next plane. Drag rows to reorder layers, or drag planes inside their layer. **Apply to shadow** creates the first boundary from visible drawing lines. With synchronisation on, completing a vector stroke refreshes the unlocked boundary in the background. Existing paint remains separate.
 
 Choose **New shadow guide layer** on the command bar. Selecting that layer activates the bucket by default. In **Display > Tool on shadow selection**, choose another subtool or turn off automatic switching. On a shadow guide, the plane picker selects the favorite closest to the sampled color. On fixed-color vector planes, new strokes store the plane color in both the line geometry and the brush record.
@@ -460,7 +494,9 @@ Use the pin to keep a tool class visible in one panel. Unpin it to resume follow
 
 To move a whole toolbox, drag its tab onto a tool class in the toolbar. Drop it on the new-class target or empty toolbar space to create a class. You can also right-click the tab and choose **Move to new tool class**. The original class no longer contains the moved box. Right-click a class icon, toolbox tab or tool row to choose **Tool icon** or **Icon background**.
 
-Use the panel controls to create, import, duplicate, rename or remove a subtool. The wrench opens **Sub Tool Detail**. Choose the input gesture and output family, then the operation within the family. For an enclosed fill, adjust the target colours, gap, reference layers and ink in that tool. Use the visibility control beside a setting to show it in **Tool properties**. Each subtool keeps its own set of visible controls.
+Choose **New subtool** in a toolbox. Name the tool and select its input and output. **Add default tool** lets you choose a built-in group and tool, then add an independent copy to the current toolbox. Changes to your copies leave the factory settings intact.
+
+The wrench opens **Sub Tool Detail**. Choose the input gesture and output family, then the operation within the family. For an enclosed fill, adjust the target colours, gap, reference layers and ink in that tool. Use the visibility control beside a setting to show it in **Tool properties**. Each subtool keeps its own set of visible controls.
 
 The wrench opens a separate panel that can float or dock beside **Tool properties**. **Set as default** records the current settings for this subtool. **Reset to default** restores them. In a dual brush, **2 - Brush shape** enables the secondary brush. Its tip, spray, stroke and texture have separate controls.
 
@@ -530,11 +566,15 @@ Choose a control point subtool on an editable vector plane. Tap a span to add a 
 
 The connection, width, smoothing and pinch tools keep separate settings in each copy. Use **Pair nearby endpoints** when a single sweep should connect several pairs. You can simplify after connecting. With pinch enabled, the radius is measured along the line. The pressure option varies the affected length.
 
+**Connect lines (Smart)** is the default. It starts with a 5 mm brush, an 8 mm gap and a 5 mm correction distance. Choose **Connect lines (Classic)** for the original connection controls.
+
+Under **Correct joins > Connect to**, choose visible vector planes, this layer, selected planes, reference layers, the current group or the current plane. Sweep over both tips. On drawing and vector correction layers the active line extends to an unchecked guide. To adjust both sides, check the other plane in **Layers** before starting. Each line keeps its own color, width and brush. A locked plane can guide the join. Hidden planes and raster planes, including correction paper details, do not participate.
+
 Enable **Correct joins** to fit a smooth cubic curve between tips within the pairing gap. STAR preserves a V by fitting its sides separately only if both tips are within four pixels of each other and their forward extensions meet within four pixels of each tip. More distant intersections use the smooth fit. For a T junction, the branch must reach the interior of the other line within four pixels in the forward direction at an angle of at least 30°. A line that has already crossed the other is left in place. **Correction distance** limits the length adjusted on each stroke. Increase **End weight** to favor the original shape at the outer ends. STAR removes overlapping tips and inserts editable points along the fit.
 
 Click the sliders icon beside **Join distance**, **Correction distance** or **End weight** to set an independent response to pressure, tilt, speed or random variation. Enable each input you need and adjust its minimum or curve. With **Correct joins** enabled, the highlighted portions of the original lines show the range that will be fitted. Keep the tip down and change pressure to adjust all selected pairs together. Lift to apply the change in one undo step. Cancel to keep the original lines.
 
-**Developer > Pen pressure IR** shows the pressure weighting curve and a six-second trace of input and filtered pressure. Press in the test pad or drag the mouse vertically. You can use linear or logarithmic scales independently for time and amplitude. The default weight falls to −3 dB at 3 seconds, then drops by 20 dB per second. STAR normalizes the weights over the elapsed contact time, so steady pressure works even on a short tap. Bypass uses the unfiltered pressure for joins.
+Developer builds include **Developer > Pen pressure IR**. Distribution builds keep the pressure response and hide this panel. The panel shows the pressure weighting curve and a six-second trace of input and filtered pressure. Press in the test pad or drag the mouse vertically. You can use linear or logarithmic scales independently for time and amplitude. The default weight falls to −3 dB at 3 seconds, then drops by 20 dB per second. STAR normalizes the weights over the elapsed contact time, so steady pressure works even on a short tap. Bypass uses the unfiltered pressure for joins.
 
 Adjust the two sliders to try a different response. **Save** keeps the settings for the next launch. **Set default** stores the current values separately. **Reset** recalls that default, or the factory values if you have never set one.
 

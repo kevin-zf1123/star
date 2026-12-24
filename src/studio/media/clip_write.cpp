@@ -1,6 +1,8 @@
 #include "clip_frames.hpp"
+#include "../../document/layer_groups.hpp"
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
+#include "clip_look.hpp"
 #include "clip_output.hpp"
 #include "media/clip_media_write.hpp"
 #include "clip_tiles.hpp"
@@ -135,6 +137,8 @@ struct Node {
     std::optional<std::size_t> plane;
     std::optional<std::size_t> media;
     const StageNode* node{};
+    std::optional<LayerGroup> folder_settings;
+    std::shared_ptr<const ClipLayout::Fill> fill;
     bool vector{};
     int blend{};
 };
@@ -167,6 +171,7 @@ bool uses_placements(const ImportedAnimation& book) {
 class Publisher {
     const ImportedAnimation& book_;
     ClipLayout* written_{};
+    const ClipLayout* original_{};
     const NativePreferenceEncoding code_;
     const BaseInfo& page_;
     ClipStore store_;
@@ -174,7 +179,7 @@ class Publisher {
     ClipTiles tiles_;
     MediaWriter media_;
     int active_{}, fallback_{}, paper_{};
-    bool vectors_{};
+    bool vectors_{}, composed_preview_{};
     std::vector<Node> nodes_;
     std::vector<int> tracks_;
     LightTargets lights_;
@@ -200,51 +205,79 @@ class Publisher {
     }
     void art(int parent, const DocumentData& data, bool selected, bool exposed, int track) {
         require(data.base.width() == page_.width() && data.base.height() == page_.height() && !data.layers.empty());
-        for (std::size_t i = 0; i < data.layers.size(); ++i) {
-            const auto& l = data.layers[i];
-            auto title = layer_name(l.common.name, code_);
-            if (title.empty())
-                title = "Layer " + std::to_string(i + 1);
-            const bool planes = drawing_planes(l);
-            std::shared_ptr<const Bytes> geometry;
-            if (written_ && planes && l.planes.size() > 1 && !l.specific.empty())
-                geometry = std::make_shared<const Bytes>(l.specific);
-            for (std::size_t j = 0; j < (planes ? l.planes.size() : 1u); ++j) {
-                const auto* plane = planes ? &l.planes[j] : nullptr;
-                auto id = add(parent, plane ? plane_name(title, l, j, code_) : title);
-                auto& n = at(id);
-                n.layer = i;
-                n.film = &data;
-                n.visible = l.common.flags[1] && l.appearance.visible() && (!plane || plane->common.flags[1]);
-                n.opacity = (std::clamp(l.common.opacity, 0, 100) * 256 + 50) / 100;
-                n.blend = l.appearance.blend <= 26 || l.appearance.blend == 36 ? l.appearance.blend : 0;
-                if (plane) {
-                    n.plane = j;
-                    n.opacity = (n.opacity * std::clamp(plane->common.opacity, 0, 100) + 50) / 100;
-                    n.vector = line_plane(l, j);
-                    vectors_ |= n.vector;
+        const folders::Tree tree(data);
+        auto visit = [&](auto&& self, std::uint64_t group, int container) -> void {
+            for (auto item : tree.at(group).children) {
+                if (item.folder) {
+                    const auto& value = tree.at(item.folder).value;
+                    const int folder = add(container, value.name);
+                    auto& row = at(folder);
+                    row.folder_settings = value;
+                    row.visible = value.visible;
+                    row.opacity = (int(value.opacity) * 256 + 50) / 100;
+                    row.blend = value.blend == LayerAppearance::pass_through ? 0 : int(value.blend);
+                    if (written_)
+                        written_->folders[{parent, value.id}] = {folder, value};
+                    composed_preview_ = true;
+                    self(self, item.folder, folder);
+                    continue;
                 }
-                n.exposed = exposed && n.visible;
-                if (written_) {
-                    ClipAddress position{id, parent, track};
-                    if (!planes || l.planes.size() == 1)
-                        written_->remember(l, position);
-                    else {
-                        auto& entry = written_->art[plane->common.runtime_identity];
-                        entry.address = position;
-                        entry.saved = l;
-                        isolate_plane(entry.saved, l, j, n.name, code_);
-                        entry.geometry = geometry;
-                        Bytes{}.swap(entry.saved.specific);
+                const auto i = item.layer;
+                const auto& l = data.layers[i];
+                auto title = layer_name(l.common.name, code_);
+                if (title.empty())
+                    title = "Layer " + std::to_string(i + 1);
+                const bool planes = drawing_planes(l);
+                std::shared_ptr<const Bytes> geometry;
+                if (written_ && planes && l.planes.size() > 1 && !l.specific.empty())
+                    geometry = std::make_shared<const Bytes>(l.specific);
+                for (std::size_t j = 0; j < (planes ? l.planes.size() : 1u); ++j) {
+                    const auto* plane = planes ? &l.planes[j] : nullptr;
+                    auto id = add(container, plane ? plane_name(title, l, j, code_) : title);
+                    auto& n = at(id);
+                    n.layer = i;
+                    n.film = &data;
+                    n.visible = l.common.flags[1] && (!plane || plane->common.flags[1]);
+                    n.opacity = (std::clamp(l.common.opacity, 0, 100) * 256 + 50) / 100;
+                    n.blend = l.appearance.blend <= 26 || l.appearance.blend == 36 ? l.appearance.blend : 0;
+                    if (plane) {
+                        n.plane = j;
+                        n.opacity = (n.opacity * std::clamp(plane->common.opacity, 0, 100) + 50) / 100;
+                        n.vector = line_plane(l, j);
+                        vectors_ |= n.vector;
                     }
+                    // Retain the procedural CSP gradient on independent exports.
+                    // It remains valid across mask, label and group edits. Once
+                    // the pixels themselves change the painted surface wins.
+                    if (!plane && original_) {
+                        auto at = original_->art.find(l.common.runtime_identity);
+                        if (at != original_->art.end() && at->second.fill && same_contents(l, at->second.saved))
+                            n.fill = at->second.fill;
+                    }
+                    n.exposed = exposed && n.visible && l.appearance.visible();
+                    composed_preview_ |= l.appearance.blend || l.appearance.clipped || bool(l.appearance.mask);
+                    if (written_) {
+                        ClipAddress position{id, parent, track};
+                        if (!planes || l.planes.size() == 1)
+                            written_->remember(l, position, n.fill);
+                        else {
+                            auto& entry = written_->art[plane->common.runtime_identity];
+                            entry.address = position;
+                            entry.saved = l;
+                            isolate_plane(entry.saved, l, j, n.name, code_);
+                            entry.geometry = geometry;
+                            Bytes{}.swap(entry.saved.specific);
+                        }
+                    }
+                    if (!fallback_ || n.exposed)
+                        fallback_ = id;
+                    if (selected && static_cast<int>(i) == data.current_layer &&
+                        (!plane || static_cast<int>(j) == l.current_plane))
+                        active_ = id;
                 }
-                if (!fallback_ || n.exposed)
-                    fallback_ = id;
-                if (selected && static_cast<int>(i) == data.current_layer &&
-                    (!plane || static_cast<int>(j) == l.current_plane))
-                    active_ = id;
             }
-        }
+        };
+        visit(visit, 0, parent);
     }
     void arrange(int root) {
         const auto& page = book_.timelines.at(book_.selected);
@@ -357,6 +390,29 @@ class Publisher {
         }
         if (!book_.timelines.empty())
             arrange(root);
+        std::map<StageId, int> spare;
+        for (const auto& loose : book_.loose) {
+            auto& owner = spare[loose.parent];
+            if (!owner) {
+                int parent = root;
+                if (auto group = groups_.find(loose.parent); group != groups_.end())
+                    parent = group->second;
+                else if (book_.still && loose.parent)
+                    for (auto& n : nodes_)
+                        if (n.folder_settings && n.folder_settings->id == loose.parent)
+                            parent = n.id;
+                owner = add(parent, "其他");
+                at(owner).visible = false;
+                at(owner).animation = true;
+                if (written_)
+                    written_->unassigned[loose.parent] = owner;
+            }
+            const auto& film = loose.film;
+            const int cell = add(owner, film.name);
+            art(cell, film.drawing, false, false, owner);
+            if (!film.light_key.empty())
+                lights_.try_emplace(film.light_key, cell);
+        }
         if (!active_)
             active_ = fallback_;
         require(active_ != 0);
@@ -423,6 +479,10 @@ class Publisher {
             return;
         }
         const bool folder = !n.film;
+        const auto* group = n.folder_settings ? &*n.folder_settings : nullptr;
+        const auto* layer = n.film ? &n.film->layers.at(n.layer) : nullptr;
+        const auto locked = layer ? (int(bool(layer->common.flags[0])) | int(layer->appearance.lock_alpha) << 1)
+                                  : int(group && group->locked);
         int vector_index = 0;
         std::uint64_t color = 0;
         if (n.vector) {
@@ -467,12 +527,29 @@ class Publisher {
                 "DrawToRenderOffscreenType,VectorNormalStrokeIndex,VectorNormalFillIndex,VectorNormalBalloonIndex,"
                 "VectorNormalType,MixSubColorForEveryPlot,DrawColorEnable,DrawColorMainRed,DrawColorMainGreen,"
                 "DrawColorMainBlue)",
-                n.id, 1, n.name, n.id == 2 ? 256 : (folder || n.vector ? 0 : 1), 0,
-                int(!folder && n.film->layers.at(n.layer).appearance.clipped), folder ? 32 : 0, 0, 0, 0, 0, n.opacity,
-                n.blend, static_cast<int>(folder), static_cast<int>(n.visible), static_cast<int>(active_ == n.id),
-                n.next, n.first, layer_uuid(n.uuid), n.id, n.id, 0, 0, folder ? 0 : int(book_.expression), 1, 1,
-                static_cast<int>(n.animation), n.vector ? 10 : 0, vector_index, 0, 0, 0, static_cast<int>(n.vector),
-                static_cast<int>(n.vector), channel(0), channel(16), channel(32));
+                n.id, 1, n.name, n.id == 2 ? 256 : (folder || n.vector ? 0 : 1), locked,
+                int(layer ? layer->appearance.clipped : group && group->clipped), folder ? 32 : 0, 0, 0, 0, 0,
+                n.opacity, n.blend, group && group->collapsed ? 17 : static_cast<int>(folder),
+                static_cast<int>(n.visible), static_cast<int>(active_ == n.id), n.next, n.first, layer_uuid(n.uuid),
+                n.id, n.id, 0, 0, folder ? 0 : int(book_.expression), 1, 1, static_cast<int>(n.animation),
+                n.vector ? 10 : 0, vector_index, 0, 0, 0, static_cast<int>(n.vector), static_cast<int>(n.vector),
+                channel(0), channel(16), channel(32));
+        if (n.fill) {
+            const auto& f = *n.fill;
+            const auto& h = f.handlers;
+            require(
+                store_.change("UPDATE Layer SET LayerType=2,GradationFillInfo=?,LayerOffsetX=?,LayerOffsetY=?,"
+                              "LayerRenderOffscrOffsetX=?,LayerRenderOffscrOffsetY=?,DrawToRenderOffscreenType=?,"
+                              "DrawToRenderMipmapType=?,MoveOffsetAndExpandType=?,FixOffsetAndExpandType=?,"
+                              "RenderBoundForLayerMoveType=?,SetRenderThumbnailInfoType=?,DrawRenderThumbnailType=? "
+                              "WHERE MainId=?",
+                              f.recipe, f.x, f.y, -f.x, -f.y, h[0], h[1], h[2], h[3], h[4], h[5], h[6], n.id) == 1);
+        }
+        const auto tag = group ? group->label : layer ? layer->appearance.label : std::nullopt;
+        if (tag)
+            tiles_.label(n.id, tag);
+        if (layer && layer->appearance.draft)
+            require(store_.change("UPDATE Layer SET DraftLayer=1 WHERE MainId=?", n.id) == 1);
         if (n.node)
             write_stage_layer(store_, n.id, *n.node, book_.timelines.at(book_.selected).current);
         if (folder || (n.vector && !vector_index)) {
@@ -482,7 +559,7 @@ class Publisher {
             return;
         }
         const auto surface = layer_source(*n.film, n.layer, n.plane);
-        tiles_.layer(n.id, &surface, n.exposed ? n.opacity : 0);
+        tiles_.layer(n.id, &surface, !composed_preview_ && n.exposed ? n.opacity : 0);
     }
     void composition() {
         Writer layers;
@@ -498,6 +575,22 @@ class Publisher {
             layers.u32(0x661);
             layers.u32(0);
         }
+        // Ordinary layer ids double as their mipmap ids in a new file.
+        // Allocate masks after the entire colour range has been reserved.
+        for (const auto& n : nodes_) {
+            if (n.folder_settings && n.folder_settings->mask) {
+                const auto& group = *n.folder_settings;
+                tiles_.mask(n.id, group.mask.get(), 0, 0, group.mask_inverted, group.mask_enabled);
+            } else if (n.film) {
+                const auto& layer = n.film->layers[n.layer];
+                const auto& style = layer.appearance;
+                if (style.mask)
+                    tiles_.mask(n.id, style.mask.get(), layer.common.x, layer.common.y, style.mask_inverted,
+                                style.mask_enabled);
+            }
+        }
+        if (composed_preview_)
+            tiles_.preview_art(book_);
         store_.row("LayerCompManager(MainId,FirstLayerCompIndex,LastStateLayerCompIndex,AppliedLayerCompIndex)", 3, 0,
                    1, -1);
         store_.row("LayerComp(MainId,BankId,CompNextIndex,CompName,CompUuid,CompLayerInfo)", 1, 3, 0, "", make_uuid(),
@@ -554,8 +647,9 @@ class Publisher {
     }
 
 public:
-    Publisher(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written)
-        : book_(book), written_(written), code_(code), page_(canvas(book)),
+    Publisher(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written,
+              const ClipLayout* original)
+        : book_(book), written_(written), original_(original), code_(code), page_(canvas(book)),
           store_(uses_placements(book) || bool(book.light_table)), tiles_(store_, page_.width(), page_.height()),
           media_(book) {}
     Bytes publish() {
@@ -564,6 +658,8 @@ public:
         composition();
         for (std::size_t i = 0; i < book_.timelines.size(); ++i)
             timeline(i);
+        if (written_)
+            write_track_looks(store_, *written_);
         brushes_.finish();
         if (book_.light_table)
             write_light_table(store_, tiles_, book_, lights_, page_.width(), page_.height(), written_);
@@ -573,7 +669,13 @@ public:
 }  // namespace
 }  // namespace clip_detail
 
-Bytes encode_clip(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written) {
-    return clip_detail::Publisher(book, code, written).publish();
+Bytes encode_clip(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written,
+                  const ClipLayout* original) {
+    ClipLayout temporary;
+    if (!written && std::ranges::any_of(book.timelines, [](const auto& page) {
+            return std::ranges::any_of(page.stage.nodes, [](const auto& n) { return n.look != StageLook{}; });
+        }))
+        written = &temporary;
+    return clip_detail::Publisher(book, code, written, original ? original : book.source_layout.get()).publish();
 }
 }  // namespace retas::studio::media

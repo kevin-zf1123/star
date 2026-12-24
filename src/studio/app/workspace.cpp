@@ -37,8 +37,17 @@ constexpr PanelType types[] = {{Panel::Commands, "commands", "workspace.command_
 std::string PanelType::title() const {
     return tr(title_key);
 }
-std::span<const PanelType> panel_types() {
-    return types;
+bool developer_panels() {
+#ifdef STAR_DEVELOPER_TOOLS
+    return true;
+#else
+    return false;
+#endif
+}
+std::span<const PanelType> panel_types(bool include_unavailable) {
+    static_assert(types[std::size(types) - 1].kind == Panel::PressureIR);
+    const std::span<const PanelType> all = types;
+    return include_unavailable || developer_panels() ? all : all.first(all.size() - 1);
 }
 const PanelType& panel_type(Panel kind) {
     return *std::ranges::find(types, kind, &PanelType::kind);
@@ -113,6 +122,7 @@ void StudioLayout::reset_pages() {
             view.scroll = 0;
         }
         view.film_pages.clear();
+        view.folded_films.clear();
         view.film_offsets.clear();
         view.manual_page = false;
         view.page = view.track_page = 0;

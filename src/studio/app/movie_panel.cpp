@@ -63,7 +63,7 @@ void App::open_movie(bool settings, bool from_playback) {
             auto& data = project.sheet()->data();
             const auto& selection = from_playback ? motion_draft : motion_selection;
             const auto* preset = !from_playback && motion && playing_preset ? &*playing_preset : nullptr;
-            state.authored.tracks = preset ? preset->tracks : selection.resolve(data, bank, track);
+            state.authored.tracks = preset ? preset->tracks : selection.resolve(data, bank, track, &project.stage());
             collect_playback_layers(state.playback, selection, preset);
             if (state.authored.tracks.empty() && state.playback.tracks.empty())
                 throw std::invalid_argument("motion.select_at_least_one_track");
@@ -135,7 +135,7 @@ void App::export_movie() {
                     throw std::invalid_argument("movie.directory_error");
                 const auto& source = d.source();
                 auto work = MoviePlan::capture(project, source.tracks, begin, end, d.draft, frames, native_audio(),
-                                               source.styles);
+                                               source.styles, d.draft.timeline ? &display_stage() : nullptr);
                 if (d.draft.timeline) {
                     work.underlay.clear();
                     if (d.draft.underlay)

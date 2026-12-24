@@ -1538,6 +1538,8 @@ struct PreviewScene::Impl {
     struct FolderEffect {
         std::uint64_t id{};
         std::uint8_t blend{}, opacity{};
+        std::shared_ptr<const Raster> mask;
+        bool inverted{}, clipped{};
     };
     struct Band {
         std::size_t source{}, drawing{}, index{};
@@ -1727,11 +1729,12 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
             auto& path = scene->bands.back().path;
             auto id = saved.appearance.group;
             if (folder_index.empty())
-                path.push_back({id, saved.appearance.group_blend, saved.appearance.group_opacity});
+                path.push_back({id, saved.appearance.group_blend, saved.appearance.group_opacity, {}, false, false});
             else
                 while (id) {
                     const auto* group = folder_index.at(id);
-                    path.push_back({id, group->blend, group->opacity});
+                    path.push_back({id, group->blend, group->opacity, group->mask_enabled ? group->mask : nullptr,
+                                    group->mask_inverted, group->clipped});
                     id = group->parent;
                 }
             std::ranges::reverse(path);
@@ -2668,7 +2671,7 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                         --hi;
                     } while (hi > lo && bands[hi - 1].path.size() > depth && bands[hi - 1].path[depth].id == group.id);
                     const bool pass = group.blend == LayerAppearance::pass_through;
-                    if (pass && group.opacity == 100) {
+                    if (pass && group.opacity == 100 && !group.mask) {
                         self(self, dest, hi, end, depth + 1);
                         continue;
                     }
@@ -2680,7 +2683,8 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                         work -= cells;
                     }
                     if (pass) {
-                        canvas::interpolate_layer(dest, part, group.opacity, impl_->stop);
+                        canvas::interpolate_layer(dest, part, group.opacity, impl_->stop, group.mask.get(),
+                                                  group.inverted);
                     } else {
                         if (group.opacity != 100) {
                             PreviewImage fade(block);
@@ -2689,6 +2693,9 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                         }
                         LayerAppearance one;
                         one.blend = group.blend;
+                        one.mask = group.mask;
+                        one.mask_inverted = group.inverted;
+                        one.clipped = group.clipped;
                         combine(dest, part, one, 0, 0);
                     }
                 }

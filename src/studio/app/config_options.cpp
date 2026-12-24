@@ -76,7 +76,7 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"showOtherTracks", "track.all"},
                                                           {"otherTrackOpacity", "backup.track_opacity"},
                                                           {"timelineThumbnails", "track.thumbs"},
-                                                          {"timelineEdits", "timeline.enable_timing_edits"},
+                                                          {"timelineEditMode", "timeline.enable_timing_edits"},
                                                           {"timelineSolo", "timeline.only_current_track"},
                                                           {"animationNumbering", "backup.numbering"},
                                                           {"lightTable", "light.settings"},
@@ -189,7 +189,7 @@ Area area_of(std::string_view root, std::string_view field) {
     if (root == "motionShowShadow" || root == "motionStartAtPlayhead")
         return Area::Motion;
     if (root == "showOtherTracks" || root == "otherTrackOpacity" || root == "timelineThumbnails" ||
-        root == "timelineEdits" || root == "timelineSolo" || root == "onionSteps")
+        root == "timelineEditMode" || root == "timelineSolo" || root == "onionSteps")
         return Area::Timeline;
     return Area::Environment;
 }
