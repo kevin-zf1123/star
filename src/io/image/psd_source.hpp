@@ -22,7 +22,7 @@ struct LayerRecord {
     PsdLayerInfo info;
     std::vector<Channel> channels;
     std::string_view mode;
-    bool clipped{}, rendered_effects{};
+    bool clipped{}, rendered_effects{}, lock_alpha{};
     std::optional<Mask> mask;
 };
 struct Psd {
@@ -35,6 +35,7 @@ struct Psd {
     Raster blank() const { return Raster(width, height, static_cast<int>(bits) * 4, dpi); }
 };
 Psd read(View);
-Raster layer(const Psd&, std::size_t index);
+// Previews use the page. Editable layers may also retain pixels beyond its edges.
+Raster layer(const Psd&, std::size_t index, Rect surface = {});
 std::optional<Raster> mask(const Psd&, const LayerRecord&);
 }  // namespace retas::psd_detail

@@ -4,7 +4,7 @@ Files and drawings
 - Find renamed files and cut folders from Home and Open Recent. Check file identity before opening a path that may have been reused. If automatic lookup fails, choose the entry again to locate it.
 - Double-click a file or sub view image to open it in the main canvas. The context menu can also open it in a floating canvas.
 - Draw on RGB photos with the pen. Save scans to companion CLIP documents while preserving the source pixels, original cel number and exposures.
-- Save supported CLIP and layered RGB PSD documents in place, including files opened inside a ZIP. Check the previous revision before replacing it and restore the archive link when reopening a workspace.
+- Save supported CLIP and layered RGB PSD documents in place, including files opened inside a ZIP. Keep PSD pixels beyond the paper edge and preserve transparency locks. Check the previous revision before replacing it and restore the archive link when reopening a workspace.
 
 Canvas and window controls
 - Use the chain button to switch panel follow behavior. Dock a floating canvas as a main tab or drag it back out.

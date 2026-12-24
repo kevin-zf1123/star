@@ -139,7 +139,9 @@ std::vector<LayerRecord> records(Reader layers, const Psd& psd) {
         row.mode = id(layers);
         info.opacity = layers.u8();
         row.clipped = layers.u8() != 0;
-        info.visible = !(layers.u8() & 2);
+        const auto flags = layers.u8();
+        row.lock_alpha = flags & 1;
+        info.visible = !(flags & 2);
         layers.u8();
         auto extra = layers.section();
         auto mask = extra.section();
@@ -396,12 +398,19 @@ std::vector<PsdLayerInfo> psd_layers(View bytes) {
 psd_detail::Psd psd_detail::read(View bytes) {
     return parse(bytes);
 }
-Raster psd_detail::layer(const Psd& psd, std::size_t index) {
+Raster psd_detail::layer(const Psd& psd, std::size_t index, Rect surface) {
     const auto& layer = psd.layers.at(index);
-    auto image = psd.blank();
+    if (!surface.width && !surface.height)
+        surface = {0, 0, psd.width, psd.height};
+    dimensions(surface.width, surface.height, psd.bits, psd.large);
+    Raster image(surface.width, surface.height, static_cast<int>(psd.bits) * 4, psd.dpi);
     auto& b = layer.info;
     if (!b.width || !b.height)
         return image;
+    const auto offset = [](int pos, int origin) {
+        return int(std::clamp<std::int64_t>(std::int64_t(pos) - origin, INT32_MIN, INT32_MAX));
+    };
+    const int left = offset(b.x, surface.x), top = offset(b.y, surface.y);
     bool alpha = false;
     unsigned colors = 0;
     for (const auto& ch : layer.channels) {
@@ -411,12 +420,12 @@ Raster psd_detail::layer(const Psd& psd, std::size_t index) {
             alpha = true;
         else
             colors |= 1u << ch.id;
-        decode_channels(psd, Reader(ch.data), image, b.width, b.height, b.x, b.y, 1, ch.id == -1 ? 3 : ch.id);
+        decode_channels(psd, Reader(ch.data), image, b.width, b.height, left, top, 1, ch.id == -1 ? 3 : ch.id);
     }
     if (colors != (psd.gray ? 1u : 7u))
         throw FormatError(0, "Selected PSD layer is missing color channels");
     if (!alpha)
-        opacity(image, {b.x, b.y, b.width, b.height}, 255, true, false);
+        opacity(image, {left, top, b.width, b.height}, 255, true, false);
     return image;
 }
 std::optional<Raster> psd_detail::mask(const Psd& psd, const LayerRecord& row) {

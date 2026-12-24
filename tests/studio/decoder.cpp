@@ -164,10 +164,12 @@ void psd_reference(const fs::path& directory, int bits = 8, bool effects = false
     Writer rows, pixels;
     rows.u16(7);
     auto record = [&](std::string name, unsigned section, unsigned shade, unsigned opacity, bool hidden, bool mask) {
-        rows.u32(0);
-        rows.u32(0);
-        rows.u32(section ? 0 : 1);
-        rows.u32(section ? 0 : 2);
+        // A hidden alpha-locked layer extends one pixel to the left of
+        // the paper. Its outside pixel must survive edits on another layer.
+        rows.i32(0);
+        rows.i32(hidden && !section ? -1 : 0);
+        rows.i32(section ? 0 : 1);
+        rows.i32(section ? 0 : hidden ? 1 : 2);
         rows.u16(section ? 0 : mask ? 5 : 4);
         if (!section) {
             for (int c = 0; c != (mask ? 5 : 4); ++c) {
@@ -187,7 +189,7 @@ void psd_reference(const fs::path& directory, int bits = 8, bool effects = false
         rows.raw(ascii("8BIMnorm"));
         rows.u8(opacity);
         rows.u8(0);
-        rows.u8(hidden ? 2 : 0);
+        rows.u8(hidden ? 3 : 0);
         rows.u8(0);
         Writer extra;
         extra.u32(mask ? 20 : 0);
@@ -282,7 +284,12 @@ void psd_reference(const fs::path& directory, int bits = 8, bool effects = false
                     !reopened.layers[2].common.flags[1] &&
                     decode_native_preference_text(reopened.layers[0].common.name, options.encoding) == "原画",
                 "PSD save lost native layers, mask, visibility, opacity, name or channel precision");
-        auto current = read_file(file);
+        const auto current = read_file(file);
+        const auto& outside = reopened.layers[2];
+        require(outside.appearance.lock_alpha && outside.common.x == -1 && outside.common.width == 3 &&
+                    outside.planes.front().raster->pixel(0, 0) == Pixel::rgba8(0, 255, 0) &&
+                    psd_layers(current)[4].x == -1,
+                "in-place save clipped an off-paper pixel or cleared the alpha lock");
         refused([&] { (void)other.publish_psd().get(); }, "stale PSD window overwrote a more recent save");
         require(read_file(file) == current, "stale PSD save changed the file");
         write_file_atomic(file, header.data);

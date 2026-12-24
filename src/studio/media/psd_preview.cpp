@@ -44,6 +44,34 @@ struct Bounds {
     }
 };
 
+// Include both the drawable paper and the imported pixels. A clipped preview
+// cannot be written back over a layer that extends outside the document.
+Rect editable_bounds(const Page& page, const Record& row, bool& simplified) {
+    std::int64_t left{}, top{}, right = page.width, bottom = page.height;
+    auto include = [&](std::int64_t x, std::int64_t y, int w, int h) {
+        if (w <= 0 || h <= 0)
+            return;
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x + w);
+        bottom = std::max(bottom, y + h);
+    };
+    const auto& box = row.info;
+    include(box.x, box.y, box.width, box.height);
+    if (row.mask) {
+        const auto& m = *row.mask;
+        const bool relative = m.flags & 1;
+        include(std::int64_t(m.bounds.x) + (relative ? box.x : 0), std::int64_t(m.bounds.y) + (relative ? box.y : 0),
+                m.bounds.width, m.bounds.height);
+    }
+    const auto limit = page.large ? 300000 : 30000;
+    if (right - left > limit || bottom - top > limit) {
+        simplified = true;
+        return {0, 0, page.width, page.height};
+    }
+    return {int(left), int(top), int(right - left), int(bottom - top)};
+}
+
 struct Surface {
     Raster image;
     Bounds area;
@@ -280,10 +308,16 @@ DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEn
         part.appearance.group = parents[i];
         part.appearance.blend = std::uint8_t(blend_mode(row.mode));
         part.appearance.clipped = row.clipped;
+        part.appearance.lock_alpha = row.lock_alpha;
         auto& target = part.planes.front();
         target.common.name = part.common.name;
+        const auto bounds = editable_bounds(page, row, simplified);
+        part.common.x = bounds.x;
+        part.common.y = bounds.y;
+        part.common.width = target.common.width = bounds.width;
+        part.common.height = target.common.height = bounds.height;
         try {
-            auto pixels = psd_detail::layer(page, i);
+            auto pixels = psd_detail::layer(page, i, bounds);
             total += std::uint64_t(pixels.tiles.size()) * pixels.tile_bytes();
             if (total > capacity::bytes)
                 throw std::length_error("reference.invalid");
@@ -294,6 +328,7 @@ DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEn
             // live effect has no stored RGB channels.
             if (!row.rendered_effects)
                 throw;
+            target.raster.emplace(bounds.width, bounds.height, opt.depth, page.dpi);
             simplified = true;
         }
         if (row.mask) {
@@ -301,7 +336,7 @@ DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEn
             auto enabled = row;
             enabled.mask->flags &= ~2u;
             if (auto original = psd_detail::mask(page, enabled)) {
-                auto mask = std::make_shared<Raster>(page.width, page.height, 8, page.dpi);
+                auto mask = std::make_shared<Raster>(bounds.width, bounds.height, 8, page.dpi);
                 auto coverage = [&](unsigned c) {
                     if (m.flags & 4)
                         c = 255 - c;
@@ -312,17 +347,17 @@ DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEn
                 const auto fill = std::uint8_t(invert ? 0 : outside);
                 if (fill) {
                     auto full = std::make_shared<Bytes>(mask->tile_bytes(), fill);
-                    for (int y = 0; y < page.height; y += Raster::tile_side)
-                        for (int x = 0; x < page.width; x += Raster::tile_side)
+                    for (int y = 0; y < mask->height; y += Raster::tile_side)
+                        for (int x = 0; x < mask->width; x += Raster::tile_side)
                             mask->tiles.emplace(TileCoord{x / Raster::tile_side, y / Raster::tile_side}, full);
                 }
-                const auto dx = std::int64_t(m.bounds.x) + ((m.flags & 1) ? row.info.x : 0);
-                const auto dy = std::int64_t(m.bounds.y) + ((m.flags & 1) ? row.info.y : 0);
+                const auto dx = std::int64_t(m.bounds.x) + ((m.flags & 1) ? row.info.x : 0) - bounds.x;
+                const auto dy = std::int64_t(m.bounds.y) + ((m.flags & 1) ? row.info.y : 0) - bounds.y;
                 for (int y = 0; y < original->height; ++y) {
-                    if (y + dy < 0 || y + dy >= page.height)
+                    if (y + dy < 0 || y + dy >= mask->height)
                         continue;
                     for (int x = 0; x < original->width; ++x) {
-                        if (x + dx < 0 || x + dx >= page.width)
+                        if (x + dx < 0 || x + dx >= mask->width)
                             continue;
                         const int u = int(x + dx), v = int(y + dy);
                         auto c = coverage(original->pixel(x, y).a / 257);

@@ -35,7 +35,7 @@ Choose **Edit > Change Canvas Size** for one drawing or **Resize All Cels** for 
 
 Open a JPEG, PNG or TIFF and use the pen directly on the RGB layer. **Save** creates a CLIP beside the original. For example, saving `Cover.JPG` creates `Cover.clip`. If that name is taken, STAR asks for another location. Further saves update the CLIP.
 
-For a supported RGB PSD or PSB, **Save** updates the original file with its pixel layers, groups, visibility, opacity, clipping and masks. When STAR must simplify Photoshop effects on import, it warns you and saves edits to a CLIP copy. Choose **File > New from clipboard** to put the copied image above a locked white paper layer at the copied size.
+For a supported RGB PSD or PSB, **Save** updates the original file with its pixel layers, groups, visibility, opacity, clipping and masks. Pixels outside the paper and layer transparency locks are preserved. When STAR must simplify Photoshop effects on import, it warns you and saves edits to a CLIP copy. Choose **File > New from clipboard** to put the copied image above a locked white paper layer at the copied size.
 
 Drop an external image or CLIP on the main canvas to open it. Drop it on **Layers** to insert the composite as an editable raster layer, or on the **Light table** to register it as a reference. Dragging from the gallery or filmstrip offers the light-table stack on the canvas.
 
