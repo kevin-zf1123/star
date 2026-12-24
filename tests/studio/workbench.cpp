@@ -7833,6 +7833,20 @@ struct Run {
         wait_for_drawings();
         a.poll_filters();
         a.set_compact(true);
+        if (!a.liquid.menu)
+            a.toggle_top_menu();
+        layout();
+        require(!a.project.sheet() && s().get(CompactExport).enabled, "compact export disabled on a single drawing");
+        click(CompactExport);
+        const auto choices = s().popup_bounds();
+        require(s().popup() == CompactExport && !choices.empty(), "compact export did not open the format menu");
+        press_at({choices.x + choices.w * .5f, choices.y + 15}, 0, Device::Touch);
+        require(a.image_export && s().contains(84206) && s().get(84206).value == 1,
+                "compact JPEG command did not open the shared dialog");
+        export_view();
+        click(84244);
+        if (a.liquid.menu)
+            a.toggle_top_menu();
         layout();
         a.menu_action("FX/Gradient");
         layout();

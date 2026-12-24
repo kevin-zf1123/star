@@ -9,6 +9,7 @@ final class RSUITests: XCTestCase {
         case paper = 2
         case compactExit = 28948, lockCanvasOrientation = 28925, discardSettings = 29005, thisSession = 347
         case save = 104, undo = 105, redo = 106, settings = 109, export = 192
+        case exportProject = 15967, stillFormat = 84206, cancelStill = 84244, cancelFilters = 42702
         case openColor = 3550, cancelColor = 13028, proof = 13011, preview = 13018
         case workspace = 14503, subview = 21, subDrawings = 20800, subPictures = 20802
         case referenceFiles = 23210, pictureGrid = 23209
@@ -879,6 +880,30 @@ final class RSUITests: XCTestCase {
         ready(.undo, enabled: false)
     }
 
+    func testCompactExportAndFilters() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--settings", "", "--demo"]
+        app.launch()
+        menu()
+        // The popup is drawn inside the scene. Its first entry starts at
+        // the bottom edge of the invoking button on this landscape tablet.
+        func firstItem(_ button: XCUIElement) {
+            let row = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 15))
+            button.tap()
+            row.tap()
+        }
+        firstItem(ready(.export))
+        XCTAssertEqual(ready(.stillFormat).value as? String, "JPEG")
+        ready(.cancelStill).tap()
+        let filters = app.buttons.matching(NSPredicate(format: "label == %@", "Filter")).firstMatch
+        XCTAssertTrue(filters.waitForExistence(timeout: 5))
+        firstItem(filters)
+        ready(.cancelFilters).tap()
+        ready(.paper)
+    }
+
     func testCompactHomeAndMovieDefaults() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -912,7 +937,9 @@ final class RSUITests: XCTestCase {
         ready(.outputCorrection).tap()
         XCTAssertTrue(ready(.outputCorrection).isSelected)
         ready(.cancelFinish).tap()
+        ready(.discardSettings).tap()
         ready(.animationStyle).tap()
+        XCTAssertTrue(ready(.outputShadow).isSelected)
         XCTAssertFalse(ready(.outputCorrection).isSelected)
         ready(.cancelFinish).tap()
         ready(.cancelFinish).tap()
@@ -1005,7 +1032,8 @@ final class RSUITests: XCTestCase {
         ready(.save).tap()
         // A new shot already has its own working directory and native sheet.
         XCTAssertFalse(item(.confirm).exists)
-        ready(.export).tap()
+        ready(.project).tap()
+        ready(.exportProject).tap()
         ready(.selectTracks).tap()
         ready(.clearTracks).tap()
         ready(.acceptTracks,enabled: false)

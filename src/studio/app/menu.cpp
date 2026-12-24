@@ -30,7 +30,7 @@ ui::MenuItem App::recent_menu() const {
         group.children.push_back({tr("home.none"), {}, {}, false});
     return group;
 }
-void App::update_menus() {
+void App::update_menus([[maybe_unused]] ui::Rect safe) {
     if (!temporary_color &&
         std::ranges::none_of(parked, [](auto& row) { return row.second.temporary_color.has_value(); }))
         temporary_settings.erase(SettingsArea::Color);
@@ -347,28 +347,30 @@ void App::update_menus() {
 #if defined(__APPLE__) && !defined(RETAS_IPAD)
     window->set_menus(std::move(menu));
 #else
-    menu_bar(std::move(menu));
+    menu_bar(safe, std::move(menu));
 #endif
 }
-void App::menu_bar(std::vector<ui::MenuItem> groups) {
-    const auto safe = liquid.walls;
+void App::command_menu(ui::Id id, std::vector<ui::MenuItem> items) {
+    const auto r = scene().bounds(id);
+    scene().context_menu(id, {r.x, r.y + r.h}, std::move(items), [this](std::string_view command) {
+        try {
+            menu_action(command);
+        } catch (const std::exception& ex) {
+            message(tr(ex.what()));
+        }
+    });
+}
+void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
     auto x = safe.x + 5;
     const float width = std::min(99.f, (safe.w - 10) / std::max<std::size_t>(1, groups.size()));
     for (auto& group : groups) {
         const auto id = dynamic_id++;
         ui::Widget w{id, 0, ui::Kind::Button, {x, safe.y + 1, width - 2, 27}, 13, group.title};
         w.plain = true;
-        w.on_event = [this, items = std::move(group.children)](auto& scene, ui::Id id, const ui::Event& event) {
-            if (event.type != ui::Input::Action)
-                return;
-            auto r = scene.bounds(id);
-            scene.context_menu(id, {r.x, r.y + r.h}, items, [this](auto cmd) {
-                try {
-                    menu_action(cmd);
-                } catch (const std::exception& ex) {
-                    message(tr(ex.what()));
-                }
-            });
+        w.adaptive_ink = true;
+        w.on_event = [this, items = std::move(group.children)](auto&, ui::Id id, const ui::Event& event) {
+            if (event.type == ui::Input::Action)
+                command_menu(id, items);
         };
         put(std::move(w));
         x += width;

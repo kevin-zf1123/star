@@ -669,7 +669,8 @@ struct App : ProjectSession {
     void poll_recent();
     void locate_manually(const fs::path&, bool directory);
     ui::MenuItem recent_menu() const;
-    void menu_bar(std::vector<ui::MenuItem>);
+    void menu_bar(ui::Rect safe, std::vector<ui::MenuItem>);
+    void command_menu(ui::Id, std::vector<ui::MenuItem>);
     std::future<void> retiring;
     std::uint64_t last_use{};
     std::map<std::uint64_t, ProjectSession> parked;
@@ -2068,7 +2069,7 @@ struct App : ProjectSession {
     std::string caption() const;
     void update_caption();
     void refresh(bool layout = true, bool repaint = true);
-    void update_menus();
+    void update_menus(ui::Rect safe);
     void menu_action(std::string_view);
     bool building_status{};
     void layout();
@@ -2689,6 +2690,7 @@ enum : ui::Id {
     SheetGrid = 15001,
     SheetEntry = 15002,
     SheetToggle = 15003,
+    CompactExport = 192,
     ProjectMenu = 15004,
     SheetNotice = 15005,
     ThumbStart = 1000,

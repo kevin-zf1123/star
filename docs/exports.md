@@ -4,7 +4,9 @@
 
 ## Choose a destination
 
-Use **File → Export**. A still uses the active drawing, a timed export reads a captured frame range, and a recording plays completed drawing steps. Saving an editable document and rendering a deliverable have different ownership rules. Export leaves the working path, exposures, history and original layer pixels intact.
+Use **File → Export**. In compact mode, tap with four fingers or press **Tab** to reveal the menu. On a wide screen the **Export** button opens the same format list, including when a single drawing has no timeline. Use **Project → Export project** to go straight to track selection and packaging.
+
+A still uses the active drawing, a timed export reads a captured frame range, and a recording plays completed drawing steps. Saving an editable document and rendering a deliverable have different ownership rules. Export leaves the working path, exposures, history and original layer pixels intact.
 
 | Target | Input and result |
 | --- | --- |

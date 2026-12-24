@@ -889,8 +889,6 @@ void App::layout() {
 #endif
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     const float menu_height = 0;
-#elif defined(RETAS_MOBILE)
-    const float menu_height = home.visible || (!panels.layout.liquid && !hide_panels) ? 29.f : 0.f;
 #else
     const float menu_height = home.visible || (panels.layout.liquid ? liquid.menu : !hide_panels) ? 29.f : 0.f;
 #endif
@@ -907,10 +905,8 @@ void App::layout() {
     liquid.walls = area.safe;
 #endif
     liquid.safe = liquid.walls.inset(12);
-    if (!home.visible && panels.layout.liquid && menu_height) {
-        liquid.safe.y += menu_height;
-        liquid.safe.h -= menu_height;
-    }
+    if (!home.visible && panels.layout.liquid && menu_height)
+        liquid.safe = area.content.inset(12);
     if (wallpaper.image && appearance.opacity) {
         Widget backdrop{dynamic_id++, 0, Kind::Group, v, -5};
         backdrop.hit_test = [](auto, auto) { return false; };
@@ -1044,10 +1040,10 @@ void App::layout() {
     }
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     if (opts.capture.empty())
-        update_menus();
+        update_menus(area.safe);
 #else
     if (menu_height > 0)
-        update_menus();
+        update_menus(area.safe);
 #endif
     std::erase_if(gallery.images, [&](auto& row) {
         return std::ranges::none_of(panels.layout.panels, [&](auto& pair) {

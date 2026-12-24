@@ -411,10 +411,12 @@ void App::top_menu() {
         w.radius = 20;
         w.enabled = enabled;
         w.selected = selected;
-        w.on_event = [this, cmd](auto&, Id, const auto& e) {
+        w.on_event = [this, cmd = std::move(cmd)](auto& s, Id owner, const auto& e) {
             if (e.type == ui::Input::Action) {
                 cmd();
-                rebuild = true;
+                // Clearing the scene also closes a menu anchored to this button.
+                if (s.popup() != owner)
+                    rebuild = true;
             }
         };
         w.paint = [this, image, caption, enabled, selected](auto& p, Box b) {
@@ -437,10 +439,12 @@ void App::top_menu() {
         file_view.open);
     tool(ProjectMenu, Glyph::Folder, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
     tool(104, Glyph::Save, tr("top.save"), [this] { save_all(); }, !writing);
-    if (large)
+    if (large) {
+        auto menu = export_menu(!writing);
         tool(
-            192, Glyph::ExportOut, tr("top.export"), [this] { cut_page(CutPage::Export); },
-            !writing && sheet && project.active_id());
+            CompactExport, Glyph::ExportOut, tr("top.export"),
+            [this, items = std::move(menu.children)] { command_menu(CompactExport, items); }, menu.enabled);
+    }
     tool(
         105, Glyph::Undo, tr("top.undo"),
         [this, editing] {

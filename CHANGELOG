@@ -9,7 +9,7 @@ Drawings and filters
 - Prepare full-size color layers in parallel for filter previews. Reuse unchanged source tiles and intermediate images during saves and filter previews. Both 8× binary line formats use the same physical tile size as the rest of the drawing.
 
 Delivery
-- Choose File > Export for stills, layered copies, video, image sequences, animated images, OpenToonz scenes and timing files.
+- Choose File > Export for stills, layered copies, video, image sequences, animated images, OpenToonz scenes and timing files. The compact toolbar opens the same choices. A four-finger tap reveals the File and Filter menus on tablets.
 - Preview a still, choose its crop, color profile, alpha, resolution and scaling method, or set independent binary line levels for TGA.
 - Keep embedded JPEG profiles intact, preserve transparent colors in lossless WebP and encode TGA scanlines in parallel. Use the built-in RGB profile choices on ColorSync and Little CMS systems.
 - Render affected layers and folders into raster artwork when delivering a PSD, CLIP or DGA. The editable source keeps its filter stack.
