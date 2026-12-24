@@ -1060,10 +1060,25 @@ void switch_drawing_layers() {
         style.eraser.width_px = 12;
         style.eraser.vector_eraser_type = 0;
         auto contact = queue.begin(p, style, {from, 1}, {}, "Switch layer");
-        for (int step = 1; step < 32; ++step)
-            contact->feed({{std::lerp(from.x, to.x, step / 32.), std::lerp(from.y, to.y, step / 32.)}, 1});
-        contact->end({to, 1});
         const auto end = std::chrono::steady_clock::now() + 30s;
+        for (int step = 1; step < 32; ++step) {
+            contact->feed({{std::lerp(from.x, to.x, step / 32.), std::lerp(from.y, to.y, step / 32.)}, 1});
+            // Split the sweep just after its first cut. Clipping the provisional
+            // fragment changes edge coverage beyond the eventual erase area.
+            if (tool == Tool::Eraser && step == 14) {
+                for (;;) {
+                    require(std::chrono::steady_clock::now() < end, "missing eraser preview");
+                    auto preview = contact->poll(p);
+                    if (preview && preview->packets == std::size_t(step + 1)) {
+                        require(!preview->complete && preview->patch && !preview->patch->tiles.empty(),
+                                "first cut was not displayed before continuing the sweep");
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            }
+        }
+        contact->end({to, 1});
         for (;;) {
             require(std::chrono::steady_clock::now() < end, "no layer stroke result");
             auto update = contact->poll(p);

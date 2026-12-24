@@ -196,6 +196,7 @@ struct Gesture::State {
     std::shared_ptr<const PreviewScene> fixed;
     using Damage = StrokeTiles::Damage;
     Damage last_tip;
+    Damage erase_preview;
     StrokeTiles display;
 
     std::shared_ptr<StrokeSurface> surface;
@@ -558,7 +559,10 @@ struct Gesture::State {
             include(result.at(id));
         const auto before = surface->base;
         auto next = before;
-        Damage dirty;
+        // The committed cut is rebuilt against the settled drawing. A
+        // provisional endpoint can have changed samples that now match
+        // that drawing again. Include them even when the final diff is empty.
+        Damage dirty = std::exchange(erase_preview, {});
         for (auto& [i, r] : edits) {
             const auto& p = layer.planes.at(i);
             if (!p.common.flags[1] || !r.width || !r.height)
@@ -1358,6 +1362,12 @@ struct Gesture::State {
             auto part = cutter->finish();
             revise_material(part, part.doc->data.layers.front(), part.sources);
             paint_materials(next, dirty);
+        }
+        // Each preview is relative to the preceding preview. Accumulate
+        // only the touched areas per tile until the final base-relative pass.
+        for (const auto& [tile, area] : dirty) {
+            auto& saved = erase_preview[tile];
+            saved = unite(saved, area);
         }
         surface->result = std::move(next);
         return tiles_for(*surface->result, dirty);
