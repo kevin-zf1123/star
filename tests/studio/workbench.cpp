@@ -18131,13 +18131,10 @@ struct Run {
         set(39107, 0);
         set(39103, 3.);
         set(39104, 20.);
-        const auto point = [&](double y) {
-            auto xy = a.transform_view().map({200, y});
-            return P{float(xy.x), float(xy.y)};
-        };
-        auto pen = [&](Input type, double y, float pressure, unsigned ms) {
+        auto pen = [&](Input type, double y, float pressure, unsigned ms, double x = 200.) {
             ui::Event ev{type, Device::Pen, 19};
-            ev.position = point(y);
+            const auto xy = a.transform_view().map({x, y});
+            ev.position = {float(xy.x), float(xy.y)};
             ev.pressure = pressure;
             ev.button = 1;
             ev.pressed = type != Input::Up;
@@ -18168,8 +18165,8 @@ struct Run {
         pen(Input::Move, 164, .25f, 50);
         reach(false);
         image("join-light");
-        pen(Input::Move, 164, .95f, 65);
-        pen(Input::Move, 164, .95f, 1300);
+        pen(Input::PenAxis, 164, .95f, 65);
+        pen(Input::PenAxis, 164, .95f, 1300);
         reach(true);
         image("join-heavy");
         require(art.data.layers.at(art.data.current_layer).specific == before,
@@ -18187,6 +18184,33 @@ struct Run {
         s().cancel_capture();
         require(a.highlighted_ends().empty() && art.data.layers.at(art.data.current_layer).specific == before,
                 "cancelled preview changed native geometry");
+        stage = "axis-only pressure on a rectangular join range";
+        a.keys.joint.range.pen_type = 1;
+        layout();
+        pen(Input::Down, 55, .25f, 0, 181);
+        pen(Input::Move, 164, .25f, 50, 220);
+        reach(false);
+        pen(Input::PenAxis, 164, .95f, 65, 220);
+        pen(Input::PenAxis, 164, .95f, 1300, 220);
+        reach(true);
+        s().cancel_capture();
+        require(a.highlighted_ends().empty() && art.data.layers.at(art.data.current_layer).specific == before,
+                "cancelling a rectangular join changed the drawing");
+        stage = "retract polygon join vertices";
+        a.keys.joint.range.pen_type = 2;
+        layout();
+        unsigned ms = 2000;
+        for (auto pt : {P{180, 55}, P{220, 55}, P{220, 165}, P{180, 165}}) {
+            pen(Input::Down, pt.y, .95f, ms, pt.x);
+            pen(Input::Up, pt.y, 0, ms + 20, pt.x);
+            ms += 250;
+            layout();
+        }
+        reach(true);
+        a.back_polygon();
+        a.back_polygon();
+        require(a.polygon_pending() && a.highlighted_ends().empty(), "retracted polygon retained old join ends");
+        a.cancel();
         a.opts.settings = settings;
         a.opts.demo = demo;
         a.choose_layout(StudioLayout::standard());

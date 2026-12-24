@@ -89,8 +89,10 @@ void App::back_polygon() {
     if (!correction->current(*this) || correction->vertices.size() <= 1) {
         cancel_helpers();
         rebuild = true;
-    } else
+    } else {
         correction->vertices.pop_back();
+        retract_join_vertex();
+    }
     if (scene().contains(Canvas))
         scene().invalidate(Canvas);
 }
@@ -131,6 +133,12 @@ bool App::correction_input(const ui::Event& event, Screen doc) {
     if (!path.current(*this)) {
         cancel_helpers();
         message(tr("drawing_tools.the_drawing_changed_operation_canceled"));
+        return true;
+    }
+    if (event.type == PenAxis && path.edit.tool == Tool::Join && helper_drag) {
+        // A stationary pressure/tilt packet changes the response, not the
+        // last rectangle corner or the freehand outline.
+        join_contact(path.edit, event, doc, tablet_pressure(event));
         return true;
     }
     if (event.type != Down && event.type != Move && event.type != Up)

@@ -1741,6 +1741,7 @@ struct App : ProjectSession {
     void join_contact(const StrokeOptions&, const ui::Event&, ui::Point, double pressure);
     void monitor_pressure(const ui::Event&);
     void poll_join_feedback();
+    void retract_join_vertex();
     void end_join(StrokeOptions* output = nullptr);
     bool copy_join_brush(StrokeOptions&) const;
     bool outline_region(StrokeOptions&) const;

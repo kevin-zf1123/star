@@ -234,8 +234,26 @@ void App::join_contact(const StrokeOptions& edit, const ui::Event& e, ui::Point 
         if (edit.joint.correct_join)
             f.source = std::make_shared<JoinSource>(*project.active().document, strokes.spatial(project));
     }
+    const auto& previous = f.signal.last;
+    const bool same_area =
+        e.type == ui::Input::PenAxis && previous &&
+        (correction || (!edit.joint.range.pressure_on && previous->x == point.x && previous->y == point.y));
     f.feed({point.x, point.y, pressure, e.tilt_x, e.tilt_y, e.rotation, timestamp(e)});
+    if (!same_area)
+        ++f.revision;
+}
+
+void App::retract_join_vertex() {
+    if (!join_feedback || !join_feedback->joining)
+        return;
+    auto& f = *join_feedback;
+    // A discarded polygon vertex invalidates even an already painted
+    // selection, as well as any preview still being fitted on the worker.
+    ++f.session;
     ++f.revision;
+    f.preview.reset();
+    f.displayed.reset();
+    f.next = {};
 }
 
 void App::poll_join_feedback() {
@@ -275,10 +293,17 @@ void App::poll_join_feedback() {
         return;
     if (f.captured != f.revision) {
         f.region = f.input;
-        if (!(correction ? outline_region(f.region) : copy_join_brush(f.region)))
-            return;
         f.captured = f.revision;
+        if (!(correction ? outline_region(f.region) : copy_join_brush(f.region))) {
+            f.region.range_bounds = {};
+            f.preview.reset();
+            f.displayed.reset();
+            if (scene().contains(Canvas))
+                scene().invalidate(Canvas);
+        }
     }
+    if (f.region.range_bounds.width <= 0 || f.region.range_bounds.height <= 0)
+        return;
     f.sent = f.revision;
     f.requested = current;
     f.region.joint = current;
