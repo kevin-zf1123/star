@@ -182,7 +182,11 @@ class SDK:
                           f"-DZLIB_INCLUDE_DIR={self.prefix}/include"]
         self.install("png", self.libpng, "-DPNG_STATIC=ON", "-DPNG_SHARED=OFF", "-DPNG_TESTS=OFF",
                      "-DPNG_TOOLS=OFF", "-DPNG_EXECUTABLES=OFF", *self.libs)
+        # FreeBSD ports (including the system TIFF codec) use libjpeg v8.
+        # The static archive must agree with callers built against those headers.
+        jpeg8 = self.target == "desktop" and sys.platform.startswith("freebsd")
         self.install("jpeg", self.libjpeg_turbo, "-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON",
+                     "-DWITH_JPEG8=" + ("ON" if jpeg8 else "OFF"),
                      "-DWITH_TURBOJPEG=OFF", "-DWITH_TOOLS=OFF", "-DWITH_TESTS=OFF",
                      "-DWITH_SIMD=" + ("OFF" if self.windows else "ON"))
         png = "libpng16_static.lib" if self.windows else "libpng16.a"
