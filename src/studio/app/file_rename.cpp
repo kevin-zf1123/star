@@ -29,7 +29,7 @@ void App::rename_files() {
     auto& pane = v.current();
     if (!v.open || v.modal() || !v.pending.empty() || !pane.rows || pane.dirty || !pane.count())
         return;
-    auto& d = v.rename.emplace();
+    auto& d = v.rename.emplace(FileView::Rename{});
     d.folder = pane.directory;
     d.external = pane.external();
     d.names = pane.selection();

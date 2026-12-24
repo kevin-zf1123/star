@@ -599,7 +599,7 @@ bool Project::has_light_tables() const {
 bool Project::clear_all_references() {
     if (!has_light_tables())
         return false;
-    auto& last = cleared_tables_.emplace();
+    auto& last = cleared_tables_.emplace(ClearedTables{});
     last.working = working_;
     last.shared.swap(manual_);
     last.local.swap(local_);

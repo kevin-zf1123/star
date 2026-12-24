@@ -139,21 +139,21 @@ struct Gutter {
         const auto start = paths[0].front(), end = paths[0].back();
         horizontal = std::abs(end.x - start.x) > std::abs(end.y - start.y);
         edges.resize(horizontal ? page.width() : page.height());
-        const auto major = [&](auto p) { return horizontal ? p.x : p.y; };
-        const auto minor = [&](auto p) { return horizontal ? p.y : p.x; };
+        const auto along = [&](auto p) { return horizontal ? p.x : p.y; };
+        const auto across = [&](auto p) { return horizontal ? p.y : p.x; };
         for (unsigned k = 0; k < 2; ++k) {
             auto path = paths[k];
-            if (major(path.front()) > major(path.back()))
+            if (along(path.front()) > along(path.back()))
                 std::ranges::reverse(path);
             std::size_t i = 1;
             for (std::size_t line = 0; line < edges.size(); ++line) {
                 double t = line + .5;
-                while (i + 1 < path.size() && major(path[i]) < t)
+                while (i + 1 < path.size() && along(path[i]) < t)
                     ++i;
                 auto a = path[i - 1], b = path[i];
-                double size = major(b) - major(a);
+                double size = along(b) - along(a);
                 edges[line][k] =
-                    std::abs(size) < 1.e-8 ? minor(a) : std::lerp(minor(a), minor(b), (t - major(a)) / size);
+                    std::abs(size) < 1.e-8 ? across(a) : std::lerp(across(a), across(b), (t - along(a)) / size);
             }
         }
         for (auto& line : edges)

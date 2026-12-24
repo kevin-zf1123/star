@@ -246,7 +246,7 @@ bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing
             paper_deck.reset();
             page_faces.clear();
         }
-        auto& hint = paper_deck.emplace();
+        auto& hint = paper_deck.emplace(PaperDeck{});
         hint.started = Clock::now();
         hint.serial = project_serial;
         hint.original = paper;
