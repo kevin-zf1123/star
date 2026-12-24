@@ -131,27 +131,44 @@ std::optional<QueryHit> query(Editor& e, std::size_t current, const Curve* probe
     }
     return result;
 }
-std::optional<QueryHit> directed_query(Editor& e, const End& end, const Scope& scope, int length) {
+P inward_handle(Editor& e, const End& end, bool tangent) {
+    const auto& sub = e.sub(end.sub);
+    if (tangent && !(e.model(end.model).flags & 1)) {
+        const P handle{sub.control_x, sub.control_y};
+        if (handle != pos(e, end.vertex))
+            return handle;
+    }
+    return pos(e, end.physical_start ? sub.vertex_b : sub.vertex_a);
+}
+std::optional<QueryHit> directed_query(Editor& e, const End& end, const Scope& scope, int length,
+                                       bool junction = false) {
     const auto seed = pos(e, end.vertex);
     if (e.vertex(end.vertex).subcurves.size() > 1 || !scope.point(seed, e.budget))
         return {};
     const auto other_end = endpoint(e, end.line, !end.start, end.plane);
     if (seed == pos(e, other_end.vertex))
         return {};
-    const auto& sub = e.sub(end.sub);
-    const auto other = pos(e, end.physical_start ? sub.vertex_b : sub.vertex_a);
+    const auto other = inward_handle(e, end, junction);
+    if (other == seed)
+        return {};
     const double x = double(std::int64_t(seed.x) - other.x), y = double(std::int64_t(seed.y) - other.y);
     const auto norm = binary64(1 / std::sqrt(binary64(binary64(y * y) + binary64(x * x))));
     const float ux = f32(binary64(norm * x)), uy = f32(binary64(norm * y));
-    const P extension{integer(double(seed.x) + std::trunc(binary64(double(ux) * length))),
-                      integer(double(seed.y) + std::trunc(binary64(double(uy) * length)))};
+    // The probe excludes its far endpoint and truncates both coordinates.
+    // Test the actual radius below, including contacts exactly on the rim.
+    const auto reach = junction ? std::min(junction_radius, length) + 2 : length;
+    const P extension{integer(double(seed.x) + std::trunc(binary64(double(ux) * reach))),
+                      integer(double(seed.y) + std::trunc(binary64(double(uy) * reach)))};
     if (extension != seed) {
         const Curve probe{seed, {}, extension, true};
         if (auto h = query(e, end.plane, &probe, seed, 0, end.sub); h && scope.point(h->point, e.budget))
             return h;
     }
-    if (auto h = query(e, end.plane, nullptr, seed, length, end.line); h && scope.point(h->point, e.budget))
-        return h;
+    // A nearest-point fallback can pull a tip backwards across a bar it
+    // already crossed. Only a forward intersection can extend a branch.
+    if (!junction)
+        if (auto h = query(e, end.plane, nullptr, seed, length, end.line); h && scope.point(h->point, e.budget))
+            return h;
     return {};
 }
 bool attached(Editor& e, const End& end) {
@@ -620,7 +637,7 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
     }
     const auto join_end = [&](const End& end, int length, bool interior_only = false) {
         use(end.plane);
-        const auto hit = directed_query(e, end, scope, length);
+        const auto hit = directed_query(e, end, scope, length, interior_only);
         if (!hit)
             return false;
         if (interior_only) {
@@ -631,10 +648,31 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
             if (hit->line == end.line || pos(e, end.vertex) == hit->point ||
                 !vertex_tag(layer.planes[hit->plane].family))
                 return false;
+            const auto branch = pos(e, end.vertex);
+            const auto handle = inward_handle(e, end, true);
+            const double dx = double(branch.x) - handle.x, dy = double(branch.y) - handle.y;
+            const auto gap_x = double(hit->point.x) - branch.x, gap_y = double(hit->point.y) - branch.y;
+            if (dx * gap_x + dy * gap_y <= 0 || std::hypot(gap_x, gap_y) > std::min(length, junction_radius))
+                return false;
+            const auto bar = live_curve(e, e.model(hit->model), hit->sub);
+            double tx = double(bar.end.x) - bar.start.x, ty = double(bar.end.y) - bar.start.y;
+            if (!bar.linear) {
+                const auto t = double(hit->parameter);
+                const auto u = std::lerp(double(bar.control.x) - bar.start.x, double(bar.end.x) - bar.control.x, t);
+                const auto v = std::lerp(double(bar.control.y) - bar.start.y, double(bar.end.y) - bar.control.y, t);
+                if (u || v) {
+                    tx = u;
+                    ty = v;
+                }
+            }
+            // Reject grazing hits below 30 degrees, in either stroke order.
+            const double cross = dx * ty - dy * tx;
+            if ((!tx && !ty) || 4 * cross * cross < (dx * dx + dy * dy) * (tx * tx + ty * ty))
+                return false;
             for (bool start : {true, false}) {
                 auto target = endpoint(e, hit->line, start, hit->plane);
                 auto q = pos(e, target.vertex);
-                if (std::hypot(double(q.x) - hit->point.x, double(q.y) - hit->point.y) <= 4.)
+                if (std::hypot(double(q.x) - hit->point.x, double(q.y) - hit->point.y) <= junction_radius)
                     return false;
             }
         }

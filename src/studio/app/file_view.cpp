@@ -1,6 +1,7 @@
 #include "app.hpp"
 #include "../project/labels.hpp"
 #include "../project/local_files.hpp"
+#include "../media/image_types.hpp"
 #include <SDL3/SDL_filesystem.h>
 #include <cstdlib>
 #include <SDL3/SDL_clipboard.h>
@@ -455,6 +456,7 @@ void App::browse_pane(bool side, fs::path folder) {
     if (!folder.is_absolute())
         v.access.reset();
     v.directory = std::move(folder);
+    file_view.tap.reset();
     v.rows.reset();
     v.scroll = 0;
     v.choose({});
@@ -645,6 +647,11 @@ void App::open_file_item(const fs::path& name) {
     if (relative.is_absolute()) {
         if (openable(name))
             open_from_browser(relative);
+        return;
+    }
+    if (relative.parent_path().empty() &&
+        (media::editable_image(name) || ascii_lower(utf8(name.extension())) == ".clip")) {
+        open(project.root() / relative, project.package_lease());
         return;
     }
     if (auto id = file_drawing(project, relative)) {
@@ -1493,12 +1500,20 @@ void App::file_pane(Rect b, bool side, float path_height) {
         const auto bounds = s.bounds(id);
         const auto i = file_index(pane, e.position, bounds);
         const auto x = e.position.x - bounds.x;
+        bool twice = e.clicks >= 2;
         if (e.type == Down) {
             v.right = side;
             v.drag.reset();
+            auto last = std::exchange(v.tap, {});
             if (i) {
+                if (e.device == Device::Touch && last && last->right == side &&
+                    last->path == pane.directory / rows->at(*i).name &&
+                    Clock::now() - last->time <= ui::TapOptions{}.duration &&
+                    std::hypot(e.position.x - last->point.x, e.position.y - last->point.y) <= ui::TapOptions{}.travel)
+                    twice = true;
                 v.drag = FileView::Drag{.right = side,
                                         .copy = bool(e.modifiers & ui::Alt),
+                                        .twice = twice,
                                         .modifiers = e.modifiers,
                                         .start = e.position,
                                         .source = rows->at(*i)};
@@ -1564,6 +1579,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             auto down = std::exchange(v.drag, {});
             if (!i || down->source != rows->at(*i))
                 return;
+            twice |= down->twice;
         }
         if (!i)
             return;
@@ -1660,11 +1676,13 @@ void App::file_pane(Rect b, bool side, float path_height) {
             s.invalidate(id);
             return;
         }
-        if (row.folder && (e.clicks >= 2 || (x >= 34 && (!pane.external() || e.device == Device::Touch))))
+        if (e.device == Device::Touch && !twice && !row.folder)
+            v.tap = FileView::Tap{side, pane.directory / row.name, e.position, Clock::now()};
+        if (row.folder && (twice || (x >= 34 && (!pane.external() || e.device == Device::Touch))))
             browse_pane(side, pane.directory / row.name);
         else if (item != ids->end() && x >= number_x && x < number_x + number)
             edit_film_number(item->second);
-        else if (e.clicks >= 2)
+        else if (twice)
             open_file_item(row.name);
         rebuild = true;
     };

@@ -162,4 +162,5 @@ enum class Glyph {
 Glyph symbol(Panel);
 Glyph symbol(Tool);
 void glyph(spiderui::Painter&, spiderui::Rect, Glyph, spiderui::Color, float size = 18);
+void light_table_badge(spiderui::Painter&, spiderui::Rect);
 }  // namespace retas::studio

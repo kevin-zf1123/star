@@ -1550,13 +1550,38 @@ void fitted_joins() {
         require(fitted == join(4, true), "metric and pixel correction distances disagreed");
         require(fitted != join(20, false), "end weight did not affect the fitted controls");
     }
+    // A large gap setting permits smooth joins. It must not pull back
+    // the tail of a crossing, a near-parallel stroke or a distant branch.
+    for (unsigned kind = 0; kind < 5; ++kind) {
+        auto p = Project::create(320, 240, 254, 1);
+        auto& doc = *p.active().document;
+        draw(p, [](double t) { return ContinuousViewPoint{24 + 272 * t, 68}; }, 3);
+        if (kind == 0)
+            draw(p, [](double t) { return ContinuousViewPoint{160, 184 - 118 * t}; }, 4);
+        else if (kind == 1)
+            draw(p, [](double t) { return ContinuousViewPoint{160, 184 - 104 * t}; }, 4);
+        else if (kind == 2)
+            draw(p, [](double t) { return ContinuousViewPoint{40 + 120 * t, 70}; }, 4);
+        else if (kind == 3)
+            draw(p, [](double t) { return ContinuousViewPoint{40 + 120 * t, 100 - 31.5 * t}; }, 4);
+        else
+            draw(p, [](double t) { return ContinuousViewPoint{160, 184 - 111.875 * t}; }, 4);
+        const auto old = geometry(doc);
+        require(!connect(p, 70, 4, kind % 2, {130, 40, 62, 64}) && geometry(doc) == old,
+                "crossing, distant or shallow stroke snapped to a false T junction");
+    }
     // A through stroke has no endpoints inside the gesture. The branch
     // must extend to its interior without merging either end of the bar.
     for (bool reversed : {false, true}) {
         auto p = Project::create(320, 240, 254, 1);
         auto& doc = *p.active().document;
         draw(p, [](double t) { return ContinuousViewPoint{24 + 272 * t, 68}; }, 3);
-        draw(p, [&](double t) { return ContinuousViewPoint{160, 80 + 125 * (reversed ? t : 1 - t)}; }, 4);
+        // One branch lands on the four-pixel limit. The reverse stroke
+        // starts with a distinct sample just inside it.
+        draw(
+            p,
+            [&](double t) { return ContinuousViewPoint{160, (reversed ? 69. : 72.) + 125 * (reversed ? t : 1 - t)}; },
+            4);
         const auto old = geometry(doc);
         require(connect(p, 40, 4, false, {138, 52, 46, 42}), "correction skipped a T junction");
         const auto joined = geometry(doc);
@@ -1584,7 +1609,7 @@ void fitted_joins() {
                 [&](double t) {
                     if (orientation & (1 << side))
                         t = 1 - t;
-                    const double run = std::lerp(84., 4., t);
+                    const double run = std::lerp(84., 1.5, t * t * (3 - 2 * t));
                     return ContinuousViewPoint{160 + (side ? run : -run), 196 - run * 2};
                 },
                 3);
@@ -1604,6 +1629,26 @@ void fitted_joins() {
         require(tip == 2, "V correction lost the sharp apex");
         doc.undo();
         require(geometry(doc) == old, "V correction lost the original stroke directions");
+    }
+    // These tips are pairable, but the extrapolated apex lies far beyond
+    // the junction radius. The smooth fit must not add a sharp spike.
+    {
+        auto p = Project::create(320, 240, 254, 1);
+        for (bool right : {false, true})
+            draw(
+                p,
+                [right](double t) {
+                    const double d = std::lerp(84., 7., t);
+                    return ContinuousViewPoint{160 + (right ? d : -d), 196 - d * 2};
+                },
+                3);
+        require(connect(p, 50, 4, false, {136, 154, 48, 48}), "distant tips lost the ordinary join");
+        const auto joined = geometry(*p.active().document);
+        require(
+            joined.size() == 1 &&
+                std::ranges::none_of(joined.front().spans,
+                                     [](const auto& s) { return std::hypot(s.x1 / 16. - 160, s.y1 / 16. - 196) < 1; }),
+            "a distant intersection was treated as a V");
     }
     auto loop = Project::create(300, 240, 254, 1);
     draw(

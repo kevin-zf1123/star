@@ -402,11 +402,13 @@ Project Project::picture(DocumentData image, std::string title, bool paper, Open
     drawing.position = 1;
     return out;
 }
-void Project::detach_import() {
+void Project::detach_import(std::shared_ptr<void> lease) {
     imported_from_.clear();
     if (clip_file()) {
-        // The drop provider owns this URL. The snapshot and native tables
-        // remain available for Save As after the provider revokes its grant.
+        // The provider or the parent ZIP owns this URL. Keep it alive for
+        // linked media, but never advertise a temporary file as a save target.
+        import_lease_ = std::move(lease);
+        source_.clear();
         clip_copy_required_ = true;
     } else if (!sheet()) {
         for (auto& item : drawings_)

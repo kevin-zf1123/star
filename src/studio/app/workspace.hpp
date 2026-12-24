@@ -96,6 +96,7 @@ struct PanelView {
     std::optional<std::size_t> followed_frame;
     SubviewMode subview_mode{};
     bool pick_color{}, register_color{}, sync_view{};
+    bool include_subfolders{true}, all_projects{}, independent_document{};
     std::uint64_t image_id{};
     std::size_t subview_index{};
     ui::Point pan{};

@@ -27,6 +27,7 @@ void App::register_selection() {
 }
 void App::activate_page(DrawingId id) {
     project.activate(id);
+    position_paper(canvas_view);
     resolve_tool();
     refresh();
     message(tr("shortcuts.light_table") + project.active().name);
@@ -47,6 +48,7 @@ void App::return_preview() {
         project.seek_display(bank, track, frame);
     else
         project.activate(original);
+    position_paper(canvas_view);
     resolve_tool();
     refresh();
     message(tr("shortcuts.returned_to") + project.active().name);
@@ -690,9 +692,11 @@ bool App::profile_key(const ui::Event& e) {
             return true;
         }
         if (playback) {
+            constexpr auto limit = std::chrono::milliseconds(100);
+            constexpr auto limit_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(limit).count();
             const bool tap = playback->stamp && e.time_ns
-                                 ? e.time_ns >= playback->stamp && e.time_ns - playback->stamp <= 500000000
-                                 : Clock::now() - playback->down <= std::chrono::milliseconds(500);
+                                 ? e.time_ns >= playback->stamp && e.time_ns - playback->stamp <= limit_ns
+                                 : Clock::now() - playback->down <= limit;
             if (tap && !scene().captured() && !dragging && !opening.valid())
                 dispatch_shortcut(playback->command);
         }

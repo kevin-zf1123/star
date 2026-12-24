@@ -307,7 +307,11 @@ bool App::receive_parked(Result& reply) {
                 c.thumb_used = ++last_use;
             }
             if (!reply.pixels.empty() &&
-                ((s.recording && s.recording->pending(c.key)) || std::ranges::any_of(documents, [&](auto& view) {
+                ((s.recording && s.recording->pending(c.key)) ||
+                 std::ranges::any_of(
+                     browser_images.detail,
+                     [&](const auto& pair) { return pair.second.serial == serial && pair.second.drawing == id; }) ||
+                 std::ranges::any_of(documents, [&](auto& view) {
                      const auto& pos = view.second;
                      return pos.serial == serial && !pos.sheet && !pos.hidden && pos.drawing == id;
                  }))) {
@@ -318,6 +322,8 @@ bool App::receive_parked(Result& reply) {
         if (s.recording && (!reply.key.thumbnail || !reply.key.thumbnail->only))
             s.recording->complete(c.key, c.picture);
         s.prepared.insert(id);
+        redraw(BrowserGrid);
+        redraw(SubviewImage);
         trim_thumbnails();
         for (auto& [host, view] : passive_documents)
             if (documents.contains(view) && documents.at(view).serial == serial && scene().contains(host))

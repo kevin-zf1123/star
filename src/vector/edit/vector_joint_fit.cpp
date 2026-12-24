@@ -267,17 +267,15 @@ void approximate(JoinFit& fit, Point a, Point c, Point d, Point b, double lo, do
 bool corner_join(JoinFit& result, const Tail& left, const Tail& right, Point u, Point v, double weight, Budget budget) {
     auto cross = [](Point p, Point q) { return p.x * q.y - p.y * q.x; };
     const auto a = left.samples.front().p, b = right.samples.front().p;
-    auto apex = lerp(a, b);
-    const auto det = cross(u, v), gap = norm(b - a);
-    if (std::abs(det) > 1.e-6) {
-        const auto l = cross(b - a, v) / det, r = cross(u, b - a) / det;
-        auto in_range = [gap](double offset, double length) {
-            return std::abs(offset) <= 3.5 * gap && offset > -.5 * length;
-        };
-        if (in_range(l, left.length) && in_range(r, right.length))
-            apex = a + u * l;
-    }
-    apex = point(snap(apex));
+    const auto det = cross(u, v);
+    if (norm(b - a) > junction_radius || std::abs(det) < 1.e-6)
+        return false;
+    // Both tips have to approach the same nearby corner. An intersection
+    // behind either tip belongs to the already drawn part of that line.
+    const auto l = cross(b - a, v) / det, r = cross(u, b - a) / det;
+    if (l < 0 || r < 0 || l > junction_radius || r > junction_radius)
+        return false;
+    const auto apex = point(snap(a + u * l));
     const auto start = point(left.cut.anchor), end = point(right.cut.anchor);
     if (norm(apex - start) < 2 || norm(apex - end) < 2)
         return false;
@@ -354,9 +352,9 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     JoinFit result{left->cut, right->cut, {}};
     const auto u = left->tip_direction() * -1., v = right->tip_direction();
     if (dot(u, v) < corner_cosine && norm(u) > .5 && norm(v) > .5) {
-        if (!corner_join(result, *left, *right, u, v, endpoint_weight, e.budget))
-            return {};
-        return result;
+        auto corner = result;
+        if (corner_join(corner, *left, *right, u, v, endpoint_weight, e.budget))
+            return corner;
     }
     const auto delta = right->samples.front().p - left->samples.front().p;
     // Overlapping tips describe the same portion twice. Register them in a

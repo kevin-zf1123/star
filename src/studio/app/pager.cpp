@@ -138,14 +138,59 @@ struct Strip {
     Box through() const { return foot(box.w - corner - cell() * 2, cell()); }
     Box extra() const { return foot(box.w - corner - cell(), cell()); }
     Box resize() const { return foot(box.w - corner, corner); }
-    Box image(float offset, float across = 0) const {
+    struct Tile {
+        Box rect;
+        DrawingId id{};
+        const FilmOption* choice{};
+        ui::Picture image;
+    };
+    // Preserve the whole cross-axis and the image aspect. The rail, not a
+    // fixed set of three slots, clips the ends. Keep swipe travel independent
+    // of the aspect so a very wide sheet can still be flipped with one hand.
+    std::array<Tile, 5> tiles(App& app, const std::vector<PagerPage>& pages, std::size_t active, float offset = 0,
+                              float shift = 0, const FilmOption* replacement = nullptr,
+                              bool only_center = false) const {
+        std::array<Tile, 5> result{};
+        std::array<float, 5> length{};
         const auto area = rail();
-        const auto focus = std::max(0.f, 1.f - std::abs(offset));
-        const auto length = pitch() * (.78f + .25f * focus);
-        const auto depth = (cross() - 3) * (.85f + .15f * focus);
-        const auto x = (extent() - length) * .5f + offset * pitch();
-        const auto y = (cross() - depth) * .5f + across * cross_pitch();
-        return vertical ? Box{area.x + y, area.y + x, depth, length} : Box{area.x + x, area.y + y, length, depth};
+        constexpr int middle = 2;
+        for (int i = 0; i < 5; ++i) {
+            const auto pos = long(active) + (i - middle);
+            if ((only_center && i != middle) || pos < 0 || pos >= long(pages.size()))
+                continue;
+            const auto& page = pages[std::size_t(pos)];
+            auto& t = result[i];
+            t.choice = replacement && i == middle ? replacement : page.choice ? &*page.choice : nullptr;
+            t.id = t.choice ? t.choice->image : page.id;
+            t.image = app.preview_hint(t.id, app.appearance.crop_film);
+            if (!t.image)
+                if (auto it = app.cache.find(t.id); it != app.cache.end())
+                    t.image = it->second.picture;
+            const auto& base = app.project.drawing(t.id).document->data.base;
+            const auto w = std::max(1.f, t.image ? float(t.image->width) : float(base.width()));
+            const auto h = std::max(1.f, t.image ? float(t.image->height) : float(base.height()));
+            length[i] = cross() * (vertical ? h / w : w / h);
+        }
+        constexpr float gap = 4;
+        const auto adjacent = length[offset < 0 ? middle + 1 : middle - 1];
+        const auto distance = adjacent ? (adjacent + length[middle]) * .5f + gap : length[middle] + gap;
+        const auto origin = (extent() - length[middle]) * .5f + offset * distance;
+        float left = origin, right = origin + length[middle];
+        for (int i : {middle, 1, 3, 0, 4}) {
+            if (!result[i].id)
+                continue;
+            auto start = origin;
+            if (i < middle)
+                start = left -= length[i] + gap;
+            if (i > middle) {
+                start = right + gap;
+                right = start + length[i];
+            }
+            auto across = (replacement && i != middle ? 0 : shift * cross_pitch());
+            result[i].rect = vertical ? Box{area.x + across, area.y + start, area.w, length[i]}
+                                      : Box{area.x + start, area.y + across, length[i], area.h};
+        }
+        return result;
     }
     PageDrag::Button hit(P at, bool light) const {
         if (rotate().contains(at))
@@ -597,6 +642,9 @@ void App::pager_activate(const PagerPage& p) {
         timeline_selection.clear();
         timeline_anchor.reset();
     }
+    // A pen down can follow this touch in the same input batch, before
+    // layout or paint gets a chance to update the hit transform.
+    position_paper(canvas_view);
     resolve_tool();
     composition.clear();
     refresh();
@@ -629,18 +677,12 @@ void App::pager_tick(Clock::time_point now) {
         invalidate(it.first);
         return !it.second.remaining(now) || !state.handles.contains(it.first);
     });
-    if (state.drag && !state.drag->finish && !state.pending && state.policy != PageReturn::Stay &&
-        !state.drag->keep_page && state.drag->rested(now)) {
-        state.drag->keep_page = true;
-        invalidate(state.drag->view);
-    }
+    std::erase_if(state.reverse_return, [&](Id view) { return !state.handles.contains(view); });
     if (gesture || dragging || helper_drag || releasing())
         return;
     if (state.pending) {
         auto next = *std::exchange(state.pending, {});
         pager_activate(next);
-        if (state.drag && !state.drag->finish)
-            state.drag->resting_since = now;
     }
     if (state.drag && state.drag->finish) {
         auto hold = std::move(*state.drag);
@@ -653,7 +695,9 @@ void App::pager_tick(Clock::time_point now) {
             light_refs.clear();
             state.light_pages.clear();
             state.owner = 0;
+            composition.clear();
             activate(id);
+            position_paper(canvas_view);
         }
         if (!preferences_.liquid.reduce_motion && (hold.offset != 0 || hold.across != 0)) {
             state.slides[hold.view] = {hold.offset, hold.across, now, 130ms, std::move(hold.targets)};
@@ -710,7 +754,7 @@ void App::pager_input(Id view, const ui::Event& e) {
         state.pending.reset();
         state.slides.erase(view);
         state.serial = project_serial;
-        state.policy = preferences_.liquid.page_return;
+        state.policy = state.return_mode(view, preferences_.liquid.page_return);
         auto& drag = state.drag.emplace();
         drag.view = view;
         drag.serial = project_serial;
@@ -741,12 +785,9 @@ void App::pager_input(Id view, const ui::Event& e) {
         drag.index = drag.start_index = index;
         const auto& lane = drag.lanes->at(row);
         if (light) {
-            if (paging_source && *paging_source != project.active_id())
-                state.owner = *paging_source;
-            else if (!state.owner || state.owner == project.active_id() ||
-                     std::ranges::find(state.light_pages, project.active_id(), &PagerPage::id) ==
-                         state.light_pages.end())
-                state.owner = project.active_id();
+            // A cel selected on the timeline starts its own table, even if
+            // the preceding flip included the same cel as a reference.
+            state.owner = paging_source.value_or(project.active_id());
             state.light_pages = lane.frames;
         } else {
             if (!unbound)
@@ -768,11 +809,13 @@ void App::pager_input(Id view, const ui::Event& e) {
             drag.origin.choice = shown ? FilmOption{shown->stage, shown->image, shown->version}
                                        : FilmOption{lane.stage, project.active_id()};
         }
-        for (int d = -1; d <= 1; ++d) {
-            auto pos = long(index) + d;
-            if (pos >= 0 && pos < long(lane.frames.size()) && strip.image(float(d)).contains(e.position))
-                drag.dragged = lane.frames[std::size_t(pos)].id;
-        }
+        const auto tiles = strip.tiles(*this, lane.frames, index);
+        for (int i = 0; i < int(tiles.size()); ++i)
+            if (tiles[i].id && tiles[i].rect.contains(e.position)) {
+                drag.pressed_slot = i - 2;
+                drag.dragged = tiles[i].id;
+                break;
+            }
         return;
     }
     if (!state.drag || state.drag->view != view || state.drag->finish)
@@ -902,8 +945,6 @@ void App::pager_input(Id view, const ui::Event& e) {
             return;
         drag.row = row;
         drag.index = index;
-        drag.resting_since = now;
-        drag.keep_page = false;
         if (gesture || dragging || helper_drag || releasing())
             state.pending = next;
         else
@@ -916,10 +957,12 @@ void App::pager_input(Id view, const ui::Event& e) {
     };
     auto rubber = [](float over) { return over / (1.f + 4 * std::abs(over)); };
     if ((drag.axis == PageDrag::Pending || drag.axis == PageDrag::Control) && up) {
-        if (drag.button == PageDrag::Previous || strip.image(-1).contains(e.position))
+        if (drag.button == PageDrag::Previous)
             step(-1);
-        else if (drag.button == PageDrag::Next || strip.image(1).contains(e.position))
+        else if (drag.button == PageDrag::Next)
             step(1);
+        else if (drag.pressed_slot)
+            step(drag.pressed_slot);
         else if (light && drag.lanes->front().frames.size() == 1)
             register_neighbors();
         drag.offset = float(long(drag.index) - long(drag.start_index));
@@ -1018,9 +1061,8 @@ void App::pager_input(Id view, const ui::Event& e) {
         return;
     drag.finish = true;
     const bool slow = drag.drew || now - drag.began >= ui::TapOptions{}.duration;
-    if (state.policy != PageReturn::Stay && !state.pending && drag.rested(now))
-        drag.keep_page = true;
-    drag.return_on_release = drag.axis == PageDrag::Page && slow && state.policy != PageReturn::Stay && !drag.keep_page;
+    drag.keep_page = state.policy == PageReturn::Stay && drag.index != drag.start_index;
+    drag.return_on_release = drag.axis == PageDrag::Page && slow && state.policy != PageReturn::Stay;
     pager_tick(now);
 }
 ui::Rect App::pager_bounds(Id view) const {
@@ -1059,6 +1101,8 @@ void App::pager_control(Id view, int& z) {
     const bool light = placement.role == OrbRole::LightPager;
     const bool vertical = placement.pager_vertical;
     const auto& drag = liquid.pages.drag;
+    const auto keep = liquid.pages.return_mode(view, preferences_.liquid.page_return) == PageReturn::Stay;
+    static constexpr auto yellow = ui::Color::rgb(0xffce36);
     const auto box = drag && drag->view == view && (drag->axis == PageDrag::Move || drag->axis == PageDrag::Resize)
                          ? drag->moving_box
                          : pager_bounds(view);
@@ -1072,15 +1116,14 @@ void App::pager_control(Id view, int& z) {
     w.tip = tr("pager.motion_hint");
     w.accessible_name = tr(light ? "pager.light" : "pager.track");
     w.on_event = [this, view](auto&, Id, const auto& event) { pager_input(view, event); };
-    w.paint = [this, view, light, vertical, data](auto& p, Box b) {
+    w.paint = [this, view, light, vertical, data, keep](auto& p, Box b) {
         auto c = ui::palette(scene().theme());
         auto surface = c.panel;
         if (preferences_.placement == GlassPlacement::Off)
-            p.box(b, surface, 18, c.edge, 1);
+            p.box(b, surface, 18);
         else {
             surface.a = .76f;
             p.glass(b, surface, 18, scene().glass());
-            p.box(b, ui::Color::rgb(0, 0), 18, ui::Color::rgb(0xe1ebff, .46f), 1);
         }
         Strip strip{b, vertical};
         auto& state = liquid.pages;
@@ -1097,16 +1140,12 @@ void App::pager_control(Id view, int& z) {
         const auto text = rows.empty() ? tr(light ? "pager.light" : "pager.track")
                                        : stage_title(shown ? shown->stage : rows[row].stage);
         const bool moving = held && held->axis == PageDrag::Move;
-        const bool keep = held && held->keep_page;
-        const auto yellow = ui::Color::rgb(0xffce36);
-        if (keep)
-            p.box(b.inset(1.5f), ui::Color::rgb(0, 0), 17, yellow, 3);
         const Box handle{grip.x + 7, grip.y + 5, grip.w - 10, grip.h - 10};
         p.box(handle, moving ? c.accent : ui::Color::rgb(0x8093a5, .20f), 10);
         glyph(p, {handle.x + 1, handle.y, 23, handle.h}, Glyph::Drag, moving ? c.on_accent : c.ink, 16);
         if (handle.w > 67)
             p.text({handle.x + 23, handle.y, handle.w - 26, handle.h},
-                   keep ? tr("pager.keep") : text + (vertical || rows.empty() || light ? "" : " · " + rows[row].track),
+                   text + (vertical || rows.empty() || light ? "" : " · " + rows[row].track),
                    moving ? c.on_accent : c.ink, vertical ? 10 : 12, ui::Align::Left);
         glyph(p, strip.rotate(), Glyph::Orientation, c.ink, 18);
         glyph(p, strip.close(), Glyph::Collapse, c.secondary, 16);
@@ -1118,7 +1157,6 @@ void App::pager_control(Id view, int& z) {
                 return;
             const bool onto_light = panels.layout.panels.at(state.snap_target).kind == Panel::LightTable;
             auto ink = onto_light ? ui::Color::rgb(0xffa07b) : c.accent;
-            p.box(b.inset(1.5f), ui::Color::rgb(0, 0), 17, ink, 3);
             auto hint = strip.rail().inset(4);
             hint.y += hint.h * .5f - 15;
             hint.h = 30;
@@ -1147,46 +1185,41 @@ void App::pager_control(Id view, int& z) {
         }
         auto clip = p.clipped(strip.rail());
         const auto accent = light ? ui::Color::rgb(0xf17960) : c.accent;
+        const auto lights = paging_source ? project.references_for(*paging_source) : project.references();
         auto draw_row = [&](std::size_t lane, std::size_t active, float shift, const FilmOption* flip = nullptr) {
             const auto& pages = rows[lane].frames;
-            for (int d = -2; d <= 2; ++d) {
-                const auto pos = long(active) + d;
-                const bool single = held && held->single && !held->levels.empty();
-                if (flip && d)
+            const bool single = held && held->single && !held->levels.empty();
+            auto replacement = flip ? flip : single ? &held->levels[held->level] : nullptr;
+            const auto tiles = strip.tiles(*this, pages, active, offset, shift, replacement, flip != nullptr);
+            for (int i = 0; i < int(tiles.size()); ++i) {
+                const auto& [rect, page_id, choice, image] = tiles[i];
+                const auto visible = rect.clipped(strip.rail());
+                if (!page_id || visible.empty())
                     continue;
-                const auto rect = strip.image(d + offset, single && d ? 0 : shift);
-                if (rect.clipped(strip.rail()).empty())
-                    continue;
-                if (pos < 0 || pos >= long(pages.size())) {
-                    clip.box(rect, ui::Color::rgb(0x7e8995, .14f), 7, c.edge, 1);
-                    continue;
-                }
-                const auto& page = pages[std::size_t(pos)];
-                const FilmOption* choice = flip ? flip
-                                                : (!d && single  ? &held->levels[held->level]
-                                                   : page.choice ? &*page.choice
-                                                                 : nullptr);
-                const auto page_id = choice ? choice->image : page.id;
+                const auto d = i - 2;
                 const auto& film = project.drawing(page_id);
-                auto image = preview_hint(page_id, appearance.crop_film);
-                if (!image)
-                    if (auto it = cache.find(page_id); it != cache.end())
-                        image = it->second.picture;
                 const bool current = !d && row == lane;
                 auto tone = choice && choice->stage != FilmStage::Animation ? ui::Color::rgb(stage_color(choice->stage))
                             : current                                       ? accent
                                                                             : c.edge;
                 if (current && keep)
                     tone = yellow;
-                clip.box(rect, c.background, 8, tone, current && keep ? 3 : current || choice ? 2 : 1);
+                clip.box(rect, c.background);
                 if (image && image->width && image->height) {
-                    const auto dst = fit(rect.inset(3), float(image->width), float(image->height));
                     const auto dim = std::min(1.f, std::abs(d + offset) + std::abs(shift));
-                    clip.image(dst, image, 1 - .39f * dim);
+                    clip.image(rect, image, 1 - .39f * dim);
                 }
+                clip.box(rect, ui::Color::rgb(0, 0), 1, tone, current && keep ? 3 : current || choice ? 2 : 1);
+                if (visible.w >= 9 && visible.h >= 10 &&
+                    std::ranges::find(lights, page_id, &Reference::id) != lights.end()) {
+                    const auto size = std::min({17.f, visible.w - 2, visible.h - 3});
+                    light_table_badge(clip, {visible.x + 1, visible.y + 2, size, size});
+                }
+                if (visible.w < 30 || visible.h < 23)
+                    continue;
                 auto code = film.number.empty() ? utf8(path_of(film.name).stem()) : film.number;
-                auto width = std::min(rect.w - 6, std::max(24.f, 9 + 7.f * code.size()));
-                const auto tag = Box{rect.x + rect.w - width - 3, rect.y + rect.h - 19, width, 16};
+                auto width = std::min(visible.w - 6, std::max(24.f, 9 + 7.f * code.size()));
+                const auto tag = Box{visible.x + visible.w - width - 3, visible.y + visible.h - 19, width, 16};
                 const bool special = choice && choice->stage != FilmStage::Animation;
                 clip.box(tag, special || current ? tone : ui::Color::rgb(0x1b2230, .76f), 5);
                 clip.text(tag, code,
@@ -1229,20 +1262,37 @@ void App::pager_control(Id view, int& z) {
     const auto a = scene().contains(14512) ? dynamic_id++ : Id{14512};
     const auto b = scene().contains(14513) ? dynamic_id++ : Id{14513};
     const Strip local{{0, 0, box.w, box.h}, vertical};
-    switch_row(14512, id, local.modes(),
-               {{a, tr("pager.track"),
-                 [this, view, light] {
-                     if (light)
-                         switch_pager(view);
-                 },
-                 Glyph::Timeline},
-                {b, tr("pager.light"),
-                 [this, view, light] {
-                     if (!light)
-                         switch_pager(view);
-                 },
-                 Glyph::Light}},
-               light ? 1 : 0, view);
+    auto mode = [&](bool table, Id segment, Glyph icon) {
+        auto name = tr(table ? "pager.light" : "pager.track");
+        if (table == light && keep)
+            name += " · " + tr("pager.keepOn");
+        auto tip = table == light ? tr(keep ? "pager.resumeReturn" : "pager.keep") : name;
+        return SwitchChoice{segment,
+                            name,
+                            [this, view, table, light] {
+                                if (table != light) {
+                                    switch_pager(view);
+                                    return;
+                                }
+                                auto& state = liquid.pages;
+                                if (!state.reverse_return.erase(view))
+                                    state.reverse_return.insert(view);
+                                if (state.drag && state.drag->view == view)
+                                    state.policy = state.return_mode(view, preferences_.liquid.page_return);
+                                if (state.returning == view)
+                                    state.back.clear();
+                                state.slides.erase(view);
+                                rebuild = true;
+                            },
+                            icon,
+                            true,
+                            tip};
+    };
+    std::optional<SwitchTint> tint;
+    if (keep)
+        tint = SwitchTint{yellow, ui::Color::rgb(0x17202b)};
+    switch_row(14512, id, local.modes(), {mode(false, a, Glyph::Timeline), mode(true, b, Glyph::Light)}, light ? 1 : 0,
+               view, tint);
     if (!light)
         glass_toggle(
             14516, id, local.extra().inset(1), tr("film.bg"), preferences_.liquid.show_background,
@@ -1295,6 +1345,8 @@ void App::pager_settings(Box area) {
                 }
         auto next = preferences_;
         next.liquid.suffixes = draft.suffix_fields;
+        if (draft.policy != preferences_.liquid.page_return)
+            draft.reverse_return.clear();
         next.liquid.page_return = draft.policy;
         next.liquid.show_background = draft.show_background_draft;
         const bool refresh = draft.background != draft.background_draft ||

@@ -61,7 +61,7 @@ struct BrowserView {
     std::set<std::uint64_t> selection;
     std::optional<std::size_t> anchor;
     std::set<std::string> collapsed;
-    bool nested{}, albums_open{true};
+    bool albums_open{true};
     float album_scroll{};
     std::string album_hover, dragging_folder;
     std::optional<spiderui::Rect> album_insertion;
@@ -93,6 +93,7 @@ struct BrowserItem {
     std::uint64_t record{}, drawing{};
     std::string folder;
     std::vector<std::string> aliases;
+    std::uint64_t serial{};
 };
 enum class PictureOrder { Numeric, Name, Created, Modified, Custom };
 struct BrowserRule {
@@ -120,7 +121,7 @@ struct BrowserEditor {
     spiderui::Id view{};
     std::string scope;
     BrowserRule value;
-    bool inherit{};
+    bool inherit{}, nested{}, all_projects{};
 };
 struct BrowserImages {
     struct Key {
@@ -163,6 +164,8 @@ struct BrowserImages {
     std::map<spiderui::Id, Grid> grids;
     std::map<spiderui::Id, spiderui::Id> trees;
     std::map<spiderui::Id, BrowserItem> detail;
+    std::uint64_t panel_owner{};
+    std::set<std::pair<std::uint64_t, std::uint64_t>> borrowed;
     std::map<Key, Image> loaded;
     Key pending;
     std::uint64_t serial{}, launch{};

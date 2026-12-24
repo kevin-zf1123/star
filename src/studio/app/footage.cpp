@@ -173,7 +173,11 @@ void App::media_tick() {
 void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<const MediaClip> tracks) {
     if (!media_ready() || !video_frame || video_frame->pictures.empty() || !project.active_id())
         return;
-    const auto& page = project.active().document->data.base;
+    // The movie is attached to the table, not to the sheet being flipped.
+    // Sample it in the same active-cel space as the other underlays.
+    const auto& owner = paper_owner();
+    const auto& page = owner.document->data.base;
+    const auto to_cel = project.paging_transform(owner.id).inverse();
     // The preview cache stores the complement against white. Deposit into
     // remaining coverage, from the nearest movie to the farthest.
     for (const auto& t : tracks | std::views::reverse) {
@@ -191,7 +195,7 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
         mapping.mode = style.mode;
         const auto tint = style.tint.value_or(0);
         mapping.monotone_color = Pixel::rgba8(tint >> 16, (tint >> 8) & 255, tint & 255);
-        media::ProjectedImage projected(exposure.placement);
+        media::ProjectedImage projected(to_cel * exposure.placement);
         projected.sample(
             *it->second, region, [](int) {},
             [&](int x, int y, const std::uint8_t* src) {

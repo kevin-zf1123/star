@@ -1049,8 +1049,25 @@ void App::dock_workspace(Box host) {
             };
             u.split_handles[cell.node] = id;
             dock_handle(std::move(w), Grip::Split, 0, cell.node, cell.floating);
-        } else
-            dock_panel(cell, z);
+        } else {
+            switch (u.layout.panels.at(n.active).kind) {
+            case Panel::Timing:
+            case Panel::Filmstrip:
+            case Panel::Subview:
+            case Panel::Navigator:
+            case Panel::LightTable:
+            case Panel::Versions:
+            case Panel::Layers:
+            case Panel::Drawing:
+            case Panel::Exposure:
+            case Panel::Assignments:
+                with_panel_document([&] { dock_panel(cell, z); });
+                break;
+            default:
+                dock_panel(cell, z);
+                break;
+            }
+        }
         if (cell.node == cell.floating) {
             auto r = cell.area;
             Widget corner{dynamic_id++, 0, Kind::Canvas, {r.x + r.w - 32, r.y + r.h - 32, 32, 32}, z + 2};

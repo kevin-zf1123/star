@@ -97,13 +97,15 @@ Resolve duplicate names within each destination folder before exporting. With Co
 
 The folder with an × at the end of the file controls opens **Close Current Project**. With several projects or views open, the same button appears beside the project selector. Check the project name in the prompt. Cancel keeps working. If changes are unsaved, save them and close after the write completes, or explicitly discard them. The next open project takes focus. Closing the last one returns to the home screen. On macOS **Command + W** closes the drawing tab or returns from the Xsheet to the drawing. The project stays open.
 
-**Option + N** adds a canvas or Xsheet view in the supplied desktop profile. Each view remembers its own frame, zoom and rotation. The timeline follows the focused view. A detached view can be moved to another display. Other projects can continue saving and preparing previews. Drawings and the sheet each have their own undo history. In the same session STAR can reattach saved history when the same source bytes and brush data reopen.
+**Option + N** adds a canvas or Xsheet view in the supplied desktop profile. Each view remembers its own frame, zoom and rotation. The timeline normally follows the focused view. Turn on **Do not follow this window** in the new view to draw there while the timeline, sub view and layer panel continue to control the previous view. Turn it off to follow the active view again. A detached view can be moved to another display. Other projects can continue saving and preparing previews. Drawings and the sheet each have their own undo history. In the same session STAR can reattach saved history when the same source bytes and brush data reopen.
 
 Reopen a project from Home, **File > Open Recent** or the file picker to return to the last drawing and frame. Home shows the drawing name under the project title. A folder and its ZIP keep separate positions on this device. If someone changes the timing, STAR looks for the drawing again. A drawing without an exposure opens independently. If the drawing is missing, STAR falls back to the project's starting view.
 
 ### Organize project files
 
 Open **File browser** on Home to work with local files before opening a cut. Right-click a folder and choose **Open folder as project**. An empty folder can receive drawings or its first Xsheet. In a cut, use **Browse local folders** in either pane to switch to the filesystem. The home icon returns to the cut root.
+
+Double-click a JPEG, PNG, PSD or CLIP at the top level of a project folder or ZIP to open it on the main canvas. On a touchscreen, double-tap the filename. A CLIP opened from inside a ZIP asks for a new location when you save.
 
 Local panes support creating folders, renaming, copying, moving and deleting. A drag between a cut and a local folder copies the selection. To import local files, select the files inside their folder. For an open cut, use its own **Files** tab to keep the catalog and in-memory paths synchronized.
 
@@ -266,6 +268,8 @@ Zoom, rotate, flip and pan over the image in the sub view. View shortcuts follow
 
 Each sub view can independently show a drawing, the Xsheet, a still image or a video. Choose **Image** to browse numbered thumbnails. Use the menu above the grid to filter by project, source folder or personal library. The slider adjusts thumbnail size. Open a picture to zoom or pick a color, then use the grid button to return. The arrows step through the current folder without moving the project playhead.
 
+In **Sort and filter gallery**, choose **Current project** or **All open projects**. Each sub view remembers its own choice. Turn off **Include subfolder contents** to see only pictures directly inside the selected folder. Dragging a drawing from another open project onto the light table adds a snapshot that includes unsaved strokes.
+
 In the gallery, the source picker accepts several images at once. Pinch with two fingers over a drawing in the sub view to zoom around their midpoint. With the eyedropper off, drag with one finger to pan.
 
 Opening a cut lists its images without adding them to your personal library. Choose **Copy to library** to keep a picture after closing the project. To add external references, drag files or a folder onto the panel or use **Open image** and **Import folder**. A folder import includes supported images in subfolders and preserves the folder hierarchy. Hidden entries and symbolic links are skipped. Choose links or copies for future imports. Temporary files require a permanent copy.
@@ -320,7 +324,7 @@ Main menu groups start collapsed. When you reopen **Keyboard shortcuts**, STAR r
 
 Click **Find shortcut** and press a key combination. STAR searches the open draft across all five categories, expands the parent group and scrolls to the matching row. A key can have several uses. For example, Right Arrow can have separate assignments during playback and on the Xsheet. Click the match counter to visit the next one. Double-click a command, tool or preset to add a shortcut alongside its existing assignments. **Edit shortcut** replaces the selected binding.
 
-The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. On an animation canvas a Space tap starts or pauses playback when you release the key within half a second. Holding it longer or using a temporary tool cancels the tap. A custom binding for Space takes precedence.
+The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. On an animation canvas, press and release Space within 100 ms to start or pause playback. Hold Space to use a temporary tool immediately. Using the tool or holding the key longer than 100 ms cancels the tap. A custom binding for Space takes precedence.
 
 The pen class shortcut restores its last tool. A toolbox shortcut selects the last tool used in that box, even after you move the box to another class. A shortcut for an individual preset selects it directly.
 
@@ -396,7 +400,9 @@ Choose **Panels > Cel flipper** in the standard workspace. In compact mode, long
 
 Flick along the strip to switch drawings. Swipe across it to find the corresponding stage at the current sheet frame. Turn on **Switch only this exposure** to stay on the inbetween track and change just the displayed version for the hold.
 
-Drag slowly and hold the flipper while drawing. The edit belongs to the center thumbnail. Normally, releasing steps back to the starting drawing after the stroke finishes. Pause on a different cel for one second to keep it. A yellow outline marks the choice. Moving again clears it and restarts the timer. This applies to both the timeline and the light-table flipper. Tap the header for **Choose track** or a different return policy. Choosing a track keeps the current frame.
+Drag slowly and hold the flipper while drawing. The edit belongs to the center thumbnail. By default, releasing steps back to the starting drawing after the stroke finishes, however long you hold. Tap the already selected timeline or light-table segment to keep the cel where you release. The switch and center cel outline turn yellow. Tap the same segment again to restore spring return. Tapping the other segment changes the source. Tap the header for **Choose track** or a different return policy. Choosing a track keeps the current frame.
+
+Cels keep their aspect ratio and fill the strip vertically in a horizontal flipper or horizontally in a vertical one. The strip clips any overflow. If adjacent cels are out of sight, swipe or use the arrows. A solid yellow bulb with an orange rim marks light-table references here and on the timeline, filmstrip and Xsheet.
 
 In **Flipping & revision suffixes**, enter the suffixes for correction, chief correction and direction, separated by commas. A trailing retake R or r is separate from the stage. For example, with `ss` set for chief correction, `A2_ss_R` still belongs to that stage. **Multiply background** can follow the frame or use the chosen background.
 
@@ -518,7 +524,7 @@ Choose a control point subtool on an editable vector plane. Tap a span to add a 
 
 The connection, width, smoothing and pinch tools keep separate settings in each copy. Use **Pair nearby endpoints** when a single sweep should connect several pairs. You can simplify after connecting. With pinch enabled, the radius is measured along the line. The pressure option varies the affected length.
 
-Enable **Correct joins** to fit a smooth cubic curve between near-aligned tips. The tool fits the sides of a sharp V separately and keeps a T junction on the intersected line. **Correction distance** limits the length adjusted on each stroke. Increase **End weight** to favor the original shape at the outer ends. STAR removes overlapping tips and inserts editable points along the fit.
+Enable **Correct joins** to fit a smooth cubic curve between tips within the pairing gap. STAR preserves a V by fitting its sides separately only if both tips are within four pixels of each other and their forward extensions meet within four pixels of each tip. More distant intersections use the smooth fit. For a T junction, the branch must reach the interior of the other line within four pixels in the forward direction at an angle of at least 30°. A line that has already crossed the other is left in place. **Correction distance** limits the length adjusted on each stroke. Increase **End weight** to favor the original shape at the outer ends. STAR removes overlapping tips and inserts editable points along the fit.
 
 After erasing the middle of a material stroke, cover both cut ends with **Connect lines**. Set the gap large enough to reach both ends. The surviving parts keep their pressure and tilt information. Keep the brush attachment with the DGA when moving it to another STAR installation. The DGA also contains the editable native curves.
 
@@ -636,6 +642,8 @@ The nearest sheet is at the top of the list. Drag **Current cel** to position it
 Drag a cel or gallery image from STAR onto the canvas or Layers. The canvas shrinks before the sheets fan downward. The bottom gap on screen inserts the new sheet at the top of the list, closest to you. The top gap places it behind the stack. Aim between two named sheets for an intermediate position. Dropping or cancelling restores the original view. Dragging directly onto the light-table panel shows only an insertion line. You can also move a reference between the drawing and shared sections.
 
 Select a reference and choose **Mono** or **Halftone** in the expanded toolbar. Click the colour chip beside the mode to preview a tint with the wheel, sliders, swatches or a six-digit RGB value. **OK** applies it to that reference. **Cancel** restores the previous view. Returning to full colour keeps the chosen tint for the next switch. The drawing colour and other references stay unchanged.
+
+As you flip through the light table, each cel keeps its position, rotation, scale and mirror setting on the starting drawing. Draw where you see the line. STAR saves the stroke in that cel’s own coordinates. When you return to the starting drawing, the new stroke lines up with the other references.
 
 Turn on **Show all** in the panel or flipper to keep other references visible while flipping, including number-key paging. The drawing at the front is displayed at 100%. The starting drawing joins the other references in the background. Each reference keeps its own tint and opacity. Turn the option off for one drawing at a time. With numeric paging enabled in **Key mapping**, the first number selects the starting drawing and the rest select references.
 

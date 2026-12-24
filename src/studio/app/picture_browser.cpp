@@ -29,28 +29,64 @@ struct Group {
 struct Catalog {
     Items files;
     std::vector<Group> groups;
-    Catalog(const Project& project, const media::Gallery& library, const BrowserView& state) {
-        std::map<fs::path, DrawingId> ids;
-        for (const auto& drawing : project.drawings())
-            if (!drawing.pinned && !drawing.document->path.empty())
-                ids.emplace(drawing.document->path, drawing.id);
-        std::map<std::string, std::size_t> folders;
-        auto add = [&](const fs::path& file, DrawingId id) {
-            const auto relative = file.lexically_relative(project.root());
-            if (relative.empty() || *relative.begin() == ".." || relative.has_root_path())
-                return;
-            const auto path = folder_path(relative.parent_path());
-            ++folders[path];
-            files.push_back({utf8(file.filename()), "project/" + path, file, 0, id});
+    Catalog(App& app, const BrowserView& state, const PanelView& panel) {
+        const auto& library = app.gallery.library;
+        const bool nested = panel.include_subfolders;
+        groups.push_back({{}, tr("browser.all"), 0});
+        groups.push_back({"project", tr(panel.all_projects ? "browser.openProjects" : "browser.project"), 0});
+        auto folder_groups = [&](const std::string& prefix, std::map<std::string, std::size_t> counts) {
+            for (auto it = counts.rbegin(); it != counts.rend(); ++it)
+                if (auto slash = it->first.rfind('/'); slash != std::string::npos)
+                    counts[it->first.substr(0, slash)] += nested ? it->second : 0;
+            for (auto& [path, n] : counts)
+                groups.push_back({prefix + "/" + path, path.empty() ? tr("browser.root") : path, n});
         };
-        for (const auto& file : project.image_files()) {
-            auto node = ids.extract(file);
-            add(file, node.empty() ? 0 : node.mapped());
-        }
-        if (!project.root().empty() && project.working_cut())
-            for (const auto& [file, id] : ids)
-                add(file, id);
-        const auto project_count = files.size();
+        auto collect = [&](const ProjectSession& source) {
+            const auto& project = source.project;
+            const auto serial = source.project_serial;
+            const auto prefix = panel.all_projects ? "project/" + std::to_string(serial) : "project";
+            const auto title = panel.all_projects ? app.project_label(source) : std::string{};
+            std::map<fs::path, DrawingId> ids;
+            std::map<std::string, std::size_t> folders;
+            std::set<DrawingId> included;
+            auto add = [&](const fs::path& file, DrawingId id, std::string name) {
+                std::string folder;
+                if (!file.empty() && !project.root().empty()) {
+                    auto relative = file.lexically_relative(project.root());
+                    if (!relative.empty() && *relative.begin() != ".." && !relative.has_root_path())
+                        folder = folder_path(relative.parent_path());
+                }
+                ++folders[folder];
+                if (id)
+                    included.insert(id);
+                files.push_back({std::move(name), prefix + "/" + folder, file, 0, id, title, {}, serial});
+            };
+            for (const auto& d : project.drawings())
+                if (!d.pinned && !d.document->path.empty())
+                    ids.emplace(d.document->path, d.id);
+            const auto first = files.size();
+            for (const auto& file : project.image_files()) {
+                const auto it = ids.find(file);
+                add(file, it == ids.end() ? 0 : it->second, utf8(file.filename()));
+            }
+            for (const auto& d : project.drawings()) {
+                if (d.pinned || included.contains(d.id))
+                    continue;
+                auto file = d.document->path;
+                if (file.empty() && project.drawings().size() == 1)
+                    file = project.import_origin();
+                add(file, d.id, d.name);
+            }
+            const auto count = nested ? files.size() - first : folders.contains("") ? folders.at("") : 0;
+            groups[1].count += count;
+            if (panel.all_projects)
+                groups.push_back({prefix, title, count});
+            folder_groups(prefix, std::move(folders));
+        };
+        collect(app);
+        if (panel.all_projects)
+            for (const auto& [_, source] : app.parked)
+                collect(source);
         std::map<std::string, std::size_t> albums;
         for (auto& folder : library.folders())
             albums.try_emplace(folder);
@@ -66,28 +102,28 @@ struct Catalog {
             ++disk[sub];
             files.push_back({utf8(file.filename()), "external/" + sub, file});
         }
-        groups.push_back({{}, tr("browser.all"), files.size()});
-        auto folders_in = [&](std::string prefix, std::string label, const auto& folders, std::size_t count) {
-            groups.push_back({prefix, label, count});
-            for (const auto& [path, n] : folders)
-                groups.push_back({prefix + "/" + path, path.empty() ? tr("browser.root") : path, n});
-        };
-        if (project_count)
-            folders_in("project", tr("browser.project"), folders, project_count);
-        if (!state.directory.empty())
-            folders_in("external", utf8(state.directory.filename()), disk, state.linked.size());
-        groups.push_back({"library", tr("browser.library"), library.entries().size()});
+        if (!state.directory.empty()) {
+            const auto n = nested ? state.linked.size() : disk.contains("") ? disk.at("") : 0;
+            groups.push_back({"external", utf8(state.directory.filename()), n});
+            folder_groups("external", std::move(disk));
+        }
+        groups.push_back({"library", tr("browser.library"),
+                          nested                ? library.entries().size()
+                          : albums.contains("") ? albums.at("")
+                                                : 0});
+        groups[0].count =
+            std::ranges::count_if(files, [&](const auto& item) { return nested || item.group.ends_with('/'); });
         if (auto loose = albums.find(""); loose != albums.end())
             groups.push_back({"album/", tr("browser.loose"), loose->second});
         // Keep the user's sibling order; children need not be adjacent in the index.
-        std::map<std::string, std::vector<std::string>> nested;
+        std::map<std::string, std::vector<std::string>> children;
         for (const auto& name : library.folders()) {
             auto pos = name.rfind('/');
-            nested[pos == name.npos ? "" : name.substr(0, pos)].push_back(name);
+            children[pos == name.npos ? "" : name.substr(0, pos)].push_back(name);
         }
         auto visit = [&](auto&& self, const std::string& parent) -> void {
-            auto it = nested.find(parent);
-            if (it == nested.end())
+            auto it = children.find(parent);
+            if (it == children.end())
                 return;
             for (auto& name : it->second) {
                 groups.push_back({"album/" + name, name, albums[name]});
@@ -105,7 +141,7 @@ struct Catalog {
                 auto parent = g.id.substr(0, slash);
                 if (parent == "album")
                     parent = "library";
-                if (state.collapsed.contains(parent) || (!expanded.contains(parent) && g.id.starts_with("album/")))
+                if (state.collapsed.contains(parent) || !expanded.contains(parent))
                     continue;
             }
             auto prefix = g.id == "library" ? "album/" : g.id + "/";
@@ -121,23 +157,29 @@ struct Catalog {
         return out;
     }
 };
-bool in_group(const BrowserItem& item, const BrowserView& v) {
-    const auto& group = v.group;
+bool in_group(const BrowserItem& item, const std::string& group, bool nested) {
     if (group.empty())
-        return true;
+        return nested || item.group.ends_with('/');
     if (group == "project" || group == "external")
-        return item.group.starts_with(group + "/");
+        return item.group.starts_with(group + "/") && (nested || item.group.ends_with('/'));
     if (group == "library")
-        return item.record != 0;
+        return item.record && (nested || item.group == "album/");
     auto matches = [&](const auto& name) {
-        return group == name || (v.nested && !group.ends_with('/') && name.starts_with(group + "/"));
+        return group == name ||
+               (!group.ends_with('/') && (name == group + "/" || (nested && name.starts_with(group + "/"))));
     };
     if (matches(item.group))
         return true;
     return std::ranges::any_of(item.aliases, [&](const auto& alias) { return matches("album/" + alias); });
 }
 bool chosen(const BrowserView& state, const PanelView& panel, const BrowserItem& item) {
-    return item.record ? state.file.empty() && panel.image_id == item.record : state.file == item.file;
+    if (item.drawing)
+        return state.drawing == item.drawing;
+    return !state.drawing &&
+           (item.record ? state.file.empty() && panel.image_id == item.record : state.file == item.file);
+}
+std::string display_name(const BrowserItem& item) {
+    return item.folder.empty() || item.name == item.folder ? item.name : item.name + "  ·  " + item.folder;
 }
 std::pair<std::size_t, std::size_t> visible_range(ui::Scene& scene, const BrowserImages::Grid& grid) {
     auto y = scene.scroll_y(grid.host);
@@ -185,15 +227,21 @@ ui::Picture App::browser_source(Id view) {
     }
     if (state.scrub && state.scrub->last)
         return state.scrub->last;
+    if (state.drawing) {
+        const auto selected = browser_images.detail.find(view);
+        auto* source = selected == browser_images.detail.end() || !selected->second.serial
+                           ? static_cast<ProjectSession*>(this)
+                           : session(selected->second.serial);
+        if (!source)
+            return {};
+        auto it = source->cache.find(state.drawing);
+        if (it == source->cache.end())
+            return {};
+        return it->second.picture ? it->second.picture : it->second.thumb;
+    }
     if (state.file.empty()) {
         auto it = gallery.images.find(panel->second.image_id);
         return it == gallery.images.end() ? nullptr : it->second.picture;
-    }
-    if (state.drawing) {
-        auto it = cache.find(state.drawing);
-        if (it == cache.end())
-            return {};
-        return it->second.picture ? it->second.picture : it->second.thumb;
     }
     auto it = browser_images.loaded.find({state.file, 0, 0});
     return it == browser_images.loaded.end() ? nullptr : it->second.picture;
@@ -272,15 +320,18 @@ void App::organize_references(Id view, Id control, Point anchor, bool blank) {
 void App::detach_reference_views() {
     // A project can change before the next layout. Detach its preview IDs
     // now so neither the film queue nor a page reader visits the old cut.
-    for (const auto& [view, grid] : browser_images.grids)
-        if (browsers.contains(view) && scene().contains(grid.host))
-            browsers.at(view).scroll = scene().scroll_y(grid.host);
-    for (auto [view, host] : browser_images.trees)
-        if (browsers.contains(view) && scene().contains(host))
-            browsers.at(view).tree_scroll = scene().scroll_y(host);
-    for (auto& [id, shelf] : browser_images.shelves)
-        if (browsers.contains(id) && scene().contains(shelf.host))
-            browsers.at(id).album_scroll = scene().scroll_y(shelf.host);
+    if (auto* owner = session(std::exchange(browser_images.panel_owner, 0))) {
+        auto& views = owner->browsers;
+        for (const auto& [view, grid] : browser_images.grids)
+            if (views.contains(view) && scene().contains(grid.host))
+                views.at(view).scroll = scene().scroll_y(grid.host);
+        for (auto [view, host] : browser_images.trees)
+            if (views.contains(view) && scene().contains(host))
+                views.at(view).tree_scroll = scene().scroll_y(host);
+        for (auto& [id, shelf] : browser_images.shelves)
+            if (views.contains(id) && scene().contains(shelf.host))
+                views.at(id).album_scroll = scene().scroll_y(shelf.host);
+    }
     browser_images.shelves.clear();
     browser_images.trees.clear();
     browser_images.grids.clear();
@@ -306,10 +357,10 @@ void App::poll_picture_browser() {
     std::map<Key, std::vector<Id>> previews;
     auto request_image = [&](const BrowserItem& item, unsigned edge) {
         if (item.drawing) {
-            if (edge) {
-                auto it = cache.find(item.drawing);
-                if (it == cache.end() || (!it->second.thumb && it->second.error.empty()))
-                    request(item.drawing, false, true);
+            if (auto* source = session(item.serial ? item.serial : project_serial); edge && source) {
+                auto it = source->cache.find(item.drawing);
+                if (it == source->cache.end() || (!it->second.thumb && it->second.error.empty()))
+                    request(*source, item.drawing, false, true);
             }
             return;
         }
@@ -732,7 +783,8 @@ void App::layer_bar(Id view, Rect& region) {
 bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
     auto& panel = panels.layout.panels.at(view);
     auto& state = browsers[view];
-    Catalog catalog(project, gallery.library, state);
+    browser_images.panel_owner = project_serial;
+    Catalog catalog(*this, state, panel);
     std::size_t group = 0;
     std::vector<std::string> names, keys;
     for (auto& value : catalog.groups) {
@@ -746,7 +798,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
     const auto scope = browser_scope(state);
     const auto rule = picture_rules.lookup(scope);
     for (auto& item : catalog.files)
-        if (in_group(item, state))
+        if (in_group(item, state.group, panel.include_subfolders))
             list->push_back(std::move(item));
     picture_rules.sort(*list, rule);
     std::size_t selected = 0;
@@ -880,12 +932,17 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                     ui::Picture pic;
                     bool failed = false;
                     if (item.drawing) {
-                        auto it = cache.find(item.drawing);
-                        if (it != cache.end()) {
-                            it->second.thumb_used = ++last_use;
-                            pic = it->second.thumb ? preview_hint(item.drawing, appearance.crop_gallery, edge)
-                                                   : it->second.picture;
-                            failed = !it->second.error.empty();
+                        if (auto* source = session(item.serial)) {
+                            auto it = source->cache.find(item.drawing);
+                            if (it != source->cache.end()) {
+                                auto& entry = it->second;
+                                entry.thumb_used = ++last_use;
+                                if (&source->project == &project && entry.thumb)
+                                    pic = preview_hint(item.drawing, appearance.crop_gallery, edge);
+                                else
+                                    pic = entry.thumb ? entry.thumb : entry.picture;
+                                failed = !entry.error.empty();
+                            }
                         }
                     } else if (auto it = browser_images.loaded.find(
                                    {item.file, item.record, edge, 0, appearance.crop_gallery});
@@ -904,8 +961,8 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                     Rect badge{box.x + 1, box.y + 1, 11.f + 7.f * number.size(), 18};
                     p.box(badge, selected ? c.accent : ui::Color::rgb(0x20242d, .86f), 5);
                     p.text(badge, number, selected ? c.background : ui::Color::rgb(0xffffff), 11, ui::Align::Center);
-                    p.text({tile.x + 3, tile.y + tile.h - 20, tile.w - 6, 19}, item.name, selected ? c.accent : c.ink,
-                           11, ui::Align::Center);
+                    p.text({tile.x + 3, tile.y + tile.h - 20, tile.w - 6, 19}, display_name(item),
+                           selected ? c.accent : c.ink, 11, ui::Align::Center);
                 }
             };
             auto pressed = std::make_shared<std::optional<std::size_t>>();
@@ -1023,6 +1080,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                         v.anchor = index;
                     }
                     v.file.clear();
+                    v.drawing = 0;
                     panels.layout.panels.at(view).image_id = v.selection.empty() ? 0 : *v.selection.begin();
                     s.invalidate(id);
                     return;
@@ -1062,7 +1120,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
     }
     std::vector<std::string> labels;
     for (const auto& item : *list)
-        labels.push_back(item.name);
+        labels.push_back(display_name(item));
     if (!list->empty()) {
         const auto& item = list->at(selected);
         if (!chosen(state, panel, item)) {
@@ -1093,9 +1151,13 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             else if (auto it = gallery.images.find(item.record); it != gallery.images.end() && it->second.saved_preview)
                 notice = tr("reference.preview");
         } else if (item.drawing && !state.layer) {
-            request(item.drawing, true);
-            if (auto it = cache.find(item.drawing); it != cache.end() && !it->second.error.empty())
-                notice = tr(it->second.error);
+            if (auto* source = session(item.serial)) {
+                if (in_panel_context || source != this)
+                    browser_images.borrowed.emplace(item.serial, item.drawing);
+                request(*source, item.drawing, true, false);
+                if (auto it = source->cache.find(item.drawing); it != source->cache.end() && !it->second.error.empty())
+                    notice = tr(it->second.error);
+            }
         } else if (auto it = browser_images.loaded.find({item.file, 0, 0}); it != browser_images.loaded.end()) {
             if (!it->second.error.empty())
                 notice = it->second.error;

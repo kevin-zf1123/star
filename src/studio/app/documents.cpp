@@ -21,7 +21,13 @@ ProjectSession* App::session(std::uint64_t serial) {
     if (serial == project_serial)
         return this;
     auto it = parked.find(serial);
-    return it == parked.end() ? nullptr : &it->second;
+    if (it != parked.end() && it->second.project_serial == serial)
+        return &it->second;
+    if (in_panel_context)
+        for (auto& [_, other] : parked)
+            if (other.project_serial == serial)
+                return &other;
+    return nullptr;
 }
 std::string App::project_label(const ProjectSession& s) const {
     auto& p = s.project;
@@ -30,7 +36,7 @@ std::string App::project_label(const ProjectSession& s) const {
         name = p.active().name;
     if (name.empty())
         name = tr("cut.untitled");
-    if (p.packed() || p.clip_file()) {
+    if (p.packed() || (p.clip_file() && !p.source_path().empty())) {
         const auto archive = utf8(p.source_path().filename());
         name = name == utf8(p.source_path().stem()) ? archive : name + " [" + archive + "]";
     } else if (p.working_cut())
@@ -248,7 +254,8 @@ bool App::focus_existing(const fs::path& path) {
             return true;
         }
         for (auto& d : p.drawings())
-            if (!d.pinned && same_path(target, d.document->path)) {
+            if (!d.pinned && same_path(target, d.document->path) &&
+                !(d.reference_only && target.parent_path() == p.root())) {
                 auto id = d.id;
                 focus_project(serial);
                 if (xview.open)
@@ -285,6 +292,111 @@ void App::focus_project(std::uint64_t serial) {
         frames->working_set(project, preferences_.keep_all_previews);
     message(last_notice.empty() ? project_label(*this) : last_notice, false);
 }
+bool App::independent_view(Id id) const {
+    auto at = panels.layout.panels.find(id);
+    return id && at != panels.layout.panels.end() && at->second.kind == Panel::Document &&
+           at->second.independent_document;
+}
+void App::follow_document(Id id) {
+    if (id != linked_view && !independent_view(id)) {
+        previous_linked = linked_view;
+        linked_view = id;
+    }
+}
+void App::set_independent_view(Id view, bool independent) {
+    if (!view || !documents.contains(view) || !panels.layout.panels.contains(view))
+        return;
+    panels.layout.panels.at(view).independent_document = independent;
+    if (independent && linked_view == view) {
+        linked_view =
+            previous_linked != view && documents.contains(previous_linked) && !independent_view(previous_linked)
+                ? previous_linked
+                : 0;
+    } else if (!independent && active_view == view)
+        follow_document(view);
+    rebuild = panels.changed = true;
+}
+
+// Panels read a view's cursor without seeking the sheet or changing its
+// follow-original registrations. All jobs and caches stay with their cut.
+// Actual edits are dispatched only after the target window has taken focus.
+struct PanelDocumentScope {
+    App& a;
+    ProjectSession* other;
+    ui::Id view;
+    DrawingId drawing;
+    ScoreBank bank;
+    std::size_t track, frame;
+    bool blank, unbound, sheet, files, motion{}, playing{};
+    double zoom, angle;
+    ui::Point pan;
+    bool flip_x, flip_y;
+    std::optional<std::size_t> draft;
+    std::optional<DrawingId> paging, preview;
+
+    void exchange_cursor() {
+        using std::swap;
+        swap(view, a.active_view);
+        swap(drawing, a.project.active_);
+        swap(blank, a.project.blank_);
+        swap(bank, a.bank);
+        swap(track, a.track);
+        swap(frame, a.frame);
+        swap(unbound, a.unbound);
+        swap(sheet, a.xview.open);
+        swap(files, a.file_view.open);
+        swap(motion, a.motion);
+        swap(playing, a.playing);
+        swap(zoom, a.zoom);
+        swap(angle, a.angle);
+        swap(pan, a.pan);
+        swap(flip_x, a.flip_x);
+        swap(flip_y, a.flip_y);
+        swap(draft, a.draft_row);
+        swap(paging, a.paging_source);
+        swap(preview, a.preview_source);
+    }
+    PanelDocumentScope(App& app, const DocumentPosition& pos, ProjectSession& source)
+        : a(app), other(&source == &app ? nullptr : &source), view(a.linked_view), drawing(pos.drawing), bank(pos.bank),
+          track(pos.track), frame(pos.frame), blank(pos.hidden), unbound(pos.unbound), sheet(pos.sheet),
+          files(pos.files), zoom(pos.zoom), angle(pos.angle), pan(pos.pan), flip_x(pos.flip_x), flip_y(pos.flip_y) {
+        const auto& p = source.project;
+        if (p.sheet()) {
+            const auto& g = p.sheet()->data().general;
+            track = std::min(track, std::size_t(g.layer_count - 1));
+            frame = std::min(frame, std::size_t(g.frame_count - 1));
+            if (!unbound) {
+                const auto current = p.displayed(bank, track, frame);
+                blank = !current;
+                drawing = current.value_or(drawing);
+            }
+        }
+        if (!has_drawing(p, drawing))
+            drawing = p.active_id();
+        if (other)
+            std::swap(static_cast<ProjectSession&>(a), *other);
+        exchange_cursor();
+        a.in_panel_context = true;
+    }
+    ~PanelDocumentScope() {
+        a.in_panel_context = false;
+        exchange_cursor();
+        if (other)
+            std::swap(static_cast<ProjectSession&>(a), *other);
+    }
+};
+void App::with_panel_document(const std::function<void()>& fn) {
+    if (active_view != linked_view && !in_panel_context && independent_view(active_view) &&
+        documents.contains(linked_view) && !panels.layout.liquid && !home.visible) {
+        const auto& pos = documents.at(linked_view);
+        if (auto* source = session(pos.serial)) {
+            PanelDocumentScope scope(*this, pos, *source);
+            fn();
+            return;
+        }
+    }
+    fn();
+}
 void App::focus_document(Id target) {
     if (active_view == target || gesture || helper_drag || opening.valid())
         return;
@@ -298,6 +410,7 @@ void App::focus_document(Id target) {
     reset_document_ui();
     remember_document();
     active_view = target;
+    follow_document(target);
     if (pos.serial != project_serial) {
         // Switching a project normally replaces the current view. Preserve the
         // inactive slot's pose when a different window takes focus instead.
@@ -350,6 +463,7 @@ void App::new_document(bool detach) {
 }
 void App::reconcile_documents() {
     document_switches.clear();
+    linked_widgets.clear();
     auto displayed = [&](Id id) {
         if (!id)
             return true;
@@ -369,6 +483,9 @@ void App::reconcile_documents() {
         documents[0] = live_position();
     if (!displayed(active_view))
         focus_document(0);
+    if (!displayed(linked_view) || !documents.contains(linked_view) || independent_view(linked_view))
+        linked_view = 0;
+    follow_document(active_view);
     std::erase_if(documents, [&](auto& e) {
         auto it = panels.layout.panels.find(e.first);
         return e.first && (it == panels.layout.panels.end() || it->second.kind != Panel::Document);
@@ -453,11 +570,20 @@ void App::document_header(Id view, Box area) {
     for (auto& [_, s] : parked)
         add(s);
     const auto picker = 20300u;
-    const auto buttons = w >= 265 ? 4 : 2;
-    auto main = area.w - buttons * 30.f - 4;
+    const auto buttons = w >= (view ? 340 : 265) ? 4 : 2;
+    const auto control = !view ? 0.f : w >= 411 ? 154.f : w >= 175 ? 51.f : 0.f;
+    auto main = area.w - buttons * 30.f - 4 - control;
     dropdown(picker, 0, {area.x, area.y + 1, main, 26}, std::move(names), 0,
              [this, keys = std::move(keys)](auto n) { focus_project(keys.at(n)); });
     float x = area.x + main + 2;
+    if (control) {
+        const auto title = tr("views.independent");
+        glass_toggle(
+            DocumentIndependent, 0, {x, area.y + 2, control - 4, 24}, control > 100 ? title : "",
+            independent_view(view), [this, view] { set_independent_view(view, !independent_view(view)); }, true, title,
+            view, control > 100 ? std::nullopt : std::optional{Glyph::BreakLink});
+        x += control;
+    }
     icon(20301, 0, {x, area.y, 28, 28}, Glyph::Duplicate, tr("views.new"), [this] { new_document(); });
     if (buttons == 4) {
         icon(20302, 0, {x + 30, area.y, 28, 28}, Glyph::Float, tr("views.float"), [this] { new_document(true); });
@@ -468,7 +594,6 @@ void App::document_header(Id view, Box area) {
     icon(
         20304, 0, {x + (buttons - 1) * 30.f, area.y, 28, 28}, Glyph::CloseProject, tr("cut.close_current"),
         [this] { cut_page(CutPage::Close); }, false, !opening.valid() && !busy());
-    (void)view;
 }
 void App::passive_document(Id view, Box area) {
     auto pos = documents.at(view);
@@ -496,7 +621,7 @@ void App::passive_document(Id view, Box area) {
     ui::Widget pane{host, 0, Kind::Canvas, area};
     pane.accessible_name = title;
     pane.tip = tr("views.focus");
-    pane.paint = [this, host, pos, sheet, title = std::move(title)](ui::Painter& paint, Box r) {
+    pane.paint = [this, host, pos, sheet, view, title = std::move(title)](ui::Painter& paint, Box r) {
         auto* ctx = session(pos.serial);
         if (!ctx)
             return;
@@ -504,7 +629,8 @@ void App::passive_document(Id view, Box area) {
         auto colors = ui::palette(scene().theme());
         paint.box(r, colors.background, 9);
         paint.box({r.x, r.y, r.w, 28}, colors.panel, 8);
-        paint.text({r.x + 12, r.y, r.w - 24, 28}, title, colors.secondary, 12);
+        const float reserve = view && r.w >= 175 ? (r.w >= 411 ? 155.f : 52.f) : 0.f;
+        paint.text({r.x + 12, r.y, r.w - 24 - reserve, 28}, title, colors.secondary, 12);
         r.y += 29;
         r.h -= 29;
         if (r.empty())
@@ -597,6 +723,14 @@ void App::passive_document(Id view, Box area) {
     };
     put(std::move(pane));
     passive_documents.emplace(host, view);
+    if (view && area.w >= 175) {
+        const auto title = tr("views.independent");
+        const float w = area.w >= 411 ? 150.f : 47.f;
+        glass_toggle(
+            dynamic_id++, host, {area.w - w - 6, 2, w, 24}, w > 100 ? title : "", independent_view(view),
+            [this, view] { set_independent_view(view, !independent_view(view)); }, true, title, view,
+            w > 100 ? std::nullopt : std::optional{Glyph::BreakLink});
+    }
     if (area.w >= 144 && area.h > 90) {
         auto& ids = document_switches[view];
         const bool files = ProjectFiles::available(p);

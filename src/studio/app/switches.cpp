@@ -56,8 +56,9 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     const auto actual = w.id;
     w.enabled = enabled;
     w.selected = value;
-    w.text = w.accessible_name = label;
+    w.text = label;
     w.tip = tip.empty() ? label : std::move(tip);
+    w.accessible_name = label.empty() ? w.tip : label;
     w.paint = [this, state, label, enabled, mark](auto& painter, Rect box) {
         const auto colors = ui::palette(scene().theme());
         const auto optics = scene().glass();
@@ -106,22 +107,32 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     state->widget = panel ? panels.control(panel, id).value_or(0) : actual;
 }
 
-void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> options, std::size_t selected, Id view) {
+void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> options, std::size_t selected, Id view,
+                     std::optional<SwitchTint> tint) {
     if (options.empty() || selected >= options.size() || bounds.empty())
         return;
     const Id group = dynamic_id++;
     auto state = obtain(liquid, view ? view : panels.building, key, group, options.size(), selected,
                         Switch::Style::Segments, preferences_.liquid.reduce_motion);
-    auto list = std::make_shared<std::vector<SwitchChoice>>(std::move(options));
+    struct Choices {
+        std::vector<SwitchChoice> list;
+        std::optional<ui::Point> tap;
+    };
+    auto choices = std::make_shared<Choices>(std::move(options));
     Widget row{group, parent, Kind::Group, bounds};
-    row.paint = [this, state, list](auto& p, Rect box) {
+    row.paint = [this, state, choices, tint](auto& p, Rect box) {
+        const auto& list = choices->list;
         auto colors = ui::palette(scene().theme());
+        if (tint) {
+            colors.accent = tint->accent;
+            colors.on_accent = tint->ink;
+        }
         auto optics = scene().glass();
         auto& sw = state->control;
         sw.paint(p, box, colors, preferences_.placement == GlassPlacement::Off ? nullptr : &optics);
-        const float step = box.w / list->size();
-        for (std::size_t i = 0; i < list->size(); ++i) {
-            auto& option = list->at(i);
+        const float step = box.w / list.size();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const auto& option = list[i];
             const Rect cell{box.x + step * i, box.y, step, box.h};
             const auto highlight = std::max(0.f, 1.f - std::abs(sw.position() - float(i)));
             const auto ink = label_color(colors, highlight, option.enabled);
@@ -132,23 +143,34 @@ void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> o
         }
     };
     put(std::move(row));
-    const auto width = bounds.w / list->size();
-    for (std::size_t i = 0; i < list->size(); ++i) {
-        const auto& option = list->at(i);
+    const auto width = bounds.w / choices->list.size();
+    for (std::size_t i = 0; i < choices->list.size(); ++i) {
+        const auto& option = choices->list[i];
         Widget item{option.id, group, Kind::Canvas, {i * width, 0, width, bounds.h}};
         item.accessible_name = item.text = option.name;
         item.tip = option.tip.empty() ? option.name : option.tip;
         item.selected = i == selected;
         item.enabled = option.enabled;
-        item.on_event = [state, list, i](auto& s, Id id, const ui::Event& e) {
+        item.on_event = [state, choices, i, selected](auto& s, Id id, const ui::Event& e) {
             auto& model = state->control;
             if (e.type != Input::Action && e.type != Input::Down && e.type != Input::KeyDown && !model.pressed())
                 return;
+            // A reselect can have its own action. Dragging out and back to
+            // the original segment must not turn that action into a tap.
+            auto& tap = choices->tap;
+            if (e.type == Input::Down)
+                tap = e.position;
+            else if (tap && (e.type == Input::Move || e.type == Input::Up) &&
+                     std::hypot(e.position.x - tap->x, e.position.y - tap->y) > ui::drag_threshold(e.device))
+                tap.reset();
             const auto track = s.get(id).parent;
             auto chosen = e.type == Input::Action ? std::optional(i) : model.input(e, s.bounds(track));
             s.invalidate(track);
-            if (chosen && *chosen < list->size()) {
-                auto& option = list->at(*chosen);
+            if (chosen && *chosen == selected && e.type != Input::Action &&
+                (e.type != Input::Up || i != selected || !tap))
+                return;
+            if (chosen && *chosen < choices->list.size()) {
+                auto& option = choices->list[*chosen];
                 if (option.enabled && option.choose)
                     option.choose();
             }

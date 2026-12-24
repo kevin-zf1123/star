@@ -265,8 +265,13 @@ std::string App::browser_scope(const BrowserView& state) const {
 }
 void App::open_browser_settings(ui::Id view) {
     const auto scope = browser_scope(browsers.at(view));
-    browser_editor = BrowserEditor{view, scope, picture_rules.lookup(scope),
-                                   !scope.empty() && !picture_rules.entries.contains(scope)};
+    const auto& panel = panels.layout.panels.at(view);
+    browser_editor = BrowserEditor{view,
+                                   scope,
+                                   picture_rules.lookup(scope),
+                                   !scope.empty() && !picture_rules.entries.contains(scope),
+                                   panel.include_subfolders,
+                                   panel.all_projects};
     rebuild = true;
 }
 void App::browser_settings(ui::Rect viewport) {
@@ -275,7 +280,7 @@ void App::browser_settings(ui::Rect viewport) {
         return;
     }
     auto& draft = *browser_editor;
-    const float w = std::min(viewport.w - 18, 464.f), h = std::min(viewport.h - 18, 456.f);
+    const float w = std::min(viewport.w - 18, 464.f), h = std::min(viewport.h - 18, 514.f);
     ui::Widget dialog{Dlg, 0, ui::Kind::Modal, {(viewport.w - w) / 2, (viewport.h - h) / 2, w, h}, 32};
     dialog.radius = 14;
     auto close = [this] {
@@ -287,6 +292,28 @@ void App::browser_settings(ui::Rect viewport) {
     put({BrowserRuleBody, Dlg, ui::Kind::Group, {13, 46, w - 18, h - 101}});
     const float width = w - 41, left = std::min(width * .34f, 115.f);
     float y = 0;
+    switch_row(BrowserRuleProjects, BrowserRuleBody, {0, y, width, 32},
+               {{BrowserRuleCurrent, tr("browser.currentProject"),
+                 [this] {
+                     browser_editor->all_projects = false;
+                     rebuild = true;
+                 }},
+                {BrowserRuleAll, tr("browser.openProjects"),
+                 [this] {
+                     browser_editor->all_projects = true;
+                     rebuild = true;
+                 }}},
+               draft.all_projects);
+    y += 39;
+    label(dynamic_id++, BrowserRuleBody, {0, y, width - 63, 30}, tr("browser.nested"), 13);
+    glass_toggle(
+        BrowserRuleNested, BrowserRuleBody, {width - 58, y, 56, 30}, "", draft.nested,
+        [this] {
+            browser_editor->nested = !browser_editor->nested;
+            rebuild = true;
+        },
+        true, tr("browser.nested"));
+    y += 37;
     auto changed = [this] {
         browser_editor->inherit = false;
         rebuild = true;
@@ -386,6 +413,7 @@ void App::browser_settings(ui::Rect viewport) {
             message(tr(e.what()));
             return;
         }
+        gallery_scope(d.view, d.nested, d.all_projects);
         picture_rules.dates.clear();
         for (auto& [id, state] : browsers) {
             state.followed = 0;

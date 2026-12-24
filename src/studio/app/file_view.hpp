@@ -57,7 +57,7 @@ struct FileView : FilePane {
     };
     std::optional<Rename> rename;
     struct Drag {
-        bool right{}, moving{}, copy{};
+        bool right{}, moving{}, copy{}, twice{};
         unsigned modifiers{};
         spiderui::Point start{}, pointer{};
         std::chrono::steady_clock::time_point scrolled{};
@@ -71,6 +71,13 @@ struct FileView : FilePane {
     FilePane& current() { return pane(right); }
     const FilePane& current() const { return pane(right); }
     std::optional<Drag> drag;
+    struct Tap {
+        bool right{};
+        fs::path path;
+        spiderui::Point point;
+        std::chrono::steady_clock::time_point time;
+    };
+    std::optional<Tap> tap;
     std::optional<ProjectFiles::Change> confirmation;
     std::deque<ProjectFiles::Change> pending;
     std::future<ProjectFiles::Receipt> writing;

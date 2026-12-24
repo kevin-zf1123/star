@@ -899,21 +899,33 @@ std::vector<Reference> Project::references_for(DrawingId owner) const {
         add(ref);
     return result;
 }
+Homography Project::paging_transform(DrawingId owner) const {
+    if (!owner || !active_ || active_ == owner || blank_)
+        return {};
+    // Use the same local-before-shared priority as references_for(). The
+    // table belongs to the starting drawing, even while editing another one.
+    auto lookup = [&](const auto& list) -> const Reference* {
+        auto it = std::ranges::find_if(list, [&](const auto& ref) { return ref.id == active_ && ref.visible; });
+        return it == list.end() ? nullptr : &*it;
+    };
+    const auto local = local_.find(owner);
+    const auto* ref = local == local_.end() ? nullptr : lookup(local->second);
+    if (!ref)
+        ref = lookup(manual_);
+    if (!ref)
+        return {};
+    const auto& base = active().document->data.base;
+    return ref->matrix() * Homography::translate(ref->flip_x ? base.width() : 0, ref->flip_y ? base.height() : 0) *
+           Homography::scale(ref->flip_x ? -1 : 1, ref->flip_y ? -1 : 1);
+}
 std::vector<Reference> Project::paging_references(DrawingId owner, unsigned owner_opacity) const {
     if (!display_.show_all || display_.hidden || !active_ || blank_ || !owner)
         return {};
     auto rows = references_for(owner);
-    auto current = std::ranges::find(rows, active_, &Reference::id);
-    Homography to_current;
-    if (current != rows.end()) {
-        // Artwork is always displayed and edited in its own space. Move
-        // every background reference into that space, including mirroring.
-        const auto& base = active().document->data.base;
-        Homography flip{{current->flip_x ? -1. : 1., 0, current->flip_x ? double(base.width()) : 0., 0,
-                         current->flip_y ? -1. : 1., current->flip_y ? double(base.height()) : 0., 0, 0, 1}};
-        to_current = (current->matrix() * flip).inverse();
-        rows.erase(current);
-    }
+    // The preview and its live stroke tiles are composited in active-cel
+    // pixels. Placing the result on the table cancels this inverse exactly.
+    const auto to_current = paging_transform(owner).inverse();
+    std::erase_if(rows, [&](const auto& ref) { return ref.id == active_; });
     if (active_ != owner && std::ranges::find(rows, owner, &Reference::id) == rows.end())
         rows.push_back({owner, std::min(100u, owner_opacity)});
     for (auto& r : rows)

@@ -188,6 +188,13 @@ void App::put(Widget widget) {
             }
         };
     }
+    if (in_panel_context) {
+        linked_widgets.insert(widget.id);
+        if (widget.paint)
+            widget.paint = [this, draw = std::move(widget.paint)](ui::Painter& p, Box box) {
+                with_panel_document([&] { draw(p, box); });
+            };
+    }
     scene().put(std::move(widget));
 }
 void App::sync_text(Id local, const std::string& text) {

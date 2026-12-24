@@ -1,3 +1,20 @@
+STAR 0.5.57
+
+Files, gallery and document windows
+- Double-click a JPEG, PNG, PSD or CLIP at the top level of a project folder or ZIP to open it in the main workspace. Save an extracted CLIP to a new file.
+- Choose the current project or all open projects in each sub view. Turn off Include subfolder contents to show only the selected folder's own pictures.
+- Turn on Do not follow this window in a new Option+N view to draw there while the timeline, sub view and drawing panels stay with the original window.
+
+Vector lines
+- Limit T junctions to forward contacts within four pixels at angles of at least 30 degrees. Keep a sharp V only when both tips meet near the corner. More distant tips within the pairing gap still join smoothly.
+
+Light table and playback
+- Tap the selected timeline or light-table segment on a flipper to keep the release position. The switch and center cel outline turn yellow. Tap again to restore spring return. Holding still no longer changes this behavior.
+- Fill the flipper across its short axis at the cel's original aspect ratio. Clip overflowing thumbnails at the viewport edges. Mark light-table references with a solid yellow bulb and an orange rim on the flipper, timeline, filmstrip and Xsheet.
+- Keep a flipped sheet at its light-table position, rotation, scale and mirror setting. Draw on it in its own coordinates, including when a pen touches down before the next repaint.
+- Use the newly selected cel's table after changing drawings on the timeline.
+- Tap and release Space within 100 ms to play or pause. Holding Space or using it to pan leaves playback unchanged.
+
 STAR 0.5.56
 
 Pen input and drawing

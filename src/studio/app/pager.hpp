@@ -49,12 +49,8 @@ struct PageDrag {
     enum Button { None, Rotate, Close, Previous, Next, Through, Single, Extra } button{};
     bool drew{}, finish{};
     bool return_on_release{};
-    std::chrono::steady_clock::time_point resting_since{};
     bool keep_page{};
-    bool rested(std::chrono::steady_clock::time_point now) const {
-        return axis == Page && index != start_index && resting_since != std::chrono::steady_clock::time_point{} &&
-               now - resting_since >= std::chrono::seconds(1);
-    }
+    int pressed_slot{};
     ui::Rect initial_box, moving_box;
     DrawingId dragged{};
     bool vertical{};
@@ -79,6 +75,14 @@ struct PagerState {
     std::optional<PageDrag> drag;
     std::vector<PagerPage> back;
     std::map<ui::Id, PagerMotion> slides;
+    // Tapping the selected mode overrides only this flipper. The configured
+    // slow-drag behavior remains the default for other and newly opened ones.
+    std::set<ui::Id> reverse_return;
+    PageReturn return_mode(ui::Id view, PageReturn preference) const {
+        if (!reverse_return.contains(view))
+            return preference;
+        return preference == PageReturn::Stay ? PageReturn::Sequential : PageReturn::Stay;
+    }
     ui::Id returning{};
     float return_step{};
     std::optional<Placement> sheet_anchor;

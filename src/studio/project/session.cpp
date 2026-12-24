@@ -199,7 +199,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
             }))
             write_named = false;
     }
-    const bool clip_dirty = p.clip_file() && !discard && (p.modified() || p.light_modified());
+    const bool clip_dirty = p.clip_file() && !discard && (source.empty() || p.modified() || p.light_modified());
     auto relative = [&](const fs::path& file) {
         if (!p.package_)
             return path_value(file);

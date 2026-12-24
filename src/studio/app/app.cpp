@@ -302,12 +302,15 @@ void App::initialize_window(ui::Window& win) {
         if (!releasing() && !(shadow_waits_for_input() &&
                               (!deferred.empty() || (event.type == ui::Input::Down &&
                                                      scene().hit(event.position, event.surface) == Canvas)))) {
-            if ((event.type == ui::Input::Down || event.type == ui::Input::Wheel || event.type == ui::Input::Pan) &&
+            if ((event.type == Input::Down || event.type == Input::Wheel || event.type == Input::Pan ||
+                 event.type == Input::Context || event.type == Input::Magnify || event.type == Input::SmartMagnify ||
+                 event.type == Input::Rotate) &&
                 !scene().captured() && !scene().modal() && !scene().popup() && !gesture && !opening.valid() &&
                 !dialog) {
                 auto hit = scene().hit(event.position, event.surface);
-                if (auto it = passive_documents.find(hit); it != passive_documents.end()) {
-                    auto target = it->second;
+                const auto passive = passive_documents.find(hit);
+                if (passive != passive_documents.end() || linked_widgets.contains(hit)) {
+                    const auto target = passive != passive_documents.end() ? passive->second : linked_view;
                     focus_document(target);
                     // Re-hit the same pointer packet against the newly focused
                     // controls. A pen-down must never be consumed just for focus.
@@ -632,7 +635,7 @@ void App::open(fs::path path, std::shared_ptr<void> lease) {
             op.allow_empty_folder = fs::is_directory(path);
             auto document = Project::open(path, op);
             if (lease)
-                document.detach_import();
+                document.detach_import(std::move(lease));
             return document;
         });
 }
@@ -676,7 +679,7 @@ std::string App::caption() const {
     if (project_name.empty())
         project_name = tr("cut.untitled");
     std::string title = std::move(project_name);
-    if (project.packed() || project.clip_file()) {
+    if (project.packed() || (project.clip_file() && !project.source_path().empty())) {
         const auto archive = utf8(project.source_path().filename());
         title = title == utf8(project.source_path().stem()) ? archive : title + " [" + archive + "]";
     } else if (project.working_cut())
@@ -962,11 +965,13 @@ void App::idle() {
     update_liquid();
     scroll_playhead(Clock::now());
     motion_tick();
-    poll_sheet_images();
-    poll_gallery();
+    with_panel_document([&] {
+        poll_sheet_images();
+        poll_gallery();
+        poll_picture_browser();
+        poll_layer_tiles();
+    });
     update_deck();
-    poll_picture_browser();
-    poll_layer_tiles();
     poll_replace();
     poll_batch();
     poll_movies();
@@ -1078,6 +1083,10 @@ void App::save_all() {
         return;
     }
     if (project.clip_file()) {
+        if (project.source_path().empty()) {
+            cut_page(CutPage::ClipSave);
+            return;
+        }
         try {
             save_clip(project.source_path(), true);
         } catch (const std::exception& e) {

@@ -101,13 +101,31 @@ void App::gallery_menu_items(std::vector<MenuItem>& menu, Id view) {
     order.children.push_back({tr("browser.ascending"), "ascending", "", true, !rule.descending});
     order.children.push_back({tr("browser.descending"), "descending", "", true, rule.descending});
     menu.push_back(std::move(order));
-    menu.push_back({tr("browser.nested"), "nested", "", true, state.nested});
+    const auto& panel = panels.layout.panels.at(view);
+    menu.push_back({tr("browser.nested"), "nested", "", true, panel.include_subfolders});
+    menu.push_back({tr("browser.currentProject"), "currentProject", "", true, !panel.all_projects});
+    menu.push_back({tr("browser.openProjects"), "openProjects", "", true, panel.all_projects});
     menu.push_back({tr("browser.side"), "albums", "", true, state.albums_open});
     MenuItem location{tr("browser.location"), "home", "", !opts.settings.empty() && !gallery.task.valid()};
     location.children.push_back({tr("browser.copyTo"), "copyHome", "", gallery.library.available()});
     location.children.push_back({tr("browser.switchHome"), "switchHome"});
     location.children.push_back({tr("browser.defaultHome"), "defaultHome"});
     menu.push_back(std::move(location));
+}
+void App::gallery_scope(Id view, bool nested, bool all_projects) {
+    auto& panel = panels.layout.panels.at(view);
+    auto& state = browsers.at(view);
+    if (panel.all_projects != all_projects)
+        state.group = "project";
+    panel.include_subfolders = nested;
+    panel.all_projects = all_projects;
+    state.scroll = 0;
+    state.followed = 0;
+    state.follow_label.clear();
+    state.selection.clear();
+    state.anchor.reset();
+    browser_images.grids.erase(view);
+    panels.changed = rebuild = true;
 }
 bool App::gallery_action(Id view, std::string_view action) {
     if (!browsers.contains(view))
@@ -122,11 +140,12 @@ bool App::gallery_action(Id view, std::string_view action) {
         open_browser_settings(view);
     else if (action == "albums")
         state.albums_open = !state.albums_open;
-    else if (action == "nested") {
-        state.nested = !state.nested;
-        state.scroll = 0;
-        state.followed = 0;
-        browser_images.grids.erase(view);
+    else if (action == "nested" || action == "currentProject" || action == "openProjects") {
+        const auto& panel = panels.layout.panels.at(view);
+        gallery_scope(view, action == "nested" ? !panel.include_subfolders : panel.include_subfolders,
+                      action == "nested" ? panel.all_projects : action == "openProjects");
+        if (action != "nested")
+            browse_group(view, "project");
     } else if (action == "copyHome" || action == "switchHome")
         pick_library_root(action == "copyHome");
     else if (action == "defaultHome" && !gallery.settings.empty())
@@ -447,13 +466,10 @@ bool App::place_in_album(Id view, Point at, std::span<const BrowserItem> list, c
                     job.from = album(v.group);
                     gallery.request(std::move(job));
                 } else if (!source.file.empty()) {
-                    gallery.request({GalleryView::Import,
-                                     view,
-                                     0,
-                                     source.file,
-                                     copy || preferences_.store_references,
-                                     {},
-                                     album(key)});
+                    auto* origin = session(source.serial);
+                    auto lease = origin ? origin->project.package_lease() : v.directory_lease;
+                    gallery.request({GalleryView::Import, view, 0, source.file, copy || preferences_.store_references,
+                                     std::move(lease), album(key)});
                 }
             }
         }

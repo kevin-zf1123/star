@@ -207,10 +207,27 @@ final class RSUITests: XCTestCase {
         grip(.tableStrip).press(forDuration: 0.08, thenDragTo: time.coordinate(withNormalizedOffset: origin))
         XCTAssertTrue(ready(.trackMode).isSelected)
         XCTAssertTrue(ready(.strip).isHittable)
+        func toggleReturn(_ mode: Control) {
+            let selected = ready(mode)
+            XCTAssertTrue(selected.isSelected)
+            let original = selected.label
+            selected.tap()
+            XCTAssertTrue(selected.wait(for: \.label, toEqual: original + " · Keep on release", timeout: 3))
+            XCTAssertTrue(selected.isSelected)
+            let cue = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            cue.name = original + " with spring return off"
+            cue.lifetime = .keepAlways
+            add(cue)
+            selected.tap()
+            XCTAssertTrue(selected.wait(for: \.label, toEqual: original, timeout: 3))
+            XCTAssertTrue(selected.isSelected)
+        }
+        toggleReturn(.trackMode)
         let a = ready(.trackMode).coordinate(withNormalizedOffset: origin)
         let b = ready(.lightMode).coordinate(withNormalizedOffset: origin)
         a.press(forDuration: 0.12, thenDragTo: b)
         XCTAssertTrue(ready(.lightMode).isSelected)
+        toggleReturn(.lightMode)
         ready(.trackMode).tap()
         let row = ready(.strip)
         row.coordinate(withNormalizedOffset: CGVector(dx: 1 - 19 / row.frame.width, dy: 18 / row.frame.height)).tap()

@@ -562,8 +562,9 @@ void App::subview_panel(Box b, bool navigator) {
                 if (scale <= 0)
                     return;
                 auto x = (e.position.x - r.x - r.w / 2) / scale, y = (e.position.y - r.y - r.h / 2) / scale;
-                pan = {-paper_transform.x.x * x - paper_transform.y.x * y,
-                       -paper_transform.x.y * x - paper_transform.y.y * y};
+                const ui::Point anchor{paper.x + paper.w / 2, paper.y + paper.h / 2};
+                const auto selected = paper_transform.map({anchor.x + x, anchor.y + y});
+                pan = {anchor.x - selected.x, anchor.y - selected.y};
                 s.invalidate(Canvas);
                 redraw(NavigatorImage);
             } else if (v.pick_color && drag.tool != Tool::Hand && !space_modifier() && e.button != 2) {

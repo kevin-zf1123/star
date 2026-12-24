@@ -921,6 +921,8 @@ Json encode_layout(const StudioLayout& layout) {
             e["propertyCategories"] = true;
         if (v.keep_in_focus)
             e["keepInFocus"] = true;
+        if (v.kind == Panel::Document && v.independent_document)
+            e["independentDocument"] = true;
         if (auto it = layout.orbs.find(id); it != layout.orbs.end()) {
             const auto& ball = it->second;
             e["orb"] = {{"relative", {ball.relative.x, ball.relative.y}},
@@ -954,6 +956,8 @@ Json encode_layout(const StudioLayout& layout) {
         if (v.kind == Panel::Subview) {
             e["imageId"] = v.image_id;
             e["syncScroll"] = v.sync_view;
+            e["includeSubfolders"] = v.include_subfolders;
+            e["allProjects"] = v.all_projects;
             e["rotation"] = v.rotation;
             e["mirrorX"] = v.mirror_x;
             e["mirrorY"] = v.mirror_y;
@@ -1036,6 +1040,7 @@ StudioLayout decode_layout(const Json& j) {
         check(it != known.end());
         PanelView view{it->kind};
         view.keep_in_focus = p.value("keepInFocus", false);
+        view.independent_document = view.kind == Panel::Document && p.value("independentDocument", false);
         view.compact = p.value("compact", false);
         view.vertical = p.value("vertical", false);
         view.slider_left = p.value("sliderLeft", false);
@@ -1068,6 +1073,8 @@ StudioLayout decode_layout(const Json& j) {
         if (view.kind == Panel::Subview) {
             view.image_id = p.value("imageId", std::uint64_t{});
             view.sync_view = p.value("syncScroll", false);
+            view.include_subfolders = p.value("includeSubfolders", true);
+            view.all_projects = p.value("allProjects", false);
             view.rotation = std::remainder(p.value("rotation", 0.), 360.);
             check(std::isfinite(view.rotation));
             view.mirror_x = p.value("mirrorX", false);

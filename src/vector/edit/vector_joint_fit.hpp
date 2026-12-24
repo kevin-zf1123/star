@@ -4,6 +4,9 @@
 #include <vector>
 
 namespace retas::vector_joint_detail {
+// Special junctions must be local even with a long correction interval
+// or a large endpoint pairing gap. Coordinates are in sixteenths of a pixel.
+inline constexpr int junction_radius = 4 * 16;
 struct JoinBoundary {
     int line{}, subcurve{};
     bool start{};

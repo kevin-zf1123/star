@@ -345,7 +345,7 @@ void App::film(Rect b) {
                         }
                     }
                 if (std::ranges::find(refs, id, &Reference::id) != refs.end())
-                    glyph(cell, {box.x + 3, box.y + 2, 16, 16}, Glyph::Bulb, ui::Color::rgb(0xffc637), 15);
+                    light_table_badge(cell, {box.x + 3, box.y + 2, 16, 16});
             }
         }
         if (grid.rail) {

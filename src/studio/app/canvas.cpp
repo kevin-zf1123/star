@@ -145,13 +145,22 @@ std::optional<DrawingId> App::adjacent(int direction) const {
     }
     return {};
 }
+const Drawing& App::paper_owner() const {
+    // A nested momentary preview still belongs to the original table.
+    const auto owner = paging_source.value_or(preview_source.value_or(0));
+    if (owner && owner != project.active_id() && !project.blank() && !motion) {
+        const auto drawings = project.drawings();
+        if (auto it = std::ranges::find(drawings, owner, &Drawing::id); it != drawings.end())
+            return *it;
+    }
+    return project.active();
+}
 std::vector<Reference> App::reference_targets() const {
     auto id = project.active_id();
     if (!id || project.blank() || light_hidden || motion)
         return {};
     if (in_light_page())
-        return project.paging_references(paging_source.value_or(preview_source.value_or(0)),
-                                         preferences_.table.initial);
+        return project.paging_references(paper_owner().id, preferences_.table.initial);
     auto refs = project.references_for(id);
     if (auto previous = preferences_.held.find(SettingsArea::Light);
         previous != preferences_.held.end() && preferences_.table.automatic) {
@@ -395,8 +404,10 @@ void App::position_paper(ui::Rect viewport) {
         paper = {};
         return;
     }
-    const auto width = playback ? clip.width : project.active().document->data.base.width();
-    const auto height = playback ? clip.height : project.active().document->data.base.height();
+    // Keep the table's viewport fixed even for a differently sized sheet.
+    const auto* sheet = playback ? nullptr : &paper_owner();
+    const auto width = playback ? clip.width : sheet->document->data.base.width();
+    const auto height = playback ? clip.height : sheet->document->data.base.height();
     auto stage = viewport.inset(std::min({22.f, viewport.w / 4, viewport.h / 4}));
     const bool portrait_swap = orientation_turns % 2 != 0;
     const auto fit_scale = std::min(double(stage.w) / (portrait_swap ? height : width),
@@ -433,6 +444,34 @@ void App::position_paper(ui::Rect viewport) {
     paper_transform = {{c * sx, sn * sx}, {-sn * sy, c * sy}, {}};
     auto transformed = paper_transform.map(center);
     paper_transform.offset = {center.x - transformed.x, center.y - transformed.y};
+    if (playback || sheet->id == project.active_id())
+        return;
+
+    // This single map drives the full image, live ink, damage rectangles
+    // and pointer unmapping. Keep zoom in paper.w so pen radii and snap
+    // distances continue to be measured in the active cel's pixels.
+    const auto placement = project.paging_transform(sheet->id);
+    const auto& m = placement.m;
+    if (m[6] || m[7] || m[8] <= 0)
+        return;
+    const auto& active = project.active().document->data.base;
+    const double unit = paper.w / width;
+    const double length = std::hypot(m[0], m[3]);
+    const auto scale = float(unit * length / m[8]);
+    if (!(scale > 0) || !std::isfinite(scale))
+        return;
+    const auto start = paper_transform.map({float(paper.x + unit * m[2] / m[8]), float(paper.y + unit * m[5] / m[8])});
+    auto axis = [&](double x, double y) {
+        return ui::Point{float((paper_transform.x.x * x + paper_transform.y.x * y) / length),
+                         float((paper_transform.x.y * x + paper_transform.y.y * y) / length)};
+    };
+    paper.w = active.width() * scale;
+    paper.h = active.height() * scale;
+    paper.x = center.x - paper.w / 2;
+    paper.y = center.y - paper.h / 2;
+    paper_transform = {axis(m[0], m[3]), axis(m[1], m[4]), {}};
+    const auto origin = paper_transform.map({paper.x, paper.y});
+    paper_transform.offset = {start.x - origin.x, start.y - origin.y};
 }
 void App::reset_view() {
     last_fit_scale = 0;
@@ -544,11 +583,11 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     const auto sample = !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear;
     const bool flipping = paper_deck && paper_deck->slot.fan && !paper_deck->pages.empty() &&
                           paper_deck->slot.owner == current.id && paper_deck->serial == project_serial;
-    if (angle == 0 && !flipping) {
-        // display_rgba produces opaque paper. Only its lower shadow shows.
-        // Leave a device pixel under the sheet for fractional edge coverage.
-        const auto h = std::min(paper.h, 3.f + 1.f / painter.scale());
-        painter.box({paper.x, paper.y + paper.h + 3 - h, paper.w, h}, {0, 0, 0, .18f});
+    if (paper_transform.x.y == 0 && paper_transform.y.x == 0 && !flipping) {
+        // Leave a device pixel under the displayed sheet for fractional edge coverage.
+        const auto edge = paper_transform.bounds(paper);
+        const auto h = std::min(edge.h, 3.f + 1.f / painter.scale());
+        painter.box({edge.x, edge.y + edge.h + 3 - h, edge.w, h}, {0, 0, 0, .18f});
     }
     auto refs = references();
     std::vector<CompositeSource> next{{blank ? project.key(current.id) : it->second.key, blank ? 0 : 100}};

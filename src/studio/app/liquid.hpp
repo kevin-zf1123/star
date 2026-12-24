@@ -113,6 +113,9 @@ struct SwitchChoice {
     bool enabled{true};
     std::string tip;
 };
+struct SwitchTint {
+    ui::Color accent, ink;
+};
 struct SwitchView {
     ui::Switch control;
     ui::Id widget{};

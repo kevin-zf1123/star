@@ -1,5 +1,7 @@
 #include "app.hpp"
 #include "../media/clip.hpp"
+#include "../project/package.hpp"
+#include "retas/batch_image_codec.hpp"
 #include "support.hpp"
 #include "../../src/tools/process_geometry.hpp"
 #include "../../src/tools/object_targets.hpp"
@@ -6107,6 +6109,37 @@ struct Run {
         layout();
     }
     void gallery_folders() {
+        stage = "filter direct pictures at the external folder root";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        const auto view = a.panels.layout.first(Panel::Subview);
+        auto& gallery_state = a.browsers[view];
+        gallery_state.directory = tmp / "loose-refs";
+        gallery_state.linked = {gallery_state.directory / "root.png", gallery_state.directory / "A/1.png",
+                                gallery_state.directory / "A/B/2.png", gallery_state.directory / "AA/3.png"};
+        a.browse_group(view, "external");
+        layout();
+        auto grid = [&] { return a.browser_images.grids.at(view).items; };
+        require(grid()->size() == 4, "missing external images");
+        click(a.panels.control(view, BrowserRulesButton).value());
+        click(BrowserRuleNested);
+        require(!s().get(BrowserRuleNested).selected, "subfolder switch did not turn off");
+        click(BrowserRuleCancel);
+        require(grid()->size() == 4, "cancel hid the contents of subfolders");
+        click(a.panels.control(view, BrowserRulesButton).value());
+        click(BrowserRuleNested);
+        click(BrowserRuleApply);
+        layout();
+        require(grid()->size() == 1 && grid()->front().name == "root.png", "root ignored Include subfolder contents");
+        a.browse_group(view, "external/A");
+        layout();
+        require(grid()->size() == 1 && grid()->front().name == "1.png", "sibling leaked into folder");
+        a.gallery_action(view, "nested");
+        layout();
+        require(grid()->size() == 2, "subfolder toggle ignored descendants or included a sibling");
+        a.browsers.erase(view);
+        a.panels.layout.panels.at(view).subview_mode = SubviewMode::Drawing;
+        layout();
         stage = "persistent folders and directory import";
         auto dir = tmp / "loose-refs";
         fs::create_directory(dir);
@@ -6493,6 +6526,114 @@ struct Run {
         browse_layered_reference();
         gallery_folders();
     }
+    void root_artwork() {
+        stage = "open JPEG, PSD and CLIP from folder and ZIP roots";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        const auto folder = tmp / "cut-root", zip = tmp / "cut-root.zip";
+        auto source = cut();
+        source.finish_cut(source.publish_cut(folder, animation, true).get());
+        (void)source.publish_clip(folder / "Board.clip", animation, false).get();
+        auto page = make_document(64, 40);
+        auto codecs = default_batch_image_codecs();
+        const auto* jpeg = codecs.find("jpg");
+        require(jpeg && jpeg->encode, "missing JPEG encoder");
+        write_file_atomic(folder / "Cover.JPG", jpeg->encode("jpg", page, {}, {}));
+        Writer psd;
+        psd.raw(ascii("8BPS"));
+        psd.u16(1);
+        psd.data.resize(12);
+        psd.u16(3);
+        psd.u32(8);
+        psd.u32(16);
+        psd.u16(8);
+        psd.u16(3);
+        psd.u32(0);
+        psd.u32(0);
+        psd.u32(0);
+        psd.u16(0);
+        for (auto channel : {230, 50, 10})
+            psd.data.insert(psd.data.end(), 8 * 16, std::uint8_t(channel));
+        write_file_atomic(folder / "Sketch.psd", psd.data);
+        StarPackage::create(zip)->publish(folder);
+        for (const auto& path : {folder, zip}) {
+            const bool packed = path == zip;
+            a.load(Project::open(path, a.opts.open));
+            const auto original = a.project_serial;
+            const auto id = a.project.active_id();
+            layout();
+            wait_for_drawings();
+            click(FileMode);
+            for (auto file : {"Cover.JPG", "Sketch.psd", "Board.clip"}) {
+                const auto name = fs::path(file);
+                stage = "double-click " + utf8(path.filename() / name);
+                for (unsigned i = 0; i < 4 && (a.file_view.scan.valid() || a.file_view.dirty); ++i) {
+                    if (a.file_view.scan.valid())
+                        a.file_view.scan.wait();
+                    a.poll_file_views();
+                    layout();
+                }
+                auto rows = a.file_view.rows;
+                require(rows && a.file_view.directory.empty(), "root directory not displayed");
+                const auto found = std::ranges::find(*rows, name, &ProjectFiles::Entry::name);
+                require(found != rows->end(), "missing loose file");
+                for (unsigned tap : {1u, 2u}) {
+                    const auto box = s().bounds(FileRows);
+                    P pt{box.x + 53, box.y + 18 + 37 * float(found - rows->begin())};
+                    require(s().hit(pt) == FileRows, "file not in visible rows");
+                    for (auto phase : {Input::Down, Input::Up}) {
+                        // Touch may have no click count. Some mouse backends
+                        // only supply the double-click on the second press.
+                        ui::Event e{phase, packed ? Device::Touch : Device::Mouse, 22};
+                        e.position = pt;
+                        e.button = 1;
+                        e.clicks = packed ? 0 : phase == Input::Down ? tap : 1;
+                        s().dispatch(e);
+                    }
+                    if (tap == 1) {
+                        layout();
+                        require(!a.opening.valid() && a.file_view.selected == name, "single tap opened the file");
+                    }
+                }
+                require(a.opening.valid(), "root double-click did not dispatch an open");
+                a.opening.wait();
+                a.idle();
+                layout();
+                if (a.project_serial == original)
+                    throw std::runtime_error("Root file failed to open: " + a.status);
+                wait_for_drawings();
+                require(!a.file_view.open && a.project.editable(), "root file was not editable in main canvas");
+                if (name.extension() == ".clip") {
+                    require(a.project.clip_file() && a.project.sheet() && a.project.frame_count() == 93,
+                            "CLIP lost its timeline");
+                    require(packed ? a.project.requires_clip_copy() && a.project.source_path().empty()
+                                   : a.project.source_path() == fs::canonical(folder / name),
+                            "CLIP save target did not match its storage");
+                    if (packed) {
+                        a.save(false);
+                        layout();
+                        require(a.cut.page == CutPage::ClipSave && !a.cut.job.valid(),
+                                "save wrote into the ZIP extraction directory");
+                        a.cut_page(CutPage::None);
+                        layout();
+                    }
+                } else {
+                    const auto& data = a.project.active().document->data;
+                    require(!a.project.sheet() && data.active_plane()->raster &&
+                                data.active_plane()->raster->depth == 32 &&
+                                data.base.width() == (name.extension() == ".psd" ? 16 : 64) &&
+                                (!packed || a.project.import_origin().empty()),
+                            "root image decoded incorrectly");
+                }
+                a.close_session();
+                a.focus_project(original);
+                layout();
+                require(a.project_serial == original && a.project.active_id() == id && a.file_view.open,
+                        "closing the child did not return to the original file manager");
+            }
+            click(FileMode);
+        }
+    }
     void project_files() {
         stage = "project files, drop targets, conflict dialogs and cel numbers";
         a.set_compact(false);
@@ -6618,6 +6759,35 @@ struct Run {
         settle();
         require(s().get(FilePath).accessible_name == utf8(fs::canonical(path)),
                 "file manager leaked extraction directory");
+        stage = "open a loose image from the ZIP root in the main workspace";
+        const auto serial_before = a.project_serial;
+        for (unsigned tap : {1u, 2u}) {
+            for (auto phase : {Input::Down, Input::Up}) {
+                ui::Event e{phase, Device::Mouse, 49};
+                e.position = pos("25.png");
+                e.button = 1;
+                e.clicks = tap;
+                s().dispatch(e);
+            }
+            if (tap == 1) {
+                layout();
+                require(!a.opening.valid() && state.selected == "25.png", "first click did not just select");
+            }
+        }
+        require(a.opening.valid(), "double-click at archive root did not open a document");
+        a.opening.wait();
+        a.idle();
+        layout();
+        wait_for_drawings();
+        require(a.project_serial != serial_before && a.project.editable() && !a.file_view.open &&
+                    a.project.active().document->data.active_plane()->raster->pixel(20, 3) == Pixel::rgba8(255, 82, 61),
+                "root image did not open as editable RGB art");
+        a.close_session();
+        a.focus_project(serial_before);
+        layout();
+        settle();
+        require(a.project_serial == serial_before && a.file_view.open && a.project.key(selected) == selection,
+                "opening the root file lost the cut or its unsaved ink");
         click(FileNew);
         text("Target");
         click(FileConfirm);
@@ -11536,6 +11706,151 @@ struct Run {
         click(15307);
         require(labels() == "123456", "film transfer from UI");
     }
+    void independent_document() {
+        stage = "Opt+N editing with the panels attached to the original drawing";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        a.keys = InputProfile::read({}, a.options);
+        a.select_tool(Tool::Pen);
+        layout();
+        wait_for_drawings();
+        const auto source = a.project_serial;
+        const auto initial = a.project.active_id();
+        const auto timing = a.panels.layout.first(Panel::Timing);
+        const auto sub = a.panels.layout.first(Panel::Subview);
+        auto current = [&] { return s().get(a.panels.control(timing, 211).value()).text; };
+        const auto initial_label = current();
+        key(Key('N'), ui::Alt);
+        auto extra = a.active_view;
+        require(extra && s().contains(DocumentIndependent), "new window has no independent control");
+        click(DocumentIndependent, Device::Mouse);
+        require(a.independent_view(extra), "window did not opt out of panel following");
+        a.seek(6);
+        layout();
+        wait_for_drawings();
+        auto next = a.project.active_id();
+        require(next != initial && current() == initial_label, "timeline followed the extra canvas");
+        a.advance_switches(Clock::now() + 300ms);
+        image("window-independent");
+        auto ink = center(s().bounds(Canvas));
+        pointer(Input::Down, Device::Pen, ink);
+        pointer(Input::Move, Device::Pen, {ink.x + 13, ink.y});
+        pointer(Input::Up, Device::Pen, {ink.x + 34, ink.y + 4});
+        layout();
+        require(a.active_view == extra && a.project.active_id() == next && count() == 1 &&
+                    !a.project.drawing(initial).document->can_undo() && current() == initial_label,
+                "ink landed on the panel owner");
+        click(a.panels.control(timing, 216).value(), Device::Mouse);
+        require(a.active_view == 0 && a.frame == 3 && a.documents.at(extra).frame == 6,
+                "timeline action targeted the unlinked view");
+        auto owner_label = current();
+        a.browse_group(sub, "project");
+        layout();
+        a.focus_document(extra);
+        layout();
+        auto other = Project::create(121, 77, 144, 2, false);
+        const auto other_id = other.active_id();
+        a.open_project(std::move(other));
+        layout();
+        s().paint();
+        const auto other_serial = a.project_serial;
+        const auto original_generation = a.parked.at(source).project.sheet()->state_generation();
+        for (unsigned i = 0; i < 3; ++i) {
+            a.idle();
+            layout();
+            s().invalidate();
+            s().paint();
+        }
+        require(a.parked.at(source).project.sheet()->state_generation() == original_generation,
+                "rendering linked panels edited the original sheet");
+        require(a.active_view == extra && other_serial != source && a.project.active_id() == other_id &&
+                    current() == owner_label && a.browser_images.grids.contains(sub),
+                "opening a different project changed the linked timeline or gallery");
+        auto& grid = a.browser_images.grids.at(sub);
+        require(grid.items->size() == 4 && grid.items->front().serial == source, "wrong project in bound subview");
+        // The first click must dispatch against the owner even across cuts.
+        click(a.panels.control(timing, 216).value(), Device::Mouse);
+        require(!a.active_view && a.project_serial == source && a.frame == 6,
+                "cross-project timeline action went to the editor");
+        a.focus_document(extra);
+        layout();
+        click(DocumentIndependent, Device::Mouse);
+        require(!a.independent_view(extra) && current() != owner_label && a.project_serial == other_serial,
+                "relink did not immediately follow the new document");
+        stage = "current versus all projects in the gallery";
+        a.browse_group(sub, "project");
+        layout();
+        auto visible = [&] { return a.browser_images.grids.at(sub).items; };
+        require(visible()->size() == 2, "current-project filter included parked drawings");
+        click(a.panels.control(sub, BrowserRulesButton).value());
+        require(s().contains(BrowserRuleNested) && s().get(BrowserRuleNested).selected,
+                "missing subfolder switch in gallery settings");
+        click(BrowserRuleAll);
+        a.advance_switches(Clock::now() + 300ms);
+        image("gallery-scope");
+        click(BrowserRuleApply);
+        layout();
+        const auto list = visible();
+        require(list->size() == 6, "gallery did not list both open cuts");
+        image("gallery-open-projects");
+        auto foreign = std::ranges::find(*list, next, &BrowserItem::drawing);
+        require(foreign != list->end() && foreign->serial == source, "cross-project gallery lost its source");
+        a.choose_picture(sub, *foreign);
+        layout();
+        auto until = Clock::now() + 5s;
+        while (a.parked.at(source).requested.contains(next) && Clock::now() < until) {
+            a.update_previews();
+            std::this_thread::yield();
+        }
+        auto picture = a.browser_source(sub);
+        require(picture && picture->width == 300 && picture->height == 180 && a.project_serial == other_serial,
+                "viewing a parked file changed the active cut or lost the full preview");
+        a.drop_picture({other_id, ReferenceScope::Drawing}, *foreign, {}, {});
+        a.update_deck();
+        require(a.pinning.valid(), "foreign drawing was attached as a local ID");
+        a.pinning.wait();
+        a.update_deck();
+        const auto pinned = a.project.references(ReferenceScope::Drawing);
+        require(pinned.size() == 1 && pinned.front().id != next &&
+                    vector_line_plane_references(*a.project.drawing(pinned.front().id).document->data.active_plane())
+                            .size() == 1,
+                "reference from another project lost unsaved ink");
+        const auto unseen = std::ranges::find(*list, initial, &BrowserItem::drawing);
+        require(unseen != list->end(), "missing non-visible drawing from parked project");
+        a.choose_picture(sub, *unseen);
+        layout();
+        until = Clock::now() + 5s;
+        while (a.parked.at(source).requested.contains(initial) && Clock::now() < until) {
+            a.update_previews();
+            std::this_thread::yield();
+        }
+        require(a.browser_source(sub) && a.browser_source(sub)->width == 300,
+                "parked drawing with no document window did not get a full preview");
+        a.browse_group(sub, "library");
+        layout();
+        a.update_previews();
+        require(!a.parked.at(source).cache.at(initial).picture,
+                "returning to the grid retained a full-size parked drawing");
+        click(a.panels.control(sub, BrowserRulesButton).value());
+        click(BrowserRuleCurrent);
+        click(BrowserRuleApply);
+        require(visible()->size() == 2 &&
+                    std::ranges::all_of(*visible(), [&](const auto& entry) { return entry.serial == other_serial; }),
+                "current-project filter kept foreign cels");
+        a.browse_group(sub, "library");
+        layout();
+        require(a.gallery_action(sub, "currentProject"), "current project not reachable from a library");
+        layout();
+        require(a.browsers.at(sub).group == "project" && visible()->size() == 2,
+                "project menu selected a scope but left an unrelated library visible");
+        a.close_session();
+        layout();
+        require(a.project_serial == source, "closing a view lost its panel owner");
+        a.focus_document(0);
+        a.choose_layout(StudioLayout::standard());
+        layout();
+    }
     void documents() {
         stage = "multiple projects, drawing and sheet views";
         a.set_compact(false);
@@ -13746,16 +14061,23 @@ struct Run {
         space(Input::KeyDown);
         require(a.space_held && !a.motion, "hold modifier ignored");
         space(Input::KeyDown, true);
-        space(Input::KeyUp, false, 501);
+        space(Input::KeyUp, false, 101);
         require(!a.space_held && !a.motion, "releasing space as a modifier started playback");
         a.keys.menu.erase(a.keys.menu.begin());
+        // Keyboard adapters without platform timestamps use the same limit.
+        space(Input::KeyDown);
+        require(a.space_playback.has_value(), "untimed space test did not arm");
+        a.space_playback->stamp = 0;
+        a.space_playback->down = Clock::now() - 101ms;
+        space(Input::KeyUp);
+        require(!a.motion && !a.space_held, "untimed hold toggled playback");
         a.keys.flags &= ~16u;
         auto timeline = a.panels.layout.first(Panel::Timing);
         auto play = a.panels.control(timeline, 214);
         if (play)
             s().focus(*play);
         space(Input::KeyDown);
-        space(Input::KeyUp, false, 501);
+        space(Input::KeyUp, false, 101);
         require(!a.motion, "long space activated a focused workspace button");
         a.keys.flags |= 16u;
         a.keys.assign({0, 0, 8, tool_tag(Tool::Hand)});
@@ -13767,7 +14089,7 @@ struct Run {
         layout();
         space(Input::KeyDown);
         require(!a.motion && a.space_held, "space-down started playback");
-        space(Input::KeyUp, false, 500);
+        space(Input::KeyUp, false, 100);
         wait_motion();
         require(a.playing, "short tap did not start playback");
         s().paint();
@@ -13807,7 +14129,7 @@ struct Run {
         space(Input::KeyUp);
         require(a.playing && !a.dragging, "custom view chord stopped playback");
         space(Input::KeyDown);
-        space(Input::KeyUp, false, 501);
+        space(Input::KeyUp, false, 101);
         require(a.playing && !a.space_held, "long space paused playback");
         present_exposure(4);
         a.playing = true;
@@ -14803,13 +15125,58 @@ struct Run {
                     "release discarded the pager size");
             return resized;
         };
+        stage = "fill the flipper, crop at its bounds and identify light-table references";
+        const auto previous_thumbs = std::exchange(a.preferences_.timeline_thumbnails, true);
+        a.register_neighbors();
+        display();
+        wait_for_drawings();
+        auto check_film = [&](bool vertical, bool overflow) {
+            a.pager_tick(Clock::now() + 1s);
+            s().invalidate();
+            const auto frame = s().paint();
+            const auto box = bounds(id);
+            const auto thumb = a.preview_hint(home, a.appearance.crop_film);
+            const auto current = std::ranges::find_if(
+                frame.draws, [&](auto& op) { return op.image == thumb && op.clip.contains(center(box)); });
+            require(thumb && current != frame.draws.end(), "missing flipper thumbnail");
+            const auto r = current->rect;
+            require(std::abs(r.w / r.h - float(thumb->width) / thumb->height) < .001f, "flipper distorted the cel");
+            require(std::abs(vertical ? r.w - (box.w - 10) : r.h - (box.h - 70)) < .01f,
+                    "flipper reduced the cel to reserve space for its neighbors");
+            if (overflow)
+                require(vertical ? current->clip.h < r.h && std::abs(current->clip.h - (box.h - 70)) < .01f
+                                 : current->clip.w < r.w && std::abs(current->clip.w - (box.w - 10)) < .01f,
+                        "oversize cel was squeezed to fit");
+            auto badge = [&](ui::Rect region) {
+                return std::ranges::any_of(frame.draws, [&](const auto& op) {
+                    return op.fill == ui::Color::rgb(0xffe431) && op.border == ui::Color::rgb(0xd25f00) &&
+                           op.stroke >= 1 && region.contains(center(op.rect));
+                });
+            };
+            if (!overflow)
+                require(badge(box), "no filled light-table mark on adjacent cels");
+            require(badge(s().bounds(a.panels.control(desk.first(Panel::Timing), TimeStart).value())),
+                    "missing light-table mark on normal timeline");
+        };
+        check_film(false, false);
+        const auto cropped = resize(id, {0, 68});
+        check_film(false, true);
+        image("pager-full-width");
+        const auto near_edge = P{cropped.x + 11, center(cropped).y};
+        tap(near_edge);
+        require(a.project.active_id() == home, "tap inside a cropped cel picked an invisible neighbor");
         stage = "resize and rotate the standard pager";
-        auto large = resize(id, {47, 27});
+        auto large = resize(id, {47, -41});
         tap({large.x + large.w - 57, large.y + 17});
         auto vertical = bounds(id);
         require(vertical.w == large.h && vertical.h == large.w, "rotation changed the chosen pager dimensions");
-        auto final = resize(id, {9, 12});
+        const auto short_strip = resize(id, {25, 190 - vertical.h});
+        check_film(true, true);
+        image("pager-full-height");
+        auto final = resize(id, {-16, vertical.h + 12 - short_strip.h});
+        check_film(true, false);
         image("panel-pager");
+        a.preferences_.timeline_thumbnails = previous_thumbs;
         tap({final.x + final.w - 19, final.y + 17});
         require(!pages.handles.contains(id), "standard pager did not close");
         menu();
@@ -14848,6 +15215,92 @@ struct Run {
         menu();
         require(pages.handles.empty(), "panel menu did not hide the pager");
     }
+    void temporary_light_drawing() {
+        stage = "paint on a smaller, registered raster cel with a temporary shortcut";
+        auto project = Project::create(360, 240, 144, 2, false);
+        const auto owner = project.active_id(), ref = project.drawings().back().id;
+        auto& target = *project.drawing(ref).document;
+        target = Document(make_document(128, 96, 32, 144));
+        project.reference(std::array{ref});
+        auto registration = project.reference_info(ref).value();
+        registration.pose = {0, 1.5, 235, 24};
+        require(project.configure_reference(registration), "set shared registration");
+        a.load(std::move(project));
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.reset_view();
+        a.select_tool(Tool::Brush);
+        a.options.brush.sampling_on = false;
+        a.options.brush.width_px = 5;
+        layout();
+        wait_for_drawings();
+        s().paint();
+        const auto view = a.transform_view();
+        auto at = [&](double x) {
+            // y=32 in the raster becomes x=187 on the table after a 90° turn.
+            auto p = view.map({187, 24 + x * 1.5});
+            return P{float(p.x), float(p.y)};
+        };
+        a.light_page(1, true);
+        require(a.preview_source == owner && a.project.active_id() == ref, "temporary preview target");
+        wait_for_drawings();
+        require(std::abs(a.paper.w / 128 - a.last_fit_scale * 1.5) < .001, "refitted the reference as a new canvas");
+        pointer(Input::Down, Device::Pen, at(28), 25);
+        pointer(Input::Move, Device::Pen, at(52), 25);
+        a.return_preview();
+        require(a.pending_return && a.project.active_id() == ref, "modifier release interrupted a stroke");
+        pointer(Input::Move, Device::Pen, at(75), 25);
+        pointer(Input::Up, Device::Pen, at(92), 25);
+        require(a.project.active_id() == owner && !a.in_light_page() && !a.pending_return &&
+                    a.transform_view() == view && !a.project.active().document->can_undo(),
+                "temporary flip did not restore its original view");
+        auto& pixels = *target.data.active_plane()->raster;
+        require(target.can_undo() && pixels.pixel(44, 32).a && pixels.pixel(68, 32).a && !pixels.pixel(32, 68).a,
+                "raster stroke missed the registration before or after modifier release");
+
+        // A small video marker below the drawing stays fixed on the table.
+        MediaClip under;
+        under.file = tmp / "table-mark.mov";
+        under.info = {1., 8, 8, false};
+        under.x = 184;
+        under.y = 80;
+        under.width = under.height = 8;
+        auto id = a.project.media().add(under);
+        auto frame = std::make_shared<media::VideoFrames>();
+        frame->serial = a.project_serial;
+        frame->revision = a.project.media().revision();
+        frame->fps = a.project.frame_rate();
+        frame->frame = a.frame;
+        auto mark = std::make_shared<ui::Image>(1, 1);
+        mark->rgba = {255, 0, 0, 255};
+        frame->pictures[id] = mark;
+        a.video_frame = frame;
+        auto red = [&](int x, int y) {
+            std::array<PreviewPixel, 1> patch{};
+            a.apply_media(patch, {x, y, 1, 1});
+            return patch[0].a && patch[0].r > patch[0].g;
+        };
+        require(red(187, 84), "missing table mark before flipping");
+        a.light_page(1, true);
+        require(red(40, 32), "reference movie moved with a flipped sheet");
+        a.project.media().remove(id);
+        a.video_frame.reset();
+        layout();
+        wait_for_drawings();
+        s().paint();
+        const auto navigator = a.panels.control(a.panels.layout.first(Panel::Navigator), NavigatorImage);
+        require(navigator && s().contains(*navigator), "missing navigation view");
+        const auto point = center(s().bounds(*navigator));
+        pointer(Input::Down, Device::Mouse, point);
+        pointer(Input::Up, Device::Mouse, point);
+        s().paint();
+        const auto centered = a.transform_view().map({64, 48});
+        const auto goal = center(a.canvas_view);
+        require(std::hypot(centered.x - goal.x, centered.y - goal.y) < .001,
+                "navigator ignored the displayed registration offset");
+        a.return_preview();
+        a.reset_view();
+    }
     void compact_flipper() {
         stage = "compact track and reference flipper";
         a.load(example_cut());
@@ -14878,18 +15331,54 @@ struct Run {
         require(s().hit(mid) == id, "pager center not reachable");
         pointer(Input::Down, Device::Touch, mid, 6);
         pointer(Input::Move, Device::Touch, scrub(1), 6);
-        require(state.drag && state.drag->index != state.drag->start_index, "dwell did not enter a new page");
-        state.drag->resting_since -= 1100ms;
-        a.pager_tick(Clock::now());
-        require(state.drag->keep_page, "stationary track page did not latch");
+        require(state.drag && project.active_id() != home, "slow drag did not reach another page");
+        state.drag->began -= 2500ms;
+        a.pager_tick(Clock::now() + 2s);
+        pointer(Input::Up, Device::Touch, scrub(1), 6);
+        require(!state.drag && project.active_id() == home, "waiting on a cel disabled the spring");
+        layout();
+        auto assert_latch = [&](Id tab, bool keep) {
+            a.advance_switches(Clock::now() + 300ms);
+            const auto segment = s().bounds(tab);
+            const auto bounds = s().bounds(s().get(s().get(tab).parent).parent);
+            const auto yellow = ui::Color::rgb(0xffce36);
+            auto gold = [&](ui::Color c) { return c.r == yellow.r && c.g == yellow.g && c.b == yellow.b; };
+            bool active = false, outlined = false;
+            for (const auto& op : s().paint().draws) {
+                if (gold(op.fill) && segment.contains(center(op.rect)))
+                    active = true;
+                if (gold(op.border) && op.stroke > 0 && op.rect.contains(center(bounds)))
+                    outlined = true;
+                require(!(op.stroke && op.rect.contains(center(bounds)) && op.rect.h >= bounds.h - 4 &&
+                          op.rect.w >= bounds.w - 4 && bounds.contains(center(op.rect)) &&
+                          std::abs(center(op.rect).y - center(bounds).y) < 1 && op.rect.w < bounds.w + 2),
+                        "flipper drew a whole-panel outline");
+            }
+            require(active == keep, "selected flipper mode did not indicate keep on release");
+            require(outlined == keep, "current cel did not indicate keep on release");
+        };
+        const auto selected_mode = center(s().bounds(14512));
+        const auto other_mode = center(s().bounds(14513));
+        pointer(Input::Down, Device::Touch, selected_mode, 36);
+        pointer(Input::Move, Device::Touch, other_mode, 36);
+        pointer(Input::Up, Device::Touch, selected_mode, 36);
+        if (a.rebuild)
+            layout();
+        assert_latch(14512, false);
+        click(14512);
+        assert_latch(14512, true);
+        pointer(Input::Down, Device::Touch, mid, 6);
+        pointer(Input::Move, Device::Touch, scrub(1), 6);
         image("pager-keep");
         pointer(Input::Move, Device::Touch, scrub(2), 6);
-        require(!state.drag->keep_page, "moving to another page kept the previous timer");
-        state.drag->resting_since -= 1100ms;
+        require(state.drag && a.frame == start + 2, "kept flipper stopped accepting new pages");
         state.drag->began -= 1600ms;
         const auto target = project.active_id();
         pointer(Input::Up, Device::Touch, scrub(2), 6);
-        require(!state.drag && state.back.empty() && project.active_id() == target, "held page sprang back");
+        require(!state.drag && state.back.empty() && project.active_id() == target, "selected page sprang back");
+        layout();
+        click(14512);
+        assert_latch(14512, false);
         a.seek(start);
         layout();
         s().paint();
@@ -14952,14 +15441,55 @@ struct Run {
         pointer(Input::Down, Device::Touch, through, 28);
         pointer(Input::Up, Device::Touch, through, 28);
         require(project.light_display().show_all, "through button on a light pager");
+        // Independent table and canvas rotations. The second cel is also
+        // mirrored and has different horizontal and vertical magnification.
+        a.zoom = 1.12;
+        a.pan = {12, -9};
+        a.angle = -11;
+        a.flip_x = true;
+        a.position_paper(a.canvas_view);
+        const auto owner_view = a.transform_view();
+        a.preferences_.table.original = false;
+        before.front().pose = {.64, .48, 320, -160};
+        before.back().pose = {.72, -.54, -48, 315};
+        before.back().flip_x = true;
+        before.back().warp = {{1, 0, 0, 0, .85, 40.5, 0, 0, 1}};
+        require(project.configure_references(before), "set the neighbors' registration");
+        auto position = [&](double x, double y) {
+            const auto& ref = project.active_id() == before.front().id ? before.front() : before.back();
+            if (ref.flip_x)
+                x = 960 - x;
+            auto dest = owner_view.map(ref.pose.map(ref.warp.map({x, y})));
+            return P{float(dest.x), float(dest.y)};
+        };
+        auto check_registration = [&] {
+            wait_for_drawings();
+            s().invalidate(Canvas);
+            const auto frame = s().paint();
+            const auto draw = std::ranges::find(frame.draws, a.assembled, &ui::Draw::image);
+            require(a.assembled && draw != frame.draws.end(), "flipped sheet not painted");
+            for (auto q : {P{300, 220}, P{480, 360}, P{550, 175}}) {
+                const auto placed = position(q.x, q.y);
+                const auto shown = draw->transform.map(
+                    {draw->rect.x + q.x * draw->rect.w / 960, draw->rect.y + q.y * draw->rect.h / 540});
+                require(std::hypot(placed.x - shown.x, placed.y - shown.y) < .001,
+                        "the flipped cel lost its light-table rotation or position");
+            }
+        };
         a.keys.paging_enabled = true;
         a.dispatch_shortcut("STUDIO_TOGGLE_PAGING");
         a.dispatch_shortcut("STUDIO_DIGIT_2");
         require(project.active_id() == before.front().id && a.reference_targets().size() == 2,
                 "F paging omitted original or registered neighbor");
+        s().paint();
+        check_registration();
         a.toggle_page_others();
         require(a.reference_targets().empty() && project.active_id() == before.front().id,
                 "F single-sheet paging affected front drawing");
+        check_registration();
+        a.dispatch_shortcut("STUDIO_DIGIT_3");
+        require(project.active_id() == before.back().id, "numeric paging skipped the second registration");
+        check_registration();
         a.toggle_page_others();
         a.dispatch_shortcut("STUDIO_LIGHT_EXIT");
         require(project.active_id() == home && project.references() == before, "F did not restore original table");
@@ -14973,27 +15503,74 @@ struct Run {
                     std::ranges::find(other, project.active_id(), &Reference::id) == other.end(),
                 "through scrub active identity");
         auto held = project.active_id();
-        s().paint();
-        auto pen = P{paper.x + paper.w * .51f, paper.y + paper.h * .61f};
-        pointer(Input::Down, Device::Pen, pen, 24);
-        pointer(Input::Move, Device::Pen, {pen.x + 18, pen.y + 38}, 24);
-        pointer(Input::Up, Device::Pen, {pen.x + 21, pen.y + 42}, 24);
+        // The touch and pen may arrive in one batch, before a repaint.
+        const auto first_pt = position(430, 320);
+        const auto last_pt = position(510, 345);
+        const auto prior = count();
+        const auto pen_options = a.options.pen;
+        a.options.pen.sampling = a.options.pen.magnet = false;
+        pointer(Input::Down, Device::Pen, first_pt, 24);
+        require(a.gesture && a.guide_start && std::hypot(a.guide_start->x - 430, a.guide_start->y - 320) < .001,
+                "first pen event used the previous sheet's coordinates");
+        check_registration();
+        // With smoothing off, Stylos starts the stored span at the first
+        // distinct drag coordinate. The press was checked above.
+        pointer(Input::Move, Device::Pen, position(432, 321), 24);
+        pointer(Input::Move, Device::Pen, position(470, 332.5), 24);
+        pointer(Input::Up, Device::Pen, last_pt, 24);
+        a.options.pen = pen_options;
+        const auto& data = project.active().document->data;
+        const auto& layer = data.layers.at(data.current_layer);
+        const auto paths = brush::drawing_strokes(layer, std::size_t(layer.current_plane));
+        require(paths.size() == prior + 1 && !paths.back().spans.empty(), "one pen contact must add one line");
+        const auto& ink = paths.back().spans;
+        require(std::abs(ink.front().x0 - 432 * 16) <= 1 && std::abs(ink.front().y0 - 321 * 16) <= 1 &&
+                    std::abs(ink.back().x1 - 510 * 16) <= 1 && std::abs(ink.back().y1 - 345 * 16) <= 1,
+                "registered screen positions were recorded in the wrong drawing coordinates");
         require(project.drawing(held).document->can_undo() && s().captured() == page,
                 "pen up cancelled the held light-table reference");
         pointer(Input::Up, Device::Touch, right, 11);
         a.preferences_.table = prev_table;
         require(project.active_id() == home && project.references() == before, "light-table spring lost registrations");
+        require(a.transform_view() == owner_view && !project.active().document->can_undo(),
+                "spring return changed the owner's view or ink");
+        // Pick a previous neighbor from the timeline. It has a table of its
+        // own, even though it still appears in the preceding flipper list.
+        a.activate(held);
+        project.reference(std::array{home}, ReferenceScope::Drawing);
+        auto reversed = *project.reference_info(home, ReferenceScope::Drawing);
+        reversed.pose = {1, 0, 56, -12};
+        require(project.configure_reference(reversed), "configure reverse registration");
+        layout();
+        s().paint();
+        const auto left = P{at.x + line.w * .23f, at.y};
+        pointer(Input::Down, Device::Touch, at, 16);
+        pointer(Input::Move, Device::Touch, left, 16);
+        require(a.paging_source == held && project.active_id() == home,
+                "the light pager reused a previous drawing's table");
+        const auto landed = a.transform_view().map({200, 150});
+        const auto expected = owner_view.map({256, 138});
+        require(std::hypot(landed.x - expected.x, landed.y - expected.y) < .001, "stale reverse registration");
+        pointer(Input::Up, Device::Touch, left, 16);
+        a.dispatch_shortcut("STUDIO_LIGHT_EXIT");
+        a.activate(home);
+        layout();
+        s().paint();
+        click(14513);
+        assert_latch(14513, true);
         pointer(Input::Down, Device::Touch, at, 13);
         pointer(Input::Move, Device::Touch, right, 13);
-        require(state.drag && project.active_id() != home, "reference dwell did not start");
-        state.drag->began -= 1300ms;
-        state.drag->resting_since -= 1100ms;
-        a.pager_tick(Clock::now());
-        require(state.drag->keep_page, "reference dwell did not light the current border");
+        require(state.drag && project.active_id() != home, "light-table drag did not reach a reference");
+        state.drag->began -= 500ms;
         const auto reference = project.active_id();
         pointer(Input::Up, Device::Touch, right, 13);
         require(!a.paging_source && state.back.empty() && project.active_id() == reference,
                 "reference did not become the working drawing");
+        require(a.transform_view() == owner_view, "promoted cel retained a temporary light-table pose");
+        layout();
+        click(14513);
+        assert_latch(14513, false);
+        a.reset_view();
         a.activate(home);
         layout();
         s().paint();
@@ -18714,6 +19291,7 @@ int main(int argc, char** argv) {
                     r.light_properties();
                     r.material_layers();
                 } else if (on_files) {
+                    r.root_artwork();
                     r.project_files();
                     r.unlink_files_and_cancel_exposures();
                     r.combined_timeline();
@@ -18739,6 +19317,8 @@ int main(int argc, char** argv) {
                     r.dual_gallery(r.tmp / "subview.clip");
                     r.first_clip_timeline();
                 } else if (on_open_ui) {
+                    r.documents();
+                    r.independent_document();
                     r.compact_progress();
                     r.image_open_routes();
                 } else if (on_play_ui) {
@@ -18766,7 +19346,9 @@ int main(int argc, char** argv) {
                     r.pen_diagnostics();
                     r.folders_and_mattes();
                     r.interactive_controls();
+                    r.standard_flipper();
                     r.compact_flipper();
+                    r.temporary_light_drawing();
                     r.combined_timeline();
                     r.pan_every_track();
                     r.sync_and_order();

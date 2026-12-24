@@ -126,8 +126,16 @@ ui::Picture App::preview_hint(DrawingId id, bool content, unsigned edge) {
     return c.hint = std::move(image);
 }
 void App::request(DrawingId id, bool urgent, bool thumbnail_only) {
+    request(*this, id, urgent, thumbnail_only);
+}
+void App::request(ProjectSession& source, DrawingId id, bool urgent, bool thumbnail_only) {
+    auto& project = source.project;
+    auto& recording = source.recording;
+    auto& requested = source.requested;
+    auto& prepared = source.prepared;
+    auto& cache = source.cache;
     const auto k = project.key(id);
-    if (id == project.active_id() && !thumbnail_only)
+    if (&source == this && !in_panel_context && id == project.active_id() && !thumbnail_only)
         edits.observe(project_serial, project.active());
     if (recording && !thumbnail_only)
         recording->observe(project.drawing(id), id == project.active_id());
@@ -278,6 +286,30 @@ void App::prefetch_drawings() {
     frames->prefetch_film(keys);
 }
 void App::update_previews() {
+    // The active cut has its own LRU. A parked cut only lends full images
+    // to visible subviews and document windows, including unsaved cels.
+    std::erase_if(browser_images.borrowed, [&](const auto& key) {
+        const auto [serial, id] = key;
+        auto other = parked.find(serial);
+        if (other == parked.end())
+            return true;
+        for (const auto& [_, item] : browser_images.detail)
+            if (item.serial == serial && item.drawing == id)
+                return false;
+        for (const auto& [_, pos] : documents)
+            if (pos.serial == serial && !pos.sheet && !pos.hidden && pos.drawing == id)
+                return false;
+        auto& source = other->second;
+        if (auto it = source.cache.find(id); it != source.cache.end()) {
+            auto& c = it->second;
+            if (source.recording && source.recording->pending(c.key))
+                return false;
+            c.picture.reset();
+            c.updates.clear();
+            std::vector<PreviewPixel>{}.swap(c.pixels);
+        }
+        return true;
+    });
     prefetch_drawings();
     // A prepared cel can have only a thumbnail. A seek, a visibility change
     // or a bank switch can make it necessary at full resolution again, even
@@ -304,7 +336,8 @@ void App::update_previews() {
             visible.push_back({*id, 0, false});
     }
     for (const auto& [view, item] : browser_images.detail)
-        if (item.drawing && std::ranges::find(visible, item.drawing, &Reference::id) == visible.end())
+        if (item.drawing && (!item.serial || item.serial == project_serial) &&
+            std::ranges::find(visible, item.drawing, &Reference::id) == visible.end())
             visible.push_back({item.drawing, 0, false});
     if (subview && std::ranges::find(visible, *subview, &Reference::id) == visible.end())
         visible.push_back({*subview, 0, false});

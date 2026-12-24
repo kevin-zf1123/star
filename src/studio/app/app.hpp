@@ -652,6 +652,13 @@ struct App : ProjectSession {
     bool checkpoint_group(bool force, bool quit, bool discard);
     std::uint64_t next_serial{};
     ui::Id active_view{}, document_parent{};
+    ui::Id linked_view{}, previous_linked{};
+    bool in_panel_context{};
+    std::set<ui::Id> linked_widgets;
+    bool independent_view(ui::Id) const;
+    void set_independent_view(ui::Id, bool);
+    void with_panel_document(const std::function<void()>&);
+    void follow_document(ui::Id);
     ui::Point document_origin{};
     void open_project(Project);
     bool focus_existing(const fs::path&);
@@ -953,7 +960,7 @@ struct App : ProjectSession {
     void show_pager_snap(ui::Id);
     ui::Id finish_timing_drag(ui::Id, ui::Point, bool vertical, std::optional<ui::Id> target = {});
     void switch_row(ui::Id key, ui::Id parent, ui::Rect, std::vector<SwitchChoice>, std::size_t selected,
-                    ui::Id view = 0);
+                    ui::Id view = 0, std::optional<SwitchTint> tint = {});
     void glass_toggle(ui::Id, ui::Id, ui::Rect, std::string, bool, std::function<void()>, bool enabled = true,
                       std::string tip = {}, ui::Id owner = 0, std::optional<Glyph> icon = {});
     void advance_switches(Clock::time_point);
@@ -1088,6 +1095,7 @@ struct App : ProjectSession {
     void exit_bindings(std::function<void()> after = {});
     void save_all();
     bool in_light_page() const { return bool(paging_source || preview_source); }
+    const Drawing& paper_owner() const;
     void register_selection();
     std::optional<ui::Key> preview_key;
     unsigned preview_modifiers{};
@@ -1891,6 +1899,7 @@ struct App : ProjectSession {
     void new_from_clipboard();
     void insert_picture_layer(DrawingId, const std::string&, const DocumentData&);
     void request(DrawingId, bool urgent, bool thumbnail_only = false);
+    void request(ProjectSession&, DrawingId, bool urgent, bool thumbnail_only);
     ui::Picture preview_hint(DrawingId, bool content = false, unsigned edge = 0);
     struct LayerTiles {
         std::uint64_t serial{};
@@ -2093,6 +2102,7 @@ struct App : ProjectSession {
     std::optional<BrowserEditor> browser_editor;
     void browser_settings(ui::Rect);
     void open_browser_settings(ui::Id);
+    void gallery_scope(ui::Id, bool nested, bool all_projects);
     std::string browser_scope(const BrowserView&) const;
     bool picture_browser(ui::Id, ui::Rect, bool, std::string&);
     void open_reference_folder(ui::Id);
@@ -2585,6 +2595,11 @@ enum : ui::Id {
     BrowserRuleClear,
     BrowserRuleBody,
     BrowserRuleGlobal,
+    BrowserRuleNested,
+    BrowserRuleProjects,
+    BrowserRuleCurrent,
+    BrowserRuleAll,
+    DocumentIndependent = 20306,
     BrowserScrub = 23240,
     BrowserTimePage,
     BrowserTimeReadout,

@@ -211,8 +211,7 @@ void App::sheet_grid(Id parent, Box rect) {
                             else {
                                 paint_version_marks(p, b, project, *target);
                                 if (std::ranges::find(lights, *target, &Reference::id) != lights.end())
-                                    glyph(p, {b.x + 1, b.y + (b.h - 18) / 2, 18, 18}, Glyph::Bulb,
-                                          Color::rgb(dark ? 0xffce4e : 0xc87900), 16);
+                                    light_table_badge(p, {b.x + 2, b.y + (b.h - 16) / 2, 16, 16});
                                 if (auto it = std::ranges::find(selection, *target); it != selection.end())
                                     p.text({b.x + b.w - 20, b.y + 1, 19, b.h - 2},
                                            std::to_string(it - selection.begin() + 1), active ? c.on_accent : c.accent,

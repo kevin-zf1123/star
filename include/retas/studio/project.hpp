@@ -416,6 +416,7 @@ class Project {
     void accept_timelines(const TimelineRevision&, const std::filesystem::path&);
     friend struct ProjectFiles;
     friend struct EditObservers;
+    friend struct PanelDocumentScope;
     void note_file(const std::filesystem::path&);
     friend struct MoviePlan;
     friend class SessionArchive;
@@ -423,6 +424,8 @@ class Project {
     friend class StrokeQueue;
     friend class SessionHistory;
     std::shared_ptr<StarPackage> package_;
+    // A temporary CLIP can link to media beside it in the same archive.
+    std::shared_ptr<void> import_lease_;
     std::shared_ptr<const Bytes> clip_bytes_;
     std::shared_ptr<const media::ClipLayout> clip_layout_;
     std::optional<ClipPaper> clip_paper_{ClipPaper{}};
@@ -535,7 +538,7 @@ public:
     static Project create_single(const CutSpec&, OpenOptions = {});
     static Project picture(DocumentData, std::string title, bool paper, OpenOptions = {});
     bool simplified_picture() const { return simplified_picture_; }
-    void detach_import();
+    void detach_import(std::shared_ptr<void> lease = {});
     static Project from_animation(ImportedAnimation, OpenOptions = {});
     const std::filesystem::path& import_origin() const { return imported_from_; }
     static Project create_cut(const CutSpec&, OpenOptions = {});
@@ -547,6 +550,9 @@ public:
     std::uint64_t mapping_revision() const { return mapping_generation_; }
     bool requires_package_copy() const;
     bool packed() const { return bool(package_); }
+    // Keep extracted members readable through asynchronous import. Their
+    // paths are temporary and must never become independent save targets.
+    std::shared_ptr<void> package_lease() const { return package_; }
     bool folder_project() const { return packed() || (!root_.empty() && source_ == root_); }
     bool can_add_timeline() const { return sheet() || editable() || folder_project(); }
     bool first_sheet_pending() const { return folder_project() && sheet() && sheet_path_.empty(); }
@@ -755,6 +761,8 @@ public:
     bool light_modified() const { return light_version() != stored_light_; }
     void set_light_defaults(bool show_all, const std::set<int>& steps);
     std::vector<Reference> references_for(DrawingId owner) const;
+    // Active cel pixel edges to the starting sheet, even in single-sheet mode.
+    Homography paging_transform(DrawingId owner) const;
     std::vector<Reference> paging_references(DrawingId owner, unsigned owner_opacity) const;
     std::vector<Reference> references() const;
     // Serialize publication per destination. Finish on the editing thread.

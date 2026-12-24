@@ -37,7 +37,9 @@ bool same_dock(const Layout& a, const Layout& b) {
             const auto& left = a.panels.at(tab);
             const auto& right = b.panels.at(tab);
             if (left.vertical != right.vertical || left.compact != right.compact ||
-                left.keep_in_focus != right.keep_in_focus || left.kind != right.kind)
+                left.keep_in_focus != right.keep_in_focus || left.independent_document != right.independent_document ||
+                left.include_subfolders != right.include_subfolders || left.all_projects != right.all_projects ||
+                left.kind != right.kind)
                 return false;
         }
     }
@@ -72,6 +74,9 @@ void restore_layout(App& app, Layout& other, bool orbs) {
             data.vertical = panel.vertical;
             data.compact = panel.compact;
             data.keep_in_focus = panel.keep_in_focus;
+            data.independent_document = panel.independent_document;
+            data.include_subfolders = panel.include_subfolders;
+            data.all_projects = panel.all_projects;
             next.panels.insert_or_assign(id, std::move(data));
         }
     };

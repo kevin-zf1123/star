@@ -169,28 +169,42 @@ void App::insert_film(const LightSlot& slot, DrawingId id, std::optional<Referen
     refresh_light();
 }
 void App::drop_picture(LightSlot slot, const BrowserItem& item, ui::Picture shown, std::shared_ptr<void> lease) {
+    std::shared_ptr<DocumentData> snapshot;
     if (item.drawing && !shown) {
-        insert_film(slot, item.drawing, {});
-        return;
+        if (!item.serial || item.serial == project_serial) {
+            insert_film(slot, item.drawing, {});
+            return;
+        }
+        auto* source = session(item.serial);
+        if (!source)
+            return;
+        // A cross-project registration owns the edit at drop time, including
+        // ink that has never been saved to the source file.
+        snapshot = std::make_shared<DocumentData>(source->project.drawing(item.drawing).document->data);
     }
     auto* record = item.record ? gallery.library.find(item.record) : nullptr;
     auto token = record ? record->locator : Bytes{};
     auto asset = utf8(item.file);
-    const bool selected_view = bool(shown);
-    if (selected_view)
+    if (snapshot)
+        asset = "drawing/" + std::to_string(item.serial) + "/" + std::to_string(item.drawing);
+    if (shown)
         asset += "#view";
     image_pins.push_back({project_serial, slot, item.name,
                           [file = item.file, token = std::move(token), asset = std::move(asset),
-                           lease = std::move(lease), shown = std::move(shown)] {
-                              auto access = media::resolve(file, token);
-                              auto extension = ascii_lower(utf8(access.file.extension()));
+                           lease = std::move(lease), shown = std::move(shown), snapshot = std::move(snapshot)] {
                               DocumentData data;
-                              if (shown)
+                              if (snapshot)
+                                  data = std::move(*snapshot);
+                              else if (shown)
                                   data = media::reference_pixels(*shown);
-                              else if (extension == ".cel" || extension == ".dga")
-                                  data = decode_cel(read_file(access.file));
-                              else
-                                  data = media::reference_document(access.file);
+                              else {
+                                  auto access = media::resolve(file, token);
+                                  auto extension = ascii_lower(utf8(access.file.extension()));
+                                  if (extension == ".cel" || extension == ".dga")
+                                      data = decode_cel(read_file(access.file));
+                                  else
+                                      data = media::reference_document(access.file);
+                              }
                               storage_detail::optimize(data);
                               auto bytes = std::make_shared<const Bytes>(storage_detail::encode_edit_source(data));
                               return ImagePin{Version{asset, 1, std::move(bytes)}, std::move(data)};
@@ -204,6 +218,17 @@ bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing
     if (!target) {
         close_deck();
         return false;
+    }
+    ui::Picture foreign;
+    if (external && external->serial && external->serial != project_serial) {
+        auto* source = session(external->serial);
+        if (!source)
+            return false;
+        if (source->project.packed())
+            lease = source->project.package_lease();
+        if (auto it = source->cache.find(drawing); it != source->cache.end())
+            foreign = it->second.picture ? it->second.picture : it->second.thumb;
+        drawing = 0;
     }
     if (target->fan && drawing && !origin)
         if (auto existing = project.reference_info(drawing))
@@ -228,7 +253,7 @@ bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing
         hint.transform = paper_transform;
         hint.origin = origin;
         hint.moving = drawing;
-        hint.image = shown;
+        hint.image = shown ? shown : foreign;
         hint.title = external ? external->name : drawing ? project.drawing(drawing).name : tr("browser.files");
         if (!hint.image && external)
             for (auto& [key, img] : browser_images.loaded)

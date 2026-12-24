@@ -1023,12 +1023,6 @@ void App::time_grid(Box b) {
                         content.box({area.x, area.y + area.h - 3, area.w, 3}, c.accent, 1);
                 }
                 if (anchor) {
-                    if (!lights.empty()) {
-                        auto target = project.displayed(which, row, f);
-                        if (target && std::ranges::find(lights, *target, &Reference::id) != lights.end())
-                            glyph(content, {r.x + 1, r.y + (r.h - 13) / 2, 13, 13}, Glyph::Bulb, Color::rgb(0xffc637),
-                                  13);
-                    }
                     content.box(p.pixel_bounds(grid.portrait ? Box{area.x, area.y, area.w, 1.8f}
                                                              : Box{area.x, area.y, 1.8f, area.h}),
                                 selected ? c.on_accent
@@ -1060,6 +1054,7 @@ void App::time_grid(Box b) {
                     number.x += anchor ? 3 : 0;
                     number.w -= (anchor ? 3 : 0) + (can_resize && last ? 3 : 0);
                 }
+                const auto before_thumbnail = number.x;
                 if (anchor && preferences_.timeline_thumbnails && area.w >= 35 && area.h >= 18) {
                     if (auto source = project.displayed(which, row, f)) {
                         auto c = cache.find(*source);
@@ -1073,6 +1068,24 @@ void App::time_grid(Box b) {
                             content.image(thumb, image);
                             number.x += width;
                             number.w -= width;
+                        }
+                    }
+                }
+                if (anchor && !lights.empty()) {
+                    const auto target = draft ? std::optional{draft->at(f)} : project.displayed(which, row, f);
+                    if (target && std::ranges::find(lights, *target, &Reference::id) != lights.end()) {
+                        // Draw over the thumbnail, reserving number space when there is no image.
+                        const auto side = std::min({13.f, area.w - 3, area.h - 3});
+                        const auto x = area.x + (grid.portrait ? 1.f : 3.f);
+                        const bool narrow = number.x == before_thumbnail && number.w < side + 10;
+                        light_table_badge(content,
+                                          {x, narrow ? area.y + 1 : area.y + (area.h - side) * .5f, side, side});
+                        if (number.x == before_thumbnail && !narrow) {
+                            number.x += side;
+                            number.w -= side;
+                        } else if (narrow && number.h > side + 9) {
+                            number.y += side;
+                            number.h -= side;
                         }
                     }
                 }

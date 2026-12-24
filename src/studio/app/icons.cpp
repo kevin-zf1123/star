@@ -973,6 +973,27 @@ struct Ink {
     }
 };
 }  // namespace
+void light_table_badge(ui::Painter& p, ui::Rect b) {
+    // A registration mark, distinct from the monochrome bulb action. Keep
+    // the orange rim at least one device pixel thick over a bright drawing.
+    constexpr auto yellow = ui::Color::rgb(0xffe431), orange = ui::Color::rgb(0xd25f00);
+    const auto side = std::min(b.w, b.h);
+    const auto pixel = 1.f / p.scale();
+    if (side < 6 * pixel)
+        return;
+    const auto x = b.x + b.w * .5f;
+    const auto y = b.y + (b.h - side) * .5f;
+    const auto rim = std::max(pixel, side * .095f);
+    const auto head = p.pixel_bounds({x - side * .365f, y + side * .035f, side * .73f, side * .73f});
+    p.box(p.pixel_bounds({x - .18f * side, y + .57f * side, .36f * side, side * .27f}), orange, rim);
+    p.box(head, yellow, head.w * .5f, orange, rim);
+    p.box(p.pixel_bounds({x - .145f * side, y + .89f * side, .29f * side, rim}), orange, rim * .5f);
+    if (side >= 12 * pixel) {
+        const auto apex = ui::Point{x, y + side * .52f};
+        p.line({x - side * .11f, y + side * .4f}, apex, orange, rim * .82f);
+        p.line(apex, {x + side * .11f, y + side * .4f}, orange, rim * .82f);
+    }
+}
 void glyph(ui::Painter& p, ui::Rect b, Glyph g, ui::Color c, float size) {
     const auto s = std::min({b.w, b.h, size});
     const float pixels = std::round(s * p.scale());
