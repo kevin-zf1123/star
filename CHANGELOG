@@ -6,7 +6,7 @@ Drawings and filters
 - Add filters to layers and folders. Open the filter button to reorder the stack, change settings, paint or link a mask for each effect, compare the preview and apply the edit with one undo step.
 - Use adjustable curves, levels, color correction, blurs, sharpening, noise, distortion, borders, screentones, line extraction, texture and layer color. An adjustment layer processes the image beneath it.
 - Read supported native CLIP adjustments, layer effects and fill settings. Keep editable STAR overrides in working files. Special effects can look different in other editors.
-- Reuse unchanged source tiles and intermediate images during saves and filter previews. Both 8× binary line formats use the same physical tile size as the rest of the drawing.
+- Prepare full-size color layers in parallel for filter previews. Reuse unchanged source tiles and intermediate images during saves and filter previews. Both 8× binary line formats use the same physical tile size as the rest of the drawing.
 
 Delivery
 - Choose File > Export for stills, layered copies, video, image sequences, animated images, OpenToonz scenes and timing files.

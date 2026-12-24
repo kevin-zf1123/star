@@ -5,6 +5,7 @@
 #include "../vector/vector_direct_context.hpp"
 #include "layer_composite.hpp"
 #include "effect_render.hpp"
+#include "parallel.hpp"
 #include <mutex>
 #include "stroke_projection.hpp"
 #include "../vector/render/stroke_coverage.hpp"
@@ -619,6 +620,35 @@ PreviewPixel native_helper_pixel(PreviewPixel destination, const Source& source,
     return {std::uint8_t(after.r >> 8), std::uint8_t(after.g >> 8), std::uint8_t(after.b >> 8),
             std::uint8_t(after.a >> 8)};
 }
+// The caller clips both axes to the destination and the source tile.
+void render_color_rows(PreviewImage& image, const Source& source, Area clipped, std::stop_token stop) {
+    const auto bounds = image.bounds();
+    auto output = image.writable_pixels();
+    for (auto y = clipped.top; y < clipped.bottom; ++y) {
+        if (stop.stop_requested())
+            throw std::runtime_error("Floating helper render cancelled");
+        auto offset = std::size_t(y - bounds.y) * bounds.width;
+        for (auto x = clipped.left; x < clipped.right;) {
+            const auto row = source.raster->read_row8(int(x - source.x), int(y - source.y));
+            const auto count = std::min(row.count, int(clipped.right - x));
+            auto* dest = output.data() + offset + std::size_t(x - bounds.x);
+            if (row.a && source.native_helper) {
+                // Native mask coverage rounds differently from ordinary RGBA.
+                for (int i = 0; i < count; ++i)
+                    if (const auto a = row.a[i * row.stride])
+                        dest[i] = stylos260::fixed_mask_behind(dest[i], source.fixed, a, 8, source.density);
+            } else if (row.a) {
+                for (int i = 0; i < count; ++i) {
+                    const auto k = i * row.stride;
+                    const auto a = std::uint8_t(row.a[k] * (source.density + 1) >> 8);
+                    if (a)
+                        dest[i] = preview_behind(dest[i], {row.r[k], row.g[k], row.b[k], a});
+                }
+            }
+            x += count;
+        }
+    }
+}
 void render_source(PreviewImage& image, const Source& source, std::uint64_t& work, Raster* helper = nullptr,
                    std::uint64_t* storage = nullptr, std::array<int, 2> helper_origin = {}, std::stop_token stop = {}) {
     if (source.text_masks) {
@@ -667,7 +697,15 @@ void render_source(PreviewImage& image, const Source& source, std::uint64_t& wor
         intersect(area(image.bounds()), {source.x, source.y, source.x + source.width, source.y + source.height});
     if (request.empty())
         return;
-    const int tile_side = 256 / source.scale;
+    const int tile_side = Raster::tile_side / source.scale;
+    const bool rows = source.scale == 1 && source.raster->depth == 32 && source.raster->can_edit() &&
+                      ((!source.native_helper && source.mode == Source::Mode::Normal) ||
+                       (source.native_helper && source.stylos_drawing_mask));
+    // Charge the exact clipped work on the caller. Sparse, non-overlapping
+    // tiles from one plane can run concurrently, while layers stay ordered.
+    const bool batch = rows && !helper && source.raster->tiles.size() >= 8 &&
+                       (request.right - request.left) * (request.bottom - request.top) >= 1024 * 1024;
+    std::vector<Area> jobs;
     const auto block = [&](TileCoord tile) {
         if (stop.stop_requested())
             throw std::runtime_error("Floating helper render cancelled");
@@ -687,43 +725,11 @@ void render_source(PreviewImage& image, const Source& source, std::uint64_t& wor
                 for (auto x = (clipped.left - helper_origin[0]) / 256;
                      x <= (clipped.right - 1 - helper_origin[0]) / 256; ++x)
                     materialize_helper(*helper, {int(x), int(y)}, *storage);
-        // Same-resolution editable planes have contiguous alpha rows. Read
-        // each 128-pixel working block once. Keep the native mask rounding
-        // separate from straight RGBA composition, including soft edges.
-        if (source.scale == 1 && source.raster->depth == 32 && source.raster->can_edit() &&
-            ((!source.native_helper && source.mode == Source::Mode::Normal) ||
-             (source.native_helper && source.stylos_drawing_mask))) {
-            for (auto y = clipped.top; y < clipped.bottom; ++y) {
-                if (stop.stop_requested())
-                    throw std::runtime_error("Floating helper render cancelled");
-                for (auto x = clipped.left; x < clipped.right;) {
-                    auto row = source.raster->read_row8(int(x - source.x), int(y - source.y));
-                    auto count = std::min<int>(row.count, int(clipped.right - x));
-                    if (row.a && source.native_helper) {
-                        for (int i = 0; i < count; ++i) {
-                            const auto a = row.a[i * row.stride];
-                            if (!a)
-                                continue;
-                            auto at = int(x + i);
-                            auto value = stylos260::fixed_mask_behind(image.pixel(at, int(y)), source.fixed, a, 8,
-                                                                      source.density);
-                            image.set_pixel(at, int(y), value);
-                        }
-                    } else if (row.a) {
-                        for (int i = 0; i < count; ++i) {
-                            auto k = i * row.stride;
-                            const auto a = std::uint8_t(row.a[k] * (source.density + 1) >> 8);
-                            if (!a)
-                                continue;
-                            auto at = int(x + i);
-                            auto sample = PreviewPixel{row.r[k], row.g[k], row.b[k], a};
-                            auto value = preview_behind(image.pixel(at, int(y)), sample);
-                            image.set_pixel(at, int(y), value);
-                        }
-                    }
-                    x += count;
-                }
-            }
+        if (rows) {
+            if (batch)
+                jobs.push_back(clipped);
+            else
+                render_color_rows(image, source, clipped, stop);
             return;
         }
         for (auto y = clipped.top; y < clipped.bottom; ++y) {
@@ -749,6 +755,9 @@ void render_source(PreviewImage& image, const Source& source, std::uint64_t& wor
     } else
         for (const auto& [tile, bytes] : source.raster->tiles)
             block(tile);
+    if (!jobs.empty())
+        canvas::parallel_tiles(jobs.size(), true, stop,
+                               [&](std::size_t i) { render_color_rows(image, source, jobs[i], stop); });
 }
 Source helper_source(Raster raster) {
     Source result;

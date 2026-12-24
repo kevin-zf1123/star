@@ -5,6 +5,7 @@
 #include "../../src/studio/media/spider.hpp"
 #include "../../src/studio/project/mask_links.hpp"
 #include "../../src/document/layer_groups.hpp"
+#include "../../src/canvas/effect_render.hpp"
 #include "../../src/io/cel/render_input.hpp"
 #include "../../src/io/cel/attached_effects.hpp"
 #include "retas/layer_plane.hpp"
@@ -94,6 +95,59 @@ void operations() {
     cancelled.request_stop();
     refused([&] { a.run(grid, stack, src, dst, 9, cancelled.get_token()); }, "cancelled effects published");
     std::cout << names.size() << " CPU operations and workflow snapshots verified\n";
+}
+void source_upload() {
+    constexpr int width = 1377, height = 1009;
+    auto data = make_document(width, height);
+    auto& layer = data.layers.front();
+    layer.common.x = -17;
+    layer.common.y = 29;
+    auto& raster = *data.active_plane()->raster;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width;) {
+            if (x == 512) {
+                x += Raster::tile_side;
+                continue;
+            }
+            auto run = raster.writable_row8(x, y);
+            for (int j = 0; j < run.count; ++j, ++x) {
+                run.r[j] = std::uint8_t(x);
+                run.g[j] = std::uint8_t(y);
+                run.b[j] = std::uint8_t(x + y);
+                run.a[j] = std::uint8_t(13 * x + 37 * y);
+            }
+        }
+    }
+    // Exercise native BGRA and editable planar storage in the same frame.
+    auto& tile = raster.tiles.at({1, 0});
+    tile = std::make_shared<Bytes>(*tile.native_block());
+    PreviewScene scene(data);
+    const auto image = scene.render_layers({0, 0, width, height});
+    for (int y = 0; y < height; y += 71) {
+        const auto band = scene.render_layers({0, y, width, std::min(71, height - y)});
+        require(std::equal(band.pixels().begin(), band.pixels().end(), image.pixels().begin() + y * width),
+                "strip and whole layer preparation differ");
+    }
+    std::vector<Word> words(image.pixels().size());
+    std::vector<std::uint8_t> bytes(4 * words.size());
+    canvas::effect_input(image, words);
+    canvas::effect_rgba(image, bytes);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const int u = x + 17, v = y - 29;
+            PreviewPixel expected;
+            if (v >= 0 && u < width && (u < 512 || u >= 768))
+                expected = preview_behind(
+                    {}, {std::uint8_t(u), std::uint8_t(v), std::uint8_t(u + v), std::uint8_t(13 * u + 37 * v)});
+            const auto i = y * width + x;
+            require(image.pixels()[i] == expected, "offset or missing source tile changed");
+            for (int c = 0; c < 4; ++c)
+                require(bytes[4 * i + c] == std::uint8_t(words[i] >> (c * 8)), "GPU and CPU source differ");
+        }
+    refused([&] { canvas::effect_rgba(image, std::span(bytes).subspan(1)); }, "invalid upload length");
+    std::stop_source cancel;
+    cancel.request_stop();
+    refused([&] { canvas::effect_rgba(image, bytes, cancel.get_token()); }, "cancelled upload was published");
 }
 void projection() {
     auto d = make_document(840, 480);
@@ -263,6 +317,7 @@ void persistence(const fs::path& dir) {
 int main() try {
     Temporary dir;
     operations();
+    source_upload();
     projection();
     persistence(dir.path);
     folder_filters(dir.path);

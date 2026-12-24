@@ -15,22 +15,34 @@ template <class F> void blocks(std::size_t size, std::stop_token stop, F f) {
             f(i);
     });
 }
+PreviewPixel input_pixel(PreviewPixel p) {
+    if (!p.a)
+        return {0, 0, 0, 0};
+    if (p.a == 255)
+        return p;
+    const auto straight = straight_color(p);
+    return {std::uint8_t(straight.r >> 8), std::uint8_t(straight.g >> 8), std::uint8_t(straight.b >> 8), p.a};
+}
 }  // namespace
 void effect_input(const PreviewImage& image, std::span<fx::Word> out, std::stop_token stop) {
-    auto& pixels = image.pixels();
+    const auto& pixels = image.pixels();
     if (pixels.size() != out.size())
         throw std::invalid_argument("fx.invalid");
     blocks(pixels.size(), stop, [&](std::size_t i) {
-        auto p = pixels[i];
-        if (!p.a) {
-            out[i] = 0;
-            return;
-        }
-        if (p.a < 255) {
-            auto straight = straight_color(p);
-            p = {std::uint8_t(straight.r >> 8), std::uint8_t(straight.g >> 8), std::uint8_t(straight.b >> 8), p.a};
-        }
+        const auto p = input_pixel(pixels[i]);
         out[i] = unsigned(p.r) | (unsigned(p.g) << 8) | (unsigned(p.b) << 16) | (unsigned(p.a) << 24);
+    });
+}
+void effect_rgba(const PreviewImage& image, std::span<std::uint8_t> out, std::stop_token stop) {
+    const auto& pixels = image.pixels();
+    if (out.size() % 4 || pixels.size() != out.size() / 4)
+        throw std::invalid_argument("fx.invalid");
+    blocks(pixels.size(), stop, [&](std::size_t i) {
+        const auto p = input_pixel(pixels[i]);
+        out[4 * i] = p.r;
+        out[4 * i + 1] = p.g;
+        out[4 * i + 2] = p.b;
+        out[4 * i + 3] = p.a;
     });
 }
 void effect_output(std::span<const fx::Word> data, PreviewImage& out, std::stop_token stop) {

@@ -8,7 +8,6 @@
 #include "retas/native_preference_host.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace retas::studio {
 namespace {
@@ -44,9 +43,7 @@ Picture pixels(const DocumentData& d, const PreviewOptions& o) {
     auto image = render(d, o);
     auto p = std::make_shared<Image>(d.base.width(), d.base.height());
     p->color_space = 1;
-    std::vector<fx::Word> rgba(image.pixels().size());
-    canvas::effect_input(image, rgba, o.edit_stop);
-    std::memcpy(p->rgba.data(), rgba.data(), p->rgba.size());
+    canvas::effect_rgba(image, p->rgba, o.edit_stop);
     return p;
 }
 Picture layer_mask(const Layer& layer, int w, int h, std::stop_token stop) {

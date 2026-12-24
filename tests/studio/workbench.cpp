@@ -2,6 +2,7 @@
 #include "film_catalog.hpp"
 #include "filter_editor.hpp"
 #include "../media/clip.hpp"
+#include "../media/spider.hpp"
 #include "../project/package.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "support.hpp"
@@ -7455,7 +7456,7 @@ struct Run {
         a.load(cut());
         layout();
     }
-    void measure_filters(bool all) {
+    void measure_filters(bool all, bool parameters) {
         stage = "full page filter editing";
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
@@ -7504,14 +7505,13 @@ struct Run {
                   << s().viewport().h << std::endl;
         const std::array typical{fx::Op::Brightness, fx::Op::HSL,    fx::Op::Gaussian, fx::Op::HighPass,
                                  fx::Op::Motion,     fx::Op::Median, fx::Op::Border,   fx::Op::Watercolor};
-        // Every filter has a continuously adjustable amount, even if the
-        // algorithm itself only offers a toggle or discrete choices.
-        const auto control = all ? ui::Id(FilterParam + 8 * 3) : ui::Id(FilterParam);
+        // The opacity pass measures reuse. The parameter pass instead
+        // changes the operation itself wherever it has a numeric control.
+        constexpr auto opacity = ui::Id(FilterParam + 8 * 3);
         for (auto& def : fx::catalog()) {
             const auto op = def.op;
-            if (!all && std::ranges::find(typical, op) == typical.end())
+            if (!all && !parameters && std::ranges::find(typical, op) == typical.end())
                 continue;
-            auto& field = def.fields.front();
             auto opened = Clock::now();
             a.menu_action("FX/" + std::string(def.key));
             layout();
@@ -7525,10 +7525,24 @@ struct Run {
             s().invalidate();
             present();
             auto first = ms(opened);
+            auto control = opacity;
+            if (!all) {
+                for (unsigned j = 0; j < def.count; ++j) {
+                    const auto id = FilterParam + 3 * j;
+                    if (s().contains(id) && s().get(id).kind == ui::Kind::Slider) {
+                        control = id;
+                        break;
+                    }
+                }
+            }
+            const auto field =
+                control == opacity ? fx::Field{"opacity", 0, 100, 100} : def.fields.at((control - FilterParam) / 3);
+            const int steps = std::clamp(int(std::round((field.high - field.low) / field.step)), 1, 4);
+            const float start = std::clamp(field.initial, field.low, field.high - field.step * steps);
             auto bounds = s().bounds(control);
             auto pen = [&](int i) {
-                auto value = field.initial + field.step * (i % (op == fx::Op::Median ? 3 : 5));
-                auto ratio = all ? (15 + i * 2) * .01f : (value - field.low) / (field.high - field.low);
+                auto value = start + field.step * (i % (steps + 1));
+                auto ratio = control == opacity ? (15 + i * 2) * .01f : (value - field.low) / (field.high - field.low);
                 return P{bounds.x + 8 + (bounds.w - 16) * ratio, center(bounds).y};
             };
             pointer(Input::Down, Device::Pen, pen(0));
@@ -7559,7 +7573,8 @@ struct Run {
             std::ranges::sort(samples);
             std::cout << "workspace " << def.key << " first=" << first << " p50=" << samples[16]
                       << " p95=" << samples[30] << " release=" << release << " apply=" << commit << " scene=" << paint
-                      << " submit=" << submission << " draws=" << n << " lenses=" << optical << std::endl;
+                      << " submit=" << submission << " draws=" << n << " lenses=" << optical << " input=" << field.label
+                      << std::endl;
             require(doc.can_undo(), "missing edit");
             a.close_filters(false);
             doc.undo();
@@ -7568,6 +7583,127 @@ struct Run {
             wait_for_drawings();
             layout();
         }
+    }
+    void filter_masks() {
+        stage = "paint, link and detach masks on filter nodes";
+        a.set_compact(false);
+        StudioLayout desk;
+        auto view = desk.make(Panel::Layers);
+        desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .29f);
+        a.choose_layout(std::move(desk));
+        auto project = Project::create(341, 241, 144, 2, false);
+        auto& doc = *project.active().document;
+        auto& source = *project.drawings().back().document;
+        auto update = [&](int x) {
+            source.transact("mark",
+                            [=](auto& d) { d.active_plane()->raster->set_pixel(x, 40, Pixel::rgba8(9, 8, 7)); });
+        };
+        update(21);
+        auto& layer = doc.data.layers.at(0);
+        layer.appearance.effects.nodes = {fx::make(fx::Op::Invert), fx::make(fx::Op::Gaussian)};
+        layer.common.x = -5;
+        layer.planes.at(0).raster->set_pixel(144, 120, Pixel::rgba8(11, 22, 33));
+        const auto original = *doc.data.active_plane()->raster;
+        a.load(std::move(project));
+        auto tick = [&] {
+            auto end = Clock::now() + 10s;
+            do {
+                a.poll_filters();
+                a.poll_masks(a);
+                if (a.rebuild)
+                    layout();
+                wait_for_drawings();
+                if (Clock::now() > end)
+                    throw std::runtime_error("filter mask did not settle");
+                std::this_thread::yield();
+            } while (a.masks.busy() || a.filter_task.valid() || (a.filter_editor && a.filter_editor->pending));
+            a.poll_filters();
+            layout();
+            s().paint();
+        };
+        auto open = [&](std::uint64_t folder = 0) {
+            a.open_filters(0, {}, 0, {}, false, folder);
+            tick();
+            require(s().contains(FilterPaintMask) && s().contains(FilterLinkMask), "filter mask controls missing");
+        };
+        auto& d = doc.data;
+        auto first = [&]() -> const auto& { return d.layers.at(0).appearance.effects.nodes.at(0); };
+        tick();
+        open();
+        click(FilterPaintMask, Device::Pen);
+        tick();
+        require(first().mask && first().mask_inverted && a.painting_mask(a.options.tool) &&
+                    a.mask_effect == fx::Target{0, 1},
+                "could not enter paint mode for a layer effect");
+        const auto clean = first().mask;
+        stroke(Device::Pen, .5f);
+        tick();
+        require(!first().mask->same_pixels(*clean) && !first().mask->tiles.empty() &&
+                    !d.layers.at(0).appearance.effects.nodes.at(1).mask && !d.layers.at(0).appearance.mask &&
+                    original.same_pixels(*d.active_plane()->raster),
+                "filter mask stroke landed on artwork or a sibling");
+        const auto painted = first().mask;
+        doc.undo();
+        require(first().mask->same_pixels(*clean), "painted filter mask did not undo");
+        doc.redo();
+        require(first().mask->same_pixels(*painted), "painted filter mask did not redo");
+        click(a.panels.control(view, 25632).value());
+        open();
+        click(FilterLinkMask);
+        require(a.mask_picker && a.mask_picker->edit.effect == fx::Target{0, 1} &&
+                    a.mask_picker->edit.source.link.kind == MaskSource::Kind::Drawing,
+                "filter mask picker lost its node or target");
+        click(27413);
+        tick();
+        require(first().mask_source && first().mask->pixel(21, 40).a == 65535 && !first().mask->pixel(26, 40).a,
+                "linked filter mask used moved layer coordinates");
+        update(22);
+        tick();
+        require(first().mask->pixel(22, 40).a == 65535, "new source pixels did not reach the live filter");
+        open();
+        click(FilterPaintMask);
+        tick();
+        require(!first().mask_source && first().mask->pixel(22, 40).a == 65535, "detaching discarded mask coverage");
+        click(a.panels.control(view, 25632).value());
+        update(23);
+        tick();
+        require(!first().mask->pixel(23, 40).a, "detached mask followed its former source");
+        doc.transact("folder", [](auto& data) {
+            auto& group = data.groups.emplace_back();
+            group.id = 106;
+            group.name = "Ink";
+            group.effects.nodes = {fx::make(fx::Op::Invert)};
+            data.layers.at(0).appearance.group = group.id;
+        });
+        a.refresh();
+        tick();
+        open(106);
+        click(FilterPaintMask);
+        tick();
+        const auto attached = first().mask;
+        require(a.mask_effect == fx::Target{106, 1} && a.painting_mask(a.options.tool),
+                "group effect was not the active mask target");
+        stroke(Device::Pen, .65f);
+        tick();
+        require(!d.groups.at(0).effects.nodes.at(0).mask->tiles.empty() && attached->same_pixels(*first().mask) &&
+                    original.same_pixels(*d.active_plane()->raster),
+                "group filter stroke changed the underlying layer");
+        click(a.panels.control(view, 25632).value());
+        open();
+        click(FilterStackRow + 3);
+        click(FilterApply);
+        tick();
+        const auto output = tmp / "Painted.spider";
+        write_file_atomic(output, *media::encode_spider(doc.data).bytes);
+        auto reopened = Project::open(output);
+        auto& saved = reopened.active().document->data;
+        auto& stack = saved.layers.front().appearance.effects.nodes;
+        auto& folder = saved.groups.at(0).effects.nodes.at(0);
+        require(!stack.at(0).mask && stack.at(1).op == fx::Op::Invert && stack.at(1).mask &&
+                    stack.at(1).mask->same_pixels(*attached) && !stack.at(1).mask_source && folder.mask_inverted &&
+                    folder.mask && folder.mask->same_pixels(*d.groups.at(0).effects.nodes.at(0).mask) &&
+                    original.same_pixels(*saved.active_plane()->raster),
+                "mask identity changed after reordering the stack and opening Spider");
     }
     void live_filters() {
         stage = "live full-size layer effects and editable output";
@@ -21168,7 +21304,9 @@ int main(int argc, char** argv) {
         const bool on_views = (argc == 4 || argc == 5) && std::string_view(argv[2]) == "--view-tools";
         const bool on_catalog = argc == 4 && std::string_view(argv[2]) == "--catalog";
         const bool all_filters = argc == 4 && std::string_view(argv[2]) == "--filter-matrix";
-        const bool measure_filters = all_filters || (argc == 4 && std::string_view(argv[2]) == "--filter-interaction");
+        const bool parameters = argc == 4 && std::string_view(argv[2]) == "--filter-parameters";
+        const bool measure_filters =
+            all_filters || parameters || (argc == 4 && std::string_view(argv[2]) == "--filter-interaction");
         const bool on_filters = argc == 4 && std::string_view(argv[2]) == "--filters";
         const bool on_files = argc == 4 && std::string_view(argv[2]) == "--files";
         const bool on_text = argc == 4 && std::string_view(argv[2]) == "--text";
@@ -21336,9 +21474,10 @@ int main(int argc, char** argv) {
                     r.light_properties();
                     r.material_layers();
                 } else if (measure_filters) {
-                    r.measure_filters(all_filters);
+                    r.measure_filters(all_filters, parameters);
                 } else if (on_filters) {
                     r.live_filters();
+                    r.filter_masks();
                 } else if (on_files) {
                     r.moved_recent();
                     r.root_artwork();
