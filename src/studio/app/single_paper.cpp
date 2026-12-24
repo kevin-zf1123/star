@@ -166,7 +166,7 @@ void App::single_paper_controls(Id body, float w) {
                          form.name = saved.name;
                          auto name = path_of(cut.fields[0]);
                          auto ext = ascii_lower(utf8(name.extension()));
-                         if (ext == ".clip" || ext == ".cel" || ext == ".dga")
+                         if (ext == ".clip" || ext == ".spider" || ext == ".cel" || ext == ".dga")
                              cut.fields[0] = utf8(name.replace_extension());
                      } else if (n) {
                          auto preset = screens[n - 1];

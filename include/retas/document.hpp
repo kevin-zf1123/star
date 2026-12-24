@@ -1,5 +1,6 @@
 #pragma once
 #include "drawing_effects.hpp"
+#include "effect_stack.hpp"
 #include "raster.hpp"
 #include "viewport.hpp"
 #include "selection.hpp"
@@ -209,16 +210,6 @@ const Raster* text_raster_cache(const Layer&, const Plane&, double dpi) noexcept
 // Inspect only the bounded Adjust wrapper discriminator; filter parameters and
 // derived LUTs are not decoded or changed. Nullopt means absent/malformed wrapper.
 std::optional<std::uint32_t> archived_adjust_filter_kind(const Plane& plane) noexcept;
-struct MaskSource {
-    enum class Kind : std::uint8_t { Layer, Group, Drawing };
-    enum class Channel : std::uint8_t { Alpha, Luma, Red, Green, Blue };
-    Kind kind{};
-    Channel channel{};
-    std::uint64_t id{};  // persistent per-document layer ID or folder ID
-    std::string track, drawing;
-    std::int8_t bank{-1};
-    bool operator==(const MaskSource&) const = default;
-};
 // A placed image retains its original pixels even when part of the
 // material lies outside the paper. The displayed raster is also the
 // guard against overwriting subsequent paint edits with an old source.
@@ -260,9 +251,11 @@ struct LayerAppearance {
     std::optional<MaskSource> mask_source;
     ScreenTone tone;
     std::shared_ptr<const ImageMaterial> material;
+    fx::Stack effects{};
     bool visible() const noexcept { return !group || (group_visible && group_opacity); }
     bool draws_effect() const noexcept {
-        return blend || clipped || monochrome || group || tone.enabled || (mask && mask_enabled);
+        return blend || clipped || monochrome || group || tone.enabled || (mask && mask_enabled) || effects.active() ||
+               effects.adjustment;
     }
     unsigned coverage(int x, int y) const {
         if (!mask || !mask_enabled)
@@ -372,6 +365,7 @@ struct LayerGroup {
     // A folder mask applies once to the composited folder, in page coordinates.
     std::shared_ptr<const Raster> mask{};
     bool mask_enabled{true}, mask_inverted{};
+    fx::Stack effects{};
     bool operator==(const LayerGroup&) const = default;
 };
 struct DocumentData {
@@ -399,6 +393,23 @@ struct DocumentData {
     Raster composite(int target_depth, std::stop_token stop) const;
     Raster composite(int target_depth, std::stop_token stop, bool white_background) const;
 };
+// A filter mask address is scoped to a snapshot. Never retain a pointer
+// into a graph across an undo, layer reorder or asynchronous publication.
+template <class D> auto* effect_at(D& d, std::size_t layer, fx::Target target) {
+    using Node = std::conditional_t<std::is_const_v<D>, const fx::Node, fx::Node>;
+    auto get = [&](auto& stack) -> Node* {
+        if (!target.ordinal || target.ordinal > stack.nodes.size())
+            return nullptr;
+        return &stack.nodes[target.ordinal - 1];
+    };
+    if (target.group) {
+        for (auto& group : d.groups)
+            if (group.id == target.group)
+                return get(group.effects);
+    } else if (layer < d.layers.size())
+        return get(d.layers[layer].appearance.effects);
+    return static_cast<Node*>(nullptr);
+}
 enum class SavePolicy { LegacyCanonical, ExactRaw };
 // PreserveCurrent is for operations retaining the same layer/plane objects
 // in the same order; retain their current selection and visibility on replay.

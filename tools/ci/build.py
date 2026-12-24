@@ -12,6 +12,7 @@ from dependencies import ROOT, SDK, run
 TESTS = (
     "paintman_document_history_contracts", "paintman_native_storage_contracts", "paintman_layer_plane_contracts",
     "retas_studio_appearance", "retas_studio_window", "retas_studio_package", "retas_studio_session",
+    "retas_studio_effects", "retas_studio_spider", "retas_studio_output",
     "retas_studio_clip", "retas_studio_decoder", "retas_studio_gesture",
     "retas_studio_processing", "retas_studio_timeline_move", "retas_studio_versions", "retas_studio_ink",
     "retas_studio_workbench", "retas_studio_configuration", "retas_studio_score_audio",

@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+// Uniform strides keep a subgroup's loads contiguous. Both axes keep
+// the centre when it ties. Other ties prefer the first sample in order.
+shared uint levels[16*72];
+void main(){
+    bool vertical=kind==9||kind==11;
+    bool greater=kind==10||kind==11;
+    bool water=op==57;
+    ivec2 delta=vertical?ivec2(0,1):ivec2(1,0);
+    ivec2 start=ivec2(gl_WorkGroupID.xy)*ivec2(16,8);
+    int radius=int(P.x);
+    ivec2 localID=ivec2(gl_LocalInvocationID.xy);
+    int stride=vertical?16:80;
+    for(int j=localID.y;j<8+delta.y*2*radius;j+=8)
+        for(int i=localID.x;i<16+delta.x*2*radius;i+=16){
+            ivec2 location=start+ivec2(i,j)-delta*radius;
+            int index=j*stride+i;
+            vec4 t=sampleAt(location);
+            uint value=uint(water?t.a:light(t));
+            levels[index]=water?value:(((greater?255u-value:value)<<8)|uint(vertical?j:i));
+        }
+    barrier();
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    int first=localID.y*stride+localID.x;
+    int stepSize=vertical?16:1;
+    int center=first+radius*stepSize;
+    if(water){
+        uint cover=levels[center];
+        for(int k=1;k<=radius;++k){
+            int d=k*stepSize;
+            uint penalty=params.lut[k>>2][k&3];
+            cover=min(cover,min(levels[center-d],levels[center+d])+penalty);
+        }
+        vec4 v=vec4(0,0,0,float(cover));
+        if(vertical){
+            v=original(at);
+            v.rgb*=1.-max(0.,(v.a-float(cover))/255.)*P.y*P.z*.0001;
+        }
+        storePixel(at,v);
+        return;
+    }
+    uint best=levels[center];
+    for(int n=0;n<=2*radius;++n)best=min(best,levels[first+n*stepSize]);
+    float rank=float(best>>8);
+    int shift=(best>>8)==(levels[center]>>8)?0:int(best&255u)-radius-(vertical?localID.y:localID.x);
+    vec4 v=sampleAt(at+delta*shift);
+    if(op==28&&vertical){
+        vec4 old=original(at);
+        if(abs(light(old)-(greater?255.-rank:rank))<P.y)v=old;
+    }
+    storePixel(at,v);
+}

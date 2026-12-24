@@ -498,6 +498,35 @@ int main(int argc, char** argv) try {
         return 0;
     }
     Temporary tmp;
+    {
+        auto d = make_document(71, 53);
+        d.active_plane()->raster->set_pixel(20, 31, Pixel::rgba8(12, 64, 118));
+        d.layers.front().appearance.effects.nodes = {fx::make(fx::Op::Invert)};
+        auto p = Project::picture(std::move(d), "Image", false);
+        p.finish_cut(p.publish_spider(tmp.path / "Image.spider", true).get());
+        auto saved = Project::open(tmp.path / "Image.spider");
+        auto codecs = default_batch_image_codecs();
+        for (auto f : {finish::Format::Png, finish::Format::Bmp, finish::Format::Tga, finish::Format::Tiff,
+                       finish::Format::Sgi, finish::Format::Pic, finish::Format::Jpeg}) {
+            auto name = finish::suffix(f);
+            auto codec = codecs.find(name);
+            if (f == finish::Format::Jpeg && (!codec || !codec->encode))
+                continue;
+            auto target = tmp.path / ("Layer." + std::string(name));
+            finish::export_image(saved, saved.active_id(), target, f).get();
+            require(fs::file_size(target) > 20, "flat image missing");
+            if (codec && codec->decode && f != finish::Format::Jpeg) {
+                auto b = codec->decode(name, read_file(target), {});
+                auto pixel = b.data.active_plane()->raster->pixel(20, 31);
+                require(pixel == Pixel::rgba8(243, 191, 137), "flat export missing filter or wrong color");
+            }
+            refused([&] { finish::export_image(saved, saved.active_id(), target, f).get(); },
+                    "existing export overwritten");
+        }
+        require(saved.spider_file() && !saved.modified() &&
+                    saved.active().document->data.active_plane()->raster->pixel(20, 31) == Pixel::rgba8(12, 64, 118),
+                "image output replaced the native source");
+    }
     check_preview(tmp.path / "preview");
     bitmap_preview();
     check_names(tmp.path / "ink");

@@ -1,6 +1,7 @@
 #include "../../canvas/raster/binary_line_offscreen.hpp"
 #include "../../canvas/adjust_render.hpp"
 #include "layer_style.hpp"
+#include "attached_effects.hpp"
 #include "edit_source.hpp"
 #include "render_input.hpp"
 #include "retas/brush/engine.hpp"
@@ -367,8 +368,12 @@ Bytes studio::encode_render_input(const DocumentData& d) {
                 w.u64(color);
             }
     }
-    if (auto style = studio::encode_appearance(d, true); !style.empty())
+    auto style = studio::encode_appearance(d, true);
+    auto graph = fx::encode_layers(d);
+    if (!style.empty() || !graph.empty())
         w.section(style);
+    if (!graph.empty())
+        w.section(graph);
     return std::move(w.data);
 }
 DocumentData studio::decode_render_input(std::span<const std::uint8_t> bytes) {
@@ -432,7 +437,12 @@ DocumentData studio::decode_render_input(std::span<const std::uint8_t> bytes) {
     }
     if (r.remaining()) {
         auto style = r.section();
-        studio::apply_appearance(d, style.take(style.remaining()));
+        if (style.remaining())
+            studio::apply_appearance(d, style.take(style.remaining()));
+    }
+    if (r.remaining()) {
+        auto graph = r.section();
+        fx::read_layers(d, graph.take(graph.remaining()));
     }
     if (r.remaining())
         throw FormatError(r.offset(), "Unexpected render data");
@@ -463,6 +473,7 @@ DocumentData decode_cel(std::span<const std::uint8_t> bytes) {
     }
     d.layer_suffix = layers.rest();
     d.trailing = r.rest();
+    fx::read_trailer(d);
     d.original = std::make_shared<Bytes>(bytes.begin(), bytes.end());
     d.original_content = std::make_shared<const DocumentData>(d);
     return d;
@@ -530,6 +541,7 @@ Bytes cel_sections(const DocumentData& d, std::optional<int> compression, const 
     l.raw(d.layer_suffix);
     w.section(l.data);
     w.raw(d.trailing);
+    fx::write_trailer(w, d);
     return w.data;
 }
 }  // namespace
@@ -556,6 +568,19 @@ Bytes encode_cel(const DocumentData& source, SavePolicy policy, bool unchanged, 
         throw std::invalid_argument("Invalid native compression level");
     if (source.unrestored_external_content)
         throw std::logic_error("External image contains an unrestored plane; use unchanged raw saving");
+    if (fx::attached(source)) {
+        // Legacy readers see an ordinary, unfiltered drawing including
+        // the native thumbnail. Only STAR consumes the trailing graph.
+        auto plain = source;
+        for (auto& layer : plain.layers)
+            layer.appearance.effects = {};
+        for (auto& group : plain.groups)
+            group.effects = {};
+        Writer w;
+        w.data = encode_cel(plain, policy, unchanged, compression, options);
+        fx::write_trailer(w, source);
+        return std::move(w.data);
+    }
     auto d = source;
     storage_detail::optimize(d);
     std::optional<Raster> native;

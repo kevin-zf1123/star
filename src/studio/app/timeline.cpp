@@ -483,7 +483,7 @@ void App::timeline_controls(Id view, Id parent, Box b) {
     glass_toggle(
         base + 2, parent, {b.x, b.y, 46, b.h}, tr("timeline.visible"), v.play_visible,
         [this, view] { play_visible_range(view, !panels.layout.panels.at(view).play_visible); }, true,
-        tr("timeline.visible_tip"), view);
+        tr("timeline.visible_tip"), view, Glyph::ReelSize);
     if (b.w < 107)
         return;
     Widget field{base + 1, parent, Kind::TextField, {b.x + b.w - 47, b.y, 47, b.h}, 0, std::to_string(shown)};
@@ -2199,7 +2199,7 @@ void App::track_display(Id parent, Box b) {
     glass_toggle(
         20601, parent, {x, b.y, label_width, b.h}, tr(all ? "track.all" : "track.solo"), all,
         [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, !motion,
-        tr(both_banks ? "mix.combinedHint" : "track.edit"));
+        tr(both_banks ? "mix.combinedHint" : "track.edit"), 0, all ? Glyph::Layers : Glyph::File);
     x += label_width + 5;
     const bool room = b.w >= 172;
     const auto edge = b.x + b.w - (room ? 79 : 29);
@@ -2493,7 +2493,7 @@ void App::timeline(Box b) {
         glass_toggle(
             20601, PanelScroll, {scope_left - 134, 1, 49, 27}, tr(all ? "track.all" : "track.solo"), all,
             [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, !motion,
-            tr(both_banks ? "mix.combinedHint" : "track.edit"));
+            tr(both_banks ? "mix.combinedHint" : "track.edit"), 0, all ? Glyph::Layers : Glyph::File);
         timeline_background_button(PanelScroll, {scope_left - 82, 1, 48, 27});
     }
     if (inline_controls)

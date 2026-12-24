@@ -15,6 +15,7 @@ struct MoviePreferences {
     std::string base;
     fs::path directory;
     Bytes bookmark;
+    media::MovieOutput output;
     bool operator==(const MoviePreferences&) const = default;
 };
 struct MovieTarget {
@@ -49,6 +50,7 @@ struct MoviePlan {
     }
     unsigned fps{};
     bool show_shadow{};
+    media::MovieOutput output;
     std::string title;
     static MoviePlan capture(const Project&, std::span<const MotionTrack>, std::size_t first, std::size_t last,
                              const MoviePreferences&, std::shared_ptr<FrameStore>,
@@ -102,7 +104,9 @@ struct PlaybackLayers {
     bool operator==(const PlaybackLayers&) const = default;
 };
 struct MovieDialog {
-    bool visible{}, settings{}, from_playback{};
+    bool visible{}, settings{}, from_playback{}, recording{}, custom_range{};
+    std::array<std::string, 5> numbers{};
+    float scroll{};
     MoviePreferences draft, initial;
     PlaybackLayers authored, playback;
     const PlaybackLayers& source() const { return draft.timeline ? playback : authored; }

@@ -48,6 +48,15 @@ void App::advance_switches(Clock::time_point now) {
 void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool value, std::function<void()> fn,
                        bool enabled, std::string tip, Id owner, std::optional<Glyph> mark) {
     const auto panel = panels.building;
+    // The rail has a predictable travel distance even in a wide inspector.
+    // Keep task names next to the switch and expose icon names to VoiceOver.
+    const float rail = std::min(bounds.w, 52.f);
+    if (!mark && !label.empty() && bounds.w >= rail + 38) {
+        this->label(dynamic_id++, parent, {bounds.x, bounds.y, bounds.w - rail - 6, bounds.h}, label, 12);
+        bounds.x += bounds.w - rail;
+    } else
+        bounds.x += (bounds.w - rail) * .5f;
+    bounds.w = rail;
     auto state = obtain(liquid, owner ? owner : panel, id, id, 2, value, Switch::Style::Toggle,
                         preferences_.liquid.reduce_motion);
     Widget w{id, parent, Kind::Canvas, bounds};
@@ -59,13 +68,13 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     w.text = label;
     w.tip = tip.empty() ? label : std::move(tip);
     w.accessible_name = label.empty() ? w.tip : label;
-    w.paint = [this, state, label, enabled, mark](auto& painter, Rect box) {
+    w.paint = [this, state, enabled, mark](auto& painter, Rect box) {
         const auto colors = ui::palette(scene().theme());
         const auto optics = scene().glass();
         auto& control = state->control;
         control.paint(painter, box, colors, preferences_.placement == GlassPlacement::Off ? nullptr : &optics, enabled,
-                      label.empty() && !mark);
-        if (!mark && label.empty())
+                      !mark);
+        if (!mark)
             return;
         auto part = control.geometry(box);
         float f = std::clamp(control.position(), 0.f, 1.f);
@@ -82,10 +91,7 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
             return;
         auto ink = label_color(colors, f, enabled);
         ink.a *= std::min(1.f, std::abs(f - .5f) * 3.f);
-        if (mark)
-            glyph(painter, region, *mark, ink, std::min(16.f, region.w - 2));
-        else
-            painter.text(region, label, ink, box.w < 66 ? 10 : 12, ui::Align::Center);
+        glyph(painter, region, *mark, ink, std::min(16.f, region.w - 2));
     };
     w.on_event = [this, state, fn = std::move(fn)](auto& s, Id control, const ui::Event& e) {
         if (e.type == Input::Action) {

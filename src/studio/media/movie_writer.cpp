@@ -15,6 +15,12 @@
 namespace retas::studio::media {
 std::string_view movie_extension(MovieFormat format) {
     switch (format) {
+    case MovieFormat::Gif:
+        return ".gif";
+    case MovieFormat::APng:
+        return ".apng";
+    case MovieFormat::WebP:
+        return ".webp";
     case MovieFormat::Mp4:
         return ".mp4";
     case MovieFormat::Avi:
@@ -81,6 +87,7 @@ class JpegMovie : public MovieWriter {
     Bytes rgb;
     Buffer pcm;
     Bytes jpeg;
+    int quality{94};
 
 protected:
     MovieSpec spec;
@@ -107,7 +114,15 @@ public:
             }
             retas_image_buffer result{};
             // This is an encoder setting, independent of the artwork and its previews.
-            encoded(retas_write_jpeg(rgb.data(), spec.width, spec.height, 94, &result));
+            if (spec.output.kbps && !frame) {
+                const auto bpp = spec.output.kbps * 1000. / spec.fps / spec.width / spec.height;
+                quality = std::clamp(int(60 + 18 * std::log2(std::max(.01, bpp))), 5, 98);
+            }
+            encoded(retas_write_jpeg(rgb.data(), spec.width, spec.height, quality, &result));
+            if (spec.output.kbps && result.size) {
+                const double ratio = spec.output.kbps * 125. / (spec.fps * double(result.size));
+                quality = std::clamp(quality + std::clamp(int(std::round(9 * std::log2(ratio))), -12, 12), 1, 99);
+            }
             std::unique_ptr<unsigned char, decltype(&std::free)> memory(result.data, &std::free);
             jpeg.assign(result.data, result.data + result.size);
 #else
@@ -761,23 +776,64 @@ void mux_hevc(const std::filesystem::path& file, MovieSpec size, const NextSampl
     }
     writer.finish();
 }
+namespace {
+class ScaledMovie final : public MovieWriter {
+    std::unique_ptr<MovieWriter> out;
+    MovieSpec source;
+    std::stop_token stop;
+    Bytes last;
+
+public:
+    ScaledMovie(std::unique_ptr<MovieWriter> sink, MovieSpec size, std::stop_token t)
+        : out(std::move(sink)), source(std::move(size)), stop(t) {}
+    void append(std::span<const std::uint8_t> rgba, bool hold) override {
+        poll_export(stop);
+        if (!hold || last.empty())
+            last = resize_rgba(rgba, source.width, source.height, source.output.width, source.output.height,
+                               source.output.filter, stop);
+        out->append(last, hold);
+    }
+    void finish() override { out->finish(); }
+};
+}  // namespace
 std::unique_ptr<MovieWriter> movie_writer(const std::filesystem::path& file, MovieFormat format, MovieSpec size,
                                           std::stop_token stop) {
     poll_export(stop);
     encoded(size.width > 0 && size.height > 0 && size.width <= 65535 && size.height <= 65535 && size.fps &&
             size.count && size.count <= UINT32_MAX);
+    auto& opt = size.output;
+    if (opt.width > 65535 || opt.height > 65535 || bool(opt.width) != bool(opt.height) ||
+        std::uint64_t(opt.width) * opt.height > 128 * 1024 * 1024 || opt.kbps > 1000000 || opt.quality > 100 ||
+        opt.encoder > Encoder::Hardware || opt.filter > ScaleFilter::Mitchell)
+        throw std::invalid_argument("export.dimensions");
+    if (opt.width && (int(opt.width) != size.width || int(opt.height) != size.height)) {
+        auto dest = size;
+        dest.width = int(opt.width);
+        dest.height = int(opt.height);
+        return std::make_unique<ScaledMovie>(movie_writer(file, format, dest, stop), std::move(size), stop);
+    }
+    if (animation(format))
+        return animated_image_writer(file, format, size, stop);
+    if (format != MovieFormat::Mp4 && opt.encoder == Encoder::Hardware)
+        throw std::invalid_argument("movie.hardwareUnavailable");
     switch (format) {
+    case MovieFormat::Gif:
+    case MovieFormat::WebP:
+    case MovieFormat::APng:
+        break;
     case MovieFormat::Mp4:
 #if defined(__APPLE__) || defined(_WIN32)
         // The system 4:2:0 path needs even dimensions. Keep the film's
         // original pixel extent when either side has an odd length.
-        if (!((size.width | size.height) & 1)) {
+        if (opt.encoder != Encoder::Cpu && !((size.width | size.height) & 1)) {
             if (auto writer = native_mp4(file, size, stop))
                 return writer;
             // Stream negotiation failed before any frame or audio was consumed.
             poll_export(stop);
         }
 #endif
+        if (opt.encoder == Encoder::Hardware)
+            throw std::runtime_error("movie.hardwareUnavailable");
         return std::make_unique<PacketMp4>(file, size, stop);
     case MovieFormat::Avi:
         return std::make_unique<Avi>(file, size, stop);

@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define FX_WIDTH 32
+#include "fx_common.glsl"
+shared uint pixels[52*44];
+shared uint rows[44*32];
+void main(){
+    ivec2 id=ivec2(gl_LocalInvocationID.xy);
+    ivec2 tile=ivec2(gl_WorkGroupID.xy)*ivec2(32,24);
+    int r=int(P.x);
+    for(int j=int(gl_LocalInvocationIndex);j<26*(12+r);j+=256){
+        int x=(j%26)*2,y=(j/26)*2;
+        vec2 uv=vec2(tile+ivec2(x,y)+1-r)/vec2(sizeXY);
+        uvec4 v=uvec4(textureGather(source,uv,3)*255.+.5);
+        int i=y*52+x;
+        pixels[i]=v.w;pixels[i+1]=v.z;
+        pixels[i+52]=v.x;pixels[i+53]=v.y;
+    }
+    barrier();
+    for(int j=id.y;j<24+2*r;j+=8){
+        int c=j*52+id.x+r;
+        uint best=pixels[c];
+        #define PAIR(K) if(r>=K)best=min(best,min(pixels[c-K],pixels[c+K])+params.lut[K>>2][K&3]);
+        PAIR(1) PAIR(2) PAIR(3) PAIR(4) PAIR(5) PAIR(6) PAIR(7) PAIR(8) PAIR(9) PAIR(10)
+        #undef PAIR
+        rows[j*32+id.x]=best;
+    }
+    barrier();
+    for(int j=id.y;j<24;j+=8){
+        ivec2 at=tile+ivec2(id.x,j);
+        if(any(greaterThanEqual(at,sizeXY)))continue;
+        int c=(j+r)*32+id.x;
+        uint best=rows[c];
+        #define PAIR(K) if(r>=K)best=min(best,min(rows[c-32*K],rows[c+32*K])+params.lut[K>>2][K&3]);
+        PAIR(1) PAIR(2) PAIR(3) PAIR(4) PAIR(5) PAIR(6) PAIR(7) PAIR(8) PAIR(9) PAIR(10)
+        #undef PAIR
+        vec4 v=original(at);
+        v.rgb*=1.-max(0.,(v.a-float(best))/255.)*P.y*P.z*.0001;
+        storePixel(at,v);
+    }
+}

@@ -1,0 +1,73 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+vec4 evaluate(ivec2 at){
+    vec4 t=sampleAt(at);
+    if(op==53){
+        float cover=0.;
+        if(Q.w>0.){
+            // Four neighbouring coverage samples per fetch. Fractional
+            // circular edges use the same precomputed radial ramp as the CPU.
+            vec2 reciprocal=1./vec2(sizeXY);
+            vec4 peak=vec4(0.);
+            #define QUAD(K) { uvec4 entry=params.lut[K]; vec2 uv=(vec2(at)+uintBitsToFloat(entry.xy))*reciprocal; vec4 weights=vec4(unpackUnorm2x16(entry.z),unpackUnorm2x16(entry.w)); peak=max(peak,textureGather(source,uv,3)*weights); }
+            if(Q.w<=24.){
+                #define RUN(K) if(K<int(Q.w)) QUAD(K)
+                RUN(0) RUN(1) RUN(2) RUN(3) RUN(4) RUN(5) RUN(6) RUN(7)
+                RUN(8) RUN(9) RUN(10) RUN(11) RUN(12) RUN(13) RUN(14) RUN(15)
+                RUN(16) RUN(17) RUN(18) RUN(19) RUN(20) RUN(21) RUN(22) RUN(23)
+                #undef RUN
+            }else for(int k=0;k<int(Q.w);++k)QUAD(k)
+            #undef QUAD
+            cover=max(max(peak.x,peak.y),max(peak.z,peak.w))*255.;
+        }else{
+            int n=int(ceil(P.x));
+            for(int j=-n;j<=n;++j)for(int i=-n;i<=n;++i){
+                float d2=float(i*i+j*j);
+                if(d2>(P.x+.5)*(P.x+.5))continue;
+                float v=sampleAt(at+ivec2(i,j)).a;
+                cover=max(cover,v*(Q.x!=0.?clamp(P.x+.5-sqrt(d2),0.,1.):float(d2<=P.x*P.x)));
+            }
+        }
+        float b=cover*(1.-t.a/255.);
+        return t.a+b>0.?vec4((t.rgb*t.a+P.yzw*b)/(t.a+b),t.a+b):t;
+    }
+    float gray=luma(t);
+    if(op==54){
+        float k=P.y*.01;
+        if(Q.x==2.)k=t.a/255.;
+        if(Q.x==1.){
+            vec3 c=t.rgb/255.;
+            vec3 linear=mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));
+            float y=dot(linear,vec3(.22249318,.71688701,.06061981));
+            k=1.-clamp(y<=216./24389.?y*24389./2700.:1.16*pow(y,1./3.)-.16,0.,1.);
+        }
+        vec2 a=vec2(at)+.5;
+        vec2 d=abs(fract(vec2(dot(a,Q.zw),dot(a,vec2(-Q.w,Q.z)))/Q.y)-.5);
+        float total=d.x+d.y,rest=1.-2.*min(d.x,d.y);
+        float q=floor(dot(d,d)*8192.+.5)/8192.;
+        float value=P.w==1.?d.y*2.:P.w==2.?(total<=.5?2.*total*total:1.-2.*(1.-total)*(1.-total)):
+                    P.w==3.?1.-rest*rest:q*pi;
+        if(P.w==0.&&q>.25)value-=4.*(q*acos(.5/sqrt(q))-.5*sqrt(q-.25));
+        return k>=1.||(k>0.&&value<k)?vec4(0,0,0,Q.x==2.?255.:t.a):vec4(0);
+    }
+    if(op==55){
+        int stepSize=max(1,int(P.x+.5));
+        ivec2 d=ivec2(stepSize,0);
+        int flags=int(Q.y);
+        float c=light(t);
+        float e=length(vec2(((flags&4)!=0?local(at+d):c)-((flags&1)!=0?local(at-d):c),
+                            ((flags&8)!=0?local(at+d.yx):c)-((flags&2)!=0?local(at-d.yx):c)));
+        float v=max(0.,e-P.y)*P.z*.01;
+        if(P.w>0.&&light(t)<=P.w)v=255.;
+        if(Q.x==0.)v=v>0.?255.:0.;
+        return vec4(0,0,0,v);
+    }
+    if(op==56)return vec4(vec3(128.+(gray-P.y)*(P.z!=0.?-1.:1.)*P.x*.01),t.a);
+    return vec4(mix(P.rgb,vec3(P.w,Q.xy),gray/255.),t.a);
+}
+void main(){
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    storePixel(at,evaluate(at));
+}

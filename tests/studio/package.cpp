@@ -181,7 +181,7 @@ void dot_artwork(const fs::path& tmp, const Bytes& sheet) {
 }
 void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
     const auto dir = tmp / "scan-folder", zip = tmp / "scan-archive.zip";
-    const fs::path folder = "Inbetween/A", photo = folder / "A1.png", work = folder / "A1.clip";
+    const fs::path folder = "Inbetween/A", photo = folder / "A1.png", work = folder / "A1.spider";
     fs::create_directories(dir / folder);
     Raster pixels(64, 40);
     pixels.set_pixel(5, 5, Pixel::rgba8(241, 52, 6));
@@ -223,7 +223,8 @@ void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
                     p.active().document->data.active_plane()->raster->pixel(12, 11) == mark,
                 "a queued scan save cleared a later edit");
         p.finish_cut(p.publish_cut(path, bank, true).get());
-        require(!p.modified() && fs::is_regular_file(p.root() / work), "working CLIP missing or save remained dirty");
+        require(!p.modified() && fs::is_regular_file(p.root() / work),
+                "working Spider file missing or save remained dirty");
         auto again = Project::open(path);
         auto& data = again.active().document->data;
         require(again.drawings().size() == 1 && again.active().picture && again.editable() &&
@@ -232,11 +233,11 @@ void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
                     data.active_plane()->raster->pixel(10, 11) == mark &&
                     data.active_plane()->raster->pixel(12, 11) == mark && read_file(again.root() / photo) == original &&
                     read_file(again.root() / folder / "cfinfo.cf6") == catalog,
-                "edited CLIP did not replace the visible exposure or damaged the original PNG or registration");
+                "edited Spider file did not replace the visible exposure or damaged the original PNG or registration");
         auto standalone = Project::open(again.root() / work);
-        require(standalone.clip_file() && standalone.editable() &&
+        require(standalone.spider_file() && standalone.editable() &&
                     standalone.active().document->data.active_plane()->raster->pixel(12, 11) == mark,
-                "working image is not an editable native CLIP");
+                "working image is not an editable Spider file");
         paint(again, 14);
         auto saved = SessionArchive::save(again, {}, recovery, true).get();
         require(saved.error.empty() && saved.package.has_value(), "named checkpoint did not publish the working image");
@@ -244,7 +245,7 @@ void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
         require(reread.active().document->data.active_plane()->raster->pixel(14, 11) == mark &&
                     read_file(reread.root() / photo) == original,
                 "autosave wrote into the original scan");
-        const auto renamed = folder / "ink.clip";
+        const auto renamed = folder / "ink.spider";
         auto rename = [&](const fs::path& from, const fs::path& to) {
             ProjectFiles::Change change;
             change.action = ProjectFiles::Action::Rename;
@@ -253,13 +254,13 @@ void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
             ProjectFiles::finish(reread, ProjectFiles::write(reread, std::move(change)).get());
             require(reread.drawings().size() == 1 && reread.active().picture->file == reread.root() / to &&
                         read_file(reread.root() / folder / "cfinfo.cf6") == catalog,
-                    "renaming a companion CLIP created an independent cel");
+                    "renaming a companion Spider file created an independent cel");
             auto check = Project::open(path);
             require(check.drawings().size() == 1 && check.active().picture &&
                         check.active().picture->file == check.root() / to &&
                         check.active().document->data.active_plane()->raster->pixel(14, 11) == mark &&
                         check.resolve(bank, 0, 0) == check.active_id(),
-                    "editing link did not follow the renamed companion CLIP");
+                    "editing link did not follow the renamed companion Spider file");
         };
         rename(work, renamed);
         rename(renamed, work);
@@ -280,13 +281,14 @@ void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
             auto replaced = Project::open(reused);
             require(replaced.drawings().size() == 1 && !replaced.drawings().front().picture &&
                         fs::is_regular_file(reused / work) && replaced.unlinked(bank, 0, 0),
-                    "unrelated scan inherited the deleted photo's CLIP or timing");
+                    "unrelated scan inherited the deleted photo's Spider file or timing");
             write_file_atomic(dir / work, ascii("external revision"));
             paint(reread, 15);
-            refused([&] { (void)reread.publish_cut(path, bank, true).get(); }, "replaced a modified working CLIP");
+            refused([&] { (void)reread.publish_cut(path, bank, true).get(); },
+                    "replaced a modified working Spider file");
             require(read_file(dir / work) == ascii("external revision") && read_file(dir / photo) == original &&
                         reread.modified(),
-                    "a failed CLIP save changed the original, the working file, or the dirty bit");
+                    "a failed Spider save changed the original, the working file, or the dirty bit");
         }
     }
 }

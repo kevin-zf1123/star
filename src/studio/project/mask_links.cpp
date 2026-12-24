@@ -1,6 +1,7 @@
 #include "mask_links.hpp"
 #include "../../canvas/process.hpp"
 #include "../../document/layer_groups.hpp"
+#include "../../document/mask_relocation.hpp"
 #include "retas/preview.hpp"
 #include "retas/capacity.hpp"
 #include <algorithm>
@@ -12,7 +13,17 @@ namespace retas::studio {
 namespace {
 using Kind = MaskSource::Kind;
 using Film = std::tuple<int, std::string, std::string>;
-using Target = std::pair<DrawingId, std::uint64_t>;
+using Target = std::tuple<DrawingId, std::uint64_t, fx::Target>;
+template <class F> void visit_target(DocumentData& d, Layer& layer, fx::Target effect, F callback) {
+    if (!effect) {
+        callback(layer.appearance);
+        return;
+    }
+    auto* n = effect_at(d, std::size_t(&layer - d.layers.data()), effect);
+    if (!n)
+        throw std::invalid_argument("matte.stale");
+    callback(*n);
+}
 int bank(const Drawing& d) {
     return d.bank ? int(*d.bank) : -1;
 }
@@ -23,17 +34,22 @@ Film key(const MaskSource& src) {
     return {src.bank, src.track, src.drawing};
 }
 bool linked(const Drawing& d) {
-    return d.document && !d.reference_only && !d.pinned &&
-           std::ranges::any_of(d.document->data.layers, [](auto& l) { return bool(l.appearance.mask_source); });
+    if (!d.document || d.reference_only || d.pinned)
+        return false;
+    bool found = false;
+    visit_mask_sources(d.document->data, [&](const auto&) { found = true; });
+    return found;
 }
 std::uint64_t next_id(const DocumentData& d) {
     std::set<std::uint64_t> used;
     for (auto& layer : d.layers) {
         auto& a = layer.appearance;
         used.insert(a.source_id);
-        if (a.mask_source && a.mask_source->kind == Kind::Layer)
-            used.insert(a.mask_source->id);
     }
+    visit_mask_sources(d, [&](const auto& link) {
+        if (link.kind == Kind::Layer)
+            used.insert(link.id);
+    });
     std::uint64_t id = 1;
     while (used.contains(id))
         ++id;
@@ -140,11 +156,26 @@ struct Batch {
     std::map<Target, unsigned> state;
     std::stop_token stop;
     void evaluate(DrawingId id, Layer& layer, unsigned depth) {
-        auto& style = layer.appearance;
+        auto& a = layer.appearance;
+        evaluate_item(id, layer, depth, a, {});
+        for (unsigned i = 0; i < a.effects.nodes.size(); ++i)
+            evaluate_item(id, layer, depth, a.effects.nodes[i], {0, i + 1});
+    }
+    void evaluate_folder(DrawingId id, LayerGroup& g, unsigned depth) {
+        auto& data = images.at(id);
+        if (data.layers.empty())
+            return;
+        auto& host = result.edit && result.edit->target.id == id && result.edit->effect.group == g.id
+                         ? by_identity(data, result.edit->layer)
+                         : data.layers.front();
+        for (unsigned i = 0; i < g.effects.nodes.size(); ++i)
+            evaluate_item(id, host, depth, g.effects.nodes[i], {g.id, i + 1});
+    }
+    template <class T> void evaluate_item(DrawingId id, Layer& layer, unsigned depth, T& style, fx::Target effect) {
         if (!style.mask_source)
             return;
         stopped(stop);
-        auto token = Target{id, layer.common.runtime_identity};
+        auto token = Target{id, layer.common.runtime_identity, effect};
         auto& status = state[token];
         if (status == 2)
             return;
@@ -152,7 +183,8 @@ struct Batch {
             throw std::invalid_argument("matte.cycle");
         status = 1;
         const auto& link = *style.mask_source;
-        auto requested = result.edit && result.edit->target.id == id && result.edit->layer == token.second;
+        auto requested = result.edit && result.edit->target.id == id &&
+                         result.edit->layer == layer.common.runtime_identity && result.edit->effect == effect;
         auto source = id;
         if (link.kind == Kind::Drawing) {
             auto it = films.find(key(link));
@@ -180,8 +212,12 @@ struct Batch {
         subset.base = doc.base;
         subset.dga = doc.dga;
         subset.encoded_reference = doc.encoded_reference;
-        if (link.kind != Kind::Layer)
+        if (link.kind != Kind::Layer) {
+            for (auto& g : doc.groups)
+                if (full || tree->contains(link.id, g.id))
+                    evaluate_folder(source, g, depth + 1);
             subset.groups = doc.groups;
+        }
         if (tree) {
             // Isolate the chosen group from its ancestors. Explicitly
             // selecting a hidden source still uses its visible contents.
@@ -194,7 +230,7 @@ struct Batch {
             bool include = full || (tree ? tree->contains(link.id, a.group) : a.source_id == link.id);
             if (!include)
                 continue;
-            if (&l == &layer)
+            if (&l == &layer && !effect.group)
                 throw std::invalid_argument("matte.cycle");
             evaluate(source, l, depth + 1);
             auto& child = subset.layers.emplace_back(l);
@@ -213,29 +249,40 @@ struct Batch {
             folders::rebuild_effects(subset);
         if (full && subset.encoded_reference)
             subset = subset.materialize_reference(stop);
-        auto computed = coverage(subset, layer.common, link.channel, stop);
+        CommonElement target;
+        if (effect) {
+            auto& base = images.at(id).base;
+            target.width = base.width();
+            target.height = base.height();
+            target.resolution = base.dpi;
+        }
+        auto computed = coverage(subset, effect ? target : layer.common, link.channel, stop);
         if (requested || !style.mask || !computed->same_pixels(*style.mask)) {
             style.mask = computed;
-            result.updates.push_back({id, token.second, std::move(computed)});
+            result.updates.push_back({id, layer.common.runtime_identity, std::move(computed), false, effect});
         }
         status = 2;
     }
     MaskResult run() {
-        for (auto& [id, data] : images)
+        for (auto& [id, data] : images) {
             for (auto& layer : data.layers)
                 evaluate(id, layer, 0);
+            for (auto& g : data.groups)
+                evaluate_folder(id, g, 0);
+        }
         return std::move(result);
     }
 };
 }  // namespace
 
-std::vector<MaskChoice> mask_choices(const Project& project, DrawingId current, std::size_t target) {
+std::vector<MaskChoice> mask_choices(const Project& project, DrawingId current, std::size_t target,
+                                     std::uint64_t group) {
     const auto& d = project.drawing(current).document->data;
     auto& dest = d.layers.at(target);
     std::vector<MaskChoice> result;
     for (std::size_t i = d.layers.size(); i-- > 0;) {
         auto& l = d.layers[i];
-        if (i == target || l.opaque)
+        if ((!group && i == target) || l.opaque)
             continue;
         result.push_back(
             {{Kind::Layer, MaskSource::Channel::Alpha, l.appearance.source_id}, l.common.runtime_identity, current});
@@ -243,7 +290,7 @@ std::vector<MaskChoice> mask_choices(const Project& project, DrawingId current, 
     if (!d.groups.empty()) {
         const folders::Tree tree(d);
         for (auto& folder : d.groups)
-            if (!tree.contains(folder.id, dest.appearance.group))
+            if (!tree.contains(folder.id, group ? group : dest.appearance.group))
                 result.push_back({{Kind::Group, MaskSource::Channel::Alpha, folder.id}, 0, current});
     }
     std::map<Film, int> counts;
@@ -290,12 +337,13 @@ std::future<MaskResult> prepare_masks(const Project& p, std::optional<MaskEdit> 
     }
     for (auto& item : p.drawings())
         if (needed.contains(item.id)) {
-            for (auto& layer : item.document->data.layers)
-                if (auto& link = layer.appearance.mask_source; link && link->kind == Kind::Drawing) {
-                    auto found = plan.films.find(key(*link));
+            visit_mask_sources(item.document->data, [&](const auto& link) {
+                if (link.kind == Kind::Drawing) {
+                    auto found = plan.films.find(key(link));
                     if (found != plan.films.end() && found->second)
                         needed.insert(found->second);
                 }
+            });
         }
     // Copy only consumers and their sources. The worker never sees a live
     // Document, UI-owned history, shared folder or mutable project registry.
@@ -316,9 +364,11 @@ std::future<MaskResult> prepare_masks(const Project& p, std::optional<MaskEdit> 
                 source.appearance.source_id = next_id(d);
             src.link.id = source.appearance.source_id;
         }
-        dest.appearance.mask_source = src.link;
-        dest.appearance.mask_inverted = edit->invert;
-        dest.appearance.mask_enabled = true;
+        visit_target(d, dest, edit->effect, [&](auto& target) {
+            target.mask_source = src.link;
+            target.mask_inverted = edit->invert;
+            target.mask_enabled = true;
+        });
         plan.result.edit = std::move(edit);
     }
     return std::async(std::launch::async, [work = std::move(plan)]() mutable { return work.run(); });
@@ -333,7 +383,7 @@ std::vector<DrawingId> publish_masks(Project& project, MaskResult result) {
     for (auto& update : result.updates) {
         auto& doc = *project.drawing(update.drawing).document;
         ready(doc);
-        (void)by_identity(doc.data, update.layer);
+        visit_target(doc.data, by_identity(doc.data, update.layer), update.effect, [](auto&) {});
         by_drawing[update.drawing].push_back(&update);
     }
     changed.reserve(by_drawing.size());
@@ -341,16 +391,18 @@ std::vector<DrawingId> publish_masks(Project& project, MaskResult result) {
         auto& doc = *project.drawing(drawing).document;
         auto update = [&](DocumentData& d) {
             for (auto* change : updates) {
-                auto& a = by_identity(d, change->layer).appearance;
-                a.mask = change->image;
-                if (auto& item = result.edit; item && drawing == item->target.id && item->layer == change->layer) {
-                    auto& source = item->source;
-                    if (item->live && source.link.kind == Kind::Layer)
-                        by_identity(d, source.layer).appearance.source_id = source.link.id;
-                    a.mask_source = item->live ? std::optional(source.link) : std::nullopt;
-                    a.mask_enabled = true;
-                    a.mask_inverted = item->invert;
-                }
+                visit_target(d, by_identity(d, change->layer), change->effect, [&](auto& a) {
+                    a.mask = change->image;
+                    if (auto& item = result.edit; item && drawing == item->target.id && item->layer == change->layer &&
+                                                  item->effect == change->effect) {
+                        auto& source = item->source;
+                        if (item->live && source.link.kind == Kind::Layer)
+                            by_identity(d, source.layer).appearance.source_id = source.link.id;
+                        a.mask_source = item->live ? std::optional(source.link) : std::nullopt;
+                        a.mask_enabled = true;
+                        a.mask_inverted = item->invert;
+                    }
+                });
             }
         };
         if (result.edit && drawing == result.edit->target.id)

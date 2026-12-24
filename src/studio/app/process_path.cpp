@@ -227,6 +227,7 @@ void App::process_trace(ToolPath path, Tool t, const ProcessSettings& cfg) {
             preferences_.response(contact_tablet.vendor, false, contact_tablet.product));
     brush.process = cfg;
     brush.paint_mask = painting_mask(t);
+    brush.mask_effect = brush.paint_mask ? mask_effect : fx::Target{};
     brush.tool = t;
     brush.view_scale = paper.w / project.active().document->data.base.width();
     brush.secondary_color = pack_ink(ink_colors[1 - ink_index]);

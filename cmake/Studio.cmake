@@ -2,6 +2,7 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "STAR and the render worker require a 64-bit target")
 endif()
 find_package(Threads REQUIRED)
+find_package(WebP 1.6 CONFIG REQUIRED)
 # Reuse the MiniZip sources shipped by the existing zlib dependency.
 # Systems with a preinstalled libz generally omit the contrib directory.
 if(EXISTS "${zlib_SOURCE_DIR}/contrib/minizip/zip.c")
@@ -26,6 +27,10 @@ add_library(retas_studio STATIC
   src/studio/media/clip_art.cpp
   src/studio/media/clip_light.cpp
   src/studio/media/clip_look.cpp
+  src/studio/media/clip_effects.cpp
+  src/studio/media/clip_adjust.cpp
+  src/studio/media/spider_blocks.cpp
+  src/studio/media/spider.cpp
   src/studio/media/clip_frames.cpp
   src/studio/media/clip_preview.cpp
   src/studio/media/clip_media.cpp
@@ -33,6 +38,7 @@ add_library(retas_studio STATIC
   src/studio/media/projected_image.cpp
   src/studio/media/psd_preview.cpp
   src/studio/media/psd_write.cpp
+  src/studio/media/bake.cpp
   src/studio/media/clip_vectors.cpp
   src/studio/media/clip_vector_write.cpp
   src/studio/media/clip_timing.cpp
@@ -51,7 +57,6 @@ add_library(retas_studio STATIC
   src/tools/vector/drawing_index.cpp
   src/tools/vector/ink_stream.cpp
   src/tools/vector/stylos_append.cpp
-  src/canvas/parallel.cpp
   src/tools/symmetry.cpp
   src/tools/liquify_stack.cpp
   src/tools/liquify_flow.cpp
@@ -62,6 +67,7 @@ add_library(retas_studio STATIC
   src/tools/layer_eraser.cpp
   src/tools/warp_stroke.cpp
   src/studio/render/warp_gpu.cpp
+  src/studio/render/effects_gpu.cpp
   src/tools/process_geometry.cpp
   src/tools/figure_path.cpp
   src/tools/ruler.cpp
@@ -116,6 +122,7 @@ add_library(retas_studio STATIC
   src/studio/project/timelines.cpp
   src/studio/project/stage.cpp
   src/studio/project/clip_project.cpp
+  src/studio/project/spider_project.cpp
   src/studio/project/clip_transfer.cpp
   src/studio/project/film_versions.cpp
   src/studio/project/light_archive.cpp
@@ -213,6 +220,11 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/clip_browser.cpp
   src/studio/app/file_rename.cpp
   src/studio/app/finish_export.cpp
+  src/studio/app/image_export.cpp
+  src/studio/app/image_dialog.cpp
+  src/studio/app/export_menu.cpp
+  src/studio/app/interchange.cpp
+  src/studio/app/image_codecs.cpp
   src/studio/app/finish_artwork.cpp
   src/studio/app/finish_preview.cpp
   src/studio/app/finish_panel.cpp
@@ -227,6 +239,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/canvas_size.cpp
   src/studio/app/animation_paper.cpp
   src/studio/media/movie_writer.cpp
+  src/studio/media/animated_image.cpp
+  src/studio/media/resample.cpp
   src/studio/media/recording_codec.cpp
   src/studio/media/player.cpp
   src/studio/media/stage_catalog.cpp
@@ -296,6 +310,9 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/mask_picker.cpp
   src/studio/app/layer_controls.cpp
   src/studio/app/layers.cpp
+  src/studio/app/filter_editor.cpp
+  src/studio/app/filter_panel.cpp
+  src/studio/app/filter_icons.cpp
   src/studio/app/plane_tools.cpp
   src/studio/app/display.cpp
   src/studio/app/workspace_appearance.cpp
@@ -376,8 +393,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.58" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "58" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.6.0" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "60" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -387,7 +404,7 @@ target_compile_definitions(retas_studio_frontend PRIVATE
 if(PAINTMAN_NATIVE_IMAGE_CODECS)
   target_compile_definitions(retas_studio_frontend PRIVATE STAR_MOVIE_JPEG=1)
 endif()
-target_link_libraries(retas_studio_frontend PUBLIC retas_studio spiderUI::spiderUI)
+target_link_libraries(retas_studio_frontend PUBLIC retas_studio spiderUI::spiderUI PRIVATE WebP::webp WebP::libwebpmux)
 target_link_libraries(retas_studio_frontend PRIVATE nlohmann_json::nlohmann_json SDL3::SDL3 star_minizip)
 
 if(NOT APPLE)
@@ -475,7 +492,7 @@ set_target_properties(retas_studio_frontend RetasStudio PROPERTIES NO_SYSTEM_FRO
 option(RETAS_STUDIO_NAVIGATION_BENCH "Enable the developer-only viewport timing command" OFF)
 if(RETAS_STUDIO_NAVIGATION_BENCH)
   target_sources(RetasStudio PRIVATE tests/studio/navigation_bench.cpp tests/studio/ink_bench.cpp
-                                     tests/studio/pen_latency.cpp)
+                                     tests/studio/pen_latency.cpp tests/studio/effects_bench.cpp)
   target_link_libraries(RetasStudio PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json)
   target_compile_definitions(RetasStudio PRIVATE RETAS_STUDIO_NAVIGATION_BENCH=1)
 endif()

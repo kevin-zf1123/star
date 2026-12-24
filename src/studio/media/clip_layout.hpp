@@ -17,12 +17,21 @@ struct ClipLayout {
         std::array<std::int64_t, 7> handlers{};
         std::int64_t x{}, y{};
     };
+    struct NativeEffects {
+        Bytes correction, effect;
+        fx::Stack original;
+        ScreenTone tone;
+        std::optional<std::array<std::int64_t, 6>> layer_color;
+        std::int64_t version{}, mixing{}, fill_mixing{}, mask_flags{}, edge_render{};
+        std::array<std::int64_t, 6> render{};
+    };
     struct Entry {
         ClipAddress address{};
         retas::Layer saved;
         // Plane exports share their owner's native vertex pool.
         std::shared_ptr<const Bytes> geometry;
         std::shared_ptr<const Fill> fill;
+        std::shared_ptr<const NativeEffects> native;
     };
     std::map<std::uint64_t, Entry> art;
     // A STAR group id is local to a drawing. The cel address disambiguates
@@ -68,9 +77,11 @@ struct ClipLayout {
     };
     std::vector<Media> media;
     std::vector<MediaClip> sources;
-    void remember(const retas::Layer& layer, ClipAddress address, std::shared_ptr<const Fill> fill = {}) {
+    void remember(const retas::Layer& layer, ClipAddress address, std::shared_ptr<const Fill> fill = {},
+                  std::shared_ptr<const NativeEffects> native = {}) {
         if (address[0] > 0 && address[1] > 0 && address[2] > 0)
-            art.insert_or_assign(layer.common.runtime_identity, Entry{address, layer, {}, std::move(fill)});
+            art.insert_or_assign(layer.common.runtime_identity,
+                                 Entry{address, layer, {}, std::move(fill), std::move(native)});
     }
     std::vector<ClipAddress> addresses(const DocumentData& data) const {
         std::vector<ClipAddress> ids;

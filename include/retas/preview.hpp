@@ -54,6 +54,7 @@ public:
     PreviewPixel pixel(int document_x, int document_y) const noexcept;
     void set_pixel(int document_x, int document_y, PreviewPixel value) noexcept;
     const std::vector<PreviewPixel>& pixels() const noexcept { return pixels_; }
+    std::span<PreviewPixel> writable_pixels() noexcept { return pixels_; }
 };
 struct PreviewOptions {
     // Native LAYP plane-view mode. Default rendering enumerates all planes;

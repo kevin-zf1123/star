@@ -384,7 +384,7 @@ void App::stage_line(ui::Painter& p, const StageLine& row, Rect box, bool vertic
     auto mark = video                          ? (t && t->locked ? Glyph::LayerLock
                                                   : row.audio    ? Glyph::Sound
                                                                  : Glyph::Movie)
-                : opts.folded.contains(row.id) ? Glyph::Forward
+                : opts.folded.contains(row.id) ? Glyph::Expand
                                                : Glyph::Down;
     if (!video) {
         glyph(p, {box.x, box.y, 18, box.h}, track_eye(row) ? Glyph::Eye : Glyph::EyeOff, ink, 14);

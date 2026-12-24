@@ -203,7 +203,8 @@ void App::task_panel(ui::Rect b) {
     const auto destination = save_error.empty() ? write_destination() : save_target;
     if (!destination.empty() || !save_error.empty()) {
         const auto path = utf8(destination);
-        const auto info = tr(project.clip_file()     ? "save.clip"
+        const auto info = tr(project.spider_file()   ? "spider.file"
+                             : project.clip_file()   ? "save.clip"
                              : project.packed()      ? "save.archive"
                              : project.working_cut() ? "save.folderWrite"
                                                      : "save.separate");
@@ -212,7 +213,8 @@ void App::task_panel(ui::Rect b) {
         file.accessible_name = info + " " + path;
         file.paint = [this, path, info, destination](auto& p, ui::Rect r) {
             auto c = ui::palette(scene().theme());
-            glyph(p, {r.x + 6, r.y + 2, 25, 28}, project.packed() || project.clip_file() ? Glyph::File : Glyph::Folder,
+            glyph(p, {r.x + 6, r.y + 2, 25, 28},
+                  project.packed() || project.clip_file() || project.spider_file() ? Glyph::File : Glyph::Folder,
                   c.secondary, 17);
             p.text({r.x + 35, r.y + 3, r.w - 62, 26}, info + "  ·  " + utf8(destination.filename()), c.ink, 13);
             glyph(p, {r.x + r.w - 26, r.y + 5, 20, 22}, Glyph::Duplicate, c.secondary, 14);

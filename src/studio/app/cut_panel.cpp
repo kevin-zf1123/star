@@ -56,18 +56,19 @@ std::string suggested(const fs::path& dir, const std::string& base) {
 std::string bank_label(ScoreBank bank) {
     return tr(bank == ScoreBank::Primary ? "inspector.key_animation" : "inspector.inbetween");
 }
-fs::path clip_name(std::string_view value) {
+fs::path clip_name(std::string_view value, bool spider = false) {
     auto name = cut_io::component(value);
-    if (ascii_lower(utf8(name.extension())) != ".clip")
-        name += ".clip";
+    const auto suffix = spider ? ".spider" : ".clip";
+    if (ascii_lower(utf8(name.extension())) != suffix)
+        name += suffix;
     return name;
 }
-std::string suggested_clip(const fs::path& dir, const std::string& base) {
+std::string suggested_clip(const fs::path& dir, const std::string& base, bool spider = false) {
     if (dir.empty())
         return base;
-    auto stem = utf8(clip_name(base).stem());
+    auto stem = utf8(clip_name(base, spider).stem());
     auto name = stem;
-    for (std::size_t n = 2; fs::exists(fs::symlink_status(dir / clip_name(name))); ++n)
+    for (std::size_t n = 2; fs::exists(fs::symlink_status(dir / clip_name(name, spider))); ++n)
         name = stem + "-" + std::to_string(n);
     return name;
 }
@@ -149,7 +150,7 @@ void App::cut_page(CutPage page) {
     cut.locals.clear();
     cut.selected = 0;
     cut.bank = bank;
-    cut.vector = mode != Mode::PaintMan;
+    cut.vector = !project.active_id() || project.active().document->data.dga;
     cut.fields = {};
     cut.seconds_frames = false;
     cut.creating_frames = false;
@@ -270,17 +271,20 @@ void App::cut_page(CutPage page) {
         }
         cut.fields[6] = project.sheet() ? std::to_string(project.sheet()->data().general.fps) : "24";
         cut.fields[7] = project.sheet() ? std::to_string(project.sheet()->data().general.frame_count) : "24";
-    } else if (page == ClipSave || page == ClipExport) {
-        cut.parent = local_parent(page == ClipExport);
+    } else if (page == ClipSave || page == ClipExport || page == SpiderSave) {
+        cut.parent = local_parent(page == ClipExport || (page == SpiderSave && !project.can_attach_spider()));
         cut.local = !cut.parent.empty();
         if (cut.parent.empty() && !project.source_path().empty())
             cut.parent = project.source_path().parent_path();
-        auto base = project.cut_name();
+        if (cut.parent.empty() && page == SpiderSave && !project.import_origin().empty())
+            cut.parent = project.import_origin().parent_path();
+        auto base = page == SpiderSave && project.active_id() ? utf8(path_of(project.active().name).stem())
+                                                              : project.cut_name();
         if (base.empty() && project.active_id())
             base = utf8(path_of(project.active().name).stem());
         if (base.empty())
             base = "Drawing";
-        cut.fields[0] = suggested_clip(cut.parent, base);
+        cut.fields[0] = suggested_clip(cut.parent, base, page == SpiderSave);
     } else if (page == Create) {
         cut.preset = std::make_shared<CutPresetForm>();
         cut.preset->saved = cut_presets::list(opts.settings);
@@ -330,7 +334,8 @@ void App::cut_page(CutPage page) {
                 continue;
             for (auto& item : fs::directory_iterator(dir)) {
                 if (!item.is_symlink() && item.is_regular_file() &&
-                    (cut_io::project_archive(item.path()) || ascii_lower(utf8(item.path().extension())) == ".clip")) {
+                    (cut_io::project_archive(item.path()) || ascii_lower(utf8(item.path().extension())) == ".clip" ||
+                     ascii_lower(utf8(item.path().extension())) == ".spider")) {
                     cut.locals.push_back(item.path());
                     continue;
                 }
@@ -352,7 +357,9 @@ void App::cut_page(CutPage page) {
                     continue;
                 for (const auto& file : fs::directory_iterator(dir))
                     if (fs::is_regular_file(file.symlink_status()) &&
-                        (cut_io::project_archive(file.path()) || ascii_lower(utf8(file.path().extension())) == ".clip"))
+                        (cut_io::project_archive(file.path()) ||
+                         ascii_lower(utf8(file.path().extension())) == ".clip" ||
+                         ascii_lower(utf8(file.path().extension())) == ".spider"))
                         cut.locals.push_back(file.path());
             }
 #endif
@@ -371,10 +378,11 @@ void App::choose_cut_parent() {
             cut.parent = path_of(path);
             cut.error.clear();
             cut.local = false;
-            if (cut.page == ClipSave || cut.page == ClipExport ||
+            if (cut.page == ClipSave || cut.page == ClipExport || cut.page == SpiderSave ||
                 (cut.page == Single && cut.fields[0] == tr("cut.untitled")) ||
                 (cut.page == Export && cut.films.format == FilmPicker::clip_format))
-                cut.fields[0] = suggested_clip(cut.parent, cut.fields[0]);
+                cut.fields[0] = suggested_clip(cut.parent, cut.fields[0],
+                                               cut.page == SpiderSave || cut.films.format == FilmPicker::spider_format);
             else if (cut.page != Create && cut.page != Single)
                 cut.fields[0] = suggested(cut.parent, cut.fields[0]);
         } catch (const std::exception& e) {
@@ -382,6 +390,19 @@ void App::choose_cut_parent() {
         }
         rebuild = true;
     });
+}
+void App::save_spider(const fs::path& file, bool replace) {
+    if (cut.job.valid() || writing() || dialog || opening.valid() || gesture || helper_drag || xview.adding.valid())
+        return;
+    const bool working = project.can_attach_spider();
+    cut.job = project.publish_spider(file, working, stored_profile(), replace, false, spider_thumbnail());
+    cut.spider_job = true;
+    cut.saving_original =
+        working && project.spider_file() && fs::absolute(file).lexically_normal() == project.source_path();
+    cut.work_save = working;
+    cut.page = None;
+    rebuild = true;
+    message(tr("cut.writing"));
 }
 void App::save_clip(const fs::path& file, bool working, bool replace) {
     if (cut.job.valid() || writing() || dialog || opening.valid() || gesture || helper_drag || xview.adding.valid())
@@ -401,6 +422,10 @@ void App::publish_cut() {
         return;
     if (cut.parent.empty()) {
         choose_cut_parent();
+        return;
+    }
+    if (cut.page == SpiderSave) {
+        save_spider(cut.parent / clip_name(cut.fields[0], true));
         return;
     }
     if (cut.page == ClipSave || cut.page == ClipExport ||
@@ -438,6 +463,7 @@ void App::finish_publish() {
     using namespace std::chrono_literals;
     if (cut.job.valid() && cut.job.wait_for(0ms) == std::future_status::ready) {
         const bool clip_job = std::exchange(cut.clip_job, false);
+        const bool spider_job = std::exchange(cut.spider_job, false);
         const bool original = std::exchange(cut.saving_original, false);
         const bool backup = std::exchange(cut.local_backup, false);
         try {
@@ -496,7 +522,9 @@ void App::finish_publish() {
             }
             cut.error = tr(e.what());
             if ((!scene().modal() || scene().contains(15901)) && !cut.visible() && !dialog && !motion)
-                cut.page = clip_job ? (cut.work_save ? ClipSave : ClipExport) : (cut.work_save ? Save : Export);
+                cut.page = spider_job ? SpiderSave
+                           : clip_job ? (cut.work_save ? ClipSave : ClipExport)
+                                      : (cut.work_save ? Save : Export);
             message(tr("cut.failed") + cut.error);
         }
         rebuild = true;
@@ -549,13 +577,13 @@ void App::cut_dialog(Box viewport) {
     const auto w = std::min(viewport.w - 20, page == Single ? 620.f : 556.f);
     const float desired = page == Create              ? 644
                           : page == Menu              ? 612
-                          : page == Single            ? (cut.films.format == FilmPicker::clip_format ? 766 : 718)
+                          : page == Single            ? (cut.films.format ? 766 : 718)
                           : page == CutPage::Timeline ? 335
-                          : page == ClipSave || page == ClipExport ? 344
-                          : page == Export                         ? 493
-                          : page == Save                           ? 355
-                          : page == Add                            ? 297
-                                                                   : 254;
+                          : page == ClipSave || page == ClipExport || page == SpiderSave ? 344
+                          : page == Export                                               ? 493
+                          : page == Save                                                 ? 355
+                          : page == Add                                                  ? 297
+                                                                                         : 254;
     const auto h = std::min(viewport.h - 24, desired);
     const float top = viewport.y + (viewport.h - h) *
 #ifdef RETAS_MOBILE
@@ -579,6 +607,7 @@ void App::cut_dialog(Box viewport) {
     const auto title = page == Create              ? "cut.new"
                        : page == Single            ? "cut.single"
                        : page == CutPage::Timeline ? (project.clip_file() ? "timing.addClip" : "timing.newPage")
+                       : page == SpiderSave        ? (project.can_attach_spider() ? "spider.saveAs" : "spider.export")
                        : page == ClipSave          ? "clip.saveAs"
                        : page == ClipExport        ? "clip.export"
                        : page == Add               ? "cut.add"
@@ -604,14 +633,17 @@ void App::cut_dialog(Box viewport) {
                 cut.fields[index] = s.get(id).text;
                 if ((index == 6 || index == 7 || index > 10) && s.contains(15954))
                     s.set_text(15954, cut.duration_summary());
-                if (!index && (cut.page == ClipSave || cut.page == ClipExport)) {
+                if (!index && (cut.page == ClipSave || cut.page == ClipExport || cut.page == SpiderSave)) {
                     cut.error.clear();
                     if (s.contains(15905))
                         s.set_text(15905, {});
                 }
                 if (!index && cut.page == Single) {
                     const auto name = ascii_lower(cut.fields[index]);
-                    if (name.ends_with(".clip")) {
+                    if (name.ends_with(".spider")) {
+                        cut.films.format = FilmPicker::spider_format;
+                        rebuild = true;
+                    } else if (name.ends_with(".clip")) {
                         cut.films.format = FilmPicker::clip_format;
                         rebuild = true;
                     } else if (name.ends_with(".dga") || name.ends_with(".cel")) {
@@ -700,12 +732,16 @@ void App::cut_dialog(Box viewport) {
     auto create_file = [this](CutSpec spec) {
         const bool as_clip = cut.films.format == FilmPicker::clip_format;
         const bool single = cut.page == Single;
+        const bool as_spider = single && cut.films.format == FilmPicker::spider_format;
         auto name = cut_io::component(spec.name);
-        if (cut_io::project_archive(name) || ascii_lower(utf8(name.extension())) == ".clip")
+        if (cut_io::project_archive(name) || ascii_lower(utf8(name.extension())) == ".clip" ||
+            ascii_lower(utf8(name.extension())) == ".spider")
             name.replace_extension();
         name = cut_io::component(utf8(name));
         spec.name = utf8(name);
-        if (as_clip)
+        if (as_spider)
+            name += ".spider";
+        else if (as_clip)
             name += ".clip";
         else if (cut.films.format)
             name += cut.films.format == 2 ? ".zip" : ".star";
@@ -715,16 +751,19 @@ void App::cut_dialog(Box viewport) {
         }
         auto path = cut.parent / name;
         if (fs::symlink_status(path).type() != fs::file_type::not_found)
-            throw std::invalid_argument(tr(as_clip ? "clip.exists" : "cut.exists"));
-        opening = std::async(std::launch::async, [spec = std::move(spec), opts = opts.open, path = std::move(path),
-                                                  minimum = preferences_.saved_minimum_width, as_clip, single] {
-            auto project = single ? Project::create_single(spec, opts) : Project::create_cut(spec, opts);
-            if (as_clip)
-                project.finish_cut(project.publish_clip(path, spec.bank, true).get());
-            else
-                project.finish_cut(project.publish_cut(path, spec.bank, true, minimum).get());
-            return project;
-        });
+            throw std::invalid_argument(tr(as_spider ? "spider.exists" : as_clip ? "clip.exists" : "cut.exists"));
+        opening =
+            std::async(std::launch::async, [spec = std::move(spec), opts = opts.open, path = std::move(path),
+                                            minimum = preferences_.saved_minimum_width, as_clip, as_spider, single] {
+                auto project = single ? Project::create_single(spec, opts) : Project::create_cut(spec, opts);
+                if (as_spider)
+                    project.finish_cut(project.publish_spider(path, true).get());
+                else if (as_clip)
+                    project.finish_cut(project.publish_clip(path, spec.bank, true).get());
+                else
+                    project.finish_cut(project.publish_cut(path, spec.bank, true, minimum).get());
+                return project;
+            });
         cut.creating = std::exchange(cut.page, None);
         rebuild = true;
         message(tr("cut.creating"));
@@ -746,7 +785,7 @@ void App::cut_dialog(Box viewport) {
                         bool accent = false) {
             const auto y = row + (id / 2) * 40;
             button(
-                15960 + id, body, {(id % 2) * (half + 12), y, half, 36}, std::move(text),
+                id == 21 ? 15988 : 15960 + id, body, {(id % 2) * (half + 12), y, half, 36}, std::move(text),
                 [this, close, action] {
                     close();
                     action();
@@ -786,27 +825,31 @@ void App::cut_dialog(Box viewport) {
         line(18, tr("clip.saveAs"), [this] { cut_page(ClipSave); }, ready && project.active_id());
         line(19, tr("clip.export"), [this] { cut_page(ClipExport); }, ready && project.active_id());
         line(20, tr("picture.fromClipboard"), [this] { new_from_clipboard(); }, ready && !motion);
+        line(
+            21, tr(project.can_attach_spider() ? "spider.saveAs" : "spider.export"), [this] { cut_page(SpiderSave); },
+            ready && project.active_id() && !project.blank());
         label(15989, body, {0, 474, inner, 21},
-              project.clip_file()      ? utf8(project.source_path())
-              : project.root().empty() ? tr("cut.memory")
+              project.clip_file() || project.spider_file() ? utf8(project.source_path())
+              : project.root().empty()                     ? tr("cut.memory")
                                        : utf8(project.packed() ? project.source_path() : project.root()),
               12);
         confirm(tr("liquid.return"), close);
     } else if (page == Single) {
-        const bool clip = cut.films.format == FilmPicker::clip_format;
+        const bool embedded = cut.films.format != 0;
         field(0, 0, 0, inner - 114, std::min(98.f, inner * .21f), tr("clip.fileName"));
-        dropdown(15906, body, {inner - 105, 0, 105, 35}, {cut.vector ? ".dga" : ".cel", ".clip"}, clip, [this](auto i) {
-            cut.films.format = i ? FilmPicker::clip_format : 0;
-            cut.paper.preset = 0;
-            auto name = path_of(cut.fields[0]);
-            auto ext = ascii_lower(utf8(name.extension()));
-            if (ext == ".clip" || ext == ".cel" || ext == ".dga")
-                cut.fields[0] = utf8(name.replace_extension());
-            rebuild = true;
-        });
+        dropdown(15906, body, {inner - 105, 0, 105, 35}, {cut.vector ? ".dga" : ".cel", ".clip", ".spider"},
+                 cut.films.format == FilmPicker::spider_format ? 2 : unsigned(embedded), [this](auto i) {
+                     cut.films.format = i == 2 ? FilmPicker::spider_format : i ? FilmPicker::clip_format : 0;
+                     cut.paper.preset = 0;
+                     auto name = path_of(cut.fields[0]);
+                     auto ext = ascii_lower(utf8(name.extension()));
+                     if (ext == ".clip" || ext == ".spider" || ext == ".cel" || ext == ".dga")
+                         cut.fields[0] = utf8(name.replace_extension());
+                     rebuild = true;
+                 });
         single_paper_controls(body, inner);
         label(15909, body, {0, 568, inner, 31}, tr("cut.singleHint"), 12);
-        if (clip) {
+        if (embedded) {
 #ifdef __ANDROID__
             label(15912, body, {0, 608, inner, 36}, tr("cut.local_cuts"), 12);
 #else
@@ -818,17 +861,18 @@ void App::cut_dialog(Box viewport) {
                   12);
 #endif
         }
-        confirm(tr(clip && cut.parent.empty() ? "cut.destination" : "cut.createSingle"), [this, close, create_file] {
-            auto spec = cut.single_preset().spec();
-            spec.name = cut.fields[0];
-            if (cut.films.format == FilmPicker::clip_format) {
-                create_file(std::move(spec));
-                return;
-            }
-            auto single = Project::create_single(spec, opts.open);
-            close();
-            open_project(std::move(single));
-        });
+        confirm(tr(embedded && cut.parent.empty() ? "cut.destination" : "cut.createSingle"),
+                [this, close, create_file] {
+                    auto spec = cut.single_preset().spec();
+                    spec.name = cut.fields[0];
+                    if (cut.films.format == FilmPicker::clip_format || cut.films.format == FilmPicker::spider_format) {
+                        create_file(std::move(spec));
+                        return;
+                    }
+                    auto single = Project::create_single(spec, opts.open);
+                    close();
+                    open_project(std::move(single));
+                });
     } else if (page == CutPage::Timeline) {
         field(0, 0, 0, inner, 112, tr("timing.name"));
         field(6, 0, 45, inner, 112, tr("cut.fps"));
@@ -850,22 +894,32 @@ void App::cut_dialog(Box viewport) {
             close();
             select_timeline(project.current_timeline(), true);
         });
-    } else if (page == ClipSave || page == ClipExport) {
-        field(0, 0, 0, inner - 49, 98, tr("clip.fileName"));
-        label(15914, body, {inner - 45, 0, 45, 35}, ".clip", 14);
+    } else if (page == ClipSave || page == ClipExport || page == SpiderSave) {
+        const bool spider = page == SpiderSave;
+        field(0, 0, 0, inner - 68, 98, tr("clip.fileName"));
+        label(15914, body, {inner - 66, 0, 66, 35}, spider ? ".spider" : ".clip", 14);
         const bool protect = page == ClipSave && project.requires_clip_copy();
-        label(15909, body, {0, 44, inner, 26}, tr(protect ? "clip.protectSource" : "clip.contents"), 12);
-        label(15910, body, {0, 73, inner, 26}, tr(page == ClipSave ? "clip.working" : "clip.copy"), 12);
-        const auto media_hint = page == ClipSave ? "clip.keepMedia" : "clip.omitMedia";
-        label(15911, body, {0, 102, inner, 26}, tr(project.media().all_tracks().empty() ? "clip.raster" : media_hint),
+        label(15909, body, {0, 44, inner, 26},
+              tr(spider    ? "spider.contents"
+                 : protect ? "clip.protectSource"
+                           : "clip.contents"),
               12);
+        label(15910, body, {0, 73, inner, 26},
+              tr(spider             ? (project.can_attach_spider() ? "spider.working" : "spider.copy")
+                 : page == ClipSave ? "clip.working"
+                                    : "clip.copy"),
+              12);
+        const auto media_hint = page == ClipSave ? "clip.keepMedia" : "clip.omitMedia";
+        if (!spider)
+            label(15911, body, {0, 102, inner, 26},
+                  tr(project.media().all_tracks().empty() ? "clip.raster" : media_hint), 12);
         label(15912, body, {0, 135, inner, 29}, cut.parent.empty() ? tr("cut.pick_parent") : utf8(cut.parent), 12);
 #ifndef __ANDROID__
         button(15913, body, {0, 173, half, 36}, tr("cut.destination"), [this] { choose_cut_parent(); });
 #endif
-        confirm(tr(cut.parent.empty() ? "cut.destination"
-                   : page == ClipSave ? "cut.save"
-                                      : "cut.export"),
+        confirm(tr(cut.parent.empty()                                            ? "cut.destination"
+                   : page == ClipSave || (spider && project.can_attach_spider()) ? "cut.save"
+                                                                                 : "cut.export"),
                 [this] { publish_cut(); });
     } else if (page == Create) {
         const bool clip = cut.films.format == FilmPicker::clip_format;
@@ -939,7 +993,7 @@ void App::cut_dialog(Box viewport) {
             frame = std::size_t(at);
             unbound = false;
             timeline_selection.clear();
-            mode_change(cut.vector ? Mode::Stylos : Mode::PaintMan);
+            resolve_tool();
             if (xview.open)
                 focus_cell({bank, track, frame});
             request(id, true);

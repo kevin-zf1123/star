@@ -255,7 +255,7 @@ bool App::object_input(const ui::Event& e, ui::Point canvas) {
             const auto& plane = layer.planes.at(j);
             const auto kind = object_type(layer, plane);
             const bool movable = !layer.common.flags[0] && !plane.common.flags[0] && !layer.appearance.lock_alpha;
-            if (kind == objects::vector && eligible_vector(layer, plane) && mode != Mode::PaintMan) {
+            if (kind == objects::vector && eligible_vector(layer, plane)) {
                 if (int(i) != state.layer || int(j) != state.plane) {
                     project.select_plane(i, j);
                     state.lines.clear();

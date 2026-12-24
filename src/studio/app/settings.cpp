@@ -413,6 +413,7 @@ Preferences config::decode_preferences(const Json& j) {
         o.format = finish::Format(std::clamp(it->value("format", int(o.format)), 0, int(finish::Format::Pict)));
         o.selected = it->value("groups", o.selected);
         o.white = it->value("white", o.white);
+        o.zip = it->value("zip", false);
         o.margins = it->value("margins", o.margins);
         o.skip_empty = it->value("skipEmpty", o.skip_empty);
         o.exposed = it->value("exposedOnly", o.exposed);
@@ -441,7 +442,14 @@ Preferences config::decode_preferences(const Json& j) {
     }
     if (auto it = j.find("motionExport"); it != j.end()) {
         auto& m = prefs.video_export;
-        m.format = media::MovieFormat(std::clamp(it->value("format", 0), 0, 2));
+        m.format = media::MovieFormat(std::clamp(it->value("format", 0), 0, 5));
+        m.output.width = unsigned(std::clamp(it->value("width", 0), 0, 65535));
+        m.output.height = unsigned(std::clamp(it->value("height", 0), 0, 65535));
+        m.output.kbps = unsigned(std::clamp(it->value("kbps", 0), 0, 1000000));
+        m.output.encoder = media::Encoder(std::clamp(it->value("encoder", 0), 0, 2));
+        m.output.filter = media::ScaleFilter(std::clamp(it->value("resample", 2), 0, 5));
+        m.output.quality = unsigned(std::clamp(it->value("quality", 90), 1, 100));
+        m.output.lossless = it->value("lossless", false);
         m.ask = it->value("ask", true);
         m.range = it->value("playbackOnly", false);
         m.timeline = it->value("timelineSource", false);
@@ -616,6 +624,8 @@ Preferences config::decode_preferences(const Json& j) {
             throw std::invalid_argument("Invalid glass placement");
         auto& g = prefs.glass;
         g.frost = object.value("frost", g.frost);
+        g.control_blur = object.value("controlBlur", g.control_blur);
+        g.control_opacity = object.value("controlOpacity", g.control_opacity);
         g.dispersion = object.value("dispersion", g.dispersion);
         g.caustic = object.value("caustic", g.caustic);
         g.bevel = object.value("bevel", g.bevel);
@@ -758,6 +768,7 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     j["finishExport"] = {{"format", int(o.format)},
                          {"groups", o.selected},
                          {"white", o.white},
+                         {"zip", o.zip},
                          {"margins", o.margins},
                          {"skipEmpty", o.skip_empty},
                          {"exposedOnly", o.exposed},
@@ -781,6 +792,13 @@ Json config::encode_preferences(const Preferences& p, Json j) {
                                                  {"gap", s.gap_mm}});
     const auto& movie = p.video_export;
     j["motionExport"] = {{"format", int(movie.format)},
+                         {"width", movie.output.width},
+                         {"height", movie.output.height},
+                         {"resample", int(movie.output.filter)},
+                         {"kbps", movie.output.kbps},
+                         {"encoder", int(movie.output.encoder)},
+                         {"quality", movie.output.quality},
+                         {"lossless", movie.output.lossless},
                          {"ask", movie.ask},
                          {"playbackOnly", movie.range},
                          {"timelineSource", movie.timeline},
@@ -884,6 +902,8 @@ Json config::encode_preferences(const Preferences& p, Json j) {
                             : p.placement == GlassPlacement::Overlays ? "overlays"
                                                                       : "off";
     material["frost"] = p.glass.frost;
+    material["controlBlur"] = p.glass.control_blur;
+    material["controlOpacity"] = p.glass.control_opacity;
     material["dispersion"] = p.glass.dispersion;
     material["caustic"] = p.glass.caustic;
     material["bevel"] = p.glass.bevel;
@@ -971,8 +991,11 @@ Json encode_layout(const StudioLayout& layout) {
             if (!ball.tool_group.empty() && v.kind == Panel::Tools)
                 e["orb"]["toolGroup"] = ball.tool_group;
         }
-        if (v.kind == Panel::LightTable)
+        if (v.kind == Panel::LightTable) {
             e["controlsOpen"] = v.light_expanded;
+            e["foldLocal"] = v.light_folded[0];
+            e["foldShared"] = v.light_folded[1];
+        }
         if (v.kind == Panel::Filmstrip && !v.film_category.empty())
             e["filmCategory"] = v.film_category;
         if (v.kind == Panel::Timing) {
@@ -1085,8 +1108,10 @@ StudioLayout decode_layout(const Json& j) {
             view.detail_section = p.value("propertySection", "");
         if (view.kind == Panel::Properties)
             view.show_categories = p.value("propertyCategories", false);
-        if (view.kind == Panel::LightTable)
+        if (view.kind == Panel::LightTable) {
             view.light_expanded = p.value("controlsOpen", true);
+            view.light_folded = {p.value("foldLocal", false), p.value("foldShared", false)};
+        }
         if (view.kind == Panel::Filmstrip)
             view.film_category = p.value("filmCategory", "");
         if (view.kind == Panel::Timing) {

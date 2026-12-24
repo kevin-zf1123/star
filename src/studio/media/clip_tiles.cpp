@@ -146,6 +146,7 @@ TileSource layer_source(const DocumentData& data, std::size_t index, std::option
     layer.appearance.blend = 0;
     // The CLIP mask has its own alpha offscreen. Never bake it into the ink.
     layer.appearance.mask.reset();
+    layer.appearance.effects = {};
     layer.appearance.clipped = false;
     if (plane) {
         for (std::size_t j = 0; j < layer.planes.size(); ++j)
@@ -449,7 +450,18 @@ void ClipTiles::preview_art(const ImportedAnimation& book) {
         PreviewOptions opts;
         opts.drawing_plane_inks = true;
         opts.drawing_vector_antialias = true;
-        preview_layer(PreviewScene(d, nullptr, {}, opts), 256);
+        if (std::ranges::any_of(d.groups, [](const auto& g) { return !g.effects.nodes.empty(); }) ||
+            std::ranges::any_of(d.layers, [](const auto& l) {
+                return l.appearance.effects.active() || l.appearance.effects.adjustment;
+            })) {
+            auto clean = d;
+            for (auto& layer : clean.layers)
+                layer.appearance.effects = {};
+            for (auto& group : clean.groups)
+                group.effects = {};
+            preview_layer(PreviewScene(clean, nullptr, {}, opts), 256);
+        } else
+            preview_layer(PreviewScene(d, nullptr, {}, opts), 256);
     };
     if (book.still)
         draw(*book.still);

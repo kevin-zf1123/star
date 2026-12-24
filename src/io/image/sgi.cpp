@@ -127,6 +127,8 @@ Bytes encode_sgi(const Raster& image, bool compressed, int channels) {
                     payload.raw(std::span(row).subspan(first, x - first));
                 }
             }
+            // SGI readers that stream packets need an explicit end of scanline.
+            payload.u8(0);
             lengths.u32(std::uint32_t(payload.data.size() - begin));
         }
     if (compressed) {

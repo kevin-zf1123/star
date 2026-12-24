@@ -434,6 +434,7 @@ void Project::add_timeline(std::string name, int frames, int fps, bool copy_expo
         film.bank = bank;
         if (!clip_file() && sheet_path_.empty() && !source_.empty()) {
             imported_from_ = std::move(source_);
+            spider_.reset();
             source_.clear();
             root_.clear();
             film.document->path.clear();

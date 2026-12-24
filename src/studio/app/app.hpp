@@ -265,7 +265,7 @@ struct Options {
     bool startup_check{}, compatibility{}, cpu_exposures{}, settings_unavailable{};
     bool trace_input{};
     unsigned check_playback{};
-    bool vertical{}, light{}, demo{}, combined{}, vulkan{}, no_vsync{}, trusted_plugin{}, inspect{};
+    bool vertical{}, light{}, demo{}, vulkan{}, no_vsync{}, trusted_plugin{}, inspect{};
     OpenOptions open;
     StylosInputPlatform platform{desktop_input_platform};
     unsigned threads{};
@@ -495,7 +495,6 @@ struct ProjectSession {
     std::map<DrawingId, RenderKey> requested;
     std::set<DrawingId> prepared;
     bool visible_previews_dirty{true};
-    Mode mode{Mode::Stylos};
     ScoreBank bank{ScoreBank::Derived};
     bool both_banks{};
     std::map<std::size_t, StageDisplay> stage_display;
@@ -543,6 +542,7 @@ struct ProjectSession {
     std::string recovery_notice() const;
     fs::path write_destination() const;
 
+    std::shared_ptr<const Thumbnail> spider_thumbnail() const;
     SessionView session_view() const;
     bool busy() const {
         return writing() || cut.job.valid() || cut.save_again || !save_batch.empty() || batch_sheet ||
@@ -637,7 +637,7 @@ struct App : ProjectSession {
     void recording_action(std::string_view);
     void export_recording(fs::path);
     MovieDialog movie_dialog;
-    void open_movie(bool settings = false, bool from_playback = false);
+    void open_movie(bool settings = false, bool from_playback = false, std::optional<media::MovieFormat> preset = {});
     void export_movie();
     void movie_panel(ui::Rect);
     void poll_movies();
@@ -836,6 +836,7 @@ struct App : ProjectSession {
     void choose_cut_parent();
     void publish_cut();
     void save_clip(const fs::path&, bool working, bool replace = false);
+    void save_spider(const fs::path&, bool replace = false);
     void timeline_picker(ui::Id, ui::Id, ui::Rect);
     std::string frame_rate_text() const;
     void select_timeline(std::size_t, bool added = false);
@@ -861,6 +862,20 @@ struct App : ProjectSession {
     void type_at(ui::Point, bool edit_existing = false);
     void apply_paper_action();
     void layer_dialog(ui::Rect);
+    struct FilterEditor;
+    std::shared_ptr<FilterEditor> filter_editor;
+    std::future<void> filter_task;
+    std::uint64_t filter_group() const;
+    bool can_filter(std::size_t, std::uint64_t group = 0) const;
+    ui::MenuItem filter_menu(bool enabled) const;
+    void open_filters(std::size_t, ui::Rect = {}, ui::Id surface = 0, std::optional<fx::Op> op = {},
+                      bool adjustment = false, std::uint64_t group = 0);
+    void update_filter_preview(bool prepare = false);
+    void filter_panel(ui::Rect);
+    void filter_scroll();
+    void poll_filters();
+    void close_filters(bool accept);
+    ui::Picture filter_picture(DrawingId) const;
     static bool delete_available(const Document&, bool plane);
     static bool can_add_plane(const Document&);
     void begin_plane(const Layer&);
@@ -1843,7 +1858,7 @@ struct App : ProjectSession {
     bool modal_references{}, modal_previews{};
     std::future<Project> opening;
     CanvasTarget opening_target{CanvasTarget::Current};
-    std::array<Tool, 3> preferred_tools{Tool::Pen, Tool::Brush, Tool::Pen};
+    Tool preferred_tool{Tool::Pen};
     std::size_t plugin_start{};
     ui::Id dynamic_id{};
     bool vertical{}, playing{}, rebuild{true}, modal_plugins{}, dialog{};
@@ -2055,6 +2070,7 @@ struct App : ProjectSession {
     void refresh(bool layout = true, bool repaint = true);
     void update_menus();
     void menu_action(std::string_view);
+    bool building_status{};
     void layout();
     void position_paper(ui::Rect);
     void paint(ui::Painter&, ui::Rect);
@@ -2070,10 +2086,19 @@ struct App : ProjectSession {
     void queue_save(DrawingId, fs::path);
     void finish_saves();
     void export_png();
+    struct ImageExport;
+    std::shared_ptr<ImageExport> image_export;
+    std::future<ui::Picture> image_preview_work;
+    ui::MenuItem export_menu(bool ready) const;
+    void export_action(std::string_view);
+    void image_export_panel(ui::Rect);
+    void poll_image_export();
+    void publish_image();
+    void export_interchange(std::string_view);
+    void export_timeline(std::string_view);
     void save(bool save_as = false);
     Tool drawing_tool() const;
     void resolve_tool();
-    void mode_change(Mode);
     void select_tool(Tool);
     bool supports(const Subtool&) const;
     std::optional<std::string_view> tool_choice(Tool, std::string_view id = {}) const;
@@ -2184,11 +2209,13 @@ struct App : ProjectSession {
     void toggle_shadow_sync();
     bool shadow_waits_for_input() const;
     std::uint64_t mask_target{};
+    fx::Target mask_effect;
+    void edit_filter_mask(bool link);
     bool painting_mask(Tool) const;
     void appearance_controls(float, float&, bool);
     void layer_contents(ui::Rect, ui::Id, float, bool, bool);
     std::optional<MaskPicker> mask_picker;
-    void choose_mask();
+    void choose_mask(fx::Target effect = {});
     void mask_dialog(ui::Rect);
     void poll_masks(ProjectSession&);
     void submit_mask(MaskEdit);
@@ -2473,7 +2500,6 @@ enum : ui::Id {
     Progress = 10,
     EditCell = 11,
     Dlg = 12,
-    ModeSwitch = 13,
     Flip = 14,
     ZoomLabel = 15,
     InspectorBody = 16,
@@ -2669,6 +2695,24 @@ enum : ui::Id {
     TrackDisplay = 20606,
     TimelineBackground = 20607,
     TrackDisplayInSettings = 20609,
+    FilterFlyout = 42700,
+    FilterAdd,
+    FilterCancel,
+    FilterApply,
+    FilterPreview,
+    FilterList,
+    FilterInfo,
+    FilterCurve,
+    FilterPicker,
+    FilterRemovePoint,
+    FilterAddPoint,
+    FilterPaintMask,
+    FilterLinkMask,
+    FilterClearMask,
+    FilterMaskToggle,
+    FilterMaskInvert,
+    FilterStackRow = 42800,
+    FilterParam = 42832,
     TrackFlyout = 25000,
     TrackFlyoutClose,
     TrackFlyoutReset,

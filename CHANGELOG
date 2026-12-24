@@ -1,3 +1,25 @@
+STAR 0.6.0
+
+Drawings and filters
+- Create or save an editable .spider drawing with layers, folders, vector strokes, placed images, masks, paper, drawing time and color settings. A new drawing still lets you choose its format.
+- Draw on a scan without overwriting it. Save edits to a companion .spider and keep the existing exposure bindings in the cut.
+- Add filters to layers and folders. Open the filter button to reorder the stack, change settings, paint or link a mask for each effect, compare the preview and apply the edit with one undo step.
+- Use adjustable curves, levels, color correction, blurs, sharpening, noise, distortion, borders, screentones, line extraction, texture and layer color. An adjustment layer processes the image beneath it.
+- Read supported native CLIP adjustments, layer effects and fill settings. Keep editable STAR overrides in working files. Special effects can look different in other editors.
+- Reuse unchanged source tiles and intermediate images during saves and filter previews. Both 8× binary line formats use the same physical tile size as the rest of the drawing.
+
+Delivery
+- Choose File > Export for stills, layered copies, video, image sequences, animated images, OpenToonz scenes and timing files.
+- Preview a still, choose its crop, color profile, alpha, resolution and scaling method, or set independent binary line levels for TGA.
+- Render affected layers and folders into raster artwork when delivering a PSD, CLIP or DGA. The editable source keeps its filter stack.
+- Queue video from the Xsheet, playback selection or drawing record. Set output dimensions, bitrate and available encoders. Export GIF, WebP and APNG with timed holds.
+- Send a folder or ZIP of finished artwork, a self-contained OpenToonz scene with PNG levels, or timing in CSV, XDTS, ATS or SXF.
+
+Workspace
+- Draw and paint in one workspace. Resize the window to crop the view at its current scale. Use Fit to reset the framing.
+- Adjust secondary glass blur and opacity. The canvas extends beneath the rounded tabs, title and status capsules. Captions adapt to the local background.
+- Use fixed-width switches, layer and effect icons, and chevrons to expand groups. Fold the drawing and shared light tables independently in either layout. Alt or Option + 1 keeps the starting drawing.
+
 STAR 0.5.58
 
 Files and drawings

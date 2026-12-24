@@ -217,7 +217,6 @@ void App::restore_projects(RestoredSession& restored) {
         s.pan = {v.x, v.y};
         s.flip_x = v.flip_x;
         s.flip_y = v.flip_y;
-        s.mode = v.mode;
         if (auto* sheet = p.sheet()) {
             auto& g = sheet->data().general;
             s.range_end = std::size_t(p.frame_count() - 1);
@@ -278,7 +277,7 @@ void App::restore_view(RestoredSession restored) {
     candidate.reset();
     profile = std::move(restored.profile);
     display_changed();
-    mode_change(v.mode);
+    resolve_tool();
     const auto* requested = keys.slot(v.subtool);
     if (!brush_book.ready && (v.tool == tool_code(Tool::Ink) ||
                               (requested && requested->owns_tip() && v.tool == tool_code(requested->tool))))

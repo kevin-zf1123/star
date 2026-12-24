@@ -32,9 +32,7 @@ ui::MenuItem App::recording_menu() const {
     ui::MenuItem group{tr("record.title"), {}, {}, usable};
     group.children = {{tr("record.active"), "RECORD/enable", {}, usable, usable && recording->enabled()},
                       {tr("record.clear"), "RECORD/clear", {}, has_frames},
-                      {tr("record.keep"), "RECORD/keep", {}, usable, usable && recording->keep_undone()},
-                      {},
-                      {tr("record.export"), "RECORD/export", {}, has_frames}};
+                      {tr("record.keep"), "RECORD/keep", {}, usable, usable && recording->keep_undone()}};
     return group;
 }
 void App::recording_action(std::string_view action) {

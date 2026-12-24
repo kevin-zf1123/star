@@ -4,6 +4,7 @@
 #include "light_archive.hpp"
 #include "save_location.hpp"
 #include "clip_archive.hpp"
+#include "../media/spider.hpp"
 #include "../media/image_types.hpp"
 #include "labels.hpp"
 #include "package.hpp"
@@ -201,7 +202,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
             }))
             write_named = false;
     }
-    const bool clip_dirty = p.clip_file() && !discard && (source.empty() || p.modified() || p.light_modified());
+    const bool embedded = p.clip_file() || p.spider_file();
+    const bool clip_dirty = embedded && !discard && (source.empty() || p.modified() || p.light_modified());
     auto relative = [&](const fs::path& file) {
         if (!p.package_)
             return path_value(file);
@@ -227,7 +229,6 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
               {"sheetView", view.sheet},
               {"hidden", view.hidden},
               {"unbound", view.unbound},
-              {"mode", unsigned(view.mode)},
               {"tool", view.tool},
               {"subtool", view.subtool},
               {"sheetFile", relative(p.sheet_path_)},
@@ -235,7 +236,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
     // Member documents have durable archive-relative addresses. Never write
     // a private extraction directory into the restore index.
     const bool picture = !p.picture_target().empty();
-    if (p.member_package_ && (p.clip_file() || picture)) {
+    if (p.member_package_ && (embedded || picture)) {
         const auto& file = picture ? p.imported_from_ : source;
         if (!p.member_package_->contains(file))
             throw std::runtime_error("session.unreadable");
@@ -308,11 +309,11 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         if (d.pinned)
             continue;
         const auto& doc = *d.document;
-        if (discard && doc.path.empty() && !p.clip_file())
+        if (discard && doc.path.empty() && !embedded)
             continue;
         Art a{p.key(d.id),    doc.path,       {}, d.saved_preview, entries.size(), d.ink_source,
               doc.modified(), bool(d.picture)};
-        if (!d.reference_only && !discard && (p.clip_file() ? clip_dirty : doc.path.empty() || a.dirty)) {
+        if (!d.reference_only && !discard && (embedded ? clip_dirty : doc.path.empty() || a.dirty)) {
             if (doc.has_floating_selection() || doc.has_floating_transform() || doc.has_frame_move() ||
                 doc.has_vanishing_point_move() || doc.has_text_preview())
                 throw std::logic_error("session.finish_tool");
@@ -382,6 +383,12 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         j["mediaDirty"] = p.media_.modified();
     }
     std::future<CutDelivery> packed;
+    if (p.spider_file()) {
+        j["spider"] = true;
+        if (clip_dirty && write_named && !source.empty() && p.can_attach_spider())
+            packed = p.publish_spider(source, true);
+        write_named = false;
+    }
     if (p.clip_file()) {
         j["clip"] = true;
         j["clipCopy"] = p.requires_clip_copy();
@@ -408,7 +415,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         write_named = false;
     }
     return std::async(std::launch::async, [file, media = std::move(media), packed = std::move(packed),
-                                           package = p.package_, clip = p.clip_bytes_,
+                                           package = p.package_, clip = p.clip_bytes_, spider = p.spider_,
                                            session_light = std::move(session_light), file_light = std::move(file_light),
                                            metadata = std::move(metadata), wire = std::move(j), art = std::move(items),
                                            write_named, minimum, sheet = std::move(score),
@@ -481,6 +488,11 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
             }
             if (package)
                 wire["packageStamp"] = stamp(package->path());
+            if (spider) {
+                if (result.package && result.package->spider)
+                    spider = result.package->spider;
+                wire["spiderRevision"] = content_id(*spider->bytes);
+            }
             if (clip) {
                 if (result.package)
                     clip = result.package->clip_bytes;
@@ -492,7 +504,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                 // two legacy file thumbnails per cel would stall a whole cut
                 // after just one pen stroke. Ordinary CEL/DGA saves still emit
                 // their native previews, including the configured minimum width.
-                if ((clip || a.picture) && a.data && !a.data->encoded_reference &&
+                if ((spider || clip || a.picture) && a.data && !a.data->encoded_reference &&
                     !a.data->unrestored_external_content) {
                     a.data->original.reset();
                     a.data->original_content.reset();
@@ -634,6 +646,8 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     opts.encoding.code_page = j.at("encoding").get<std::uint32_t>();
     opts.xdts_table = j.at("table").get<std::size_t>();
     const bool clip = j.value("clip", false);
+    const bool spider = j.value("spider", false);
+    const bool embedded = clip || spider;
     const bool package = j.value("package", false);
     auto archive = [&]() {
         if (source.empty() || !cut_io::project_archive(source))
@@ -646,13 +660,14 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     std::shared_ptr<StarPackage> owner;
     fs::path imported;
     if (j.contains("archiveMember")) {
-        if (package || (!clip && !j.contains("pictureSource")))
+        if (package || (!embedded && !j.contains("pictureSource")))
             throw std::runtime_error("session.unreadable");
         const auto name = j.at("archiveMember").get<std::string>();
         auto relative = path_of(name);
         if (name.empty() || name.find('\0') != name.npos || relative.has_root_path() ||
             relative != relative.lexically_normal() || *relative.begin() == ".." || relative == "." ||
-            !(clip ? ascii_lower(utf8(relative.extension())) == ".clip" : media::editable_image(relative)))
+            !(embedded ? ascii_lower(utf8(relative.extension())) == (spider ? ".spider" : ".clip")
+                       : media::editable_image(relative)))
             throw std::runtime_error("session.unreadable");
         if (fs::is_regular_file(source)) {
             owner = archive();
@@ -661,9 +676,9 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
             source.clear();
             out.external_change = true;
         }
-        if (!clip)
+        if (!embedded)
             imported = std::exchange(source, {});
-    } else if (j.contains("pictureSource") && source.empty() && !clip)
+    } else if (j.contains("pictureSource") && source.empty() && !embedded)
         imported = local_path(j.at("pictureSource").get<std::string>());
     const auto expression = j.value("canvasExpression", 0u);
     if (expression > unsigned(ExpressionColor::Monochrome))
@@ -683,6 +698,21 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
             if (!j.contains("sheetData") &&
                 !std::ranges::any_of(j.at("art"), [](const Json& row) { return row.contains("native"); }))
                 throw std::runtime_error("session.missing");
+        } else if (spider) {
+            auto disk = Project::open(source, opts);
+            if (!disk.spider_file())
+                throw std::runtime_error("session.unreadable");
+            const bool changed = content_id(*disk.spider_->bytes) != j.at("spiderRevision").get<ContentId>();
+            out.external_change |= changed;
+            const bool recovered =
+                std::ranges::any_of(j.at("art"), [](const Json& row) { return row.contains("native"); });
+            if (!recovered)
+                p = std::move(disk);
+            else if (!changed) {
+                p.source_ = source;
+                p.spider_ = std::move(disk.spider_);
+                p.metadata_ = std::move(disk.metadata_);
+            }
         } else if (recover_clip) {
             auto bytes = std::make_shared<const Bytes>(read_file(source));
             if (content_id(*bytes) == j.at("clipRevision").get<ContentId>()) {
@@ -728,7 +758,7 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
             }
         }
     }
-    if (owner && (!p.imported_from_.empty() || p.clip_file()))
+    if (owner && (!p.imported_from_.empty() || p.clip_file() || p.spider_file()))
         p.bind_member(std::move(owner));
     p.work_time_ms_ = std::max(p.work_time_ms_, j.value("workTimeMs", std::int64_t{}));
     if (j.contains("referenceMedia")) {
@@ -762,7 +792,7 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
         auto it = path.empty()
                       ? p.drawings_.end()
                       : std::ranges::find_if(p.drawings_, [&](const Drawing& d) { return d.document->path == path; });
-        if (clip && !recover_clip && clip_index < p.drawings_.size())
+        if (embedded && !recover_clip && clip_index < p.drawings_.size())
             it = p.drawings_.begin() + clip_index++;
         if (row.contains("native")) {
             auto data = decode_cel(row.at("native").get_binary());
@@ -1036,7 +1066,6 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     v.unbound = j.at("unbound").get<bool>();
     v.sheet = j.at("sheetView").get<bool>();
     v.hidden = j.at("hidden").get<bool>();
-    v.mode = Mode(std::clamp(j.at("mode").get<int>(), 0, 2));
     v.tool = j.at("tool").get<std::string>();
     v.subtool = j.at("subtool").get<std::string>();
     if (const auto id = j.value("recording", std::string{});

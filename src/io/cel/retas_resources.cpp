@@ -763,11 +763,13 @@ Raster render_retas_image_base(const DocumentData& document, int target_depth, b
         for (auto& plane : layer.planes)
             plane.common.flags[1] = 1;
     }
-    if (auto native = vector_render_detail::render_native_line_document(
-            staged, target_depth,
-            white_background ? vector_render_detail::LineDocumentOutput::StandardImageWhite
-                             : vector_render_detail::LineDocumentOutput::StandardImage))
-        return std::move(*native);
+    if (std::ranges::none_of(staged.groups, [](auto& g) { return g.effects.active(); }) &&
+        !std::ranges::any_of(staged.layers, [](const Layer& l) { return l.appearance.effects.active(); }))
+        if (auto native = vector_render_detail::render_native_line_document(
+                staged, target_depth,
+                white_background ? vector_render_detail::LineDocumentOutput::StandardImageWhite
+                                 : vector_render_detail::LineDocumentOutput::StandardImage))
+            return std::move(*native);
     const bool has_adjust =
         std::any_of(staged.layers.begin(), staged.layers.end(), [](const Layer& l) { return l.family == 0x40000200; });
     const auto excluded = [](const Layer& l) { return l.family == 0x10008000 || l.family == 0x10040000; };

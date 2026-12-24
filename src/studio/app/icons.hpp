@@ -159,7 +159,9 @@ enum class Glyph {
     AddLight,
     CinemaCamera,
     DockCanvas,
-    PressureResponse
+    PressureResponse,
+    AlignCels,
+    LoopPlayback
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);

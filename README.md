@@ -1,10 +1,12 @@
 # STAR
 
-STAR is a C++23 drawing and animation workspace for Stylos and PaintMan workflows. Start with **Project > Open sample** to draw, switch cels, edit the Xsheet and export a native cut with XDTS. Desktop builds run previews in a separate process. Mobile builds run them on a background thread.
+STAR is a C++23 workspace for drawing, painting and timing animation. Choose **File > Open sample** to draw on a cel, change an exposure and export a cut. For a single illustration, choose **New Drawing** and select the working format. A Spider drawing keeps editable layers, vectors and filter graphs.
 
 [Download a desktop build](https://github.com/kevin-zf1123/star/releases) · [Changes](CHANGELOG) · [Build status](https://github.com/kevin-zf1123/star/actions/workflows/ci.yml)
 
 [Studio guide](docs/studio.md) · [工作台指南](docs/zh/studio.zh.md) · [Architecture](docs/architecture.md) · [中文架构](docs/zh/architecture.zh.md) · [Extension SDK](sdk/README.md) · [Contract index / 文档索引](docs/README.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
+
+[Workspace design](docs/workspace-design.md) · [工作区设计](docs/zh/workspace-design.zh.md) · [Spider and effects](docs/spider-effects.md) · [单张与滤镜](docs/zh/spider-effects.zh.md) · [Export targets](docs/exports.md) · [导出](docs/zh/exports.zh.md)
 
 ## Get the source
 
@@ -34,11 +36,11 @@ python3 tools/ci/build.py desktop --test
 
 The executable is in `build/ci-desktop/app/`. Use `--package` in place of `--test` to run the desktop checks, bundle the runtime and its notices, then extract and test the application and its helpers. For a source-inclusive ZIP use `--package --with-sources` from a clean checkout with the pinned submodules. Find the ZIP in `build/ci-desktop/artifacts/`.
 
-The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows x64 and macOS arm64 jobs cache dependency archives and compiler results. A separate job runs the [FreeBSD build](tools/ci/freebsd.sh) inside a FreeBSD 15.1 amd64 guest with Xvfb. Only a version tag such as `v0.5.49` publishes a GitHub Release, after all four builds pass. Tags with a suffix such as `v0.5.49-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, and application files.
+The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows x64 and macOS arm64 jobs cache dependency archives and compiler results. A separate job runs the [FreeBSD build](tools/ci/freebsd.sh) inside a FreeBSD 15.1 amd64 guest with Xvfb. Only a version tag such as `v0.6.0` publishes a GitHub Release, after all four builds pass. Tags with a suffix such as `v0.6.0-rc.1` create prereleases. Each asset follows `STAR-{version}-{platform}.zip`, with a top-level [quick start](tools/ci/README.md), `LICENSE/`, `CHANGELOG`, and application files.
 
 ### Use a prebuilt SDK
 
-The Studio preset uses spiderUI 0.6.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
+The Studio preset uses spiderUI 0.7.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. Supply the WebP CMake package with the `WebP::webp` and `WebP::libwebpmux` targets for still and animated output. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
 
 ```sh
 export STUDIO_SDK_PREFIX=/absolute/path/to/installed/sdk
@@ -51,14 +53,14 @@ On macOS, open `build/studio/STAR.app` for the development launcher. It includes
 
 [PhotoSpider](cmake/PhotoSpider.cmake) is a pinned submodule. The build selects the storage code and the image operators used by the canvas. It needs no separate PhotoSpider installation. Use matching [spiderUI headers and binaries](docs/architecture.md) for the window interface, event data and frame callbacks. The mobile build script prepares the matching SDL pen adapter. On Android, package its Java classes and native library together.
 
-The SDK prefix can be a CMake list of installation directories. Studio uses spiderUI for text shaping and SDL3 for score audio. The renderer draws source artwork on the CPU. Motion playback can combine and reduce rendered tracks on the GPU.
+The SDK prefix can be a CMake list of installation directories. Studio uses spiderUI for text shaping and SDL3 for score audio. The CPU renderer constructs source artwork. A filter preview can retain its source and intermediate textures on the GPU. Motion playback can combine and reduce rendered tracks there.
 
 | Feature | Build requirements |
 | --- | --- |
-| GPU exposure composition and interactive liquify | Host `glslangValidator` or `glslang`, or `STAR_EXPOSURE_SPIRV` and `STAR_WARP_SPIRV` pointing to the compiled [exposure](src/studio/render/exposure.comp) and [warp](src/studio/render/warp.comp) shaders. Apple hosts also need `spirv-cross`. The CPU implementation is available without shader tools. |
+| GPU exposures, interactive liquify and live layer effects | Provide host `glslangValidator` or `glslang`, or point `STAR_EXPOSURE_SPIRV` and `STAR_WARP_SPIRV` to the two compiled shaders and `STAR_EFFECTS_SPIRV_DIR` to a directory of `fx_*.comp.spv` files. Apple builds also need `spirv-cross`. A CPU renderer handles unavailable kernels. |
 | Reference media on Apple platforms | AVFoundation, Image I/O and SQLite from the platform SDK. ColorSync supplies display and proof transforms. |
 | Reference media on Windows | Both MSVC and LLVM use Media Foundation and Windows Imaging Component. MSVC links WinSQLite3. Other Windows toolchains use the target SQLite3 package. Installed system codecs determine the supported streams. |
-| Unix desktop | SQLite and OpenSSL Crypto. [Portable media](cmake/PortableMedia.cmake) detects OpenH264, FDK-AAC, miniaudio, TIFF, WebP, AVIF and libhevc individually. Use the configure output to check the selected libraries. |
+| Unix desktop | SQLite and OpenSSL Crypto. [Portable media](cmake/PortableMedia.cmake) detects OpenH264, FDK-AAC, miniaudio, TIFF, AVIF and libhevc individually. Use the configure output to check the selected libraries. |
 | Non-Apple image options | Install OpenEXR 3.1.11 or newer for EXR and Little CMS 2 for ICC proof transforms. |
 
 When packaging a desktop build, keep both helper executables, the three compiled catalogs and all dynamically linked codecs accessible. Build the UI library for the same architecture and platform as its consumer. Keep private input files, device profiles, external media and brush libraries outside version control.
@@ -78,7 +80,7 @@ python3 tools/ci/build.py ipados --team "$APPLE_TEAM_ID"
 
 On a Mac with an arm64 build and static SDL3, PNG and JPEG libraries, [package_studio.py](tools/macos/package_studio.py) assembles a local ad hoc signed app. It requires `rsvg-convert`, `iconutil`, the matching dependency licenses and a new output path. Use `python3 tools/macos/package_studio.py --help` for the inputs. The optional input preset travels inside the signed bundle. Keep personal settings out of a public build.
 
-To build for iPad, select an SDK prefix containing spiderUI and SDL3 built for the destination. Use an iOS build of the image codecs. Keep device and simulator libraries in different prefixes. The Xcode generator accepts a development team at build time. The optional `RETAS_STUDIO_INPUT_PRESET` and `RETAS_STUDIO_BRUSH_PRESET` cache variables accept a local input JSON and a brush library in MessagePack. The app icon is compiled when `rsvg-convert` is available.
+To build for iPad, select an SDK prefix containing spiderUI 0.7, SDL3 and WebP built for the destination. Use an iOS build of the image codecs. Keep device and simulator libraries in different prefixes. The Xcode generator accepts a development team at build time. The optional `RETAS_STUDIO_INPUT_PRESET` and `RETAS_STUDIO_BRUSH_PRESET` cache variables accept a local input JSON and a brush library in MessagePack. The app icon is compiled when `rsvg-convert` is available.
 
 ```sh
 cmake -S . -B build/ipad -G Xcode -DCMAKE_SYSTEM_NAME=iOS \

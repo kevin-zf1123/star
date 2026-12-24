@@ -411,8 +411,9 @@ ui::Rect CanvasFrame::mapped(ui::Rect surface, int orientation) const {
         r = {h - r.y - r.h, r.x, r.h, r.w};
         std::swap(w, h);
     }
-    const auto sx = surface.w / w, sy = surface.h / h;
-    return {surface.x + r.x * sx, surface.y + r.y * sy, r.w * sx, r.h * sy};
+    // Resizing crops the original view. Only an explicit Fit resets the
+    // rectangle. Rotating the display still rotates its saved anchor.
+    return {surface.x + r.x, surface.y + r.y, r.w, r.h};
 }
 PaperPlacement place_paper(ui::Rect view, int width, int height, double zoom, ui::Point pan, double angle, bool flip_x,
                            bool flip_y, int turns) {
@@ -537,9 +538,10 @@ void App::mirror(bool horizontal) {
 void App::paint(ui::Painter& painter, ui::Rect viewport) {
     // Use the same crop as the glass behind the docked panels. An external
     // window has its own coordinates and fills its own drawing area.
-    const bool shared = wallpaper.image && !panels.layout.liquid && !panels.host.empty() && canvas_surface(0);
-    auto background = painter.clipped(viewport);
-    paint_background(background, shared ? scene().viewport() : viewport);
+    if (!canvas_is_root) {
+        auto background = painter.clipped(viewport);
+        paint_background(background, viewport);
+    }
     if (motion && playing_picture && visible_motion_frame) {
         motion_paint(painter, viewport);
         return;
@@ -648,7 +650,8 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         paint_deck(painter, viewport);
         return;
     }
-    painter.transformed_image(paper, assembled, paper_transform, {1, 1, 1, 1}, sample);
+    auto filtered = filter_picture(current.id);
+    painter.transformed_image(paper, filtered ? filtered : assembled, paper_transform, {1, 1, 1, 1}, sample);
     if (blank) {
         if (free_transform && free_transform->placement)
             paint_transform(painter);
@@ -666,7 +669,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         ui::Rect r{paper.x + area.x * s, paper.y + area.y * s, area.width * s, area.height * s};
         painter.transformed_image(r, image, paper_transform, {1, 1, 1, 1}, sample);
     };
-    if (!it->second.updates.empty() && project.current(it->second.updated_key))
+    if (!filtered && !it->second.updates.empty() && project.current(it->second.updated_key))
         for (auto& part : it->second.updates)
             overlay(part.area, part.image);
     if (applied_transform) {
@@ -1385,6 +1388,7 @@ void App::pointer(const ui::Event& raw_event) {
         brush.tablet = tablet;
         brush.touch = e.device == ui::Device::Touch;
         brush.paint_mask = painting_mask(effective_tool);
+        brush.mask_effect = brush.paint_mask ? mask_effect : fx::Target{};
         brush.tool = effective_tool;
         if (brush.eraser.sync_view_scale && effective_tool == Tool::Eraser) {
             brush.eraser.width_px = std::max(1, int(std::min(200., std::round(brush.eraser.width_px / double(scale)))));

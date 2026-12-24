@@ -1,4 +1,5 @@
 #include "clip_source.hpp"
+#include "clip_effects.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -142,7 +143,7 @@ ClipImage read_clip_image(const fs::path& file, ClipView view) {
             return {};
         return bytes;
     };
-    if (view == ClipView::Thumbnail)
+    if (view == ClipView::Thumbnail && !stored_layer_graphs(chunks))
         try {
             auto bytes = saved_preview();
             if (!bytes.empty())
@@ -152,6 +153,7 @@ ClipImage read_clip_image(const fs::path& file, ClipView view) {
     ReaderState scene(chunks, raw);
     try {
         scene.load();
+        read_layer_graphs(scene);
         select_exposures(scene);
         // The reference viewer keeps CSP's paper behind the art, even on
         // a still without a timeline. Imports retain the stored eye state.

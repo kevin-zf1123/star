@@ -121,9 +121,9 @@ DrawingId file_drawing(const Project& p, const fs::path& relative) {
 }
 bool openable(const fs::path& file) {
     const auto ext = ascii_lower(utf8(file.extension()));
-    return ext == ".star" || ext == ".zip" || ext == ".clip" || ext == ".cel" || ext == ".dga" || ext == ".sxf" ||
-           ext == ".xdts" || ext == ".mn6" || ext == ".sut" || ascii_lower(utf8(file)).ends_with(".ats.json") ||
-           media::image_extension(file);
+    return ext == ".spider" || ext == ".star" || ext == ".zip" || ext == ".clip" || ext == ".cel" || ext == ".dga" ||
+           ext == ".sxf" || ext == ".xdts" || ext == ".mn6" || ext == ".sut" ||
+           ascii_lower(utf8(file)).ends_with(".ats.json") || media::image_extension(file);
 }
 bool displayable(const fs::path& file) {
     const auto ext = ascii_lower(utf8(file.extension()));

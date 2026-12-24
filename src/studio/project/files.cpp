@@ -1051,7 +1051,7 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
                 ensure(!remove, "files.referenced");
                 const auto& change = request.items[*hit];
                 auto dest = rebase(d.picture->file, root / change.from, root / change.to);
-                ensure(lower(dest.extension()) == ".clip", "files.invalid_name");
+                ensure(lower(dest.extension()) == lower(d.picture->file.extension()), "files.invalid_name");
                 batch.renamed.emplace(portable_name(d.picture->file.lexically_relative(root)),
                                       portable_name(dest.lexically_relative(root)));
                 batch.originals.emplace(d.picture->file, d.picture->bytes);
@@ -1114,9 +1114,11 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
         batch.occupied.reserve(root, folder, batch.target.labels);
     if (remove && !addresses.empty())
         for (const auto& d : p.drawings_)
-            for (const auto& layer : d.document->data.layers)
-                if (auto& mask = layer.appearance.mask_source; mask && mask->kind == MaskSource::Kind::Drawing)
-                    ensure(!addresses.contains({mask->bank, mask->track, mask->drawing}), "files.referenced");
+            if (d.document)
+                visit_mask_sources(d.document->data, [&](const MaskSource& mask) {
+                    if (mask.kind == MaskSource::Kind::Drawing)
+                        ensure(!addresses.contains({mask.bank, mask.track, mask.drawing}), "files.referenced");
+                });
     if (remove && !changing.empty()) {
         auto clear = [&](DrawingId id) { ensure(!changing.contains(id), "files.referenced"); };
         for (const auto& [_, id] : p.mappings_)
@@ -1665,7 +1667,7 @@ void ProjectFiles::finish_organization(Project& p, Receipt& result) {
             auto next = target(d.picture->file);
             if (!d.picture->bytes)
                 if (auto move = target(d.document->path))
-                    next = move->replace_extension(".clip");
+                    next = move->replace_extension(d.picture->file.extension());
             if (next) {
                 auto picture = std::make_shared<PictureEdit>(*d.picture);
                 picture->file = std::move(*next);

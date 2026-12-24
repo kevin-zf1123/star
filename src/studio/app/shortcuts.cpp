@@ -355,13 +355,18 @@ bool App::dispatch_shortcut(std::string_view name) {
             cut_page(CutPage::Timeline);
         return true;
     }
+    if (name == "STUDIO_SAVE_SPIDER") {
+        if (project.active_id() && !project.blank())
+            cut_page(CutPage::SpiderSave);
+        return true;
+    }
     if (name == "STUDIO_SAVE_CLIP" || name == "STUDIO_EXPORT_CLIP") {
         if (project.active_id())
             cut_page(name == "STUDIO_SAVE_CLIP" ? CutPage::ClipSave : CutPage::ClipExport);
         return true;
     }
     if (name == "STUDIO_EXPORT_MOVIE") {
-        open_movie();
+        export_action("video");
         return true;
     }
     if (name == "XS_CANCEL_EXPOSURE" && xview.open) {
@@ -539,9 +544,7 @@ bool App::dispatch_shortcut(std::string_view name) {
                 }
             }
         }
-    } else if (name == "CEL_CHANGEMODE")
-        mode_change(mode == Mode::Stylos ? Mode::PaintMan : Mode::Stylos);
-    else if (name == "STUDIO_NEXT_FRAME" || name == "STUDIO_PREVIOUS_FRAME")
+    } else if (name == "STUDIO_NEXT_FRAME" || name == "STUDIO_PREVIOUS_FRAME")
         move_frame(name == "STUDIO_NEXT_FRAME" ? 1 : -1);
     else if (name == "STUDIO_NEXT_SECOND" || name == "STUDIO_PREVIOUS_SECOND") {
         if (auto* s = project.sheet()) {

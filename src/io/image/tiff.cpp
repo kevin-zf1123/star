@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <zlib.h>
 
 namespace retas {
 Raster decode_tiff(std::span<const std::uint8_t> bytes) {
@@ -30,7 +31,7 @@ Raster decode_tiff(std::span<const std::uint8_t> bytes) {
         const auto n = entries.u32();
         auto field = entries.bytes(4);
         if (!(id == 256 || id == 257 || id == 258 || id == 259 || id == 262 || id == 273 || id == 277 || id == 278 ||
-              id == 279 || id == 282 || id == 284))
+              id == 279 || id == 282 || id == 284 || id == 317))
             continue;
         const unsigned size = type == 3 || type == 8 ? 2 : (type == 4 || type == 9 ? 4 : (type == 5 ? 8 : 0));
         if (!size || !n || n > retas::capacity::count)
@@ -70,8 +71,10 @@ Raster decode_tiff(std::span<const std::uint8_t> bytes) {
     if (!width || !height || width > 65535 || height > 65535 ||
         std::uint64_t((width + 255) / 256) * ((height + 255) / 256) * 256 * 256 * 4 > retas::capacity::bytes)
         throw FormatError(offset, "Invalid TIFF image dimensions");
-    if ((samples != 3 && samples != 4) || scalar(259, 1) != 1 || scalar(262, 0) != 2 || scalar(284, 1) != 1)
-        throw FormatError(offset, "TIFF requires uncompressed chunky RGB/RGBA");
+    const auto compression = scalar(259, 1), predictor = scalar(317, 1);
+    if ((samples != 3 && samples != 4) || (compression != 1 && compression != 8 && compression != 32946) ||
+        scalar(262, 0) != 2 || scalar(284, 1) != 1 || (predictor != 1 && predictor != 2))
+        throw FormatError(offset, "Unsupported TIFF encoding");
     const auto bits = values(258, {});
     if (bits.size() != samples || std::any_of(bits.begin(), bits.end(), [](auto b) { return b != 8; }))
         throw FormatError(offset, "TIFF requires 8-bit channels");
@@ -97,9 +100,31 @@ Raster decode_tiff(std::span<const std::uint8_t> bytes) {
     for (std::size_t s = 0; s < starts.size(); ++s) {
         const auto n = std::min(rows, height - y);
         const auto length = std::size_t(n) * width * samples;
-        if (starts[s] > bytes.size() || lengths[s] > bytes.size() - starts[s] || length > lengths[s])
+        if (starts[s] > bytes.size() || lengths[s] > bytes.size() - starts[s] ||
+            (compression == 1 && length > lengths[s]))
             throw FormatError(offset, "Truncated TIFF strip");
-        Reader strip(bytes.subspan(starts[s], length), endian, starts[s]);
+        auto view = bytes.subspan(starts[s], lengths[s]);
+        Bytes dest;
+        if (compression != 1 || predictor == 2) {
+            if (length > 512u * 1024 * 1024 || std::uint64_t(width) * height > 128u * 1024 * 1024)
+                throw FormatError(offset, "Oversize TIFF strip");
+            dest.resize(length);
+            if (compression == 1)
+                std::copy_n(view.begin(), length, dest.begin());
+            else {
+                uLongf out = uLongf(length);
+                if (uncompress(dest.data(), &out, view.data(), uLong(view.size())) != Z_OK || out != length)
+                    throw FormatError(offset, "Invalid compressed TIFF strip");
+            }
+            if (predictor == 2)
+                for (std::size_t row = 0; row < n; ++row) {
+                    auto* p = dest.data() + row * width * samples;
+                    for (std::size_t i = samples; i < width * samples; ++i)
+                        p[i] += p[i - samples];
+                }
+            view = dest;
+        }
+        Reader strip(view.first(length), endian, starts[s]);
         for (unsigned j = 0; j < n; ++j, ++y)
             for (unsigned x = 0; x < width; ++x) {
                 const auto r = strip.u8(), g = strip.u8(), b = strip.u8(),

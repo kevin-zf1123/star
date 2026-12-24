@@ -1,5 +1,6 @@
 target_sources(retas_core PRIVATE
   cel/layer_style.cpp
+  cel/attached_effects.cpp
   cel/native_cel.cpp
   cel/native_vector_canonical.cpp
   cel/retas_resources.cpp

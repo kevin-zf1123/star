@@ -1,0 +1,82 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+float pulse(uvec2 p,vec2 d,uint seed){
+    uint h=scramble(p,seed);
+    if((h&4u)!=0u)d=d.yx;
+    return ((h&1u)!=0u?-d.x:d.x)+((h&2u)!=0u?-.5*d.y:.5*d.y);
+}
+float noise2d(vec2 p,uint seed){
+    uvec2 ip=uvec2(floor(p));
+    vec2 v=fract(p),f=v*v*v*(v*(v*6.-15.)+10.);
+    return mix(mix(pulse(ip,v,seed),pulse(ip+uvec2(1,0),v-vec2(1,0),seed),f.x),
+               mix(pulse(ip+uvec2(0,1),v-vec2(0,1),seed),pulse(ip+uvec2(1),v-1.,seed),f.x),f.y);
+}
+vec4 applyRegion(ivec2 at){
+    vec4 value=sampleAt(at);
+    if(op==34){
+        int cell=int(P.x);
+        return sampleAt(at/cell*cell+cell/2);
+    }
+    if(op==35){
+        float d=P.x,best=16.*d*d;
+        ivec2 result=at;
+        for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
+            ivec2 cell=ivec2(vec2(at)/d)+ivec2(i,j);
+            uint hash=scramble(uvec2(cell),uint(P.y));
+            ivec2 next=ivec2((vec2(cell)+vec2(hash&65535u,hash>>16)/65536.)*d);
+            vec2 s=vec2(next-at);
+            float distance2=dot(s,s);
+            if(distance2<best){best=distance2;result=next;}
+        }
+        return sampleAt(result);
+    }
+    if(op==37){
+        float scale=1./P.x,weight=0.,total=0.,gain=1.;
+        for(int i=0;i<int(P.y);++i){
+            total+=noise2d(vec2(at)*scale,uint(P.w)+uint(i))*gain;
+            weight+=gain;
+            gain*=.01*P.z;scale*=2.;
+        }
+        return vec4(vec3(128.+230.*total/max(1.,weight)),value.a);
+    }
+    if(op==38){
+        vec2 dir=P.z!=0.?2.*(vec2(at)+.5)/vec2(sizeXY)-1.:Q.zw;
+        ivec2 offset=ivec2(sign(dir)*floor(abs(dir*P.x)+.5));
+        return vec4(sampleAt(at+offset).r,value.g,sampleAt(at-offset).b,value.a);
+    }
+    float gray=luma(value);
+    if(op==23||op==31){
+        vec4 total=vec4(0);
+        float n=0.;
+        for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
+            vec4 t=sampleAt(at+ivec2(i,j));
+            if(abs(luma(t)-gray)<=P.x){total+=premultiply(t);n+=1.;}
+        }
+        return straight(total,n);
+    }
+    if(op==33){
+        ivec2 direction=ivec2(sign(Q.zw)*floor(abs(Q.zw)+.5));
+        float v=128.+(local(at+direction)-local(at-direction))*P.y*.01;
+        return vec4(vec3(v),value.a);
+    }
+    vec2 slope=vec2(local(at-ivec2(1,0))-local(at+ivec2(1,0)),local(at-ivec2(0,1))-local(at+ivec2(0,1)));
+    if(op==39){
+        slope*=P.x/25500.;
+        if(P.y>0.)slope.y=-slope.y;
+        return vec4(127.5+normalize(vec3(slope,1.))*127.5,value.a);
+    }
+    float edge=length(slope);
+    if(op==32)return vec4(vec3(255.-edge*P.x*.01),value.a);
+    if(op==40){
+        float n=255.-P.x*.01*edge-float(scramble(uvec2(at),1u)&255u)*P.y*.004;
+        return vec4(P.z!=0.?value.rgb-gray+n:vec3(n),value.a);
+    }
+    vec3 z=gray+(value.rgb-gray)*(1.+P.z*.01);
+    return vec4((sign(z)*floor(abs(z)*(P.x-1.)/255.+.5))*255./(P.x-1.)-edge*P.y*.01,value.a);
+}
+void main(){
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    storePixel(at,applyRegion(at));
+}

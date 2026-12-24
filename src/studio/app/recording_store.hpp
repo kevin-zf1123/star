@@ -47,6 +47,6 @@ public:
     void clear(Cut);
     void release_encoder();
     std::vector<Entry> entries(Cut);
-    media::RecordingExport snapshot(Cut);
+    media::RecordingExport snapshot(Cut, media::MovieOutput = {});
 };
 }  // namespace retas::studio::recording

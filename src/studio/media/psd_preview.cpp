@@ -1,4 +1,5 @@
 #include "psd_preview.hpp"
+#include "psd_effects.hpp"
 
 #include "../../io/image/psd_source.hpp"
 #include "retas/brush/engine.hpp"
@@ -392,6 +393,7 @@ DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEn
             break;
         }
     data.layers.at(data.current_layer).common.flags[2] = 1;
+    psd_fx::restore(bytes, data, simplified);
     return data;
 }
 }  // namespace retas::studio::media

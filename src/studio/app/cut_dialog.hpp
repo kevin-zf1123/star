@@ -14,6 +14,7 @@ enum class CutPage {
     Timeline,
     ClipSave,
     ClipExport,
+    SpiderSave,
     Add,
     Save,
     Export,
@@ -40,7 +41,7 @@ struct FilmPicker {
     float scroll{};
     bool open{};
     std::size_t format{};  // native directory, .star, .zip, .clip
-    static constexpr std::size_t clip_format = 3;
+    static constexpr std::size_t clip_format = 3, spider_format = 4;
     void collect(const Project&);
     std::pair<std::size_t, std::size_t> totals(const FilmSelection* filter) const;
 };
@@ -48,7 +49,7 @@ struct PaperPreset {
     std::string name;
     double width{}, height{}, dpi{};
     int unit{};
-    bool vector{}, clip{};
+    bool vector{}, clip{}, spider{};
     std::optional<std::uint32_t> color;
     ExpressionColor expression{};
     PaperTemplate layers{};
@@ -132,7 +133,7 @@ struct CutWindow {
     std::array<int, 2> point{};
     bool save_again{};
     CutPage creating{};
-    bool copy_exposures{}, clip_job{}, saving_original{}, local_backup{};
+    bool copy_exposures{}, clip_job{}, spider_job{}, saving_original{}, local_backup{};
     PaperPreset single_preset() const;
     void apply_paper(const PaperPreset&);
     bool visible() const { return page != CutPage::None; }

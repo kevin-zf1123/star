@@ -192,6 +192,11 @@ struct Layer {
     std::array<std::uint8_t, 3> color{};
     Bytes placement, camera;
     std::shared_ptr<const ClipLayout::Fill> fill;
+    fx::Stack effects;
+    std::uint64_t source_id{};
+    std::optional<MaskSource> mask_source;
+    bool inverted_mask{};
+    std::shared_ptr<const ClipLayout::NativeEffects> native;
     bool keyframes{}, keyframes_disabled{};
     std::array<double, 2> camera_center{};
     bool auxiliary() const { return unassigned || light_table || type == 10016 || type == 800 || audio || movie; }
@@ -225,6 +230,7 @@ inline void over(std::uint8_t* dst, const std::uint8_t* rgb, unsigned alpha) {
         dst[i] = std::uint8_t((rgb[i] * alpha * 255 + dst[i] * back + combined / 2) / combined);
     dst[3] = std::uint8_t((combined + 127) / 255);
 }
+void read_native_effects(Layer&, const Query&);
 struct Raster {
     unsigned width{}, height{};
     Extent extent;
@@ -505,6 +511,7 @@ struct ReaderState {
                         ClipLayout::Fill{std::move(recipe), handlers, l.offset_x, l.offset_y});
                 }
             }
+            read_native_effects(l, rows);
             l.x = xy("LayerOffsetX", "LayerRenderOffscrOffsetX");
             l.y = xy("LayerOffsetY", "LayerRenderOffscrOffsetY");
             l.color = {std::uint8_t(rows.integer("DrawColorMainRed") >> 24),

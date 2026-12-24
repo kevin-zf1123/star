@@ -260,9 +260,8 @@ struct Exercise {
             click(132);
             require(app.project.editable() && ids() == lines, "sheet undo mutated artwork");
             require(app.options.tool == Tool::Eraser, "restore tool on a valid exposure");
-            app.mode_change(Mode::PaintMan);
-            app.mode_change(Mode::Stylos);
-            require(app.options.tool == Tool::Eraser, "per-mode tool selection");
+            app.resolve_tool();
+            require(app.options.tool == Tool::Eraser, "tool changed when resolving the current layer");
             break;
         case 8:
             s.set_text(EditCell, "317");

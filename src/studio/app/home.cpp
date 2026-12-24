@@ -950,7 +950,7 @@ void App::home_page(Box b) {
         auto title = item.name;
         const auto leaf = utf8(path.filename());
         const auto ext = ascii_lower(utf8(path.extension()));
-        if (ext == ".zip" || ext == ".star" || ext == ".clip")
+        if (ext == ".zip" || ext == ".star" || ext == ".clip" || ext == ".spider")
             title = title == leaf || title == utf8(path.stem()) ? leaf : title + " [" + leaf + "]";
         else if (ext.empty())
             title += "  ·  " + tr("save.folder");

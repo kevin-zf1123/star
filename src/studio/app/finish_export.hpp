@@ -27,12 +27,13 @@ struct Options {
     std::array<bool, 4> selected{false, false, true, false};
     std::array<Style, 4> style{};
     bool white{true}, margins{}, skip_empty{true}, exposed{}, enabled{}, core_sheet{true}, sheet_images{};
-    bool compressed{true}, pal{}, interlaced{}, png16{};
+    bool compressed{true}, pal{}, interlaced{}, png16{}, zip{};
     int jpeg_quality{100};
     bool operator==(const Options&) const = default;
 };
 std::string_view suffix(Format);
 bool opaque(Format);
+std::future<void> export_image(const Project&, DrawingId, const fs::path&, Format);
 std::optional<Group> category(const Drawing&);
 DocumentData prepare(DocumentData, const Style&, bool margins, NativePreferenceEncoding, std::stop_token);
 Raster flatten(const DocumentData&, bool white, std::stop_token);

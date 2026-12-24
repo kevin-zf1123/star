@@ -22,8 +22,9 @@
 namespace retas::studio {
 namespace media {
 struct ClipLayout;
+struct SpiderFile;
 }
-enum class Mode { Stylos, PaintMan, Combined };
+struct Thumbnail;
 using DrawingId = std::uint64_t;
 enum class FilmStage { Layout, Key, Supervisor, Chief, Direction, Animation, Cover, Table, Background };
 inline constexpr auto film_stage_count = std::size_t(FilmStage::Table);
@@ -56,6 +57,7 @@ struct PictureEdit {
     std::shared_ptr<const Bytes> bytes;
     std::shared_ptr<const media::ClipLayout> layout;
     std::shared_ptr<const EncodedReference> scan;
+    std::shared_ptr<const media::SpiderFile> spider;
 };
 struct Drawing {
     DrawingId id{};
@@ -374,6 +376,7 @@ class StarPackage;
 struct CutDelivery {
     TimelineRevision timelines;
     std::shared_ptr<const Bytes> clip_bytes, psd_bytes;
+    std::shared_ptr<const media::SpiderFile> spider;
     std::shared_ptr<const media::ClipLayout> clip_layout;
     std::optional<ClipPaper> clip_paper;
     std::shared_ptr<StarPackage> package;
@@ -453,6 +456,7 @@ class Project {
     friend class SessionHistory;
     std::shared_ptr<StarPackage> package_, member_package_;
     std::shared_ptr<const Bytes> psd_bytes_;
+    std::shared_ptr<const media::SpiderFile> spider_;
     // A temporary CLIP can link to media beside it in the same archive.
     std::shared_ptr<void> import_lease_;
     std::shared_ptr<const Bytes> clip_bytes_;
@@ -598,6 +602,12 @@ public:
     bool can_add_timeline() const { return sheet() || editable() || folder_project(); }
     bool first_sheet_pending() const { return folder_project() && sheet() && sheet_path_.empty(); }
     bool clip_file() const { return bool(clip_bytes_); }
+    bool spider_file() const { return bool(spider_); }
+    bool can_attach_spider() const;
+    std::future<CutDelivery> publish_spider(const std::filesystem::path&, bool working,
+                                            std::optional<ColorProfile> profile = {}, bool replace = false,
+                                            bool replace_current = false,
+                                            std::shared_ptr<const Thumbnail> thumbnail = {}) const;
     bool requires_clip_copy() const { return clip_copy_required_; }
     std::int64_t work_time_ms() const { return work_time_ms_; }
     void add_work_time(std::int64_t ms) {

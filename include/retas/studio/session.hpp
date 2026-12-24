@@ -43,7 +43,6 @@ struct SessionView {
     double zoom{1}, angle{};
     float x{}, y{};
     bool flip_x{}, flip_y{}, sheet{}, unbound{}, hidden{};
-    Mode mode{Mode::Stylos};
     std::set<DrawingId> closed;
     std::vector<StoredView> windows;
     PlaybackSlots playback;

@@ -40,6 +40,7 @@ bool edit_layer(Document&, LayerAction, std::uint32_t value = 0);
 bool set_layer_tone(Document&, ScreenTone);
 std::optional<std::uint32_t> plane_label(const Plane&);
 
+void create_filter_mask(fx::Node&, const Document&);
 class MaskContact {
     struct State;
     std::unique_ptr<State> s_;

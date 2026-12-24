@@ -705,8 +705,9 @@ std::vector<Entry> Store::entries(Cut cut) {
                           static_cast<std::uint64_t>(q.number(3)), q.text(4)});
     return result;
 }
-media::RecordingExport Store::snapshot(Cut cut) {
+media::RecordingExport Store::snapshot(Cut cut, media::MovieOutput options) {
     auto snap = std::make_shared<Snapshot>(impl_->path, cut);
+    snap->spec.output = options;
     Statement rows(snap->db, "SELECT id,path,extent,stamp,n,w,h,config FROM segments WHERE cut=? ORDER BY id", cut);
     while (rows.read()) {
         auto part = segment(rows);

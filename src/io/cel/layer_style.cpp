@@ -76,7 +76,9 @@ Bytes encode_appearance(const DocumentData& d, bool live) {
                                   std::ranges::any_of(l.planes, [](auto& p) { return p.arc.has_value(); });
                        });
     if (!extra && std::ranges::none_of(d.layers, [](auto& l) {
-            return l.appearance != LayerAppearance{} ||
+            auto style = l.appearance;
+            style.effects = {};
+            return style != LayerAppearance{} ||
                    std::ranges::any_of(l.planes, [](auto& p) { return p.label.has_value(); });
         }))
         return {};
@@ -388,9 +390,15 @@ void apply_appearance(DocumentData& d, std::span<const std::uint8_t> bytes) {
         }
     }
     check(!r.remaining());
+    if (!d.groups.empty()) {
+        for (const auto& old : d.groups)
+            if (auto it = by_id.find(old.id); it != by_id.end())
+                groups.at(it->second).effects = old.effects;
+    }
     d.groups = std::move(groups);
     for (std::size_t i = 0; i < ready.size(); ++i) {
         auto& layer = d.layers[i];
+        ready[i].appearance.effects = std::move(layer.appearance.effects);
         layer.appearance = std::move(ready[i].appearance);
         for (std::size_t j = 0; j < layer.planes.size(); ++j) {
             auto& p = layer.planes[j];

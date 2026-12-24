@@ -97,6 +97,8 @@ void App::update_menus() {
                : "key_manager.save_drawing"),
         file_view.open || grid || drawing || project.clip_file() || (sheet && project.folder_project()));
     add("STUDIO_SAVE_PACKAGE", tr("star.save_as"), ready && sheet && project.active_id());
+    add("STUDIO_SAVE_SPIDER", tr(project.can_attach_spider() ? "spider.saveAs" : "spider.export"),
+        ready && project.active_id() && !project.blank());
     add("STUDIO_SAVE_CLIP", tr("clip.saveAs"), ready && project.active_id());
     add("FILE_SAVEAS", tr("layout.save_drawing_as"), ready && drawing);
     const bool saved = drawing && drawing->data.original_content && ready && !grid && !motion;
@@ -106,11 +108,8 @@ void App::update_menus() {
     if (!home.visible)
         menu.back().children.push_back(recording_menu());
     divider();
-    add("STUDIO_EXPORT_CUT", tr("cut.export"), ready && sheet && project.active_id());
-    add("STUDIO_EXPORT_CLIP", tr("clip.export"), ready && project.active_id());
-    add("STUDIO_XDTS", tr("inspector.export_xdts"), sheet);
-    add("FILE_EXPORT_FINISH", tr("key_manager.export_finished_image"), !project.drawings().empty());
-    add("STUDIO_EXPORT_PNG", tr("inspector.export_png"), project.active_id() && !project.blank());
+    if (!home.visible)
+        menu.back().children.push_back(export_menu(ready));
     divider();
     const bool printable = (grid || project.active_id()) && !printer.prepare.valid();
     add("FILE_PAGE_SETTING", tr("key_manager.page_setup"), printable);
@@ -167,11 +166,10 @@ void App::update_menus() {
     add("STUDIO_CONFIG_BACKUPS", tr("backup.title"));
     if (!temporary_settings.empty())
         add("STUDIO_SESSION_SETTINGS", tr("settings.session") + " (" + std::to_string(temporary_settings.size()) + ")");
+    if (!home.visible)
+        menu.push_back(filter_menu(ready && drawing && !grid && !motion && drawing->data.current_layer >= 0 &&
+                                   can_filter(std::size_t(drawing->data.current_layer), filter_group())));
     heading("key_manager.drawing");
-    add("MODE_STYLOS", tr("layout.stylos_draw"), true, mode == Mode::Stylos);
-    add("MODE_PAINTMAN", tr("layout.paintman_paint"), true, mode == Mode::PaintMan);
-    add("MODE_BOTH", tr("layout.combined_preview"), true, mode == Mode::Combined);
-    divider();
     add("CEL_PREVCEL", tr("key_manager.previous_cel"));
     add("CEL_NEXTCEL", tr("key_manager.next_cel"));
     add("STUDIO_LIGHT_TABLE", tr("key_manager.light_table"));
@@ -244,7 +242,6 @@ void App::update_menus() {
             {std::move(title), action, binding == tr("input.unassigned") ? "" : binding, bool(sheet)});
     }
     add("SCORE_MOTIONCHECK_SETTING", tr("key_manager.playback_settings"), sheet);
-    add("STUDIO_EXPORT_MOVIE", tr("movie.title"), sheet && !opening.valid());
     add("STUDIO_PLAY_STOP", tr("key_manager.playback_exit"), motion);
     heading("key_manager.view");
     add("VIEW_WHOLE", tr("key_manager.fit_to_window"));
@@ -390,6 +387,35 @@ void App::menu_action(std::string_view name) {
         open_configuration(name == "STUDIO_SESSION_SETTINGS" ? config::Origin::Session : config::Origin::Menu);
         return;
     }
+    if (name.starts_with("EXPORT/")) {
+        if (scene().popup())
+            scene().dismiss();
+        export_action(name.substr(7));
+        return;
+    }
+    if (name.starts_with("FX/")) {
+        if (scene().popup())
+            scene().dismiss();
+        if (!project.active_id() || !project.editable())
+            return;
+        const auto i = project.active().document->data.current_layer;
+        const auto folder = name == "FX/new" ? 0 : filter_group();
+        if (i < 0 || !can_filter(std::size_t(i), folder)) {
+            message(tr("fx.unavailable"));
+            return;
+        }
+        if (name == "FX/stack")
+            open_filters(i, {}, 0, {}, false, folder);
+        else if (name == "FX/new")
+            open_filters(i, {}, 0, fx::Op::Brightness, true);
+        else
+            for (auto& d : fx::catalog())
+                if (name.substr(3) == d.key) {
+                    open_filters(i, {}, 0, d.op, false, folder);
+                    break;
+                }
+        return;
+    }
     if (name.starts_with("RECENT/")) {
         if (scene().popup())
             scene().dismiss();
@@ -485,13 +511,6 @@ void App::menu_action(std::string_view name) {
             choose_tool(slot->tool, id);
         return;
     }
-    if (name == "MODE_STYLOS")
-        mode_change(Mode::Stylos);
-    else if (name == "MODE_PAINTMAN")
-        mode_change(Mode::PaintMan);
-    else if (name == "MODE_BOTH")
-        mode_change(Mode::Combined);
-    else
-        dispatch_shortcut(name);
+    dispatch_shortcut(name);
 }
 }  // namespace retas::studio

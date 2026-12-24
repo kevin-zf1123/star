@@ -55,6 +55,7 @@ struct StrokeOptions {
     bool replace_material{};
     std::shared_ptr<const brush::PressureCurve> pressure_response;
     bool clear_selection{}, paint_mask{}, implicit_full{};
+    fx::Target mask_effect;
     std::shared_ptr<const ArtTargets> targets;
 
     unsigned clear_flags{};

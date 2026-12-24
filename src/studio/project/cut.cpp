@@ -328,7 +328,7 @@ Project Project::create_single(const CutSpec& spec, OpenOptions options) {
     out.options_ = options;
     auto name = cut_io::component(spec.name);
     const auto extension = ascii_lower(utf8(name.extension()));
-    if (extension == ".dga" || extension == ".cel" || extension == ".clip")
+    if (extension == ".dga" || extension == ".cel" || extension == ".clip" || extension == ".spider")
         name.replace_extension();
     out.cut_name_ = utf8(name);
     auto data = make_document(spec.width, spec.height, 32, spec.dpi);
@@ -423,7 +423,10 @@ void Project::detach_import(std::shared_ptr<void> lease) {
     imported_from_.clear();
     member_package_.reset();
     psd_bytes_.reset();
-    if (clip_file()) {
+    if (spider_file()) {
+        import_lease_ = std::move(lease);
+        source_.clear();
+    } else if (clip_file()) {
         // The provider or the parent ZIP owns this URL. Keep it alive for
         // linked media, but never advertise a temporary file as a save target.
         import_lease_ = std::move(lease);

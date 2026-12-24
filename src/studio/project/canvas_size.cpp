@@ -59,7 +59,18 @@ void reframe(DocumentData& data, Rect bounds, std::stop_token stop) {
     auto& base = data.base;
     const auto dpi = base.dpi;
     std::uint64_t storage{}, work{};
+    auto move_mask = [&](auto& owner) {
+        if (auto& mask = owner.mask)
+            mask = std::make_shared<const Raster>(canvas_detail::reframe(*mask, bounds, stop));
+    };
+    for (auto& group : data.groups) {
+        move_mask(group);
+        for (auto& node : group.effects.nodes)
+            move_mask(node);
+    }
     for (auto& l : data.layers) {
+        for (auto& node : l.appearance.effects.nodes)
+            move_mask(node);
         if (stop.stop_requested())
             throw std::runtime_error("transform.cancelled");
         if (l.opaque)

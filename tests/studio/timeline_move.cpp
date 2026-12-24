@@ -311,6 +311,11 @@ void live_mask_move(const fs::path& dest) {
     MaskEdit edit{p.key(consumer), doc.data.layers[at].common.runtime_identity, *found};
     publish_masks(p, prepare_masks(p, edit).get());
     require(doc.data.layers[at].appearance.mask_source.has_value(), "missing live mask");
+    doc.transact("Filter",
+                 [&](auto& data) { data.layers[at].appearance.effects.nodes.push_back(fx::make(fx::Op::Invert)); });
+    edit.target = p.key(consumer);
+    edit.effect = {0, 1};
+    publish_masks(p, prepare_masks(p, edit).get());
     p.finish_cut(p.publish_cut(dest, ib, true).get());
     // Make sure returning to the mask via drawing history also resolves
     // the new name and does not create an extra artwork undo step.
@@ -320,8 +325,9 @@ void live_mask_move(const fs::path& dest) {
         auto drawing = *project.resolve(ib, 0, 0);
         const auto& style = project.drawing(drawing).document->data.layers.at(at).appearance;
         const auto& src = project.drawing(*project.resolve(ib, row, frame));
-        require(style.mask_source && style.mask_source->track == src.track && style.mask_source->drawing == src.name &&
-                    !prepare_masks(project, {}).get().missing,
+        require(style.effects.nodes.size() == 1 && style.effects.nodes[0].mask_source == style.mask_source &&
+                    style.mask_source && style.mask_source->track == src.track &&
+                    style.mask_source->drawing == src.name && !prepare_masks(project, {}).get().missing,
                 "mask lost the source on track change");
     };
     follows(p, 1, 8);

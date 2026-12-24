@@ -65,7 +65,9 @@ void App::poll_display() {
             rebuild = true;
         }
     }
-    scene().set_glass_tint(appearance.glass_tint(scene().theme()));
+    scene().set_glass_tint(preferences_.placement == GlassPlacement::Off
+                               ? std::nullopt
+                               : std::optional{appearance.glass_tint(scene().theme())});
 #ifdef RETAS_MOBILE
     window->hold_rotation_frame(appearance.lock_orientation);
     if (appearance.lock_orientation || orientation_start) {

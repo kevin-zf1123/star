@@ -9,11 +9,12 @@ constexpr int edge = retas::Raster::tile_side;
 constexpr int area = edge * edge;
 // A CSP offscreen carries its own default colour. Absent blocks on a solid
 // fill or a reveal-all mask have meaning even without external tile data.
-void read_grid(ReaderState& file, const Raster& grid, Id x, Id y, retas::Raster& target) {
+void read_grid(ReaderState& file, const Raster& grid, Id x, Id y, retas::Raster& target, bool invert = false) {
     const bool mask = grid.channels == 1;
     check(target.depth == (mask ? 8 : 32));
-    if (grid.initial[3]) {
-        auto fill = std::make_shared<Bytes>(target.tile_bytes(), grid.initial[3]);
+    const auto alpha = invert ? 255 - grid.initial[3] : grid.initial[3];
+    if (alpha) {
+        auto fill = std::make_shared<Bytes>(target.tile_bytes(), std::uint8_t(alpha));
         if (!mask)
             for (int i = 0; i < area; ++i) {
                 (*fill)[4 * i] = grid.initial[2];
@@ -43,7 +44,12 @@ void read_grid(ReaderState& file, const Raster& grid, Id x, Id y, retas::Raster&
                         ptr = std::make_shared<Bytes>(area);
                     else if (ptr.use_count() > 1)
                         ptr = std::make_shared<Bytes>(*ptr);
-                    std::memcpy(ptr->data() + (py % edge) * edge + px % edge, bytes.data() + n, length);
+                    auto* dest = ptr->data() + (py % edge) * edge + px % edge;
+                    if (invert)
+                        std::transform(bytes.data() + n, bytes.data() + n + length, dest,
+                                       [](auto c) { return std::uint8_t(255 - c); });
+                    else
+                        std::memcpy(dest, bytes.data() + n, length);
                 } else {
                     const auto row = target.writable_row8(px, py);
                     check(row.count > 0);
@@ -70,7 +76,7 @@ std::shared_ptr<const retas::Raster> read_mask(ReaderState& file, const Layer& n
     if (!node.mask)
         return {};
     auto mask = std::make_shared<retas::Raster>(int(file.w), int(file.h), 8, file.dpi);
-    read_grid(file, file.raster(node.mask, false, true, true), node.mask_x, node.mask_y, *mask);
+    read_grid(file, file.raster(node.mask, false, true, true), node.mask_x, node.mask_y, *mask, node.inverted_mask);
     return mask;
 }
 
@@ -99,7 +105,9 @@ std::vector<ArtRow> read_art(ReaderState& file, Id owner, bool select_visible, D
                     g.collapsed = layer.collapsed;
                     g.clipped = layer.clipped;
                     g.label = layer.label;
+                    g.effects = layer.effects;
                     g.mask = read_mask(file, layer);
+                    g.mask_inverted = layer.inverted_mask;
                     g.mask_enabled = !g.mask || layer.use_mask;
                     g.opacity = std::uint8_t((layer.opacity * 100 + 128) / 256);
                     supports(layer.mode <= 26 || layer.mode == 36 || layer.mode == LayerAppearance::pass_through);
@@ -112,7 +120,7 @@ std::vector<ArtRow> read_art(ReaderState& file, Id owner, bool select_visible, D
             return;
         }
         if (layer.type == 1 || layer.type == 2 || layer.type == 3 || layer.vector || layer.embedded ||
-            layer.type == 1584)
+            layer.type == 1584 || layer.type == 4098)
             result.push_back({id, (id == owner && select_visible) || layer.visible, parent});
     };
     visit(visit, owner, 0, 0);

@@ -19,7 +19,8 @@ final class RSUITests: XCTestCase {
         case firstTrackOpacity = 25102, firstTrackFull = 25104, firstTrackMono = 25105
         case firstTrackHalf = 25106, firstTrackTint = 25107, redTint = 25010
         case lightOrb = 14508, alignShortcut = 14506, poseShortcut = 14507
-        case alignButton = 18456, alignApply = 15812, cancelPose = 24302, panelCorner = 757
+        case foldLocal = 18474, foldShared = 18475
+        case alignButton = 18456, poseButton = 20422, alignApply = 15812, cancelPose = 24302, panelCorner = 757
         case registerNeighbors = 20418, showLightStrip = 20423, throughAll = 20424
         case lightTint = 20425, lightMono = 15661, lightHalf = 15662
         case cancelTint = 15607, applyTint = 15608, hexColor = 15610, blueChip = 15624
@@ -694,6 +695,32 @@ final class RSUITests: XCTestCase {
         XCTAssertEqual(ready(.last).value as? String, "7")
     }
 
+    func testCompactLightSections() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        ready(.lightOrb).tap()
+        let local = ready(.foldLocal)
+        let shared = ready(.foldShared)
+        let initialLocal = local.label
+        let initialShared = shared.label
+        let below = shared.frame.midY
+        local.tap()
+        XCTAssertTrue(shared.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertLessThan(shared.frame.midY, below - 20)
+        XCTAssertNotEqual(local.label, initialLocal)
+        XCTAssertEqual(shared.label, initialShared)
+        shared.tap()
+        XCTAssertNotEqual(shared.label, initialShared)
+        local.tap()
+        XCTAssertEqual(local.label, initialLocal)
+        XCTAssertGreaterThan(shared.frame.midY, below + 20)
+        shared.tap()
+        XCTAssertEqual(shared.label, initialShared)
+        XCTAssertEqual(shared.frame.midY, below, accuracy: 2)
+    }
+
     func testCompactLightActionsAndResizablePanel() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -708,16 +735,19 @@ final class RSUITests: XCTestCase {
         ready(.lightOrb).tap()
         let button = ready(.alignButton)
         let width = button.frame.width
+        let spacing = item(.poseButton).frame.midX - button.frame.midX
         let grip = ready(.panelCorner)
         let origin = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.65))
         origin.press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: -65, dy: -50)))
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertGreaterThan(button.frame.width, width)
+        XCTAssertEqual(button.frame.width, width, accuracy: 1)
+        XCTAssertGreaterThan(item(.poseButton).frame.midX - button.frame.midX, spacing + 12)
         ready(.lightOrb).tap()
         XCTAssertTrue(button.waitForNonExistence(timeout: 5))
         XCTAssertTrue(ready(.alignShortcut).isHittable)
         ready(.lightOrb).tap()
-        XCTAssertGreaterThan(ready(.alignButton).frame.width, width)
+        XCTAssertEqual(ready(.alignButton).frame.width, width, accuracy: 1)
+        XCTAssertGreaterThan(item(.poseButton).frame.midX - button.frame.midX, spacing + 12)
     }
 
     func testTimelineModesAndPaper() {

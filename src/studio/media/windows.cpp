@@ -360,7 +360,8 @@ class WindowsMp4 final : public MovieWriter {
         ok(MFSetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, spec.fps, 1));
         ok(MFSetAttributeRatio(t.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
         if (output) {
-            const auto average = std::uint64_t(spec.width) * spec.height * spec.fps / 4;
+            const auto average = spec.output.kbps ? std::uint64_t(spec.output.kbps) * 1000
+                                                  : std::uint64_t(spec.width) * spec.height * spec.fps / 4;
             ok(t->SetUINT32(MF_MT_AVG_BITRATE, UINT32(std::min<std::uint64_t>(average, UINT32_MAX))));
         } else {
             ok(t->SetUINT32(MF_MT_DEFAULT_STRIDE, spec.width));

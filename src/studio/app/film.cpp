@@ -529,8 +529,8 @@ void App::film(Rect b) {
                 auto& d = project.drawing(id);
                 const bool selected = std::ranges::find(selection, id) != selection.end();
                 const bool current = !project.blank() && active_film == id;
-                draw.box(box, selected ? c.hover : c.background, 5, current || selected ? c.accent : c.edge,
-                         current ? 2 : 1);
+                draw.control(box, selected ? c.hover : c.background, 5, selected,
+                             current || selected ? c.accent : c.edge, current ? 2 : 1);
                 if (auto pic = preview_hint(id, appearance.crop_film,
                                             unsigned(std::max(1.f, std::max(box.w - 8, box.h - 21) * draw.scale())));
                     pic && box.h > 22 && box.w > 10) {

@@ -157,7 +157,7 @@ void export_recording(const std::filesystem::path& path, MovieSpec size, bool un
                       std::stop_token stop) {
     image_bytes(size.width, size.height);
     encoded(size.count && size.count <= UINT32_MAX && size.fps == recording_rate && !size.audio);
-    if (uniform_hevc)
+    if (uniform_hevc && size.output.original())
         return mux_hevc(path, size, next, stop);
     // Mixed sizes retain every original pixel. Pad the smaller cels only at
     // export. Decoder references always remain in the original canvas size.
@@ -172,26 +172,27 @@ void export_recording(const std::filesystem::path& path, MovieSpec size, bool un
         return centered(input->decode(frame), size.width, size.height);
     };
 #ifdef __APPLE__
-    if (auto encoder = hevc_encoder(size.width, size.height)) {
-        bool passing{};
-        return mux_hevc(
-            path, size,
-            [&] {
-                poll_export(stop);
-                auto sample = next();
-                const bool direct =
-                    sample.hevc() && sample.width == unsigned(size.width) && sample.height == unsigned(size.height);
-                if (direct != passing) {
-                    encoded(sample.key);
-                    input.reset();
-                    passing = direct;
-                }
-                if (direct)
-                    return sample;
-                return encoder->encode(decode(sample), sample.key);
-            },
-            stop);
-    }
+    if (size.output.original())
+        if (auto encoder = hevc_encoder(size.width, size.height)) {
+            bool passing{};
+            return mux_hevc(
+                path, size,
+                [&] {
+                    poll_export(stop);
+                    auto sample = next();
+                    const bool direct =
+                        sample.hevc() && sample.width == unsigned(size.width) && sample.height == unsigned(size.height);
+                    if (direct != passing) {
+                        encoded(sample.key);
+                        input.reset();
+                        passing = direct;
+                    }
+                    if (direct)
+                        return sample;
+                    return encoder->encode(decode(sample), sample.key);
+                },
+                stop);
+        }
 #endif
     auto writer = movie_writer(path, MovieFormat::Mp4, size, stop);
     for (std::size_t i = 0; i < size.count; ++i) {

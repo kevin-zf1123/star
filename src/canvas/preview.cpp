@@ -4,6 +4,8 @@
 #include "raster/binary_line_offscreen.hpp"
 #include "../vector/vector_direct_context.hpp"
 #include "layer_composite.hpp"
+#include "effect_render.hpp"
+#include <mutex>
 #include "stroke_projection.hpp"
 #include "../vector/render/stroke_coverage.hpp"
 #include "../vector/vector_byte_sink.hpp"
@@ -1540,13 +1542,25 @@ struct PreviewScene::Impl {
         std::uint8_t blend{}, opacity{};
         std::shared_ptr<const Raster> mask;
         bool inverted{}, clipped{};
+        fx::Stack effects{};
     };
     struct Band {
         std::size_t source{}, drawing{}, index{};
         LayerAppearance style;
         int x{}, y{};
         std::vector<FolderEffect> path;
+        unsigned opacity{100};
     };
+    // Concurrent strip requests share a complete filtered render. Edits
+    // clone a different Impl, so a previous revision is never reused.
+    struct FilteredPage {
+        mutable std::once_flag once;
+        mutable std::optional<PreviewImage> image;
+        mutable std::array<std::uint64_t, 2> charge{};
+        FilteredPage() = default;
+        FilteredPage(const FilteredPage&) {}
+    } filtered;
+    bool complete{};
     std::size_t max_group_depth{};
     std::vector<Band> bands;
     std::vector<Drawing> drawings;
@@ -1723,8 +1737,14 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
                                     layer.common.x,
                                     layer.common.y,
                                     {}});
-        if (styled)
-            scene->bands.back().style.clipped = clipped;
+        if (styled) {
+            auto& band = scene->bands.back();
+            band.style.clipped = clipped;
+            if (band.style.effects.texture())
+                band.style.blend = 14;
+            band.opacity = unsigned(std::clamp(layer.common.opacity, 0, 100));
+            scene->complete |= canvas::needs_whole_page(band.style.effects);
+        }
         if (styled && saved.appearance.group) {
             auto& path = scene->bands.back().path;
             auto id = saved.appearance.group;
@@ -1734,7 +1754,8 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
                 while (id) {
                     const auto* group = folder_index.at(id);
                     path.push_back({id, group->blend, group->opacity, group->mask_enabled ? group->mask : nullptr,
-                                    group->mask_inverted, group->clipped});
+                                    group->mask_inverted, group->clipped, group->effects});
+                    scene->complete |= canvas::needs_whole_page(group->effects);
                     id = group->parent;
                 }
             std::ranges::reverse(path);
@@ -1742,6 +1763,8 @@ std::shared_ptr<const PreviewScene::Impl> PreviewScene::Impl::build(const Docume
             modal_detail::charge(line_costs.storage, path.capacity() * sizeof(Impl::FolderEffect),
                                  modal_detail::max_bytes, "Layer group projection exceeds storage limit");
         }
+        if (saved.appearance.effects.adjustment)
+            continue;
         const auto insert_targeted = [&](std::size_t p) {
             if (prepared && prepared->kind == FloatingKind::TargetedPaintMono &&
                 floating->target == FloatingTarget{i, p}) {
@@ -2536,7 +2559,24 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
         throw std::logic_error("预览场景已失效。");
     if (impl_->stop.stop_requested())
         throw std::runtime_error("Image source render cancelled");
-    PreviewImage result(rectangle(intersect(area(region), area(impl_->page))));
+    const auto output = rectangle(intersect(area(region), area(impl_->page)));
+    if (impl_->complete && output.width && output.height && output != impl_->page) {
+        const auto& cache = impl_->filtered;
+        if (!temporary)
+            std::call_once(cache.once, [&] { cache.image = render_layers(impl_->page, cache.charge); });
+        std::optional<PreviewImage> live;
+        if (temporary)
+            live.emplace(render_layers(impl_->page, admission, temporary));
+        else
+            admission = cache.charge;
+        const auto& full = temporary ? *live : *cache.image;
+        PreviewImage result(output);
+        for (int j = 0; j < output.height; ++j)
+            std::copy_n(full.pixels().data() + std::size_t(j + output.y) * impl_->page.width + output.x, output.width,
+                        result.writable_pixels().data() + std::size_t(j) * output.width);
+        return result;
+    }
+    PreviewImage result(output);
     std::uint64_t work = impl_->render_work;
     if (temporary && !temporary->above_stack && !has_temporary_drawing(temporary->owner_identity))
         throw UnsupportedPreview("Temporary drawing owner is absent from the display stack");
@@ -2613,7 +2653,7 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
     if (bands.empty()) {
         range(result, 0, impl_->sources.size(), 0, impl_->drawings.size(), true);
     } else if (box.width && box.height) {
-        const int rows = std::max(1, std::min(box.height, (1 << 18) / box.width));
+        const int rows = impl_->complete ? box.height : std::max(1, std::min(box.height, (1 << 18) / box.width));
         auto held = impl_->render_storage;
         modal_detail::charge(held,
                              std::uint64_t(box.width) * (box.height + (4ull + impl_->max_group_depth) * rows) *
@@ -2634,9 +2674,25 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
             auto compose = [&](PreviewImage& dest, std::size_t j, bool isolated = false) {
                 auto& item = bands[j];
                 auto next = j + 1 < bands.size() ? &bands[j + 1] : nullptr;
+                const auto& fx = item.style.effects;
+                if (fx.adjustment) {
+                    if (!fx.active() || !item.opacity)
+                        return;
+                    auto changed = dest;
+                    canvas::apply_effects(changed, fx, impl_->stop, impl_->dpi);
+                    if (item.opacity == 100 && (!item.style.mask || !item.style.mask_enabled))
+                        dest = std::move(changed);
+                    else
+                        canvas::interpolate_layer(dest, changed, item.opacity, impl_->stop,
+                                                  item.style.mask_enabled ? item.style.mask.get() : nullptr,
+                                                  item.style.mask_inverted);
+                    return;
+                }
                 PreviewImage part(block);
                 range(part, item.source, next ? next->source : impl_->sources.size(), item.drawing,
                       next ? next->drawing : impl_->drawings.size(), false);
+                if (fx.active())
+                    canvas::apply_effects(part, fx, impl_->stop, impl_->dpi);
                 if (isolated && item.style.blend) {
                     auto base = item.style;
                     base.blend = 0;
@@ -2665,18 +2721,20 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                         combine(dest, part, style, 0, 0);
                         continue;
                     }
-                    const auto group = path[depth];
+                    const auto& group = path[depth];
                     const auto end = hi;
                     do {
                         --hi;
                     } while (hi > lo && bands[hi - 1].path.size() > depth && bands[hi - 1].path[depth].id == group.id);
-                    const bool pass = group.blend == LayerAppearance::pass_through;
+                    const bool pass = group.blend == LayerAppearance::pass_through && !group.effects.active();
                     if (pass && group.opacity == 100 && !group.mask) {
                         self(self, dest, hi, end, depth + 1);
                         continue;
                     }
                     PreviewImage part = pass ? dest : PreviewImage(block);
                     self(self, part, hi, end, depth + 1);
+                    if (group.effects.active())
+                        canvas::apply_effects(part, group.effects, impl_->stop, impl_->dpi);
                     if (group.opacity != 100) {
                         if (cells > work)
                             throw std::length_error("Layer composition exceeds work limit");
@@ -2692,7 +2750,9 @@ PreviewImage PreviewScene::render_layers(Rect region, std::array<std::uint64_t, 
                             part = std::move(fade);
                         }
                         LayerAppearance one;
-                        one.blend = group.blend;
+                        one.blend = group.effects.texture()                        ? 14
+                                    : group.blend == LayerAppearance::pass_through ? 0
+                                                                                   : group.blend;
                         one.mask = group.mask;
                         one.mask_inverted = group.inverted;
                         one.clipped = group.clipped;

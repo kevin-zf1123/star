@@ -59,7 +59,7 @@ void select_pen(App& app) {
     if (!target)
         throw std::logic_error("No editable drawing line in this exposure");
     app.project.select_plane(target->first, target->second);
-    app.mode_change(Mode::Stylos);
+    app.resolve_tool();
     app.select_tool(Tool::Pen);
 }
 struct InkRunner {

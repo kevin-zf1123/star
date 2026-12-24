@@ -1,0 +1,38 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+// A 16 by 8 workgroup occupies at most two cells on each axis for
+// these octaves. Compute the corner gradients once per workgroup.
+shared vec2 gradients[72];
+vec2 gradient(uint h){
+    vec2 v=vec2((h&1u)!=0u?-1.:1.,(h&2u)!=0u?-.5:.5);
+    return (h&4u)!=0u?v.yx:v;
+}
+void main(){
+    int slot=int(gl_LocalInvocationIndex),count=int(P.y);
+    ivec2 origin=ivec2(gl_WorkGroupID.xy)*ivec2(16,8);
+    if(slot<9*count){
+        int depth=slot/9;
+        uvec2 first=uvec2(vec2(origin)*(float(1<<depth)/P.x));
+        uvec2 cell=first+uvec2(slot%3,slot/3%3);
+        gradients[slot]=gradient(scramble(cell,uint(P.w)+uint(depth)));
+    }
+    barrier();
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    float scale=1./P.x,weight=0.,total=0.,gain=1.;
+    for(int j=0;j<count;++j){
+        vec2 p=vec2(at)*scale;
+        vec2 v=fract(p);
+        vec2 f=v*v*v*(v*(v*6.-15.)+10.);
+        ivec2 d=ivec2(p)-ivec2(vec2(origin)*scale);
+        int index=j*9+d.y*3+d.x;
+        float t=mix(mix(dot(v,gradients[index]),dot(v-vec2(1,0),gradients[index+1]),f.x),
+                    mix(dot(v-vec2(0,1),gradients[index+3]),dot(v-1.,gradients[index+4]),f.x),f.y);
+        total+=t*gain;
+        weight+=gain;
+        gain*=P.z*.01;
+        scale*=2.;
+    }
+    storePixel(at,vec4(vec3(128.+230.*total/max(1.,weight)),sampleAt(at).a));
+}

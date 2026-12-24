@@ -122,6 +122,21 @@ std::string exposure_marker(const ScoreCell& cell, NativePreferenceEncoding enc)
 void App::put(Widget widget) {
     if (building_properties && collect_property(widget))
         return;
+    if (widget.kind == Kind::Button || widget.kind == Kind::TextField || widget.kind == Kind::Dropdown) {
+        bool apply = preferences_.placement == GlassPlacement::Panels;
+        if (preferences_.placement == GlassPlacement::Overlays)
+            for (auto id = widget.parent; id && scene().contains(id); id = scene().get(id).parent)
+                if (scene().get(id).kind == Kind::Modal) {
+                    apply = true;
+                    break;
+                }
+        widget.control_glass = apply;
+    }
+    if (building_status) {
+        widget.adaptive_ink = true;
+        if (widget.kind == Kind::Button)
+            widget.plain = true;
+    }
     if ((wallpaper.image && appearance.opacity) || (!home.visible && !panels.layout.liquid))
         widget.glass_on_background = false;
     const auto view = panels.building;
@@ -218,9 +233,9 @@ void App::icon(Id id, Id parent, Box r, Glyph image, std::string tip, std::funct
     w.selected = selected;
     w.tip = std::move(tip);
     w.radius = std::min(r.w, r.h) * .5f;
-    w.paint = [this, enabled, selected, image, size](auto& p, auto r) {
+    w.paint = [this, enabled, selected, image, size, adaptive = building_status](auto& p, auto r) {
         auto c = ui::palette(scene().theme());
-        auto ink = selected ? c.on_accent : c.ink;
+        auto ink = selected ? c.on_accent : adaptive ? p.contrast_ink(r, c.ink) : c.ink;
         if (!enabled)
             ink.a = .34f;
         glyph(p, r, image, ink, size);
@@ -320,15 +335,6 @@ void App::pick_file(bool directory) {
 void App::header(Box b) {
     const auto w = b.w, h = b.h;
     float x = 3;
-    if (w > 465) {
-        float width = w > 550 ? 148.f : 116.f;
-        dropdown(ModeSwitch, PanelScroll, {x, (h - 30) / 2, width, 30},
-                 w > 550 ? std::vector<std::string>{tr("layout.stylos_draw"), tr("layout.paintman_paint"),
-                                                    tr("layout.combined_preview")}
-                         : std::vector<std::string>{"Stylos", "PaintMan", tr("layout.combined")},
-                 std::size_t(mode), [this](auto i) { mode_change(Mode(i)); });
-        x += width + 7;
-    }
     // Leave room for compact mode and the workspace picker even if a
     // narrow command panel can only fit the two outer capsules.
     const float step = std::clamp(std::floor((w - x - 32) / 14), std::min(30.f, (w - x - 20) / 4), 34.f);
@@ -369,8 +375,8 @@ void App::header(Box b) {
             !opening.valid());
     icon(
         104, commands, pos(j++), Glyph::Save,
-        tr(project_save || project.packed() || project.clip_file() || project.timeline_count() > 1 ||
-                   project.first_sheet_pending()
+        tr(project_save || project.packed() || project.clip_file() || project.spider_file() ||
+                   project.timeline_count() > 1 || project.first_sheet_pending()
                ? "cut.save"
                : "layout.save_current_drawing"),
         [this, project_save] {
@@ -602,7 +608,7 @@ void App::document_panel(Box b) {
         const auto end = b.w - (inline_progress ? 91.f : 0.f);
         constexpr float line = 30;
         Widget tabrow{DocTabs, 0, Kind::Group, {b.x, b.y, b.w, line}};
-        tabrow.paint = [this](auto& p, Box v) { p.box(v, ui::palette(scene().theme()).panel); };
+        tabrow.paint = [this](auto& p, Box v) { p.control(v, ui::palette(scene().theme()).panel, 12); };
         put(tabrow);
         float x = 4;
         if ((project.has_sheet_view() && b.w >= 231) || files_button) {
@@ -804,6 +810,9 @@ void App::layout() {
         stage_selector->left = s.scroll_y(StageListLeft);
         stage_selector->right = s.scroll_y(StageListRight);
     }
+    filter_scroll();
+    if (movie_dialog.visible && s.contains(23602))
+        movie_dialog.scroll = s.scroll_y(23602);
     if (track_popover && s.contains(TrackFlyoutScroll))
         track_popover->scroll = s.scroll_y(TrackFlyoutScroll);
     if (finishing.visible && scene().contains(23802))
@@ -902,11 +911,10 @@ void App::layout() {
         liquid.safe.y += menu_height;
         liquid.safe.h -= menu_height;
     }
-    if (wallpaper.image && appearance.opacity &&
-        (home.visible || !panels.layout.liquid || file_view.open || xview.open)) {
+    if (wallpaper.image && appearance.opacity) {
         Widget backdrop{dynamic_id++, 0, Kind::Group, v, -5};
         backdrop.hit_test = [](auto, auto) { return false; };
-        backdrop.paint = [this](auto& p, Box bounds) { paint_background(p, bounds, home.visible ? .35f : .6f); };
+        backdrop.paint = [this](auto& p, Box bounds) { paint_background(p, bounds, home.visible ? .35f : 1.f); };
         put(std::move(backdrop));
     }
     if (home.visible && file_view.standalone) {
@@ -920,80 +928,31 @@ void App::layout() {
     } else {
         dock_workspace(area.dock);
         const auto left = area.safe.x, right = left + area.safe.w, bottom = area.safe.y + area.safe.h;
-        // The root drawing intentionally extends beneath the dock. Paint the
-        // whole status strip, including empty space between its controls,
-        // over both the working sheet and the motion-check surface.
-        const float status_top = area.dock.y + area.dock.h;
-        Widget strip{dynamic_id++, 0, Kind::Canvas, {v.x, status_top, v.w, v.y + v.h - status_top}, -2};
-        strip.hit_test = [](auto, auto) { return false; };
-        strip.paint = [this](auto& p, Box area) { p.box(area, ui::palette(scene().theme()).background); };
-        put(std::move(strip));
-        const bool narrow = area.safe.w < 470;
-        icon(
-            HomeButton, 0, {left + 7, bottom - 30, 33, 27}, Glyph::Home, tr("home.return"), [this] { show_home(); },
-            false, !opening.valid(), 18);
-        button(ProjectMenu, 0, {left + 45, bottom - 30, 72, 27}, tr("cut.project"),
-               [this] { cut_page(CutPage::Menu); });
-        if (narrow)
-            icon(
-                3560, 0, {left + 123, bottom - 30, 32, 27}, Glyph::Add, tr("dock.add_panel"),
-                [this] { open_workspace(); }, false, true, 17);
-        else
-            button(3560, 0, {left + 123, bottom - 30, 94, 27}, tr("dock.add_panel"), [this] { open_workspace(); });
-        const bool full = area.safe.w >= 920, show_cache = area.safe.w >= 710;
-        const float zoom_x = right - (full ? 204 : 136);
-        const float cache_x = zoom_x - (show_cache ? 180 : 37);
-        float info_end = cache_x - 6;
-        if (full) {
-            const float start = cache_x - 148;
-            info_end = start - 41;
-            icon(
-                230, 0, {start - 37, bottom - 30, 31, 28}, Glyph::Palette, tr("icc.settings"),
-                [this] { open_color_panel(); }, profile.preview, true, 18);
-            icon(
-                224, 0, {start, bottom - 30, 28, 28}, Glyph::LeftFlip, tr("layout.mirror_view_horizontally"),
-                [this] { mirror(true); }, flip_x, true, 16);
-            icon(
-                225, 0, {start + 29, bottom - 30, 28, 28}, Glyph::UpFlip, tr("layout.mirror_view_vertically"),
-                [this] { mirror(false); }, flip_y, true, 16);
-            icon(
-                226, 0, {start + 58, bottom - 30, 28, 28}, Glyph::Rotate, tr("layout.reset_view_rotation"),
-                [this] { rotate(0); }, false, true, 16);
-            label(227, 0, {start + 87, bottom - 29, 47, 26}, std::to_string(int(std::round(angle))) + "°", 12);
-            label(221, 0, {right - 144, bottom - 29, 60, 26}, std::string(window->driver()), 12, Align::Center);
-        }
-        const auto memory_width = std::min(123.f, std::max(65.f, info_end - left - 240));
-        const auto memory_x = info_end - memory_width;
-        if (!narrow)
-            button(
-                MemoryUsage, 0, {memory_x, bottom - 29, memory_width, 25}, memory_text(),
-                [this] { show_panel(Panel::Tasks); }, false, true, tr("memory.tip"));
-        float start_info = left + 226;
-        if (project_serial && !project.source_path().empty() && memory_x - left > 390) {
-            const auto target = write_destination();
-            const auto name = project.packed() || project.clip_file()
-                                  ? utf8(target.filename())
-                                  : tr(project.working_cut() ? "save.folder" : "save.separate");
-            const auto width = std::min(145.f, (memory_x - left - 226) * .42f);
-            button(
-                18451, 0, {left + 226, bottom - 29, width, 25}, name, [this] { show_panel(Panel::Tasks); }, false, true,
-                tr("save.target") + "  ·  " + utf8(target));
-            start_info += width + 6;
-        }
-        if (memory_x > start_info + 6)
-            label(Info, 0, {start_info, bottom - 29, std::max(1.f, memory_x - start_info - 6), 26}, status, 12);
-        auto show_usage = [this] { modal_previews = rebuild = true; };
-        if (show_cache)
-            button(Progress, 0, {cache_x, bottom - 29, 174, 25}, preview_progress(), show_usage, modal_previews, true,
-                   tr("layout.see_full_images_thumbnails_and_pixel_memory_usage"));
-        else if (cache_x >= left + (narrow ? 159 : 220))
-            icon(232, 0, {cache_x, bottom - 30, 31, 28}, Glyph::Info, tr("previews.preview_cache"), show_usage,
-                 modal_previews, true, 17);
-        if (zoom_x >= left + 159)
-            label(ZoomLabel, 0, {zoom_x, bottom - 29, 50, 26}, "", 12, Align::Right);
+        // Each cluster sits above the full-window canvas. The gaps reveal
+        // the artwork and do not intercept a pointer.
+        const float y = bottom - 31, h = 29;
+        auto capsule = [&](float x, float end) {
+            if (end - x < 18)
+                return;
+            Widget item{dynamic_id++, 0, Kind::Canvas, {x, y, end - x, h}, -2};
+            item.hit_test = [](auto, auto) { return false; };
+            item.paint = [this](auto& p, Box r) { p.capsule(r, ui::palette(scene().theme()).panel); };
+            put(std::move(item));
+        };
+        building_status = true;
+        const auto width = area.safe.w;
+        const bool full = width >= 940, cache = width >= 650, memory = width >= 465;
+        const float gap = 6, left_begin = left + 5;
+        float end = right - 5;
+        const float zoom_x = end - (full ? 195.f : 127.f);
+        capsule(zoom_x, end);
+        if (zoom_x >= left_begin + 58)
+            label(ZoomLabel, 0, {zoom_x + 4, y + 1, 46, 27}, "", 12, Align::Right);
+        if (full)
+            label(221, 0, {zoom_x + 53, y + 1, 63, 27}, std::string(window->driver()), 12, Align::Center);
         if (hide_panels)
             icon(
-                229, 0, {right - 75, bottom - 30, 34, 28}, Glyph::Focus, keys.hint("layout.show_panels_tab"),
+                229, 0, {end - 70, y + 1, 32, 27}, Glyph::Focus, keys.hint("layout.show_panels_tab"),
                 [this] {
                     hide_panels = false;
                     rebuild = true;
@@ -1001,11 +960,87 @@ void App::layout() {
                 true, true, 16);
         else
             icon(
-                228, 0, {right - 75, bottom - 30, 34, 28}, Glyph::Keyboard, tr("key_manager.shortcuts"),
+                228, 0, {end - 70, y + 1, 32, 27}, Glyph::Keyboard, tr("key_manager.shortcuts"),
                 [this] { open_shortcuts(); }, false, true, 17);
         icon(
-            Manager, 0, {right - 38, bottom - 30, 32, 28}, Glyph::Layout, tr("layout.manage_layout_restore_panels"),
+            Manager, 0, {end - 37, y + 1, 33, 27}, Glyph::Layout, tr("layout.manage_layout_restore_panels"),
             [this] { open_workspace(); }, panels.manager, true, 17);
+        end = zoom_x - gap;
+        auto usage = [this] { modal_previews = rebuild = true; };
+        if (cache) {
+            const float x = end - 178;
+            capsule(x, end);
+            button(Progress, 0, {x + 4, y + 2, 170, 25}, preview_progress(), usage, modal_previews, true,
+                   tr("layout.see_full_images_thumbnails_and_pixel_memory_usage"));
+            end = x - gap;
+        } else if (width >= 318) {
+            capsule(end - 36, end);
+            icon(232, 0, {end - 34, y + 1, 32, 27}, Glyph::Info, tr("previews.preview_cache"), usage, modal_previews,
+                 true, 17);
+            end -= 36 + gap;
+        }
+        if (full) {
+            const auto x = end - 175;
+            capsule(x, end);
+            icon(
+                230, 0, {x + 4, y + 1, 29, 27}, Glyph::Palette, tr("icc.settings"), [this] { open_color_panel(); },
+                profile.preview, true, 17);
+            icon(
+                224, 0, {x + 34, y + 1, 29, 27}, Glyph::LeftFlip, tr("layout.mirror_view_horizontally"),
+                [this] { mirror(true); }, flip_x, true, 16);
+            icon(
+                225, 0, {x + 64, y + 1, 29, 27}, Glyph::UpFlip, tr("layout.mirror_view_vertically"),
+                [this] { mirror(false); }, flip_y, true, 16);
+            icon(
+                226, 0, {x + 94, y + 1, 29, 27}, Glyph::Rotate, tr("layout.reset_view_rotation"), [this] { rotate(0); },
+                false, true, 16);
+            label(227, 0, {x + 124, y + 1, 47, 27}, std::to_string(int(std::round(angle))) + "°", 12, Align::Center);
+            end = x - gap;
+        }
+        if (memory) {
+            const auto x = end - 127;
+            capsule(x, end);
+            button(
+                MemoryUsage, 0, {x + 4, y + 2, 119, 25}, memory_text(), [this] { show_panel(Panel::Tasks); }, false,
+                true, tr("memory.tip"));
+            end = x - gap;
+        }
+        const float step = std::clamp((end - left_begin - 8) / 3, 18.f, 34.f);
+        capsule(left_begin, left_begin + 3 * step + 8);
+        auto item = [&](int i) { return Box{left_begin + 4 + i * step, y + 1, step, 27}; };
+        icon(
+            HomeButton, 0, item(0), Glyph::Home, tr("home.return"), [this] { show_home(); }, false, !opening.valid(),
+            17);
+        icon(
+            ProjectMenu, 0, item(1), Glyph::Folder, tr("cut.project"), [this] { cut_page(CutPage::Menu); }, false, true,
+            17);
+        icon(3560, 0, item(2), Glyph::Add, tr("dock.add_panel"), [this] { open_workspace(); }, false, true, 17);
+        auto x = left_begin + 3 * step + 8 + gap;
+        if (project_serial && !project.source_path().empty() && end - x > 217) {
+            const auto target = write_destination();
+            const auto name = project.packed() || project.clip_file() || project.spider_file()
+                                  ? utf8(target.filename())
+                                  : tr(project.working_cut() ? "save.folder" : "save.separate");
+            const auto span = std::min(162.f, (end - x) * .43f);
+            capsule(x, x + span);
+            button(
+                18451, 0, {x + 4, y + 2, span - 8, 25}, name, [this] { show_panel(Panel::Tasks); }, false, true,
+                tr("save.target") + "  ·  " + utf8(target));
+            x += span + gap;
+        }
+        if (end > x + 38) {
+            const float span = std::min(522.f, end - x);
+            const auto info = Box{x, y, span, h};
+            Widget notice{dynamic_id++, 0, Kind::Canvas, info, -2};
+            notice.hit_test = [](auto, auto) { return false; };
+            notice.paint = [this](auto& p, Box b) {
+                if (!status.empty())
+                    p.capsule(b, ui::palette(scene().theme()).panel);
+            };
+            put(std::move(notice));
+            label(Info, 0, {x + 10, y + 1, span - 20, 27}, status, 12);
+        }
+        building_status = false;
     }
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     if (opts.capture.empty())
@@ -1032,9 +1067,9 @@ void App::layout() {
         ring_overlay();
     if (popup_view &&
         (replace_exposures || revisions.assignment || revisions.track_edit || file_view.modal() || finishing.visible ||
-         movie_dialog.visible || timing_options || printer.visible || media_open || replacement || modal_references ||
-         modal_plugins || shortcuts_open || motion_options || modal_report || modal_assignment || modal_mapping ||
-         modal_previews || modal_settings || panels.manager))
+         movie_dialog.visible || image_export || timing_options || printer.visible || media_open || replacement ||
+         modal_references || modal_plugins || shortcuts_open || motion_options || modal_report || modal_assignment ||
+         modal_mapping || modal_previews || modal_settings || panels.manager))
         close_popup_panel();
     if (save_warning != SaveWarning::Closed && !save_error.empty() && !dialog && !cut.visible() && !modal_settings &&
         !settings_prompt && !configuration && !motion && !opening.valid() && !gesture && !helper_drag && !dragging &&
@@ -1044,6 +1079,8 @@ void App::layout() {
         shelf_creation_modal(v);
     else if (browser_editor)
         browser_settings(v);
+    else if (image_export)
+        image_export_panel(v);
     else if (export_rename)
         rename_editor(v);
     else if (mask_picker)
@@ -1127,6 +1164,8 @@ void App::layout() {
         configuration->panel(*this, v);
     if (settings_prompt)
         settings_overlay(v);
+    if (filter_editor)
+        filter_panel(v);
     if (choosing_color)
         color_chooser(v);
     if (image_chooser)

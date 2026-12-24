@@ -1,4 +1,5 @@
 #include "icons.hpp"
+#include "symbol_ink.hpp"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -27,66 +28,8 @@ Glyph symbol(Panel t) {
 }
 namespace {
 using ui::Point;
-struct Ink {
-    unsigned side;
-    float scale;
-    std::shared_ptr<ui::Image> image;
-    explicit Ink(unsigned pixels) : side(pixels), scale(pixels / 24.f), image(std::make_shared<ui::Image>(side, side)) {
-        // White RGB outside the glyph prevents dark halos under linear sampling.
-        for (std::size_t i = 0; i < image->rgba.size(); i += 4)
-            image->rgba[i] = image->rgba[i + 1] = image->rgba[i + 2] = 255;
-    }
-    void edge(Point a, Point b, float width = 1.75f) {
-        const auto dx = b.x - a.x, dy = b.y - a.y;
-        const float n = dx * dx + dy * dy;
-        auto bound = [this](float f) { return std::clamp(int(std::floor(f * scale)), 0, int(side) - 1); };
-        const auto l = bound(std::min(a.x, b.x) - width), r = bound(std::max(a.x, b.x) + width);
-        const auto t = bound(std::min(a.y, b.y) - width), bottom = bound(std::max(a.y, b.y) + width);
-        for (int j = t; j <= bottom; ++j)
-            for (int i = l; i <= r; ++i) {
-                const float x = (i + .5f) / scale - a.x, y = (j + .5f) / scale - a.y;
-                float f = n ? std::clamp((x * dx + y * dy) / n, 0.f, 1.f) : 0;
-                const float coverage =
-                    std::clamp((width * .5f - std::hypot(x - dx * f, y - dy * f)) * scale + .5f, 0.f, 1.f);
-                auto p = image->rgba.data() + (j * side + i) * 4;
-                p[0] = p[1] = p[2] = 255;
-                p[3] = std::max(p[3], std::uint8_t(std::lround(255 * coverage)));
-            }
-    }
-    void line(std::initializer_list<Point> path, float w = 1.75f) {
-        auto p = *path.begin();
-        for (auto it = path.begin() + 1; it != path.end(); ++it) {
-            edge(p, *it, w);
-            p = *it;
-        }
-    }
-    void dot(float x, float y, float size = 3) { edge({x, y}, {x, y}, size); }
-    void arc(float x, float y, float radius, float from = 0, float to = 360, float width = 1.75f) {
-        auto at = [&](float deg) {
-            auto a = deg * std::numbers::pi_v<float> / 180;
-            return Point{x + radius * std::cos(a), y + radius * std::sin(a)};
-        };
-        // Subdivide circular paths in device space rather than retaining a
-        // fixed polygon when the user enlarges the orb on a Retina screen.
-        const auto arc_length = std::abs(to - from) * std::numbers::pi_v<float> / 180 * radius * scale;
-        const int n = std::max(1, int(std::ceil(arc_length)));
-        auto p = at(from);
-        for (int i = 1; i <= n; ++i) {
-            auto q = at(std::lerp(from, to, float(i) / n));
-            edge(p, q, width);
-            p = q;
-        }
-    }
-    void rect(float x, float y, float w, float h, float r = 1.6f) {
-        arc(x + r, y + r, r, 180, 270);
-        arc(x + w - r, y + r, r, 270, 360);
-        arc(x + w - r, y + h - r, r, 0, 90);
-        arc(x + r, y + h - r, r, 90, 180);
-        edge({x + r, y}, {x + w - r, y});
-        edge({x + w, y + r}, {x + w, y + h - r});
-        edge({x + r, y + h}, {x + w - r, y + h});
-        edge({x, y + r}, {x, y + h - r});
-    }
+struct Icon : symbols::Ink {
+    using symbols::Ink::Ink;
     ui::Picture make(Glyph g) {
         using enum Glyph;
         switch (g) {
@@ -330,6 +273,20 @@ struct Ink {
             line({{x + 9 * d, 7}, {x + 4 * d, 12}, {x + 9 * d, 17}}, 2);
             break;
         }
+        case LoopPlayback:
+            line({{4, 12}, {4, 9}, {7, 6}, {19, 6}, {16, 3}}, 2);
+            line({{20, 12}, {20, 15}, {17, 18}, {5, 18}, {8, 21}}, 2);
+            line({{16, 3}, {19, 6}, {16, 9}}, 2);
+            line({{8, 15}, {5, 18}, {8, 21}}, 2);
+            break;
+        case AlignCels:
+            line({{3, 17}, {3, 6}, {9, 6}, {9, 17}, {3, 17}}, 1.7f);
+            line({{15, 17}, {15, 6}, {21, 6}, {21, 17}, {15, 17}}, 1.7f);
+            edge({12, 2}, {12, 22}, 1.6f);
+            edge({6, 12}, {18, 12}, 1.6f);
+            line({{7, 10}, {5, 12}, {7, 14}}, 1.5f);
+            line({{17, 10}, {19, 12}, {17, 14}}, 1.5f);
+            break;
         case Refresh:
             arc(12, 12, 8.6f, -177, -21);
             arc(12, 12, 8.6f, 3, 159);
@@ -1006,28 +963,6 @@ void light_table_badge(ui::Painter& p, ui::Rect b) {
     }
 }
 void glyph(ui::Painter& p, ui::Rect b, Glyph g, ui::Color c, float size) {
-    const auto s = std::min({b.w, b.h, size});
-    const float pixels = std::round(s * p.scale());
-    if (!(pixels >= 1 && pixels <= float(INT_MAX) / 2))
-        return;
-    const auto side = unsigned(pixels);
-    struct Images {
-        ui::Picture current;
-        std::map<unsigned, std::weak_ptr<const ui::Image>> sizes;
-    };
-    static thread_local std::map<Glyph, Images> icons;
-    auto& active = icons[g];
-    auto& versions = active.sizes;
-    auto img = versions[side].lock();
-    if (!img) {
-        std::erase_if(versions, [](const auto& entry) { return entry.second.expired(); });
-        img = Ink(side).make(g);
-        versions[side] = img;
-    }
-    active.current = img;
-    const auto dpi = p.scale();
-    const auto x = std::round((b.x + b.w * .5f) * dpi - pixels * .5f) / dpi;
-    const auto y = std::round((b.y + b.h * .5f) * dpi - pixels * .5f) / dpi;
-    p.transformed_image({x, y, pixels / dpi, pixels / dpi}, img, {}, c);
+    symbols::symbol_image<Icon>(p, b, g, c, size);
 }
 }  // namespace retas::studio

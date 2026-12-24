@@ -36,6 +36,8 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"glass", "dialogs.glass"},
                                                           {"placement", "dialogs.apply_to"},
                                                           {"frost", "dialogs.frost"},
+                                                          {"controlBlur", "glass.controlBlur"},
+                                                          {"controlOpacity", "glass.controlOpacity"},
                                                           {"dispersion", "dialogs.index_difference"},
                                                           {"caustic", "dialogs.caustics"},
                                                           {"bevel", "dialogs.edge_radius"},

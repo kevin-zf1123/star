@@ -254,16 +254,19 @@ void App::motion_panel(Box screen) {
         motion_to = std::to_string(project.frame_count());
         set_scope(false);
     });
-    glass_toggle(858, Dlg, {w - 96, 55, 76, 31}, tr("motion.loop"), draft_loop, [this] {
-        draft_loop = !draft_loop;
-        scene().set_selected(858, draft_loop);
-    });
+    glass_toggle(
+        858, Dlg, {w - 96, 55, 76, 31}, tr("motion.loop"), draft_loop,
+        [this] {
+            draft_loop = !draft_loop;
+            scene().set_selected(858, draft_loop);
+        },
+        true, {}, 0, Glyph::LoopPlayback);
     if (auto range = viewport_range(playback_timeline())) {
         auto tip = tr("timeline.visible_tip") + "  " + std::to_string(range->first + 1) + " – " +
                    std::to_string(range->second + 1);
         glass_toggle(
             21733, Dlg, {w - 239, 55, 65, 31}, tr("timeline.visible"), draft_visible,
-            [this, set_scope] { set_scope(!draft_visible); }, true, tip);
+            [this, set_scope] { set_scope(!draft_visible); }, true, tip, 0, Glyph::ReelSize);
     }
     label(859, Dlg, {21, 94, w - 150, 25}, tr("motion.tracks_preview_includes_unsaved_drawings_and_timing"), 13);
     label(869, Dlg, {w - 130, 94, 110, 25}, {}, 13, ui::Align::Right);

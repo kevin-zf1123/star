@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+// Keep each alpha-weighted luminance and its row-major index together.
+// Both separable stages prefer their centre and then the first matching tap.
+shared uint cells[28*28];
+shared uint rows[16*28];
+void main(){
+    bool greater=kind==10;
+    ivec2 id=ivec2(gl_LocalInvocationID.xy);
+    ivec2 tile=ivec2(gl_WorkGroupID.xy)*16;
+    int r=int(P.x);
+    for(int k=int(gl_LocalInvocationIndex);k<28*(16+2*r);k+=128){
+        ivec2 p=ivec2(k%28,k/28);
+        uint value=uint(local(tile+p-r));
+        cells[k]=((greater?255u-value:value)<<10)|uint(k);
+    }
+    barrier();
+    for(int j=id.y;j<16+2*r;j+=8){
+        int c=j*28+id.x+r;
+        uint center=cells[c];
+        uint best=min(center,min(cells[c-1],cells[c+1]));
+        #define PAIR(K) if(r>=K)best=min(best,min(cells[c-K],cells[c+K]));
+        PAIR(2) PAIR(3) PAIR(4) PAIR(5) PAIR(6)
+        #undef PAIR
+        rows[j*16+id.x]=(best>>10)==(center>>10)?center:best;
+    }
+    barrier();
+    for(int j=id.y;j<16;j+=8){
+        ivec2 at=tile+ivec2(id.x,j);
+        if(any(greaterThanEqual(at,sizeXY)))continue;
+        int c=(j+r)*16+id.x;
+        uint center=rows[c];
+        uint best=min(center,min(rows[c-16],rows[c+16]));
+        #define PAIR(K) if(r>=K)best=min(best,min(rows[c-K*16],rows[c+K*16]));
+        PAIR(2) PAIR(3) PAIR(4) PAIR(5) PAIR(6)
+        #undef PAIR
+        if((center>>10)==(best>>10))best=center;
+        int pos=int(best&1023u);
+        vec4 v=sampleAt(tile+ivec2(pos%28,pos/28)-r);
+        if(op==28){
+            float rank=float(best>>10);
+            vec4 old=original(at);
+            if(abs(light(old)-(greater?255.-rank:rank))<P.y)v=old;
+        }
+        storePixel(at,v);
+    }
+}

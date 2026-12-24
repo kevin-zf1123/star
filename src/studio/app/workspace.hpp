@@ -74,6 +74,7 @@ struct PanelView {
     bool play_visible{};
     bool slider_left{}, all_ticks{};
     bool light_expanded{true}, light_slider{};
+    std::array<bool, 2> light_folded{};
     std::array<float, 2> light_scroll{};
     std::array<std::uint64_t, 2> light_detail{};
     WorkFilter work;

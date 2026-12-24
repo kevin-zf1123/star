@@ -60,7 +60,7 @@ CutSpec PaperPreset::spec() const {
     out.paper.expression = expression;
     out.paper.layers = layers;
     out.paper.rgb = color;
-    out.paper.separate_layer = !clip && color && *color != 0xffffff;
+    out.paper.separate_layer = !clip && !spider && color && *color != 0xffffff;
     out.paper.profile.working = profile;
     return out;
 }
@@ -75,6 +75,7 @@ PaperPreset CutWindow::single_preset() const {
     preset.layers = paper.layers;
     preset.vector = vector;
     preset.clip = films.format == FilmPicker::clip_format;
+    preset.spider = films.format == FilmPicker::spider_format;
     preset.profile = paper.profile;
     if (paper.paper) {
         preset.color = rgb_hex::parse_color(paper.hex);
@@ -89,7 +90,7 @@ void CutWindow::apply_paper(const PaperPreset& preset) {
     fields[4] = number(preset.height);
     fields[5] = number(preset.dpi);
     vector = preset.vector;
-    films.format = preset.clip ? FilmPicker::clip_format : 0;
+    films.format = preset.spider ? FilmPicker::spider_format : preset.clip ? FilmPicker::clip_format : 0;
     paper.unit = preset.unit;
     paper.expression = preset.expression;
     paper.layers = preset.layers;
@@ -134,6 +135,7 @@ std::vector<PaperPreset> PaperForm::read(const std::filesystem::path& file) {
         p.unit = static_cast<int>(option("unit", 5));
         p.vector = item.at("vector").get<bool>();
         p.clip = item.at("clip").get<bool>();
+        p.spider = item.value("spider", false);
         p.expression = ExpressionColor(option("expression", unsigned(ExpressionColor::Monochrome)));
         p.layers = PaperTemplate(option("layers", unsigned(PaperTemplate::AnimationLines)));
         if (!item.at("paper").is_null()) {
@@ -167,6 +169,7 @@ void PaperForm::write(const std::filesystem::path& file, std::span<const PaperPr
                    {"unit", p.unit},
                    {"vector", p.vector},
                    {"clip", p.clip},
+                   {"spider", p.spider},
                    {"expression", unsigned(p.expression)},
                    {"layers", unsigned(p.layers)},
                    {"paper", p.color ? Json(rgb_hex::hex(*p.color)) : Json(nullptr)}};

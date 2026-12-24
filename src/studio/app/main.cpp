@@ -254,6 +254,7 @@ int App::run() {
 int benchmark_navigation(const Options&);
 int benchmark_ink(Options, bool stream);
 int benchmark_pen(Options, fs::path);
+int benchmark_effects(std::string_view);
 #endif
 int start(std::span<const std::string> args) {
     bool flat_panels = false, foreground = false, isolated = false;
@@ -291,12 +292,14 @@ int start(std::span<const std::string> args) {
             return benchmark_ink(std::move(o), arg == "--benchmark-stream");
         if (arg == "--benchmark-navigation")
             return benchmark_navigation(o);
+        if (arg == "--benchmark-effects")
+            return benchmark_effects(value());
         if (arg == "--benchmark-pen")
             return benchmark_pen(std::move(o), path_of(value()));
 #endif
         if (arg == "--help") {
             std::cout
-                << "STAR [file.star|file.zip|file.clip|cut-directory|file.dga|file.cel|file.sxf|file.xdts|file.ats.json] [--demo] "
+                << "STAR [file.star|file.zip|file.clip|file.spider|cut-directory|file.dga|file.cel|file.sxf|file.xdts|file.ats.json] [--demo] "
                    "[--compact] [--language zh-Hans|ja|en] [--input file] [--brushes library.msgpack] "
                    "[--diagnostics file] [--check-startup] [--check-playback frames] [--compatibility] [--cpu-exposures] [--window-size WxH] [--inspect] "
                    "[--vertical] [--light] [--combined] [--vulkan] [--no-vsync] [--threads N] "
@@ -354,7 +357,7 @@ int start(std::span<const std::string> args) {
         else if (arg == "--light")
             o.light = true;
         else if (arg == "--combined")
-            o.combined = true;
+            continue;  // Older launchers request the now standard workspace.
         else if (arg == "--vulkan")
             o.vulkan = true;
         else if (arg == "--no-vsync")

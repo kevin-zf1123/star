@@ -1,6 +1,7 @@
 #include "movie_writer.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <Accelerate/Accelerate.h>
+#import <VideoToolbox/VideoToolbox.h>
 #include <chrono>
 #include <future>
 #include <atomic>
@@ -80,13 +81,22 @@ public:
             if (!writer && error.localizedDescription.UTF8String)
                 throw std::runtime_error(error.localizedDescription.UTF8String);
             check(writer != nil);
-            auto settings = @{
+            auto compression =
+                [@{AVVideoExpectedSourceFrameRateKey : @(spec.fps),
+                   AVVideoAllowFrameReorderingKey : @NO} mutableCopy];
+            if (spec.output.kbps)
+                compression[AVVideoAverageBitRateKey] = @(spec.output.kbps * 1000u);
+            auto settings = [@{
                 AVVideoCodecKey : AVVideoCodecTypeH264,
                 AVVideoWidthKey : @(spec.width),
                 AVVideoHeightKey : @(spec.height),
-                AVVideoCompressionPropertiesKey :
-                    @{AVVideoExpectedSourceFrameRateKey : @(spec.fps), AVVideoAllowFrameReorderingKey : @NO}
-            };
+                AVVideoCompressionPropertiesKey : compression
+            } mutableCopy];
+#if TARGET_OS_OSX
+            if (spec.output.encoder == Encoder::Hardware)
+                settings[AVVideoEncoderSpecificationKey] =
+                    @{(__bridge NSString*)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES};
+#endif
             check([writer canApplyOutputSettings:settings forMediaType:AVMediaTypeVideo]);
             video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:settings];
             video.mediaTimeScale = spec.fps;

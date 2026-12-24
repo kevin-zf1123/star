@@ -47,7 +47,7 @@ std::string write_problem(const std::error_code& code, std::string_view reason) 
 }
 }  // namespace
 fs::path ProjectSession::write_destination() const {
-    if (project.packed() || project.clip_file())
+    if (project.packed() || project.clip_file() || project.spider_file())
         return project.source_path();
     if (project.working_cut() && !project.root().empty())
         return project.root();
@@ -78,7 +78,8 @@ std::string ProjectSession::recovery_notice() const {
 void ProjectSession::checkpoint_notice(const Checkpoint& result) {
     if (!result.error.empty()) {
         save_warning = SaveWarning::Options;
-        save_target = (project.packed() || project.clip_file()) ? project.source_path() : result.failed_path;
+        save_target = (project.packed() || project.clip_file() || project.spider_file()) ? project.source_path()
+                                                                                         : result.failed_path;
         if (save_target.empty())
             save_target = write_destination();
         save_error = write_problem(result.failed_code, result.error);
@@ -232,7 +233,7 @@ void ProjectSession::fail_saves(const std::exception& e, const fs::path& target)
     save_target = target;
     if (auto fs_error = dynamic_cast<const fs::filesystem_error*>(&e); fs_error && !fs_error->path1().empty())
         save_target = fs_error->path1();
-    if (save_target.empty() || project.packed() || project.clip_file())
+    if (save_target.empty() || project.packed() || project.clip_file() || project.spider_file())
         save_target = write_destination();
     const auto* system = dynamic_cast<const std::system_error*>(&e);
     save_error = write_problem(system ? system->code() : std::error_code{}, e.what());
@@ -276,7 +277,6 @@ SessionView ProjectSession::session_view() const {
     v.sheet = xview.open;
     v.unbound = unbound;
     v.hidden = project.blank();
-    v.mode = mode;
     v.playback = playback;
     v.closed = closed_tabs;
     if (project.source_path().empty())
@@ -366,10 +366,10 @@ void App::service_parked() {
                 s.poll_saved(minimum);
             if (ready(s.exporting)) {
                 s.exporting.get();
-                s.last_notice = tr("app.png_exported_the_original_drawing_remains_editable");
+                s.last_notice = tr("spider.imageDone");
             }
             if (ready(s.cut.job)) {
-                s.cut.clip_job = s.cut.saving_original = false;
+                s.cut.spider_job = s.cut.clip_job = s.cut.saving_original = false;
                 auto backup = std::exchange(s.cut.local_backup, false);
                 auto result = s.cut.job.get();
                 if (backup) {
@@ -395,7 +395,11 @@ void App::service_parked() {
             }
             if (s.cut.save_again && !s.writing() && !s.xview.adding.valid() && !s.cut.job.valid()) {
                 s.cut.save_again = false;
-                if (s.project.clip_file()) {
+                if (s.project.spider_file()) {
+                    s.cut.work_save = s.cut.spider_job = true;
+                    s.cut.job = s.project.publish_spider(s.project.source_path(), true, s.stored_profile(), false,
+                                                         false, s.spider_thumbnail());
+                } else if (s.project.clip_file()) {
                     s.cut.clip_job = s.cut.work_save = true;
                     s.cut.job = s.project.publish_clip(s.project.source_path(), s.bank, true, s.stored_profile());
                 } else if (auto path = s.project.picture_target(); !path.empty()) {
@@ -403,8 +407,9 @@ void App::service_parked() {
                     if (path == s.project.import_origin())
                         s.cut.job = s.project.publish_psd();
                     else {
-                        s.cut.clip_job = true;
-                        s.cut.job = s.project.publish_clip(path, s.bank, true, s.stored_profile());
+                        s.cut.spider_job = true;
+                        s.cut.job = s.project.publish_spider(path, true, s.stored_profile(), false, false,
+                                                             s.spider_thumbnail());
                     }
                 } else if (s.project.packed() || s.project.edited_pictures() || s.project.first_sheet_pending() ||
                            ((s.project.pending_relocations() || s.project.timeline_count() > 1) &&

@@ -744,12 +744,12 @@ void App::layer_bar(Id view, Rect& region) {
             const Rect line{r.x, r.y + row * i, r.w, row - 1};
             const bool current = index == selected;
             const auto ink = current ? c.accent : !node || node->visible ? c.ink : c.secondary;
-            p.box(line, current ? c.hover : c.panel, 5);
+            p.control(line, current ? c.hover : c.panel, 5, current);
             auto x = line.x + (node ? indent(*node) : 0);
             const auto mark = !node                               ? Glyph::Layers
                               : !node->folder                     ? Glyph::File
                               : state.expanded.contains(node->id) ? Glyph::Down
-                                                                  : Glyph::Forward;
+                                                                  : Glyph::Expand;
             glyph(p, {x, line.y, 27, line.h}, mark, ink, 14);
             x += 27;
             if (node && node->folder) {
@@ -949,7 +949,8 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                     Rect tile{r.x + (i % cols) * cell + 2, r.y + (i / cols) * row + 2, cell - 4, row - 4};
                     auto box = tile.inset(3);
                     box.h -= 18;
-                    p.box(tile, selected ? c.hover : c.panel, 6, selected ? c.accent : c.edge, selected ? 2 : 1);
+                    p.control(tile, selected ? c.hover : c.panel, 6, selected, selected ? c.accent : c.edge,
+                              selected ? 2 : 1);
                     p.box(box, c.background, 4);
                     ui::Picture pic;
                     bool failed = false;

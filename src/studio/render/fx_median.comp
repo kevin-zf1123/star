@@ -1,0 +1,69 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+// Stable rank selection in an odd window up to 7 x 7. Transpose each
+// row of eight luminances into a byte per bit plane. Adjacent windows
+// reuse these bit planes across the entire workgroup.
+shared uint levels[24*22];
+shared uvec2 planes[16*22];
+uvec2 rowPlanes(int base){
+    uvec2 v=uvec2(levels[base],levels[base+4]) |
+        (uvec2(levels[base+1],levels[base+5])<<8) |
+        (uvec2(levels[base+2],levels[base+6])<<16) |
+        (uvec2(levels[base+3],levels[base+7])<<24);
+    uvec2 t=(v^(v>>7))&0x00aa00aau;
+    v^=t^(t<<7);
+    t=(v^(v>>14))&0x0000ccccu;
+    v^=t^(t<<14);
+    uint last=(v.x^(v.y<<4))&0xf0f0f0f0u;
+    return v^uvec2(last,last>>4);
+}
+uvec4 columns(uint a,uint b,uint c,uint d){
+    const uvec4 shift=uvec4(0,8,16,24);
+    return ((uvec4(a)>>shift)&255u) | (((uvec4(b)>>shift)&255u)<<8)
+         | (((uvec4(c)>>shift)&255u)<<16) | ((uvec4(d)>>shift)<<24);
+}
+void selectBit(inout uvec2 keep,inout int rank,uvec2 bitplane){
+    uvec2 zeros=keep&(~bitplane);
+    ivec2 n=bitCount(zeros);
+    int count=n.x+n.y;
+    bool high=rank>=count;
+    rank-=high?count:0;
+    keep=high?(keep^zeros):zeros;
+}
+void main(){
+    int r=int(P.x);
+    ivec2 tile=ivec2(gl_WorkGroupID.xy)*ivec2(16,16)-r;
+    for(int k=int(gl_LocalInvocationIndex);k<24*22;k+=128)
+        levels[k]=uint(local(tile+ivec2(k%24,k/24)));
+    barrier();
+    for(int k=int(gl_LocalInvocationIndex);k<16*22;k+=128)
+        planes[k]=rowPlanes((k>>4)*24+(k&15));
+    barrier();
+    ivec2 first=point*ivec2(1,2);
+    if(any(greaterThanEqual(first,sizeXY)))return;
+    int i=int(gl_LocalInvocationID.x)+32*int(gl_LocalInvocationID.y);
+    uvec2 a=planes[i],b=planes[i+16],c=planes[i+32],d=planes[i+48];
+    uvec2 e=planes[i+64],f=planes[i+80],g=planes[i+96],h=planes[i+112];
+    uvec4 lo=columns(a.y,b.y,c.y,d.y),hi=columns(e.y,f.y,g.y,h.y);
+    uvec4 lo2=columns(a.x,b.x,c.x,d.x),hi2=columns(e.x,f.x,g.x,h.x);
+    uvec2 mask=r==1?uvec2(0x00070707u,0):r==2?uvec2(0x1f1f1f1fu,31):uvec2(0x7f7f7f7fu,0x007f7f7fu);
+    for(int v=0;v<2;++v){
+        ivec2 at=first+ivec2(0,v);
+        if(at.y>=sizeXY.y)return;
+        uvec2 keep=v==0?mask:uvec2(mask.x<<8,(mask.y<<8)|(mask.x>>24));
+        int rank=2*r*(r+1);
+        selectBit(keep,rank,uvec2(lo.w,hi.w));selectBit(keep,rank,uvec2(lo.z,hi.z));
+        selectBit(keep,rank,uvec2(lo.y,hi.y));selectBit(keep,rank,uvec2(lo.x,hi.x));
+        selectBit(keep,rank,uvec2(lo2.w,hi2.w));selectBit(keep,rank,uvec2(lo2.z,hi2.z));
+        selectBit(keep,rank,uvec2(lo2.y,hi2.y));selectBit(keep,rank,uvec2(lo2.x,hi2.x));
+        int n=bitCount(keep.x);
+        bool upper=rank>=n;
+        rank-=upper?n:0;
+        uint word=upper?keep.y:keep.x;
+        // Ties retain the source's row-major order.
+        for(int k=0;k<rank;++k)word&=word-1u;
+        int index=findLSB(word)+(upper?32:0);
+        storePixel(at,sampleAt(first+ivec2(index&7,index>>3)-r));
+    }
+}

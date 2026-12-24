@@ -12,6 +12,7 @@
 #include "../media/image_types.hpp"
 #include "../media/psd_preview.hpp"
 #include "../media/clip.hpp"
+#include "../media/spider.hpp"
 #include "../paths.hpp"
 #include "labels.hpp"
 #include "package.hpp"
@@ -222,6 +223,28 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     Project out;
     out.options_ = options;
     auto input = fs::canonical(selected);
+    if (kind == InputKind::Document && ext(input) == ".spider" && fs::is_regular_file(input)) {
+        auto saved = media::read_spider(input, stop);
+        options.encoding = saved.info.encoding;
+        ImportedAnimation book;
+        book.name = utf8(input.stem());
+        book.color = std::move(saved.info.profile);
+        book.expression = saved.info.expression;
+        book.paper = std::move(saved.info.paper);
+        book.work_time_ms = saved.info.work_time_ms;
+        book.frames_on_paper = std::move(saved.info.frames);
+        book.light_table = std::move(saved.info.light);
+        book.still = std::move(saved.drawing);
+        out = from_animation(std::move(book), options);
+        for (auto& d : out.drawings_)
+            d.document->mark_saved({}, {}, {});
+        for (auto& d : out.drawings_)
+            if (!d.pinned)
+                d.name = utf8(input.filename());
+        out.spider_ = std::make_shared<const media::SpiderFile>(std::move(saved.file));
+        out.source_ = input;
+        return out;
+    }
     if (kind == InputKind::Document && ext(input) == ".clip" && fs::is_regular_file(input)) {
         poll(stop);
         if (auto clip = open_clip(input, options)) {
@@ -297,7 +320,7 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
             drawings.push_back(file);
         else if (cut_io::drawing_file(file))
             images.push_back(file);
-        else if (options.decode_reference && media::image_extension(file))
+        else if (type == ".spider" || (options.decode_reference && media::image_extension(file)))
             extra_images.push_back(file);
         else if (type == ".sxf")
             sheets.push_back(file);
@@ -417,8 +440,9 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     std::set<fs::path> linked;
     for (const auto& [from, to] : out.metadata_.picture_edits_) {
         auto src = out.root_ / path_of(from), dest = out.root_ / path_of(to);
-        if (!media::editable_image(src) || ext(dest) != ".clip" || !std::ranges::binary_search(out.image_files_, src) ||
-            !std::ranges::binary_search(out.image_files_, dest) || !linked.insert(dest).second)
+        if (!media::editable_image(src) || (ext(dest) != ".clip" && ext(dest) != ".spider") ||
+            !std::ranges::binary_search(out.image_files_, src) || !std::ranges::binary_search(out.image_files_, dest) ||
+            !linked.insert(dest).second)
             continue;
         edits.emplace(src, dest);
     }
@@ -452,6 +476,9 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         auto index = folders.find(file.parent_path());
         const auto& folder = file.parent_path();
         const auto type = ext(file);
+        // A detached Spider companion can remain in an exposure directory
+        // after the scanned original is unlinked. Only a catalog entry or
+        // the explicit mapping above may attach it to the timeline.
         const bool layered = type == ".clip" || type == ".psd" || type == ".psb";
         const bool in_bank = folder != out.root_ && (category(folder.parent_path()) || common_bank(folder) ||
                                                      common_bank(folder.parent_path()) || layout_bank(folder) ||
@@ -506,12 +533,25 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
                     slot.source = std::make_shared<const Bytes>(read_file(file));
                     if (auto edit = edits.find(file); edit != edits.end()) {
                         auto bytes = std::make_shared<const Bytes>(read_file(edit->second));
-                        auto book = media::read_clip_still(edit->second, options.encoding);
-                        if (!book || !book->still || book->requires_copy)
-                            throw std::runtime_error("picture.invalidEdit");
-                        slot.data = std::move(*book->still);
-                        slot.picture = std::make_shared<const PictureEdit>(
-                            PictureEdit{edit->second, std::move(bytes), std::move(book->source_layout)});
+                        if (ext(edit->second) == ".spider") {
+                            auto saved = media::decode_spider(bytes, cancel.get_token());
+                            slot.data = std::move(saved.drawing);
+                            slot.picture = std::make_shared<const PictureEdit>(
+                                PictureEdit{edit->second,
+                                            std::move(bytes),
+                                            {},
+                                            {},
+                                            std::make_shared<const media::SpiderFile>(std::move(saved.file))});
+                        } else {
+                            auto book = media::read_clip_still(edit->second, options.encoding);
+                            if (!book || !book->still || book->requires_copy)
+                                throw std::runtime_error("picture.invalidEdit");
+                            slot.data = std::move(*book->still);
+                            slot.picture = std::make_shared<const PictureEdit>(
+                                PictureEdit{edit->second, std::move(bytes), std::move(book->source_layout)});
+                        }
+                    } else if (type == ".spider") {
+                        slot.data = media::decode_spider(slot.source, cancel.get_token()).drawing;
                     } else if (codec && codec->decode) {
                         auto decoded = codec->decode(format, *slot.source, cancel.get_token());
                         slot.data = std::move(decoded.data);
@@ -667,15 +707,15 @@ bool Project::edit_picture(DrawingId id) {
     if (!data.active_plane() || !data.active_plane()->raster || !data.active_plane()->raster->can_edit())
         return false;
     auto working = doc.path;
-    working.replace_extension(".clip");
-    // A pre-existing same-stem CLIP is a different document unless it was
+    working.replace_extension(".spider");
+    // A pre-existing same-stem Spider file is a different document unless it was
     // explicitly linked by the cut. Never silently claim or replace it.
     for (std::size_t n = 2;
          std::ranges::find(image_files_, working) != image_files_.end() ||
          std::ranges::any_of(drawings_,
                              [&](const auto& other) { return other.picture && other.picture->file == working; });
          ++n)
-        working = doc.path.parent_path() / path_of(utf8(doc.path.stem()) + "-" + std::to_string(n) + ".clip");
+        working = doc.path.parent_path() / path_of(utf8(doc.path.stem()) + "-" + std::to_string(n) + ".spider");
     auto picture =
         std::make_shared<const PictureEdit>(PictureEdit{std::move(working), {}, {}, doc.data.encoded_reference});
     data.original.reset();
@@ -690,7 +730,7 @@ bool Project::edited_pictures() const {
 }
 void Project::bind_member(std::shared_ptr<StarPackage> package) {
     const auto& file = source_.empty() ? imported_from_ : source_;
-    if (!package || !package->contains(file) || (!clip_file() && !media::editable_image(file)))
+    if (!package || !package->contains(file) || (!clip_file() && !spider_file() && !media::editable_image(file)))
         throw std::invalid_argument("star.name");
     member_package_ = std::move(package);
 }
@@ -701,7 +741,7 @@ fs::path Project::picture_target() const {
     if (psd_bytes_)
         return imported_from_;
     auto path = imported_from_;
-    return path.replace_extension(".clip");
+    return path.replace_extension(".spider");
 }
 std::future<CutDelivery> Project::publish_psd() const {
     if (!psd_bytes_ || picture_target() != imported_from_)
@@ -814,7 +854,7 @@ bool Project::finish_save(WrittenDrawing result) {
         return current(result.key);
     // An explicit DGA/CEL export from a package must never redirect later
     // drawing saves to a path outside the package.
-    if (clip_file() || (package_ && !package_->contains(result.path)))
+    if (clip_file() || spider_file() || (package_ && !package_->contains(result.path)))
         return current(result.key);
     if (drawings_.size() == 1 && sheet_path_.empty() && (source_.empty() || source_ == it->document->path))
         source_ = result.path;

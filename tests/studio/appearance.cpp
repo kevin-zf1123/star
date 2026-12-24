@@ -507,6 +507,55 @@ void dot_screen() {
     refused([&] { apply_appearance(dest.active().document->data, query); }, "partial extended appearance");
     require(!dest.active().document->data.layers[2].appearance.tone.enabled, "partial settings modified data");
 }
+void filter_masks() {
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    auto& stack = d.layers.at(2).appearance.effects;
+    stack.nodes = {fx::make(fx::Op::Invert), fx::make(fx::Op::Brightness)};
+    create_filter_mask(stack.nodes[0], doc);
+    const auto original = pixels(d, 2);
+    require(read(d) == PreviewPixel{170, 0, 0, 255}, "unpainted mask hid the effect");
+    StrokeOptions options;
+    options.tool = Tool::Eraser;
+    options.paint_mask = true;
+    options.mask_effect = {0, 1};
+    options.eraser.width_px = 12;
+    Gesture paint(p, options, {{10, 20}, 1});
+    paint.feed({{25, 20}, 1});
+    require(paint.finish({{45, 20}, 1}) && read(d) == PreviewPixel{85, 255, 255, 255} &&
+                read(d, 20, 42) == PreviewPixel{170, 0, 0, 255} && original.same_pixels(pixels(d, 2)) &&
+                !d.layers[2].appearance.mask && !d.layers[2].appearance.effects.nodes[1].mask,
+            "mask painted underlying image");
+    doc.undo();
+    require(read(d) == PreviewPixel{170, 0, 0, 255}, "undo individual filter mask");
+    doc.redo();
+    require(read(d) == PreviewPixel{85, 255, 255, 255}, "redo individual filter mask");
+    auto choices = mask_choices(p, p.active_id(), 2);
+    auto f = std::ranges::find(choices, d.layers.at(0).common.runtime_identity, &MaskChoice::layer);
+    require(f != choices.end(), "individual mask source");
+    auto edit = MaskEdit{p.key(p.active_id()), d.layers.at(2).common.runtime_identity, *f};
+    edit.source.link.channel = MaskSource::Channel::Red;
+    edit.effect = {0, 2};
+    publish_masks(p, prepare_masks(p, edit).get());
+    auto& nodes = d.layers[2].appearance.effects.nodes;
+    require(nodes[1].mask_source && nodes[1].mask->pixel(20, 20).a / 257 == 192 && nodes[0].mask_inverted &&
+                !nodes[0].mask_source,
+            "link affected a different node");
+    auto group = create_folder(doc, "Masked group", true);
+    move_layer_entry(doc, 0, 2, group, 0);
+    auto folder = [&]() -> LayerGroup& { return *std::ranges::find(d.groups, group, &LayerGroup::id); };
+    folder().effects.nodes = {fx::make(fx::Op::Invert)};
+    create_filter_mask(folder().effects.nodes.front(), doc);
+    auto before = read(d, 20, 20);
+    auto plane = pixels(d, d.current_layer);
+    options.mask_effect = {group, 1};
+    Gesture stroke(p, options, {{10, 20}, 1});
+    require(stroke.finish({{42, 20}, 1}) && read(d, 20, 20) != before && plane.same_pixels(pixels(d, d.current_layer)),
+            "folder filter's mask did not confine the effect");
+    doc.undo();
+    require(read(d, 20, 20) == before, "undo folder mask");
+}
 void protected_ink() {
     Temporary temp;
     auto p = page();
@@ -583,6 +632,7 @@ int main() try {
     compositing();
     folder_tree();
     linked_masks();
+    filter_masks();
     protected_ink();
     dot_screen();
     std::cout << "Layer composition, masks, locks and archive round trip passed\n";

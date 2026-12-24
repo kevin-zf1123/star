@@ -1,8 +1,8 @@
 # Editor, project and rendering boundaries
 
-[中文](zh/architecture.zh.md) · [Studio guide](studio.md) · [Contracts](README.md)
+[中文](zh/architecture.zh.md) · [Studio guide](studio.md) · [Contracts](README.md) · [Workspace decisions](workspace-design.md) · [Document and effects](spider-effects.md) · [Export](exports.md)
 
-STAR keeps each open cut in its own editing session. Canvas and Xsheet views follow a session by ID. Each drawing owns its own undo history and the exposure sheet owns another. The desktop preview process and the iPad background renderer both consume snapshots. Selecting another drawing can reuse an image without reopening a file or replacing its history.
+Each open cut owns an editing session with separate histories for the drawings and the sheet. Canvas and Xsheet views follow a session by ID while background workers consume immutable snapshots. A view can switch drawings and reuse imagery without changing document identity or history.
 
 ## Desktop data flow
 
@@ -21,7 +21,7 @@ STAR keeps each open cut in its own editing session. Canvas and Xsheet views fol
           |             |                              |
           |       coordinator thread           encode on a background thread
           |             |                              |
-          |      shared memory + control channel       +--> CEL / DGA
+          |      shared memory + control channel       +--> CEL, DGA, CLIP, Spider
           |             |                              |
           |       retas_render_worker                  |
           |         /     |     \                      |
@@ -30,6 +30,7 @@ STAR keeps each open cut in its own editing session. Canvas and Xsheet views fol
           +---- accept by drawing ID and generation ---+
           |
   preview, references, background -> GPU presentation
+              └─ filter draft → device passes → retained glass backdrop
 ```
 
 The input thread appends ordered samples and a release marker to the [stroke queue](../src/studio/project/stroke_queue.cpp). A worker applies those samples to a private [gesture](../src/studio/project/gesture.cpp). For an incremental preview it hands an immutable scene and the changed rectangles to a separate display worker. If another scene arrives before composition starts, the newer job inherits the rectangles from the superseded scene. Input packets remain ordered. The window receives the resulting pixels and submits the frame. Release checks the drawing, current generation, layer, plane and selection before publishing the edit. Cancellation drops the draft. The worker renders the settled document. The window keeps an earlier display image available while the next committed preview is pending.
@@ -54,8 +55,8 @@ The application serializes edits on its window thread. A `Drawing` keeps a stron
 | Owner | Responsibility |
 | --- | --- |
 | [studio/project](../src/studio/project) | Cut discovery, resident drawings, exposure lookup, exchange formats, production assignments, tool sessions and save snapshots |
-| [studio/app](../src/studio/app) | Modes, command availability, input mapping, timeline orientation, film strip, preview residency, dialogs and presentation |
-| [studio/media](../src/studio/media) | File decoding, gallery snapshots, presentation timestamps and audio output |
+| [studio/app](../src/studio/app) | Workspace layout, command availability, input mapping, timeline orientation, film strip, preview residency, dialogs and presentation |
+| [studio/media](../src/studio/media) | Drawing codecs, CLIP attachments, baked export copies, movie and image encoding, gallery snapshots, presentation timestamps and audio output |
 | [studio/render](../src/studio/render) | Job queue, process lifetime, shared memory, parallel CPU drawing, SIMD display conversion and optional GPU exposure assembly |
 | [SDK](../sdk/README.md) and [extension host](../src/studio/plugins) | Discovery, ABI negotiation, control placement, synchronous command and pen callbacks |
 | [document](../src/document) | Layers, planes, selection, floating content, revisions and [typed undo](vector-paint-history-contract.md) |
@@ -70,11 +71,17 @@ The [build graph](../cmake/Studio.cmake) links the installed `spiderUI::spiderUI
 
 [PhotoSpider](../cmake/PhotoSpider.cmake) supplies storage and selected image operations. Initialize it with `git submodule update --init -- external/photospider` before configuring a fresh checkout. STAR builds a static target from an explicit source list. [The canvas adapter](../src/canvas/process.cpp) calls the allocator, blend and transform primitives, flood fill, gap closing, mask morphology and the Euclidean distance transform. The [freeform gradient](../src/tools/gradient.cpp) collects boundary colors separately for each connected region. It reuses the nearest-site workspace to measure both distances. Adding an operation requires adding its implementation dependencies to that target. The application does not enumerate the full operator catalogue.
 
+The [effect host](../src/canvas/effect_graph.cpp) owns a PhotoSpider `GraphContext`. It validates named operators and storage bindings before preparing a sequence of passes on straight RGBA8 buffers. [The device adapter](../src/studio/render/effects_gpu.cpp) can reuse the prefix before an edited operation and submit the rest of the graph through spiderUI. This division keeps shader bytecode and program lifetimes with the application. A document carries typed operations and their data. [Graph ownership](spider-effects.md) specifies mask order, limits and cache invalidation.
+
 [Enclosed fill](../src/tools/closed_fill.cpp) builds a byte mask inside the lasso. It traces the exterior using temporary clearance barriers and then follows the original ink boundary to refine the result. Parallel workers classify independent bands. Column sweeps use NEON or SSE2 for complete blocks and scalar processing at the edges. Spans in a flood queue have a single owner. Binary masks and float masks with at least 65,536 pixels use a run-based flood. Smaller float masks use the general flood kernel.
 
 [Editable colour tiles](../src/canvas/planar_tile.hpp) use one page-aligned allocation in channel, row, column order. The row stride equals the tile's valid width in samples. A cropped row can start at an unaligned address. Native codecs and old byte-oriented callers still consume packed data. The [tile backing](../src/canvas/raster/tile.cpp) provides that representation at the boundary. The CEL and DGA formats do not require the editor to keep the packed representation in memory at all times.
 
+Both 8× 1-bit line families keep the global `Raster::tile_side` of 256 samples. Their logical grids grow by eight on each axis for an aligned region. Empty tile addresses require no encoded stream. The [Spider directory](../src/studio/media/spider_blocks.cpp) uses a physical grid and validates its pitch against the actual drawing plane.
+
 The [workspace](../src/studio/app/workspace.hpp) stores a distinct view ID for each panel instance. A panel instance owns layout and view settings such as its channel model. Duplicates share the active project, ink and tool state. The docking tree and the compact orb layout both use these view IDs. The Xsheet, floating timeline and docked timeline read one `ScoreDocument`. Undo in the main Xsheet targets its timing history. Returning to the paper restores drawing undo.
+
+The [canvas](../src/studio/app/canvas.cpp) has a full-window painting extent and a distinct input rectangle. A layout change preserves the paper transform. A resize clips the visible region until the user requests a new fit. The scene paints the drawing, glass panels and controls in depth order. The client title and the status capsules sample the same scene. Only controls at the top of the input stack can claim a pointer. [Workspace decisions](workspace-design.md) covers focus, compact layout and detached views.
 
 On desktop, [run_desktop](../src/studio/app/window_profile.cpp) passes a separate `spiderui::WindowPlacement` to the window host. At clean exit it updates only `mainWindow` in the local settings. The client rectangle and monitor work area use the same desktop coordinates. The host restores the saved logical size using the destination content scale and applies maximisation separately. Where the compositor owns placement, the host requests the saved size alone.
 
@@ -96,7 +103,7 @@ The [indexed editor](../src/tools/vector/drawing_index.cpp) retains each plane's
 
 [Layer appearance](../src/io/cel/layer_style.cpp) includes blending, group membership and opacity, display tint, masks, reference and draft flags, alpha locks and labels. The renderer composes a pass-through group against the underlying image. An isolated group first composites its members on a transparent surface. The group opacity acts once on the group result. A colour label affects only panel presentation.
 
-The writer chooses the smallest applicable appearance format. SLY 1 stores basic appearance, SLY 2 adds tone and circular text, SLY 3 adds named folders and SLY 4 adds mask sources and layer identifiers. The loader validates the layer and plane layout before installing any settings. [Text rendering](../src/studio/render/lettering.cpp) uses separately shaped character clusters and samples their masks in tangent coordinates. Loading or undoing an arc edit invalidates the text raster even if the native text bytes are unchanged. The compositor evaluates the screen in layer coordinates before applying the layer mask and tint. A tone drag renders at most 640 × 640 drawing pixels on a worker and coalesces pending positions. Release commits one edit.
+The writer selects the smallest SLY representation that covers the appearance. SLY 1–4 cover basic style, tone, circular text, named folders and mask sources. SLY 5–8 represent source image placement, drawing destinations, clipping and folder labels, state and masks. The loader validates the layer and plane layout before installing any settings. [Text rendering](../src/studio/render/lettering.cpp) uses separately shaped character clusters and samples their masks in tangent coordinates. Loading or undoing an arc edit invalidates the text raster even if the native text bytes are unchanged. The compositor evaluates the screen in layer coordinates before applying the layer mask and tint. A tone drag renders at most 640 × 640 drawing pixels on a worker and coalesces pending positions. Release commits one edit.
 
 A [linked mask](../src/studio/project/mask_links.cpp) selects another registered drawing, a layer or a folder. A worker reads snapshots and computes coverage from alpha, Lab lightness or one RGB channel. The [lightness conversion](../src/canvas/lab_lightness.hpp) removes white-backed coverage, decodes sRGB and evaluates the D50 Y component before applying the CIELAB transfer. Layer color, brightness screens and linked lightness masks use the same normalized L\* before applying coverage. The editor checks every input revision before publishing the result. A missing source leaves the previous coverage in place. Baking removes the link and keeps its current pixels as an editable mask. The renderer receives the same folder tree as the editing surface.
 
@@ -126,6 +133,8 @@ The [spiderUI compositor](../external/spiderUI/src/backdrop.hpp) tracks a drawin
 
 [GPU compositing](../src/studio/render/exposure_gpu.cpp) accepts rendered source layers and a target extent. It composites in track order, then reduces to display pixels with the selected background policy. The CPU path supplies the same output if the compute stage is unavailable. Playback can reuse an exposure with the same sources, placement, output geometry and transparency. At shutdown the window thread cancels outstanding requests and waits for the active, parked and retiring sessions before the video runtime releases its devices.
 
+Each [filter editor](../src/studio/app/filter_editor.cpp) owns an immutable drawing snapshot, a draft stack and at most one preparation task. The editing thread checks the drawing key, layer identity or group, and the requested generation. CPU jobs observe cancellation on newer input. A published preview bridges the time until the ordinary scene is ready. [Export](exports.md) captures another immutable source and skips UI controls, temporary preview ordering and display proofing unless the selected source explicitly requests playback appearance.
+
 Under the default policy, distant drawings deliver only thumbnails to the window. The coordinator reads the completed shared mapping row by row, composites the display background and [averages source areas](../src/studio/render/thumbnail.cpp). Reduction needs row buffers, column totals and the thumbnail. The worker still renders the complete requested region. The editor avoids retaining full-page raw and display copies of distant drawings. Switching to a queued drawing promotes a full request or upgrades a thumbnail request. The window checks generation, region and result type together so a late thumbnail cannot overwrite a full preview.
 
 [FrameStore](../src/studio/app/frame_store.cpp) shares two least-recently-used lists across projects. One holds drawing previews and motion sources, the other holds composited exposures. Each entry tracks all contributing drawing IDs and generations. A new drawing generation invalidates every mix using the prior one. Unmodified files identify their disk entries by content and path, including the brush data when present. A packaged member uses the archive path and relative member name. A modified drawing uses a session-specific identity.
@@ -134,9 +143,9 @@ Evicted frames can spill to the selected cache directory. The store can serializ
 
 For a native project the [tile reader](../src/canvas/raster/raster.cpp) validates the full deflate stream as it opens each plane. When the stream is smaller than its decoded bytes, the [tile backing](../src/canvas/raster/tile.cpp) can keep it in memory. Each snapshot then owns a reference to that tile independently of the file. The desktop transfers cold tiles directly to the worker. On iPad the render job expands them in a private snapshot. Neither path requires reopening a drawing.
 
-The mapped type of `Raster::tiles` is [RasterTile](../include/retas/raster.hpp). Rebuild C++ consumers when adopting this interface. Use `byte_size()` to inspect the uncompressed size without accessing the pixels. Readers that dereference a shared tile get the same buffer. Call `detach()` before writing through a shared handle. `Raster::set_pixel` does this automatically. Once a mutable pointer has escaped, worker transfers use the live bytes, including hidden colour and edge padding. Canonical saves still apply their own offscreen optimization and compression.
+The mapped type of `Raster::tiles` is [RasterTile](../include/retas/raster.hpp). Use `byte_size()` to inspect the uncompressed size without accessing the pixels. Readers that dereference a shared tile get the same buffer. Call `detach()` before writing through a shared handle. `Raster::set_pixel` does this automatically. Once a mutable pointer has escaped, worker transfers use the live bytes, including hidden colour and edge padding. Canonical saves still apply their own offscreen optimization and compression.
 
-Imported single-plane JPEG and PNG references retain immutable encoded bytes. A cache miss decodes the snapshot in the renderer, including any supported RETAS resources. On macOS [the native cut reader](../src/studio/project/storage.cpp) can use anonymous virtual memory for large buffers. Their last owner releases the pages, including when a render or editable snapshot outlives the window. Explicit byte-storage policies take precedence.
+Imported single-plane JPEG and PNG references retain immutable encoded bytes. A cache miss decodes the snapshot in the renderer, including any supported RETAS resources. On macOS [the native cut reader](../src/studio/project/storage.cpp) can use anonymous virtual memory for large buffers. Their last owner releases the pages, including when a render or editable snapshot outlives the window. Explicit byte-storage policies take precedence. On the first edit of an eligible scan, `Project::edit_picture` materializes RGB storage and chooses a separate `.spider` path in the same directory or archive. The metadata binds the existing drawing to this path. The underlying photograph and all exposure IDs survive.
 
 [Sheet references](../src/studio/app/sheet_images.cpp) share decoded pages among readers in the current project. Each reader owns its page number and transform. The [picture browser](../src/studio/app/picture_browser.cpp) reuses film previews by drawing ID and decodes loose files for visible thumbnails and open pictures on demand. Before changing projects the application detaches these views from the preview queue. A late image result must match the active project and a visible request. Personal folders and image records live in the [gallery index](../src/studio/media/gallery.cpp) under application support.
 
@@ -154,6 +163,8 @@ A save request during a drawing contact waits for the release. In per-edit autos
 
 [Project::publish_cut](../src/studio/project/delivery.cpp) snapshots the sheet, resident drawings, registrations, reference-image bytes, selected XDTS template and local metadata. The background job writes a temporary sibling directory and publishes it under an unused name with an exclusive rename. A first working save attaches paths to resident drawings through `finish_cut`. Newer edits remain dirty. A delivery also writes the selected XDTS bank and leaves working paths unchanged. Subsequent saves of an existing working cut update individual files. An error late in that sequence can leave earlier files saved.
 
+[`publish_spider`](../src/studio/project/spider_project.cpp) captures one drawing, paper, color profile, time, light table and optional thumbnail. The background job verifies the expected bytes before replacing a file or archive member. An attached save binds the path after publication. A copy from a cut leaves the binding intact. Layered interchange uses [a separate snapshot](../src/studio/media/bake.cpp) so the exporter can rasterize dependent effects without modifying editable pixels.
+
 The [media manifest](../src/studio/project/media.cpp) appends `.media.msgpack` to the sheet name. An embedded source is stored once under `Media`. Video placement, sound timing, gain, trim and the destination view are separate fields. A linked source depends on an accessible external file. A sub-view gallery is an application preference and has an independent lifetime.
 
 [StarPackage](../src/studio/project/package.cpp) opens a ZIP archive in a private working directory. The durable file is the opened `.star` or `.zip` archive. Saving unchanged members can reuse the compressed payload. A writer stages a replacement, verifies the saved size and modification time and publishes the new archive. External changes require a separate destination. Session restoration and history lookup resolve relative member paths under the current extraction root.
@@ -170,7 +181,7 @@ The same record holds `filmVersions` for role, preferred version, assignee and c
 
 ## Boundaries
 
-- The settled artwork renderer runs on the CPU. Frame presentation, exposure compositing and interactive raster warping have separate GPU paths. Each has its own pixel and timing checks.
+- The settled artwork renderer runs on the CPU. Frame presentation, exposure compositing interactive raster warping and filter drafts have separate GPU paths. Each has its own pixel and timing checks.
 - The [font adapter](../src/platform/text_font_backend.cpp) uses spiderUI when `STAR_PLATFORM_TEXT` is enabled. The [score playback adapter](../src/io/score/score_sound_device.cpp) uses SDL3 in Studio builds. Headless builds without those capabilities report them as unavailable.
 - A generation is a runtime identity within the current process. The local file check is not a network lease, distributed lock or version server. On desktop, an extension normally runs in its own local process with a synchronous callback channel. Trusted in-process loading requires an explicit choice. Neither mode restricts native OS access.
 - The [Studio guide](studio.md) lists the tools and input formats connected to the new desktop. A supported archive envelope alone gives no assurance that all of its editing semantics are available.

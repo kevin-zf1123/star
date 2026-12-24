@@ -2,6 +2,7 @@
 #include "../project/cut_io.hpp"
 #include "../project/labels.hpp"
 #include "../project/publish_directory.hpp"
+#include "../project/package.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "retas/tsf.hpp"
@@ -228,6 +229,36 @@ std::string_view suffix(Format format) {
 }
 bool opaque(Format f) {
     return f == Format::Jpeg || f == Format::Yuv || f == Format::Pict;
+}
+std::future<void> export_image(const Project& project, DrawingId id, const fs::path& target, Format format) {
+    auto ext = ascii_lower(utf8(target.extension()));
+    if (ext == ".jpeg")
+        ext = ".jpg";
+    if (ext == ".tiff")
+        ext = ".tif";
+    if (ext != "." + std::string(suffix(format)) || format == Format::Cel)
+        throw std::invalid_argument("finish.codec");
+    const auto& doc = *project.drawing(id).document;
+    if (doc.has_frame_move() || doc.has_floating_selection() || doc.has_floating_transform() ||
+        doc.has_vanishing_point_move() || doc.has_text_preview())
+        throw std::logic_error("session.finish_tool");
+    return std::async(std::launch::async,
+                      [data = doc.data, format, target, icc = project.metadata().color().working]() mutable {
+                          if (data.encoded_reference)
+                              data = data.materialize_reference();
+                          if (fs::symlink_status(target).type() != fs::file_type::not_found)
+                              throw std::invalid_argument("finish.exists");
+                          Options opts;
+                          opts.format = format;
+                          opts.white = opaque(format);
+                          auto flat = data.composite(32, {}, opts.white);
+                          if (format == Format::Png) {
+                              PngSettings settings;
+                              settings.icc = std::move(icc);
+                              put(target, encode_png(flat, settings));
+                          } else
+                              put(target, encode_flat(std::move(flat), opts, {}));
+                      });
 }
 std::optional<Group> category(const Drawing& d) {
     if (d.pinned)
@@ -575,7 +606,11 @@ Result Plan::write(const fs::path& target, Progress& progress) && {
     poll(stop);
     progress.publishing = true;
     poll(stop);
-    stage.commit(dest);
+    if (options.zip) {
+        auto archive = StarPackage::create(dest);
+        archive->publish(stage.root());
+    } else
+        stage.commit(dest);
     return result;
 }
 }  // namespace retas::studio::finish

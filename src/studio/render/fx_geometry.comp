@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+vec4 tap(vec2 at){
+    vec2 p=clamp(at,vec2(0.),vec2(sizeXY-1));
+    ivec2 i=ivec2(p);
+    vec2 f=fract(p);
+    if(f.x==0.&&f.y==0.)return sampleAt(i);
+    vec4 row0=mix(premultiply(sampleAt(i)),premultiply(sampleAt(i+ivec2(1,0))),f.x);
+    vec4 row1=mix(premultiply(sampleAt(i+ivec2(0,1))),premultiply(sampleAt(i+ivec2(1,1))),f.x);
+    vec4 v=mix(row0,row1,f.y);
+    return v.a<.5?vec4(0.):straight(v,1.);
+}
+float angleOf(float y,float x){
+    return x==0.&&y==0.?0.:atan(y,x);
+}
+vec2 position(vec2 at){
+    vec2 dims=vec2(sizeXY),dir=(at+.5)/dims-.5;
+    float scale=min(dims.x,dims.y)*.5;
+    vec2 d=at+.5-dims*P.zw/100.;
+    float distanceFromCenter=length(d);
+    if(op==43||op==52||op==51){
+        float u=distanceFromCenter/(scale*P.y*.01);
+        if(u>=1.)return at;
+        if(op==51){
+            float theta=-P.x*rad*(1.-u)*(1.-u);
+            return at+(cos(theta)-1.)*d+sin(theta)*vec2(-d.y,d.x);
+        }
+        float mag=op==43?pow(max(u,.0001),P.x*.01):1./(1.+P.x*.01*(1.-u*u));
+        return at+d*(mag-1.);
+    }
+    if(op==44)return at+d*(sin(distanceFromCenter*2.*pi/P.y+Q.x*rad)*P.x/max(.01,distanceFromCenter));
+    if(op==45)return at-P.xy*.01*cos(dir.yx*pi)*scale;
+    if(op==46){
+        float f=.5/tan(P.x*rad*.5),phi=P.z*rad;
+        float t=f*cos(phi)-dir.y*sin(phi);
+        float u=angleOf(dir.x,t)/(2.*pi)+P.y/360.+.5;
+        float v=angleOf(dir.y*cos(phi)+f*sin(phi),length(vec2(dir.x,t)))/pi+.5;
+        return vec2(fract(u),v)*dims-.5;
+    }
+    if(op==47){
+        d=at+.5-dims*P.yz/100.;
+        return at+d*(dot(d,d)/(scale*scale)*P.x*.01);
+    }
+    if(op==48){
+        if(P.x!=0.){
+            float theta=dir.x*2.*pi+P.y*rad;
+            return (.5+(dir.y+.5)*.5*vec2(cos(theta),sin(theta)))*dims-.5;
+        }
+        float u=angleOf(dir.y,dir.x)/(2.*pi)+.5-P.y/360.;
+        return vec2(fract(u),length(dir)*2.)*dims-.5;
+    }
+    if(op==49){
+        float u=length(dir)*200./P.z;
+        if(u>=1.)return at;
+        float theta=P.x*.01*sin(2.*pi*u*P.y)*(1.-u);
+        return at+scale*vec2(dir.y,-dir.x)*theta;
+    }
+    float k=P.x*sin(dot(Q.zw,at)*2.*pi/P.y+P.z*rad);
+    return at+vec2(-Q.w,Q.z)*k;
+}
+void main(){
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    storePixel(at,tap(position(vec2(at))));
+}

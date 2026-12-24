@@ -82,6 +82,8 @@ std::vector<fs::path> Project::export_paths(const FilmSelection* selected) const
 }
 std::future<CutDelivery> Project::replace_container(ScoreBank bank, std::optional<bool> minimum,
                                                     std::optional<ColorProfile> colors) const {
+    if (spider_file() && !sheet())
+        return publish_spider(source_, true, std::move(colors), false, true);
     if (clip_file())
         return publish_clip(source_, bank, true, std::move(colors), false, true);
     if (!package_ || source_ != package_->path())
@@ -181,7 +183,7 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
             if (d.picture && !updating && (d.picture->bytes || doc.modified())) {
                 entry.picture = d.picture;
                 entry.working = path;
-                entry.working.replace_extension(".clip");
+                entry.working.replace_extension(d.picture->file.extension());
                 if (!unique.insert(ascii_lower(utf8(entry.working))).second)
                     throw std::invalid_argument("files.invalid_name");
                 if (doc.modified())
@@ -388,7 +390,7 @@ void Project::finish_cut(CutDelivery result) {
         psd_bytes_ = std::move(result.psd_bytes);
         return;
     }
-    if (result.clip_bytes) {
+    if (result.clip_bytes || result.spider) {
         finish_clip(std::move(result));
         return;
     }
@@ -402,6 +404,7 @@ void Project::finish_cut(CutDelivery result) {
     accept_timelines(result.timelines, result.sheet);
     package_ = std::move(result.package);
     clip_bytes_.reset();
+    spider_.reset();
     clip_layout_.reset();
     clip_copy_required_ = false;
     imported_from_.clear();

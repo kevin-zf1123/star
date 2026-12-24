@@ -1505,7 +1505,7 @@ void App::pager_control(Id view, int& z) {
     if (!light)
         glass_toggle(
             14516, id, local.extra().inset(1), tr("film.bg"), preferences_.liquid.show_background,
-            [this] { toggle_background(); }, true, tr("pager.bg"), view);
+            [this] { toggle_background(); }, true, tr("pager.bg"), view, Glyph::Photo);
     const auto label = tr(light ? "pager.through" : "versions.single");
     glass_toggle(
         light ? 14515 : 14514, id, local.through().inset(1), label,
@@ -1630,11 +1630,14 @@ void App::pager_settings(Box area) {
             ids.push_back(d.id);
             names.push_back(d.name);
         }
-    glass_toggle(25209, Dlg, {20, 222, 137, 33}, tr("pager.bg"), state.show_background_draft, [this] {
-        auto& draft = liquid.pages.show_background_draft;
-        draft = !draft;
-        rebuild = true;
-    });
+    glass_toggle(
+        25209, Dlg, {20, 222, 137, 33}, tr("pager.bg"), state.show_background_draft,
+        [this] {
+            auto& draft = liquid.pages.show_background_draft;
+            draft = !draft;
+            rebuild = true;
+        },
+        true, {}, 0, Glyph::Photo);
     dropdown(25210, Dlg, {166, 222, w - 186, 33}, std::move(names), selected, [this, ids](auto n) {
         liquid.pages.background_draft = ids.at(n);
         liquid.pages.show_background_draft = true;

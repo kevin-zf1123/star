@@ -217,10 +217,16 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return project.editable() && can_select_wand(d);
     if (!artwork_visible())
         return false;
+    // Losing an edited mask on undo must not turn the next dab into paint
+    // on the owner's original drawing.
+    if (plane && mask_effect && mask_target == d.layers.at(d.current_layer).common.runtime_identity &&
+        !painting_mask(tool))
+        return false;
+    if (plane && d.layers.at(d.current_layer).appearance.effects.adjustment && !painting_mask(tool))
+        return false;
     if (tool == Tool::Object || tool == Tool::Text)
         return project.editable();
-    if (source && multiple_vectors(tool, source->options.process) && mode != Mode::PaintMan && project.editable() &&
-        d.dga)
+    if (source && multiple_vectors(tool, source->options.process) && project.editable() && d.dga)
         return std::ranges::any_of(d.layers, [](const Layer& layer) {
             return std::ranges::any_of(layer.planes, [&](const Plane& plane) { return eligible_vector(layer, plane); });
         });
@@ -233,7 +239,7 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return false;
     const bool line = d.dga && (plane->family == 0x21210001 || plane->family == 0x21220001);
     if (tool == Tool::Inspect)
-        return mode != Mode::PaintMan && line && (owner.family == 0x22100000 || owner.family == 0x24400000);
+        return line && (owner.family == 0x22100000 || owner.family == 0x24400000);
     if (!project.editable() || owner.common.flags[0] || plane->common.flags[0] || owner.appearance.group_locked ||
         !owner.appearance.visible() ||
         (owner.appearance.lock_alpha && !painting_mask(tool) &&
@@ -248,7 +254,7 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
             return false;
     }
     if (tool == Tool::Redraw)
-        return line && mode != Mode::PaintMan;
+        return line;
     if (tool == Tool::Liquify)
         return line || (plane->raster && (plane->raster->can_edit() ||
                                           (owner.common.resolution == d.base.dpi && line_bitmap_scale(owner, *plane))));
@@ -263,23 +269,22 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
     if (tool == Tool::Ink)
         return line || (plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane)));
     if (tool == Tool::Smooth)
-        return mode != Mode::PaintMan && can_stylos_line_smooth(d);
+        return can_stylos_line_smooth(d);
     if (tool == Tool::Join)
-        return mode != Mode::PaintMan && line && can_apply_joint_line(d, source ? source->options.joint : keys.joint);
+        return line && can_apply_joint_line(d, source ? source->options.joint : keys.joint);
     if (tool == Tool::Line || tool == Tool::Curve || tool == Tool::Shape || tool == Tool::Polyline)
         return line || (plane->raster && plane->raster->can_edit());
     if (tool == Tool::Move)
         return true;
     if (tool == Tool::SelectLine)
-        return line && mode != Mode::PaintMan;
+        return line;
     const bool brushable = plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane));
     if (tool == Tool::Pen)
-        return brushable || (mode != Mode::PaintMan && line);
+        return brushable || line;
     if (tool == Tool::Push)
-        return mode != Mode::PaintMan && line && can_stylos_line_push(d);
+        return line && can_stylos_line_push(d);
     if (tool == Tool::Width)
-        return mode != Mode::PaintMan && line &&
-               can_apply_line_volume(d, source ? source->options.width : options.width);
+        return line && can_apply_line_volume(d, source ? source->options.width : options.width);
     if (tool == Tool::Eraser)
         return line || bool(plane->raster);
     if (tool == Tool::Bucket)
@@ -292,14 +297,8 @@ Tool App::drawing_tool() const {
     return tool_choice(Tool::Pen) ? Tool::Pen : Tool::Ink;
 }
 void App::resolve_tool() {
-    options.tool = preferred_tools[std::size_t(mode)];
+    options.tool = preferred_tool;
     cursor_dirty = true;
-}
-void App::mode_change(Mode next) {
-    cancel();
-    mode = next;
-    resolve_tool();
-    rebuild = true;
 }
 void App::select_tool(Tool next) {
     if (motion && keys.target(next) != Tool::Hand && keys.target(next) != Tool::Zoom &&
@@ -346,7 +345,7 @@ void App::select_tool(Tool next) {
         if (auto slot = keys.slot(keys.current(next)); slot && slot->options.process.gpu)
             strokes.warm_liquify();
     }
-    options.tool = preferred_tools[std::size_t(mode)] = next;
+    options.tool = preferred_tool = next;
     cursor_dirty = true;
     if (keys.target(next) != Tool::Object)
         object_edit.reset();

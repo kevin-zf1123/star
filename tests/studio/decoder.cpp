@@ -263,7 +263,8 @@ void psd_reference(const fs::path& directory, int bits = 8, bool effects = false
     require(r.r == 255 && b.b == 255 && r.a >= 126 && r.a <= 129 && b.a >= 126 && b.a <= 129,
             "PSD editable composite lost folder opacity, mask, or hidden state");
     if (effects) {
-        require(opened.picture_target().extension() == ".clip", "unsupported Photoshop content was writable in place");
+        require(opened.picture_target().extension() == ".spider",
+                "unsupported Photoshop content was writable in place");
         refused([&] { (void)opened.publish_psd().get(); }, "overwrote a PSD with unrepresented live effects");
     } else {
         auto working = Project::open(file, options);

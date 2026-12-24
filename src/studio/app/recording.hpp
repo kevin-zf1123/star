@@ -32,6 +32,6 @@ public:
     void observe(const Drawing&, bool active, std::uint64_t undone_display = 0);
     void complete(DrawingKey, spiderui::Picture);
     void clear();
-    std::future<media::RecordingExport> snapshot();
+    std::future<media::RecordingExport> snapshot(media::MovieOutput = {});
 };
 }  // namespace retas::studio::recording

@@ -428,13 +428,13 @@ void Session::clear() {
         out.notify = true;
     });
 }
-std::future<media::RecordingExport> Session::snapshot() {
+std::future<media::RecordingExport> Session::snapshot(media::MovieOutput options) {
     auto promise = std::make_shared<std::promise<media::RecordingExport>>();
     auto future = promise->get_future();
     impl_->flush(true);
-    impl_->worker->submit(impl_->state, [promise](Store& db, Channel& out) {
+    impl_->worker->submit(impl_->state, [promise, options](Store& db, Channel& out) {
         try {
-            promise->set_value(db.snapshot(out.cut));
+            promise->set_value(db.snapshot(out.cut, options));
         } catch (...) {
             promise->set_exception(std::current_exception());
         }

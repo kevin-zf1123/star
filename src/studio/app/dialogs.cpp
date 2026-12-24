@@ -529,7 +529,12 @@ void App::preferences(Box v) {
             auto describe = [name, member, step](const ui::Glass& material) {
                 char text[64];
                 std::snprintf(text, sizeof(text), step < .01 ? "%.3f" : step < .1 ? "%.2f" : "%.1f", material.*member);
-                return name + "    " + text + (member == &ui::Glass::frost || member == &ui::Glass::bevel ? " pt" : "");
+                if (member == &ui::Glass::control_opacity)
+                    return name + "    " + std::to_string(std::lround(material.*member * 100)) + "%";
+                return name + "    " + text +
+                       (member == &ui::Glass::frost || member == &ui::Glass::bevel || member == &ui::Glass::control_blur
+                            ? " pt"
+                            : "");
             };
             const auto y = glass_top + 40 + 40 * row;
             label(24810 + row, body, {0, y, col - 6, 32}, describe(scene().glass()));
@@ -554,6 +559,8 @@ void App::preferences(Box v) {
         option(3, 344, tr("dialogs.caustics"), &ui::Glass::caustic, 0, 2, .01);
         option(4, 345, tr("dialogs.edge_radius"), &ui::Glass::bevel, 1, scene().glass().thickness, .1);
         option(5, 28854, tr("glass.tension"), &ui::Glass::tension, 0, 1, .01);
+        option(7, 39830, tr("glass.controlBlur"), &ui::Glass::control_blur, 0, 20, .1);
+        option(8, 39831, tr("glass.controlOpacity"), &ui::Glass::control_opacity, 0, 1, .01);
         heading(glass_top + 280, tr("glass.spectrum"));
         const auto count = scene().glass().wavelengths;
         dropdown(28855, body, field(glass_top + 280), {tr("glass.fast"), tr("glass.balanced"), tr("glass.realistic")},
@@ -574,7 +581,7 @@ void App::preferences(Box v) {
             preferences_.placement = defaults.placement;
             rebuild = true;
         });
-        scene().set_vertical_scroll(body, display_details(body, glass_top + 320, content), display_scroll, 40);
+        scene().set_vertical_scroll(body, display_details(body, glass_top + 400, content), display_scroll, 40);
     } else if (settings_page == 6) {
         performance_controls(r);
     } else if (settings_page == 5) {
@@ -844,7 +851,7 @@ bool App::close_requested() {
     if (settings_prompt || configuration ||
         (window && scene().modal() == Dlg &&
          (shortcuts_open || modal_settings || liquid.settings || liquid.pager_settings || calibration || light_editor ||
-          brush_editor || modal_color || printer.visible || finishing.visible || movie_dialog.visible ||
+          brush_editor || modal_color || printer.visible || finishing.visible || movie_dialog.visible || image_export ||
           motion_options || timing_options || modal_previews))) {
         dismiss_settings();
         return false;
@@ -908,7 +915,7 @@ bool App::close_requested() {
         return false;
     }
     if (exporting.valid()) {
-        message(tr("dialogs.wait_for_png_export_to_finish"));
+        message(tr("dialogs.wait_for_the_background_save_before_closing"));
         return false;
     }
     if (autosave.job.valid()) {

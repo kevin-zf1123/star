@@ -327,8 +327,6 @@ void App::apply_version_assignment() {
                 toggle_sheet();
             light_hidden = false;
             activate(image);
-            if (mode == Mode::PaintMan)
-                mode_change(Mode::Stylos);
             refresh_light();
         }
         if (file_view.open)

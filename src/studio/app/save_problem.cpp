@@ -15,7 +15,7 @@ DrawingId drawing_at(const Project& project, const fs::path& path) {
 bool App::replaceable_target() const {
     if (save_target.empty())
         return false;
-    if (project.clip_file() || project.packed())
+    if (project.clip_file() || project.spider_file() || project.packed())
         return project.source_path() == save_target;
     return drawing_at(project, save_target) || (project.sheet() && project.sheet_path() == save_target);
 }
@@ -23,7 +23,9 @@ void App::save_separately() {
     close_popup_panel();
     save_warning = SaveWarning::Closed;
     rebuild = true;
-    if (project.clip_file())
+    if (project.spider_file())
+        cut_page(CutPage::SpiderSave);
+    else if (project.clip_file())
         cut_page(CutPage::ClipSave);
     else if (project.sheet())
         cut_page(CutPage::Save);
@@ -37,10 +39,11 @@ void App::confirm_replace() {
     save_warning = SaveWarning::Closed;
     rebuild = true;
     try {
-        if (project.packed() || project.clip_file()) {
+        if (project.packed() || project.clip_file() || project.spider_file()) {
             project.remember_timeline(bank, track, frame);
             cut.job = project.replace_container(bank, preferences_.saved_minimum_width, stored_profile());
             cut.clip_job = project.clip_file();
+            cut.spider_job = project.spider_file();
             cut.saving_original = cut.work_save = true;
         } else if (auto id = drawing_at(project, save_target)) {
             auto job = project.save_async(id, save_target, preferences_.saved_minimum_width, true);
@@ -116,7 +119,8 @@ void App::save_problem(ui::Rect v) {
         row(SaveRetry, "save.retry", [this, dismiss] {
             dismiss();
             try {
-                if (auto id = drawing_at(project, save_target); id && !project.packed() && !project.clip_file())
+                if (auto id = drawing_at(project, save_target);
+                    id && !project.packed() && !project.clip_file() && !project.spider_file())
                     queue_save(id, save_target);
                 else
                     save_all();
@@ -155,7 +159,7 @@ void App::save_problem(ui::Rect v) {
             SaveBackup, "save.backupHere",
             [this, dismiss] {
                 dismiss();
-                if (project.clip_file()) {
+                if (project.clip_file() || project.spider_file()) {
                     try {
                         auto dir = fs::absolute(opts.settings).parent_path() / "Backups";
                         fs::create_directories(dir);
@@ -163,8 +167,11 @@ void App::save_problem(ui::Rect v) {
                                          std::chrono::system_clock::now().time_since_epoch())
                                          .count();
                         auto name = project.source_path().stem();
-                        name += path_of("-" + std::to_string(stamp) + ".clip");
-                        save_clip(dir / name, true);
+                        name += path_of("-" + std::to_string(stamp) + (project.spider_file() ? ".spider" : ".clip"));
+                        if (project.spider_file())
+                            save_spider(dir / name);
+                        else
+                            save_clip(dir / name, true);
                         cut.local_backup = cut.job.valid();
                         return;
                     } catch (const std::exception&) {

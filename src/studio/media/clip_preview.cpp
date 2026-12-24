@@ -1,4 +1,6 @@
 #include "clip_source.hpp"
+#include "clip_effects.hpp"
+#include "../../canvas/parallel.hpp"
 #include "../render/stage_window.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/light_table.hpp"
@@ -164,6 +166,74 @@ public:
                     edit(tile(x, y))[(y % edge) * edge + x % edge] = {p[0], p[1], p[2], p[3]};
         }
     }
+    void fill(const ClipLayout::Fill& recipe, double dpi) {
+        retas::Raster painted(int(width_), int(height_), 32, dpi);
+        project_fill(recipe, painted);
+        for (unsigned y = 0; y < height_; ++y)
+            for (unsigned x = 0; x < width_;) {
+                auto row = painted.read_row8(int(x), int(y));
+                for (int j = 0; j < row.count; ++j, ++x) {
+                    auto p = row.at(j);
+                    if (p.a)
+                        edit(tile(x, y))[(y % edge) * edge + x % edge] = {
+                            std::uint8_t(p.r >> 8), std::uint8_t(p.g >> 8), std::uint8_t(p.b >> 8),
+                            std::uint8_t(p.a >> 8)};
+                }
+            }
+    }
+    void filtered(ReaderState& page, const Layer& node, StageSample pose = {}) {
+        if (!node.effects.active())
+            return;
+        // Extract once, releasing tile storage as rows are gathered. The
+        // adjustment's coverage interpolates both alpha and premultiplied ink.
+        auto source = image();
+        initial = {};
+        fx::Grid grid{int(width_), int(height_), 1, page.dpi};
+        std::vector<fx::Word> input(grid.count()), result(grid.count());
+        std::memcpy(input.data(), source->rgba.data(), source->rgba.size());
+        source.reset();
+        fx::Host host;
+        host.run(grid, node.effects, input, result);
+        const bool correction = node.effects.adjustment;
+        Surface mask(width_, height_);
+        mask.initial[3] = 255;
+        if (correction && node.use_mask) {
+            Surface native(page);
+            native.load(page, page.raster(node.mask, false, true, true), node.mask_x, node.mask_y);
+            pose.opacity = 1;
+            mask = std::move(native).projected(width_, height_, pose);
+        }
+        canvas::parallel_tiles(tiles_.size(), tiles_.size() > 1, {}, [&](auto i) {
+            const unsigned left = (i % columns_) * edge, top = (i / columns_) * edge;
+            const auto rows = std::min(edge, height_ - top), cols = std::min(edge, width_ - left);
+            const auto* masks = mask.tiles_[i].get();
+            Color* dest = nullptr;
+            for (unsigned y = 0; y < rows; ++y)
+                for (unsigned x = 0; x < cols; ++x) {
+                    auto pos = std::size_t(top + y) * width_ + left + x;
+                    auto packed = result[pos];
+                    auto at = y * edge + x;
+                    if (correction && (node.opacity < 256 || masks || mask.initial[3] != 255)) {
+                        const unsigned weight = (masks ? masks[at][3] : mask.initial[3]) * node.opacity;
+                        auto src = input[pos];
+                        const unsigned a = (src >> 24) * (255 * 256 - weight), b = (packed >> 24) * weight;
+                        if (!a && !b)
+                            continue;
+                        auto mix = [&](unsigned k) {
+                            return unsigned((std::uint64_t((src >> k) & 255) * a +
+                                             std::uint64_t((packed >> k) & 255) * b + (a + b) / 2) /
+                                            (a + b));
+                        };
+                        packed = mix(0) | (mix(8) << 8) | (mix(16) << 16) | (((a + b + 32640) / (255 * 256)) << 24);
+                    }
+                    if (!(packed >> 24))
+                        continue;
+                    if (!dest)
+                        dest = edit(tiles_[i]);
+                    std::memcpy(&dest[at], &packed, 4);
+                }
+        });
+    }
     void apply(ReaderState& page, const Layer& node, StageSample mask_pose = {}) {
         if (!node.use_mask && node.opacity == 256)
             return;
@@ -269,16 +339,28 @@ struct Preview {
             // stack against its own base before adding it to the folder.
             for (auto child = node.first; child;) {
                 const auto& base = page.nodes.at(child);
+                if (base.effects.adjustment) {
+                    check(visited.insert(child).second);
+                    if (base.visible && base.opacity)
+                        out.filtered(page, base);
+                    child = base.next;
+                    continue;
+                }
                 auto part = render(child, depth + 1);
                 child = base.next;
                 while (child && page.nodes.at(child).clipped) {
                     const auto& layer = page.nodes.at(child);
-                    if (base.visible && base.opacity && layer.visible && layer.opacity)
-                        part.paint(render(child, depth + 1), layer.mode, true);
+                    if (base.visible && base.opacity && layer.visible && layer.opacity) {
+                        if (layer.effects.adjustment) {
+                            check(visited.insert(child).second);
+                            part.filtered(page, layer);
+                        } else
+                            part.paint(render(child, depth + 1), layer.effects.texture() ? 14 : layer.mode, true);
+                    }
                     child = layer.next;
                 }
                 if (base.visible && base.opacity && !base.auxiliary())
-                    out.paint(std::move(part), base.mode, false);
+                    out.paint(std::move(part), base.effects.texture() ? 14 : base.mode, false);
             }
         } else if (node.type == 1584) {
             out.initial = {node.color[0], node.color[1], node.color[2], 255};
@@ -300,11 +382,18 @@ struct Preview {
             }
             page.output.reset();
         } else if (node.raster && !node.folder) {
-            out.load(page, page.raster(node.raster, false, true), node.x, node.y);
-        }
+            auto grid = page.raster(node.raster, false, true);
+            if (node.fill && !grid.initial[3] && !grid.extent.size)
+                out.fill(*node.fill, page.dpi);
+            else
+                out.load(page, grid, node.x, node.y);
+        } else if (node.fill && !node.folder)
+            out.fill(*node.fill, page.dpi);
         StageSample pose;
         if (tree && stage)
             pose = tree->sample(stage, frame, int(page.w), int(page.h), apply_camera);
+        if (!node.effects.adjustment)
+            out.filtered(page, node);
         out.apply(page, node, composed ? pose : StageSample{});
         if (tree && stage && !composed)
             return std::move(out).projected(width, height, pose);

@@ -9,6 +9,9 @@ Use the English contracts for implementation. Where available, 中文 links open
 ## RETAS Studio
 
 - [Desktop guide and cut checks](studio.md) · [工作台与工程检查](zh/studio.zh.md)
+- [Workspace design and decisions](workspace-design.md) · [工作区设计和决策](zh/workspace-design.zh.md)
+- [Spider drawings and non-destructive filters](spider-effects.md) · [Spider 单张与非破坏性滤镜](zh/spider-effects.zh.md)
+- [Export artwork, animation and timing](exports.md) · [导出画稿、动画和时间轴](zh/exports.zh.md)
 - [Project, renderer and history ownership](architecture.md) · [工程、渲染和撤销的所有权](zh/architecture.zh.md)
 - [Brush paths, width and eraser semantics](brush-geometry.md) · [笔刷路径、线宽与橡皮](zh/brush-geometry.zh.md)
 - [References and branch review](studio.md#light-table-and-review) · [透光台与送审](zh/studio.zh.md#透光台与送审)

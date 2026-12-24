@@ -564,15 +564,41 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
         reorder ? HistorySelection::RestoreSnapshot : HistorySelection::PreserveCurrent);
     return true;
 }
+void create_filter_mask(fx::Node& node, const Document& doc) {
+    Layer destination;
+    destination.common.width = doc.data.base.width();
+    destination.common.height = doc.data.base.height();
+    destination.common.resolution = doc.data.base.dpi;
+    mask_from_selection(doc.region_selection, destination);
+    node.mask = std::move(destination.appearance.mask);
+    node.mask_enabled = true;
+    node.mask_source.reset();
+    node.mask_inverted = destination.appearance.mask_inverted;
+}
 struct MaskContact::State {
     const Document& owner;
     DocumentData display;
-    const Layer& layer;
+    Layer layer;
+    fx::Target effect;
     std::unique_ptr<brush::Engine> engine;
     bool conceal;
     State(const Document& doc, const StrokeOptions& o)
         : owner(doc), display(doc.data), layer(doc.data.layers.at(doc.data.current_layer)),
           conceal(o.tool == Tool::Eraser || !(o.color >> 48)) {
+        effect = o.mask_effect;
+        if (effect) {
+            auto* node = effect_at(display, display.current_layer, effect);
+            if (!node || node->mask_source || !node->mask || node->mask->depth != 8 ||
+                node->mask->width != display.base.width() || node->mask->height != display.base.height())
+                throw std::invalid_argument("layers.invalid_mask");
+            layer.appearance.mask = node->mask;
+            layer.appearance.mask_enabled = node->mask_enabled;
+            layer.appearance.mask_inverted = node->mask_inverted;
+            layer.common.x = layer.common.y = 0;
+            layer.common.width = display.base.width();
+            layer.common.height = display.base.height();
+            layer.common.resolution = display.base.dpi;
+        }
         if (!layer.appearance.mask || !layer.appearance.mask_enabled || layer.common.flags[0] ||
             layer.common.resolution != doc.data.base.dpi)
             throw std::invalid_argument("layers.invalid_mask");
@@ -622,7 +648,8 @@ struct MaskContact::State {
         if (!b.width || !b.height)
             return {};
         auto& view = display.layers.at(display.current_layer).appearance;
-        auto mask = std::make_shared<Raster>(*view.mask);
+        auto& destination = effect ? effect_at(display, display.current_layer, effect)->mask : view.mask;
+        auto mask = std::make_shared<Raster>(*destination);
         auto& prior = layer.appearance;
         const int right = std::min(mask->width, b.x + b.width), bottom = std::min(mask->height, b.y + b.height);
         for (int y = std::max(b.y, 0); y < bottom; ++y)
@@ -636,7 +663,7 @@ struct MaskContact::State {
                 if (mask->pixel(x, y).a / 257 != raw)
                     set_mask(*mask, x, y, std::uint8_t(raw));
             }
-        view.mask = std::move(mask);
+        destination = std::move(mask);
         return b;
     }
 };
@@ -654,11 +681,21 @@ const DocumentData& MaskContact::data() const {
 }
 bool MaskContact::commit(Document& doc) {
     auto i = doc.data.current_layer;
-    auto mask = s_->display.layers.at(i).appearance.mask;
+    auto mask = s_->effect ? effect_at(s_->display, i, s_->effect)->mask : s_->display.layers.at(i).appearance.mask;
     if (mask->same_pixels(*s_->layer.appearance.mask))
         return false;
     doc.transact(
-        "@layers.paint_mask", [&](auto& d) { d.layers[i].appearance.mask = mask; }, HistorySelection::PreserveCurrent);
+        "@layers.paint_mask",
+        [&](auto& d) {
+            if (s_->effect) {
+                auto* node = effect_at(d, i, s_->effect);
+                if (!node || node->mask != s_->layer.appearance.mask)
+                    throw std::invalid_argument("matte.stale");
+                node->mask = mask;
+            } else
+                d.layers[i].appearance.mask = mask;
+        },
+        HistorySelection::PreserveCurrent);
     return true;
 }
 }  // namespace retas::studio

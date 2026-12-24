@@ -9,6 +9,11 @@
     "url": "https://codeload.github.com/mm2/Little-CMS/tar.gz/7717fce0d85447ef3b2df0cca2e99207c15eeecd",
     "sha256": "0bb5e2468da857d06218554effb99bb7cef66e85eeda658218283fae99ab99d1"
   },
+  "webp": {
+    "version": "1.6.0",
+    "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+    "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+  },
   "zlib": {
     "version": "1.3.1",
     "url": "https://codeload.github.com/madler/zlib/tar.gz/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf",

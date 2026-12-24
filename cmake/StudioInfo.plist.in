@@ -48,7 +48,7 @@
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>CFBundleTypeExtensions</key>
-      <array><string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string><string>clip</string></array>
+      <array><string>dga</string><string>cel</string><string>sxf</string><string>xdts</string><string>mn6</string><string>clip</string><string>spider</string></array>
     </dict>
   </array>
 </dict>

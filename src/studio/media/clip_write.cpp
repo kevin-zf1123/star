@@ -3,6 +3,7 @@
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
 #include "clip_look.hpp"
+#include "clip_effects.hpp"
 #include "clip_output.hpp"
 #include "media/clip_media_write.hpp"
 #include "clip_tiles.hpp"
@@ -139,6 +140,7 @@ struct Node {
     const StageNode* node{};
     std::optional<LayerGroup> folder_settings;
     std::shared_ptr<const ClipLayout::Fill> fill;
+    std::shared_ptr<const ClipLayout::NativeEffects> native;
     bool vector{};
     int blend{};
 };
@@ -253,13 +255,15 @@ class Publisher {
                         auto at = original_->art.find(l.common.runtime_identity);
                         if (at != original_->art.end() && at->second.fill && same_contents(l, at->second.saved))
                             n.fill = at->second.fill;
+                        if (at != original_->art.end())
+                            n.native = at->second.native;
                     }
                     n.exposed = exposed && n.visible && l.appearance.visible();
                     composed_preview_ |= l.appearance.blend || l.appearance.clipped || bool(l.appearance.mask);
                     if (written_) {
                         ClipAddress position{id, parent, track};
                         if (!planes || l.planes.size() == 1)
-                            written_->remember(l, position, n.fill);
+                            written_->remember(l, position, n.fill, n.native);
                         else {
                             auto& entry = written_->art[plane->common.runtime_identity];
                             entry.address = position;
@@ -503,7 +507,7 @@ class Publisher {
         }
         auto channel = [&](unsigned shift) { return unsigned((color >> shift) & 0xffff) * 0x10001u; };
         const auto* material = !folder && !n.plane ? n.film->layers.at(n.layer).image_material() : nullptr;
-        if (material && !n.film->layers.at(n.layer).appearance.draws_effect()) {
+        if (material) {
             const auto& source = *material->source;
             const int mipmap = int(nodes_.size()) + n.id;
             store_.row(
@@ -545,6 +549,11 @@ class Publisher {
                               "WHERE MainId=?",
                               f.recipe, f.x, f.y, -f.x, -f.y, h[0], h[1], h[2], h[3], h[4], h[5], h[6], n.id) == 1);
         }
+        if (n.native)
+            write_native_effects(store_, n.id, *n.native);
+        if (material)
+            require(store_.change("UPDATE Layer SET LayerLock=?,LayerClip=? WHERE MainId=?", locked,
+                                  int(layer->appearance.clipped), n.id) == 1);
         const auto tag = group ? group->label : layer ? layer->appearance.label : std::nullopt;
         if (tag)
             tiles_.label(n.id, tag);
@@ -658,8 +667,10 @@ public:
         composition();
         for (std::size_t i = 0; i < book_.timelines.size(); ++i)
             timeline(i);
-        if (written_)
+        if (written_) {
             write_track_looks(store_, *written_);
+            write_layer_graphs(store_, *written_);
+        }
         brushes_.finish();
         if (book_.light_table)
             write_light_table(store_, tiles_, book_, lights_, page_.width(), page_.height(), written_);
@@ -672,9 +683,10 @@ public:
 Bytes encode_clip(const ImportedAnimation& book, NativePreferenceEncoding code, ClipLayout* written,
                   const ClipLayout* original) {
     ClipLayout temporary;
-    if (!written && std::ranges::any_of(book.timelines, [](const auto& page) {
-            return std::ranges::any_of(page.stage.nodes, [](const auto& n) { return n.look != StageLook{}; });
-        }))
+    if (!written && (clip_detail::has_layer_graphs(book) || std::ranges::any_of(book.timelines, [](const auto& page) {
+                         return std::ranges::any_of(page.stage.nodes,
+                                                    [](const auto& n) { return n.look != StageLook{}; });
+                     })))
         written = &temporary;
     return clip_detail::Publisher(book, code, written, original ? original : book.source_layout.get()).publish();
 }

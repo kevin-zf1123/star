@@ -148,7 +148,7 @@ class SDK:
         self.build.mkdir(parents=True, exist_ok=True)
         # CI keeps dependencies inside its build directory. Local mobile
         # builds can reuse a separate installation and cache for each target.
-        names = ["sdl", "zlib", "libpng", "libjpeg-turbo", "json"]
+        names = ["sdl", "zlib", "libpng", "libjpeg-turbo", "json", "webp"]
         if self.android or self.windows:
             names.append("lcms2")
         if self.windows:
@@ -198,6 +198,11 @@ class SDK:
         jpeg = "jpeg-static.lib" if self.windows else "libjpeg.a"
         self.libs += [f"-DPNG_LIBRARY={self.prefix}/lib/{png}", f"-DPNG_PNG_INCLUDE_DIR={self.prefix}/include",
                       f"-DJPEG_LIBRARY={self.prefix}/lib/{jpeg}", f"-DJPEG_INCLUDE_DIR={self.prefix}/include"]
+        webp_tools = ("ANIM_UTILS", "CWEBP", "DWEBP", "GIF2WEBP", "IMG2WEBP", "VWEBP",
+                      "WEBPINFO", "WEBPMUX", "EXTRAS")
+        self.install("webp", self.webp, "-DBUILD_SHARED_LIBS=OFF", "-DWEBP_BUILD_LIBWEBPMUX=ON",
+                     *(f"-DWEBP_BUILD_{tool}=OFF" for tool in webp_tools))
+        self.libs += [f"-DWebP_DIR={next(self.prefix.rglob('WebPConfig.cmake')).parent}"]
         self.install("json", self.json, "-DJSON_BuildTests=OFF", "-DJSON_Install=ON")
         json_config, = self.prefix.rglob("nlohmann_jsonConfig.cmake")
         self.libs += [f"-Dnlohmann_json_DIR={json_config.parent}"]
@@ -230,12 +235,14 @@ class SDK:
         if self.shaders:
             ui_flags.append(f"-DSPIDERUI_SPIRV_DIR={self.shaders}")
             self.libs += [f"-DSTAR_EXPOSURE_SPIRV={self.shaders}/exposure.comp.spv",
-                          f"-DSTAR_WARP_SPIRV={self.shaders}/warp.comp.spv"]
+                          f"-DSTAR_WARP_SPIRV={self.shaders}/warp.comp.spv",
+                          f"-DSTAR_EFFECTS_SPIRV_DIR={self.shaders}"]
         self.install("spiderUI", UI, *ui_flags)
         self.libs += [f"-DspiderUI_DIR={self.prefix}/lib/cmake/spiderUI"]
         self.notices = self.build / "notices"
         self.notices.mkdir(exist_ok=True)
-        licenses = {"SDL3": self.sdl / "LICENSE.txt", "libpng": self.libpng / "LICENSE",
+        licenses = {"WebP": self.webp / "COPYING", "WebP-Patents": self.webp / "PATENTS",
+                    "SDL3": self.sdl / "LICENSE.txt", "libpng": self.libpng / "LICENSE",
                     "libjpeg-turbo": self.libjpeg_turbo / "LICENSE.md", "README.ijg": self.libjpeg_turbo / "README.ijg",
                     "nlohmann-json": self.json / "LICENSE.MIT", "zlib": self.zlib / "LICENSE"}
         if self.android or self.windows:

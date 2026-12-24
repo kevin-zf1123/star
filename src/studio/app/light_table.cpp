@@ -553,25 +553,31 @@ void App::light_toolbar(Box b) {
     const bool ready = project.active_id() && !project.blank() && !motion;
     const auto group = reference_group();
     const auto half = (w - 6) / 2;
-    button(
-        18456, PanelScroll, {6, y, half, 42}, tr("light.align_action"),
+    icon(
+        18456, PanelScroll, {6 + std::max(0.f, (half - 52) * .5f), y, std::min(52.f, half), 42}, Glyph::AlignCels,
+        tr("light.align_action"),
         [this] {
             close_popup_panel();
             start_alignment();
         },
-        false, ready, tr("light.rotation"));
-    button(
-        20422, PanelScroll, {12 + half, y, half, 42}, tr("light.pose_action"), [this] { select_tool(Tool::LightMove); },
-        free_transform && free_transform->lighting(), !motion && can_move_reference(), tr("transform.lights"));
+        false, ready, 22);
+    icon(
+        20422, PanelScroll, {12 + half + std::max(0.f, (half - 52) * .5f), y, std::min(52.f, half), 42},
+        Glyph::LightMove, tr("light.pose_action"), [this] { select_tool(Tool::LightMove); },
+        free_transform && free_transform->lighting(), !motion && can_move_reference(), 22);
     y += 47;
     const bool compact = panels.layout.liquid;
     const auto slot_width = (w - 12) / 3;
-    button(
-        20418, PanelScroll, {6, y, slot_width, 34}, tr("pager.add_pair"), [this] { register_neighbors(); }, false,
-        ready, tr("light.neighbors"));
+    auto action = [&](unsigned i) {
+        return Box{6 + i * (slot_width + 6) + std::max(0.f, (slot_width - 52) * .5f), y, std::min(52.f, slot_width),
+                   34};
+    };
+    icon(
+        20418, PanelScroll, action(0), Glyph::SelectCels, tr("pager.add_pair"), [this] { register_neighbors(); }, false,
+        ready, 19);
     glass_toggle(
         20424, PanelScroll, {12 + slot_width, y, slot_width, 34}, tr("pager.through"), project.light_display().show_all,
-        [this] { toggle_page_others(); }, ready, tr("pager.through_hint"));
+        [this] { toggle_page_others(); }, ready, tr("pager.through_hint"), view, Glyph::Layers);
     const auto pager = panels.layout.standard_pager;
     const bool shown = !compact && pager && panels.layout.orbs.at(pager).open &&
                        panels.layout.orbs.at(pager).role == OrbRole::LightPager;
@@ -586,13 +592,9 @@ void App::light_toolbar(Box b) {
         close_popup_panel();
         add_quick_orb(OrbRole::LightPager, center, parent);
     };
-    const Box pager_button{18 + slot_width * 2, y, slot_width, 34};
+    const Box pager_button = action(2);
     const bool pager_enabled = (ready || shown) && !xview.open && !file_view.open;
-    if (slot_width >= 67)
-        button(20423, PanelScroll, pager_button, tr(compact ? "pager.light" : "light.board"), toggle, shown,
-               pager_enabled, tr("pager.light"));
-    else
-        icon(20423, PanelScroll, pager_button, Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 17);
+    icon(20423, PanelScroll, pager_button, Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 19);
     y += 39;
     if (!v.light_expanded)
         return;
@@ -742,7 +744,12 @@ void App::light_table_panel(ui::Rect b) {
     auto& state = panels.layout.panels.at(view);
     light_toolbar(b);
     const float toolbar = 35 + 47 + 39 + (state.light_slider ? 27 : 0) + (state.light_expanded ? 102 : 0);
-    const float height = std::max(80.f, (b.h - toolbar - 9) * .5f);
+    constexpr float folded_height = 34;
+    const auto folded = state.light_folded;
+    const auto sections = unsigned(!folded[0]) + unsigned(!folded[1]);
+    const auto expanded_height =
+        sections ? std::max(80.f, (b.h - toolbar - 9 - (2 - sections) * folded_height) / sections) : folded_height;
+    const std::array heights{folded[0] ? folded_height : expanded_height, folded[1] ? folded_height : expanded_height};
     auto rows = std::make_shared<PanelRows>();
     rows->cross_lanes = true;
     rows->drag_out = [this, rows = std::weak_ptr<PanelRows>(rows)](PanelRows::Slot from, const ui::Event& e,
@@ -800,14 +807,13 @@ void App::light_table_panel(ui::Rect b) {
         auto refs = project.light_rows(scope);
         const auto sheet = project.working_sheet();
         const auto section = 18460u + group, body = 18466u + group;
-        const float top = toolbar + group * (height + 5);
+        const float top = toolbar + group * (heights[0] + 5);
+        const float height = heights[group];
         ui::Widget region{section, PanelScroll, ui::Kind::Panel, {6, top, w, height}};
         region.radius = 8;
         region.paint = [this](auto& p, ui::Rect r) {
             auto c = ui::palette(scene().theme());
-            auto ink = c.background;
-            ink.a = .30f;
-            p.box(r, ink, 8, c.edge, 1);
+            p.control(r, c.panel, 10, false, c.edge, .5f);
         };
         put(region);
         auto target = *panels.control(view, section);
@@ -822,8 +828,18 @@ void App::light_table_panel(ui::Rect b) {
         std::string title = tr(local ? "light.local" : "light.common");
         if (local && ready && w > 283)
             title += "  ·  " + project.active().name;
-        const bool show_key = local && w >= 201;
-        label(18462 + group, section, {9, 1, w - (show_key ? 145 : 113), 30},
+        const bool show_key = local && w >= 219;
+        icon(
+            18474 + group, section, {2, 1, 28, 30}, folded[group] ? Glyph::Expand : Glyph::Down,
+            tr(folded[group] ? "light.expandSection" : "light.foldSection") + " · " +
+                tr(local ? "light.local" : "light.common"),
+            [this, view, group] {
+                auto& collapsed = panels.layout.panels.at(view).light_folded[group];
+                collapsed = !collapsed;
+                panels.changed = rebuild = true;
+            },
+            false, true, 15);
+        label(18462 + group, section, {32, 1, std::max(1.f, w - (show_key ? 168 : 136)), 30},
               title + "  " + std::to_string(refs.size() - (local && ready)), 12);
         if (show_key)
             icon(
@@ -863,6 +879,8 @@ void App::light_table_panel(ui::Rect b) {
                      if (n)
                          add_reference(ids.at(n), scope);
                  });
+        if (folded[group])
+            continue;
         put({body, section, ui::Kind::Group, {1, 33, w - 2, height - 35}});
         auto& lane = rows->lanes[group];
         lane.port = *panels.control(view, body);
@@ -954,8 +972,8 @@ void App::light_table_panel(ui::Rect b) {
             check.paint = [this, checked](auto& painter, ui::Rect r) {
                 const auto colors = ui::palette(scene().theme());
                 const ui::Rect box{r.x + (r.w - 16) * .5f, r.y + (r.h - 16) * .5f, 16, 16};
-                painter.box(box, checked ? colors.accent : colors.background, 4,
-                            checked ? colors.accent : colors.secondary, 1);
+                painter.control(box, checked ? colors.accent : colors.background, 4, checked,
+                                checked ? colors.accent : colors.secondary, 1);
                 if (checked)
                     glyph(painter, box, Glyph::Check, colors.on_accent, 12);
             };
@@ -972,7 +990,7 @@ void App::light_table_panel(ui::Rect b) {
             pic.accessible_name = d.name;
             pic.paint = [this, ref](auto& p, ui::Rect r) {
                 auto c = ui::palette(scene().theme());
-                p.box(r, c.background, 4);
+                p.control(r, c.background, 4);
                 auto hint = preview_hint(ref.id);
                 if (!hint)
                     return;
@@ -1136,8 +1154,9 @@ void App::light_table_panel(ui::Rect b) {
         lane.edges.push_back(y);
         scene().set_vertical_scroll(*panels.control(view, body), y, state.light_scroll[group], 43);
     }
-    put(rows->overlay(scene(), dynamic_id++, PanelScroll, {0, 0, b.w, 2 * height + toolbar + 9}));
-    if (2 * height + toolbar + 9 > b.h)
-        scroll_panel(PanelScroll, 2 * height + toolbar + 9);
+    const float total = heights[0] + heights[1] + toolbar + 9;
+    put(rows->overlay(scene(), dynamic_id++, PanelScroll, {0, 0, b.w, total}));
+    if (total > b.h)
+        scroll_panel(PanelScroll, total);
 }
 }  // namespace retas::studio

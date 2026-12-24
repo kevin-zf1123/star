@@ -624,10 +624,10 @@ void Project::apply_timing(const TimingChange& change, bool forward) {
     if (!forward && !change.copies.empty()) {
         for (const auto& d : drawings_)
             if (d.document && !d.pinned)
-                for (const auto& layer : d.document->data.layers)
-                    if (const auto& link = layer.appearance.mask_source;
-                        link && link->kind == MaskSource::Kind::Drawing)
-                        mask_inputs.insert({link->bank, link->track, link->drawing});
+                visit_mask_sources(d.document->data, [&](const MaskSource& link) {
+                    if (link.kind == MaskSource::Kind::Drawing)
+                        mask_inputs.insert({link.bank, link.track, link.drawing});
+                });
     }
     for (const auto& added : change.copies) {
         auto it = std::ranges::find(drawings_, added.id, &Drawing::id);

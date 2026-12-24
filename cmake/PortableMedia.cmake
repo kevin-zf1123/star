@@ -18,7 +18,7 @@ endfunction()
 
 star_optional_codec(OPENH264 wels/codec_api.h openh264)
 star_optional_codec(FDK_AAC fdk-aac/aacdecoder_lib.h fdk-aac)
-star_optional_codec(WEBP webp/decode.h webp)
+target_compile_definitions(retas_studio_frontend PRIVATE STAR_WEBP=1)
 star_optional_codec(AVIF avif/avif.h avif)
 find_package(TIFF QUIET)
 if(TARGET TIFF::TIFF)

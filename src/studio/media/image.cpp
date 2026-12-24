@@ -1,7 +1,9 @@
 #include "preview_image.hpp"
 #include "image.hpp"
 #include "clip.hpp"
+#include "spider.hpp"
 #include "psd_preview.hpp"
+#include "psd_effects.hpp"
 #include "../render/lettering.hpp"
 #include "../project/labels.hpp"
 #include "retas/native_preference_host.hpp"
@@ -107,6 +109,18 @@ ReferenceImage load_image(const fs::path& file, ClipView view) {
         throw std::runtime_error("reference.missing");
     auto ext = ascii_lower(utf8(file.extension()));
     check(image_extension(file));
+    if (ext == ".spider") {
+        if (view == ClipView::Thumbnail)
+            if (auto hint = read_spider_thumbnail(file)) {
+                auto pic = std::make_shared<spiderui::Image>(hint->width, hint->height);
+                pic->color_space = 1;
+                std::copy(hint->rgba.begin(), hint->rgba.end(), pic->rgba.begin());
+                return {std::move(pic)};
+            }
+        auto stored = read_spider(file);
+        lettering::prepare(stored.drawing, stored.info.encoding);
+        return {drawing(stored.drawing)};
+    }
     if (ext == ".cel" || ext == ".dga") {
         auto source = decode_cel(read_file(file));
         auto side = brush::ink_path(file);
@@ -122,16 +136,26 @@ ReferenceImage load_image(const fs::path& file, ClipView view) {
         return {exr_image(file)};
 #endif
     const bool clip = ext == ".clip";
+    Bytes bytes;
+    if (ext == ".psd" || ext == ".psb") {
+        bytes = read_file(file);
+        try {
+            if (!psd_fx::find(bytes).data.empty()) {
+                bool simplified = false;
+                return {drawing(psd_drawing(bytes, {65001}, simplified))};
+            }
+        } catch (const FormatError&) {
+        }
+    }
     if (!clip)
         if (auto img = system_image(file))
             return {std::move(img)};
-    Bytes bytes;
     if (clip) {
         auto result = read_clip_image(file, view);
         if (result.native)
             return {std::move(result.native), false};
         bytes = std::move(result.preview);
-    } else
+    } else if (bytes.empty())
         bytes = read_file(file);
     if (ext == ".psd" || ext == ".psb")
         return {pixels(decode_psd(bytes))};
@@ -156,6 +180,8 @@ ReferenceImage subview_image(const fs::path& file) {
 }
 DocumentData editable_document(const fs::path& file, NativePreferenceEncoding encoding, bool& simplified) {
     const auto ext = ascii_lower(utf8(file.extension()));
+    if (ext == ".spider")
+        return read_spider(file).drawing;
     if (ext == ".psd" || ext == ".psb") {
         try {
             return psd_drawing(read_file(file), encoding, simplified);
@@ -193,7 +219,7 @@ ReferenceImage thumbnail(const fs::path& file, unsigned edge) {
     check(edge > 0);
 #ifdef __APPLE__
     const auto type = ascii_lower(utf8(file.extension()));
-    if (type != ".clip" && type != ".cel" && type != ".dga")
+    if (type != ".spider" && type != ".clip" && type != ".cel" && type != ".dga")
         if (auto image = system_thumbnail(file, edge))
             return {std::move(image)};
 #endif

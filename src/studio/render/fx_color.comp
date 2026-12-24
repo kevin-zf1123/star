@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+uint lookup(uint index){
+    return params.lut[index>>2][index&3u];
+}
+vec3 channels(uint v){return vec3(v&255u,(v>>8)&255u,(v>>16)&255u);}
+vec3 hsl(vec3 color){
+    vec3 c=color*(1./255.);
+    float hi=max(c.r,max(c.g,c.b)),lo=min(c.r,min(c.g,c.b));
+    float d=hi-lo,l=(hi+lo)*.5;
+    float s=d/max(1.e-6,1.-abs(2.*l-1.));
+    float h=0.;
+    if(d>0.)h=hi==c.r?(c.g-c.b)/d:hi==c.g?2.+(c.b-c.r)/d:4.+(c.r-c.g)/d;
+    l=mix(l,P.z<0.?0.:1.,abs(P.z)*.01);
+    float chroma=(1.-abs(2.*l-1.))*clamp(s*(1.+P.y*.01),0.,1.);
+    vec3 hue=clamp(abs(mod(h+P.x/60.+vec3(6.,10.,8.),6.)-3.)-1.,0.,1.);
+    return 255.*(chroma*hue+l-.5*chroma);
+}
+vec4 transformColor(ivec2 at,vec4 t){
+    if(kind==1){
+        uvec3 v=uvec3(t.rgb);
+        return vec4(lookup(v.x)&255u,(lookup(v.y)>>8)&255u,(lookup(v.z)>>16)&255u,t.a);
+    }
+    float gray=luma(t);
+    if(kind==2)return vec4(channels(lookup(uint(gray))),t.a);
+    if(kind==7){
+        vec4 old=original(at);
+        vec3 delta=old.rgb-t.rgb;
+        vec3 d=op==27?128.+delta:old.rgb+step(vec3(P.z),abs(delta))*delta*P.y*.01;
+        return vec4(d,old.a);
+    }
+    if(kind==20){
+        // Layer coverage in the second texture, possibly inverted.
+        float coverage=original(at).a;
+        if(P.x>0.)coverage=255.-coverage;
+        t.a*=coverage/255.;
+        return t;
+    }
+    if(kind==21){
+        vec4 lower=original(at);
+        if(P.y>0.){
+            vec3 lo=lower.rgb/255.,hi=t.rgb/255.;
+            vec3 c=mix(2.*lo*hi,1.-2.*(1.-lo)*(1.-hi),greaterThan(lo,vec3(.5)));
+            t.rgb=mix(t.rgb,255.*c,lower.a/255.);
+        }
+        float a=t.a*P.x,b=lower.a*(1.-a/255.);
+        return a+b>0.?vec4((a*t.rgb+b*lower.rgb)/(a+b),a+b):vec4(0.);
+    }
+    if(kind==24)return vec4(t.rgb,t.a*P.x);
+    if(kind==23)return mix(original(at),t,P.x);
+    vec3 c=t.rgb;
+    if(op==2)c=hsl(c);
+    if(op==7){
+        float f=2.*gray/255.-1.;
+        float weight=P.w==1.?max(0.,-f):P.w==2.?1.-abs(f):P.w==3.?max(0.,f):1.;
+        float adjust=Q.x>0.?dot(P.xyz,vec3(.2126,.7152,.0722)):0.;
+        c+=(P.xyz-adjust)*weight;
+    }
+    if(op==12)c=c*P.w*.01+P.rgb;
+    if(op==13)c=vec3(dot(c,P.rgb)/max(1.,P.x+P.y+P.z));
+    if(op==14)c=vec3(dot(c,vec3(.393,.769,.189)),dot(c,vec3(.349,.686,.168)),dot(c,vec3(.272,.534,.131)));
+    if(op==36){
+        vec3 noise=channels(scramble(uvec2(at),uint(P.z)));
+        c+=((P.y!=0.?noise.rrr:noise)-128.)*(P.x*.01);
+    }
+    if(op==42){
+        vec2 dir=(vec2(at)+.5)/vec2(sizeXY)-.5;
+        float k=1.-dot(dir,dir)*P.z*.02;
+        float noise=(float(scramble(uvec2(at),42u)&255u)-128.)*P.y*.01;
+        c=k*mix(c,gray*.65+vec3(67,41,22),P.x*.01)+noise;
+    }
+    return vec4(c,t.a);
+}
+void main(){
+    ivec2 at=point;
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    storePixel(at,transformColor(at,sampleAt(at)));
+}

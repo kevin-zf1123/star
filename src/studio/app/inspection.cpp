@@ -115,7 +115,7 @@ Output App::point_operation() const {
     return Output::PointMove;
 }
 bool App::pick_vector_owner(Tool tool, ui::Point doc, float scale, const Subtool& source) {
-    if (!project.editable() || mode == Mode::PaintMan || !std::isfinite(scale) || scale <= 0)
+    if (!project.editable() || !std::isfinite(scale) || scale <= 0)
         return false;
     const auto& d = project.active().document->data;
     if (!d.dga)

@@ -688,6 +688,8 @@ struct Gesture::State {
         layer_id = layer.common.runtime_identity;
         plane_id = plane->common.runtime_identity;
         if (s.paint_mask) {
+            if (s.mask_effect)
+                origin = {};
             mask_ink = std::make_unique<MaskContact>(*owner, s);
             mask_ink->append(sample_of(press, axes));
             pending = true;
@@ -1138,6 +1140,11 @@ struct Gesture::State {
     std::optional<Patch> render_mask(bool release) {
         auto r = mask_ink->flush(release);
         auto& data = mask_ink->data();
+        if (options.mask_effect && r.width && r.height) {
+            if (surface)
+                surface->result = std::make_shared<PreviewScene>(data);
+            return render(data, clip(data, r, {}));
+        }
         if (surface && surface->base && r.width && r.height)
             surface->result = std::make_shared<PreviewScene>(StrokeProjection::mask(
                 *surface->base, data.current_layer, data.layers.at(data.current_layer).appearance.mask));

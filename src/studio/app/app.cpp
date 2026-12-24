@@ -139,10 +139,8 @@ App::App(Options o)
     vertical = opts.vertical || preferences_.vertical;
     timing_edit = preferences_.timeline_edits;
     solo_track = preferences_.timeline_solo;
-    if (opts.inspect) {
-        preferred_tools[std::size_t(Mode::Stylos)] = Tool::Inspect;
-        preferred_tools[std::size_t(Mode::Combined)] = Tool::Inspect;
-    }
+    if (opts.inspect)
+        preferred_tool = Tool::Inspect;
     options.physical_width = preferences_.physical_width;
     options.live_antialias = preferences_.live_antialias && preferences_.canvas_antialias;
     options.pen.width_px = 4;
@@ -350,6 +348,8 @@ void App::initialize_window(ui::Window& win) {
     scene().set_glass(preferences_.glass);
 }
 void App::load(Project incoming, bool recent_position) {
+    close_filters(false);
+    image_export.reset();
     space_playback.reset();
     cancel_canvas_size();
     guide_start.reset();
@@ -583,11 +583,7 @@ void App::load(Project incoming, bool recent_position) {
     }
     if (project.active_id() && !project.blank() && !xview.open)
         project.edit_picture(project.active_id());
-    const auto drawing = project.editable() ? project.active().document->data.dga
-                                            : std::ranges::any_of(project.drawings(), [](const Drawing& d) {
-                                                  return !d.reference_only && d.document->data.dga;
-                                              });
-    mode_change(opts.combined ? Mode::Combined : drawing ? Mode::Stylos : Mode::PaintMan);
+    resolve_tool();
     if (project.editable() && !xview.open)
         strokes.prime(project, options.live_antialias);
     if (project.active_id()) {
@@ -712,7 +708,7 @@ std::string App::caption() const {
     if (project_name.empty())
         project_name = tr("cut.untitled");
     std::string title = std::move(project_name);
-    if (project.packed() || (project.clip_file() && !project.source_path().empty())) {
+    if (project.packed() || ((project.clip_file() || project.spider_file()) && !project.source_path().empty())) {
         const auto archive = utf8(project.source_path().filename());
         title = title == utf8(project.source_path().stem()) ? archive : title + " [" + archive + "]";
     } else if (project.working_cut())
@@ -730,7 +726,8 @@ std::string App::caption() const {
             title += " *";
     } else if (project.active_id() && !project.blank()) {
         auto& drawing = project.active();
-        title += "  ·  " + drawing.name;
+        if (!project.spider_file() || drawing.name != title)
+            title += "  ·  " + drawing.name;
         if (drawing.document->modified())
             title += " *";
     } else if (project.sheet())
@@ -746,7 +743,7 @@ std::string App::caption() const {
             title += "  ·  " + tr("icc.preview");
         }
     }
-    if (project.clip_file())
+    if (project.clip_file() || project.spider_file())
         title += "  ·  " + tr("display.workTime") + " " + work_duration();
     return title + "   —   " + tr("studio.product") + " " RETAS_STUDIO_VERSION;
 }
@@ -869,6 +866,8 @@ void App::idle() {
     poll_display();
     poll_blur();
     poll_canvas_size();
+    poll_filters();
+    poll_image_export();
     if (autosave.media.valid() && autosave.media.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         poll_media_save(preferences_.saved_minimum_width);
         message(last_notice);
@@ -909,7 +908,7 @@ void App::idle() {
     if (exporting.valid() && exporting.wait_for(seconds(0)) == std::future_status::ready) {
         try {
             exporting.get();
-            message(tr("app.png_exported_the_original_drawing_remains_editable"));
+            message(tr("export.done"));
         } catch (const std::exception& e) {
             message(tr(e.what()));
         }
@@ -1139,6 +1138,18 @@ void App::save_all() {
         message(tr("app.the_latest_revision_will_be_saved_next"));
         return;
     }
+    if (project.spider_file()) {
+        try {
+            if (project.source_path().empty())
+                cut_page(CutPage::SpiderSave);
+            else
+                save_spider(project.source_path());
+        } catch (const std::exception& e) {
+            fail_saves(e, project.source_path());
+            rebuild = true;
+        }
+        return;
+    }
     if (const auto target = project.picture_target(); !target.empty()) {
         try {
             if (target == project.import_origin()) {
@@ -1148,10 +1159,10 @@ void App::save_all() {
                 rebuild = true;
                 message(tr("cut.writing"));
             } else if (fs::exists(target)) {
-                cut_page(CutPage::ClipSave);
-                cut.error = tr("clip.exists");
+                cut_page(CutPage::SpiderSave);
+                cut.error = tr("spider.exists");
             } else
-                save_clip(target, true);
+                save_spider(target);
         } catch (const std::exception& e) {
             fail_saves(e, target);
             rebuild = true;
@@ -1239,29 +1250,7 @@ void App::finish_saves() {
     }
     rebuild = true;
 }
-void App::export_png() {
-    if (motion)
-        leave_motion();
-    if (!project.active_id() || project.blank() || gesture || dialog || opening.valid() || exporting.valid())
-        return;
-    const auto& d = project.active();
-    dialog = true;
-    playing = false;
-    auto name = path_of(d.name);
-    name.replace_extension(".png");
-    window->save_file(utf8(name), [this, id = d.id](std::string file) {
-        dialog = false;
-        if (file.empty())
-            return;
-        try {
-            exporting = project.export_png(id, path_of(file));
-            message(tr("app.exporting_a_png"));
-            rebuild = true;
-        } catch (const std::exception& e) {
-            message(tr(e.what()));
-        }
-    });
-}
+void App::export_png() { export_action("png"); }
 void App::save(bool save_as) {
     if (save_as && free_transform && free_transform->committing) {
         free_transform->save_after = TransformSession::Save::As;
@@ -1277,11 +1266,11 @@ void App::save(bool save_as) {
         return;
     }
     if (!save_as &&
-        (project.packed() || project.clip_file() || !project.picture_target().empty() || project.edited_pictures() ||
-         (project.editable() && project.active().picture) || project.first_sheet_pending() ||
-         (project.sheet() && project.folder_project() && !project.editable()) || project.timeline_count() > 1 ||
-         project.changed_timeline_settings() || project.pending_relocations() || project.media().modified() ||
-         (project.light_modified() && !project.metadata().path().empty()))) {
+        (project.packed() || project.clip_file() || project.spider_file() || !project.picture_target().empty() ||
+         project.edited_pictures() || (project.editable() && project.active().picture) ||
+         project.first_sheet_pending() || (project.sheet() && project.folder_project() && !project.editable()) ||
+         project.timeline_count() > 1 || project.changed_timeline_settings() || project.pending_relocations() ||
+         project.media().modified() || (project.light_modified() && !project.metadata().path().empty()))) {
         save_all();
         return;
     }
@@ -1322,7 +1311,9 @@ void App::save(bool save_as) {
         if (file.empty())
             return;
         try {
-            if (ascii_lower(utf8(path_of(file).extension())) == ".clip")
+            if (ascii_lower(utf8(path_of(file).extension())) == ".spider")
+                save_spider(path_of(file), true);
+            else if (ascii_lower(utf8(path_of(file).extension())) == ".clip")
                 save_clip(path_of(file), true, true);
             else
                 queue_save(id, path_of(file));

@@ -1,6 +1,7 @@
 #include "../drawing_planes.hpp"
 #include "../../document/layer_groups.hpp"
 #include "panel_rows.hpp"
+#include "filter_icons.hpp"
 #include "../../tools/layer_actions.hpp"
 #include "app.hpp"
 #include "retas/layer_plane.hpp"
@@ -304,9 +305,9 @@ void App::choose_shadow_tool() {
         return;
     // This is a layer-specific choice. Returning to a drawing layer should
     // still resolve the user's previous drawing tool.
-    auto preferred = preferred_tools[std::size_t(mode)];
+    auto preferred = preferred_tool;
     choose_tool(*tool, id);
-    preferred_tools[std::size_t(mode)] = preferred;
+    preferred_tool = preferred;
 }
 void App::select_art_plane(std::size_t layer, std::size_t plane) {
     // An explicit layer pick replaces the previous O-tool subject, even
@@ -378,6 +379,15 @@ void App::begin_plane(const Layer& layer) {
 std::string App::layer_title(std::size_t i) const {
     auto& l = project.active().document->data.layers.at(i);
     auto name = decoded(l.common.name, project.encoding());
+    if (l.appearance.effects.adjustment)
+        return decorate(tr(l.appearance.effects.nodes.empty() ? "layers.unknownCorrection" : "layers.correctionLayer"),
+                        name);
+    if (l.image_material())
+        return decorate(tr("object.image"), name);
+    if (l.appearance.purpose == LayerAppearance::Purpose::SolidFill)
+        return decorate(tr("layers.flatFill"), name);
+    if (l.appearance.purpose == LayerAppearance::Purpose::Gradient)
+        return decorate(tr("layers.rampFill"), name);
     if (l.family == 0x40000800u || l.family == 0x48040800u)
         return tr(l.family == 0x40000800u ? "key_manager.text" : "type.note") + (name.empty() ? "" : " · " + name);
     if (l.family == 0x40001000)
@@ -1050,7 +1060,18 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     },
                     marked, edit, 14);
                 auto name = folder_title(group);
-                Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, fold_x - left), 30}};
+                Widget effect{dynamic_id++, 27201, Kind::Button, {fold_x - 26, y, 25, 30}, 0, "ƒx"};
+                effect.plain = true;
+                effect.radius = 8;
+                effect.enabled = edit && can_filter(0, id);
+                effect.selected = group.effects.active();
+                effect.accessible_name = effect.tip = tr("fx.folder") + " · " + name;
+                effect.on_event = [this, id, ready](auto& s, Id who, const auto& e) {
+                    if (e.type == ui::Input::Action && ready())
+                        open_filters(0, s.bounds(who), s.surface_of(who), {}, false, id);
+                };
+                put(std::move(effect));
+                Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, fold_x - left - 27), 30}};
                 folder.selected = state.editing_group == id;
                 folder.accessible_name = name;
                 folder.tip = tr("layers.drag_group");
@@ -1126,7 +1147,10 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         toggle_art(i, {});
                 },
                 checked, edit && !l.opaque, 14);
-            auto line = title + (l.common.flags[0] ? tr("palettes.locked") : "");
+            auto line = decoded(l.common.name, project.encoding());
+            const auto kind = symbols::describe(l);
+            if (line.empty())
+                line = title;
             if (l.common.opacity != 100)
                 line += "  " + std::to_string(l.common.opacity) + "%";
             auto edit_layer = [this, view, i, ready](bool rename) {
@@ -1141,7 +1165,29 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 if (rename)
                     layer_command("STUDIO_LAYER");
             };
-            const float right = foldable ? fold_x : width;
+            float right = foldable ? fold_x : width;
+            if (!l.opaque && right - left >= 56) {
+                const auto button = dynamic_id++;
+                right -= 26;
+                Widget fx{button, 27201, Kind::Button, {right, y, 25, row_height}};
+                fx.plain = true;
+                fx.radius = 8;
+                fx.enabled = edit && can_filter(i);
+                fx.selected = l.appearance.effects.active();
+                fx.accessible_name = fx.tip = tr("fx.stack") + " · " + title;
+                fx.paint = [this, on = fx.selected, enabled = fx.enabled](auto& p, Box r) {
+                    auto c = ui::palette(scene().theme());
+                    auto ink = on ? c.on_accent : c.ink;
+                    if (!enabled)
+                        ink.a = .38f;
+                    p.text(r, "ƒx", ink, 14, ui::Align::Center);
+                };
+                fx.on_event = [this, i, ready](auto& scene, Id id, const auto& e) {
+                    if (e.type == ui::Input::Action && ready())
+                        open_filters(i, scene.bounds(id), scene.surface_of(id));
+                };
+                put(std::move(fx));
+            }
             const bool rename = right - left >= 124;
             if (rename)
                 icon(
@@ -1152,10 +1198,10 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                          Kind::Button,
                          {left, y, std::max(1.f, right - left - (rename ? 27 : 0)), row_height}};
             owner.plain = true;
-            owner.accessible_name = line;
-            owner.tip = tr("layers.drag_owner");
+            owner.accessible_name = title + (l.common.flags[0] ? tr("palettes.locked") : "");
+            owner.tip = title + "  ·  " + tr("layers.drag_owner");
             owner.selected = !state.editing_group && int(i) == data.current_layer;
-            owner.paint = [this, i, line, edit, tag = l.appearance.label, reference = l.appearance.reference,
+            owner.paint = [this, i, line, kind, edit, tag = l.appearance.label, reference = l.appearance.reference,
                            draft = l.appearance.draft, active = owner.selected, plain,
                            mask = mask_thumbnail(l.appearance.mask, l.appearance.mask_inverted),
                            enabled = l.appearance.mask_enabled, clipped = l.appearance.clipped,
@@ -1178,12 +1224,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     else if (plain)
                         glyph(p, preview, Glyph::Grid, ink, 12);
                     x += tile + 5;
-                } else if (plain)
-                    mark(Glyph::Grid);
+                }
                 if (mask && tile >= 16 && r.w > 100) {
                     draw_mask(p, mask, {x, r.y + (r.h - tile) / 2, tile, tile}, enabled, c.edge);
                     x += tile + 5;
                 }
+                symbols::draw(p, {x, r.y, 19, r.h}, kind, ink);
+                x += 23;
                 if (locked)
                     mark(Glyph::LayerLock);
                 if (clipped) {

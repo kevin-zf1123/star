@@ -210,7 +210,7 @@ void App::sheet_fill(FillMode operation) {
     if ((operation == FillMode::Transfer || operation == FillMode::Drawings) && r.frames == 1 && r.tracks == 1)
         x.loop = true;
     if (operation == FillMode::Drawings) {
-        x.vector = !project.active_id() || mode != Mode::PaintMan;
+        x.vector = !project.active_id() || project.active().document->data.dga;
         x.missing = project.missing_in(drawing_area(x, data)).size();
         f[0] = "1920";
         f[1] = "1080";
@@ -374,7 +374,7 @@ void App::finish_new_drawings() {
         if (count) {
             const auto visible = project.seek_display(bank, track, frame);
             if (visible)
-                mode_change(project.active().document->data.dga ? Mode::Stylos : Mode::PaintMan);
+                resolve_tool();
             refresh();
         }
         x.error = tr("xsheet.created") + std::to_string(count);

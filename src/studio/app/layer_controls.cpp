@@ -26,6 +26,17 @@ bool App::painting_mask(Tool t) const {
     if (!d.active_plane())
         return false;
     auto& l = d.layers[d.current_layer];
+    if (mask_effect) {
+        for (auto id = mask_effect.group; id;) {
+            auto g = std::ranges::find(d.groups, id, &LayerGroup::id);
+            if (g == d.groups.end() || !g->visible || g->locked)
+                return false;
+            id = g->parent;
+        }
+        auto* node = effect_at(d, d.current_layer, mask_effect);
+        return l.common.runtime_identity == mask_target && node && node->mask && !node->mask_source &&
+               node->mask_enabled;
+    }
     return l.common.runtime_identity == mask_target && l.appearance.mask && !l.appearance.mask_source &&
            l.appearance.mask_enabled;
 }
@@ -82,8 +93,10 @@ void App::appearance_controls(float width, float& y, bool editable) {
             }
         } else if (!edit_layer(doc, action, value))
             return;
-        if (action == A::AddMask)
+        if (action == A::AddMask) {
+            mask_effect = {};
             mask_target = identity;
+        }
         if (action == A::DropMask || action == A::ApplyMask || action == A::EnableMask || action == A::Lock ||
             action == A::MergeDown || action == A::TransferDown)
             mask_target = 0;
@@ -169,6 +182,22 @@ void App::appearance_controls(float width, float& y, bool editable) {
             editable && can_edit_layer(doc, action), 18);
     };
     float swatch = std::min(w * .32f, 48.f);
+    if (mask_target == identity && mask_effect) {
+        auto* n = effect_at(data, data.current_layer, mask_effect);
+        auto title = tr("fx.maskDone");
+        if (n && n->mask)
+            title += " · " + tr("fx.op." + std::string(fx::describe(n->op).key));
+        button(
+            25632, 27200, {5, y, w, 31}, title,
+            [this] {
+                mask_effect = {};
+                mask_target = 0;
+                resolve_tool();
+                rebuild = true;
+            },
+            true);
+        y += 35;
+    }
     bool wide = w >= 236;
     colors(25601, {5, y, swatch, 30}, A::Label, style.label.value_or(0x1000000), "layers.tag");
     float length = wide ? w * .43f : w - swatch - 4;
@@ -249,12 +278,13 @@ void App::appearance_controls(float width, float& y, bool editable) {
                 [this, current, identity] {
                     if (!current())
                         return;
-                    mask_target = mask_target == identity ? 0 : identity;
+                    mask_target = !mask_effect && mask_target == identity ? 0 : identity;
+                    mask_effect = {};
                     if (mask_target && !painting_mask(options.tool))
                         select_tool(drawing_tool());
                     rebuild = true;
                 },
-                identity == mask_target, editable && style.mask_enabled && !layer.common.flags[0],
+                !mask_effect && identity == mask_target, editable && style.mask_enabled && !layer.common.flags[0],
                 tr("layers.maskTip"));
         tool(25617, box(0), A::EnableMask, style.mask_enabled ? Glyph::Eye : Glyph::EyeOff, "layers.showMask",
              style.mask_enabled);

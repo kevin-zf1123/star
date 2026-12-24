@@ -7,6 +7,8 @@
 #include "../io/cel/native_vector_canonical.hpp"
 #include "retas/adjust_plane.hpp"
 #include "../canvas/adjust_render.hpp"
+#include "../canvas/effect_render.hpp"
+#include "../io/cel/attached_effects.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/floating.hpp"
 #include "selection/selection_source.hpp"
@@ -1058,6 +1060,8 @@ Raster DocumentData::composite(int target_depth, std::stop_token stop, bool whit
     poll();
     if (target_depth != 32 && target_depth != 64)
         throw std::invalid_argument("Composite output depth must be 32 or 64");
+    if (fx::visible(*this))
+        return canvas::filtered_raster(*this, target_depth, stop, white_background);
     if (text_font_detail::requires_native_image(*this) || vector_render_detail::requires_native_paint_image(*this)) {
         if (auto image = vector_render_detail::render_native_line_document(
                 *this, target_depth,
@@ -1232,7 +1236,8 @@ Pixel DocumentData::composite_pixel(int x, int y) const {
     Pixel result;
     if (x < 0 || y < 0 || x >= base.width() || y >= base.height())
         return result;
-    if (text_font_detail::requires_native_image(*this) || vector_render_detail::requires_native_paint_image(*this))
+    if (fx::visible(*this) || text_font_detail::requires_native_image(*this) ||
+        vector_render_detail::requires_native_paint_image(*this))
         return composite(32).pixel(x, y);
     const auto remaps = adjust_render_detail::prepare(*this);
     for (const auto& layer : layers) {

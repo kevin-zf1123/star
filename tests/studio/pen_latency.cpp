@@ -268,7 +268,7 @@ int benchmark_pen(Options options, fs::path folder) {
             app.activate(found->id);
             app.set_canvas_antialias(1);
             choose_layer(app, layer);
-            app.mode_change(Mode::Stylos);
+            app.resolve_tool();
             app.zoom = zoom;
             app.refresh();
             loaded = true;

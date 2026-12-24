@@ -17,12 +17,14 @@ struct MaskEdit {
     std::uint64_t layer{};
     MaskChoice source;
     bool invert{}, live{true};
+    fx::Target effect;
 };
 struct MaskUpdate {
     DrawingId drawing{};
     std::uint64_t layer{};
     std::shared_ptr<const Raster> image;
     bool missing{};
+    fx::Target effect;
 };
 struct MaskResult {
     std::vector<DrawingKey> versions;
@@ -30,7 +32,7 @@ struct MaskResult {
     std::optional<MaskEdit> edit;
     bool missing{};
 };
-std::vector<MaskChoice> mask_choices(const Project&, DrawingId, std::size_t target);
+std::vector<MaskChoice> mask_choices(const Project&, DrawingId, std::size_t target, std::uint64_t group = 0);
 std::future<MaskResult> prepare_masks(const Project&, std::optional<MaskEdit>, std::stop_token = {});
 std::vector<DrawingId> publish_masks(Project&, MaskResult);
 bool bake_mask(Document&, std::size_t);

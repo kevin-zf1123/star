@@ -24,22 +24,41 @@ function(star_compute_shader name variable define available)
     list(APPEND extra COMMAND "${STAR_SPIRV_CROSS}" "${base}.spv" --msl --msl-version 20100 --output "${base}.metal")
     list(APPEND byproducts "${base}.metal")
   endif()
+  set(shared)
+  if(name MATCHES "^fx_")
+    set(shared "${CMAKE_CURRENT_SOURCE_DIR}/src/studio/render/fx_common.glsl")
+  endif()
   add_custom_command(OUTPUT "${base}.hpp"
     COMMAND ${compile}
     ${extra}
     COMMAND "${CMAKE_COMMAND}" "-DBASE=${base}" "-DMETAL=${APPLE}" "-DKERNEL=${name}"
             -P "${CMAKE_CURRENT_LIST_DIR}/EmbedCompute.cmake"
-    DEPENDS "${source}" "${CMAKE_CURRENT_LIST_DIR}/EmbedCompute.cmake"
+    DEPENDS "${source}" "${CMAKE_CURRENT_LIST_DIR}/EmbedCompute.cmake" ${shared}
     BYPRODUCTS ${byproducts}
     VERBATIM)
   target_sources(retas_studio PRIVATE "${base}.hpp")
-  set_source_files_properties("src/studio/render/${name}_gpu.cpp" PROPERTIES
-    OBJECT_DEPENDS "${base}.hpp" COMPILE_DEFINITIONS "${define}=1")
+  if(name MATCHES "^fx_")
+    set_property(SOURCE src/studio/render/effects_gpu.cpp APPEND PROPERTY OBJECT_DEPENDS "${base}.hpp")
+  else()
+    set_source_files_properties("src/studio/render/${name}_gpu.cpp" PROPERTIES
+      OBJECT_DEPENDS "${base}.hpp" COMPILE_DEFINITIONS "${define}=1")
+  endif()
   set(${available} TRUE PARENT_SCOPE)
 endfunction()
 star_compute_shader(exposure STAR_EXPOSURE_SPIRV STAR_GPU_EXPOSURE star_compute_available)
 star_compute_shader(warp STAR_WARP_SPIRV STAR_GPU_WARP star_warp_available)
-if(star_compute_available OR star_warp_available)
+set(STAR_EFFECTS_SPIRV_DIR "" CACHE PATH "Directory of precompiled fx_*.comp.spv kernels")
+if((STAR_GLSLANG OR STAR_EFFECTS_SPIRV_DIR) AND (NOT APPLE OR STAR_SPIRV_CROSS))
+  foreach(stage color box region median motion geometry extrema layer matte gaussian outline water noise)
+    set(kernel "")
+    if(STAR_EFFECTS_SPIRV_DIR)
+      set(kernel "${STAR_EFFECTS_SPIRV_DIR}/fx_${stage}.comp.spv")
+    endif()
+    star_compute_shader("fx_${stage}" kernel STAR_GPU_EFFECTS star_effects_available)
+  endforeach()
+  set_source_files_properties(src/studio/render/effects_gpu.cpp PROPERTIES COMPILE_DEFINITIONS "STAR_GPU_EFFECTS=1")
+endif()
+if(star_compute_available OR star_warp_available OR star_effects_available)
   target_include_directories(retas_studio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(retas_studio PRIVATE SDL3::SDL3)
 endif()

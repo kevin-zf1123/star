@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "film_catalog.hpp"
+#include "filter_editor.hpp"
 #include "../media/clip.hpp"
 #include "../project/package.hpp"
 #include "retas/batch_image_codec.hpp"
@@ -103,11 +104,13 @@ struct Run {
             return draw.image && draw.image == picture && draw.clip.contains(point);
         });
         const auto strip = std::ranges::find_if(frame.draws, [&](const auto& draw) {
-            return draw.kind == ui::Primitive::Box && draw.rect.contains(point) && draw.rect.w == viewport.w &&
-                   draw.rect.h < 72 && draw.fill == ui::palette(s().theme()).background;
+            return (draw.kind == ui::Primitive::Glass || draw.kind == ui::Primitive::Box) &&
+                   sheet != frame.draws.end() && draw.rect.y <= point.y && draw.rect.y + draw.rect.h > point.y &&
+                   draw.rect.w < viewport.w * .6f && draw.rect.h < 40 && draw.radius >= 10 &&
+                   !draw.rect.clipped(sheet->clip).empty();
         });
         require(sheet != frame.draws.end(), "fixture did not move its artwork beneath the status bar");
-        require(strip != frame.draws.end() && sheet < strip, "status bar did not paint over the drawing");
+        require(strip != frame.draws.end() && sheet < strip, "status capsules did not paint over the drawing");
         require(s().hit(center(home)) == HomeButton, "status buttons lost pointer priority");
     }
     void settle_ink() {
@@ -445,7 +448,7 @@ struct Run {
         for (auto& brush : brush::builtins())
             a.keys.add_brush(brush, a.options);
         a.load(cut());
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout desk;
         auto props = desk.make(Panel::ToolDetail);
@@ -784,7 +787,7 @@ struct Run {
         layout_state.dock.dock(props, ui::DockLayout::document, ui::DockEdge::Right, .31f);
         a.choose_layout(std::move(layout_state));
         a.load(Project::create(340, 180, 200, 1, true));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         auto choose = [&](std::string id) {
             a.choose_tool(Tool::Eraser, id);
             layout();
@@ -908,7 +911,7 @@ struct Run {
                 art.set_pixel(x, y, Pixel::rgba8(36, 76, 106));
         auto original = art;
         a.load(std::move(page));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout layout_state;
         auto props = layout_state.make(Panel::Properties);
@@ -1122,7 +1125,7 @@ struct Run {
         for (auto& brush : brush::builtins())
             a.keys.add_brush(brush, a.options);
         a.load(Project::create(440, 260, 144, 2, false));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout desk;
         auto props = desk.make(Panel::ToolDetail);
@@ -1366,7 +1369,7 @@ struct Run {
         a.options = {};
         a.keys = InputProfile::read({}, a.options);
         a.load(Project::create(540, 360, 144, 1, false));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout desk;
         auto props = desk.make(Panel::Properties);
@@ -1555,7 +1558,7 @@ struct Run {
             }
         auto original = art;
         a.load(std::move(p));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout desk;
         auto props = desk.make(Panel::ToolDetail);
@@ -1747,7 +1750,7 @@ struct Run {
         a.options = {};
         a.keys = InputProfile::read({}, a.options);
         a.load(Project::create(440, 220, 144, 1, true));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         auto& doc = *a.project.active().document;
         auto& d = doc.data;
@@ -1853,7 +1856,7 @@ struct Run {
         a.options = StrokeOptions{};
         a.keys = InputProfile::read({}, a.options);
         a.load(Project::create(440, 220, 144, 1, true));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         auto& doc = *a.project.active().document;
         auto& d = doc.data;
@@ -1914,7 +1917,7 @@ struct Run {
         a.keys = InputProfile::read({}, a.options);
         for (auto& brush : brush::builtins())
             a.keys.add_brush(brush, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(Project::create(520, 300, 144, 1, true));
         a.reset_view();
         StudioLayout layout_;
@@ -2060,7 +2063,7 @@ struct Run {
         a.keys = InputProfile::read({}, a.options);
         for (auto& item : brush::builtins())
             a.keys.add_brush(item, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(Project::create(480, 300, 200, 1, true));
         a.reset_view();
         StudioLayout desk;
@@ -3361,7 +3364,7 @@ struct Run {
         }
         auto activate = [&](auto target) {
             a.project.select_plane(target.first, target.second);
-            a.mode_change(Mode::Stylos);
+            a.resolve_tool();
             a.select_tool(Tool::Pen);
             layout();
             require(a.options.tool == Tool::Pen && a.supports(Tool::Pen), "pen is disabled after switching planes");
@@ -3521,7 +3524,7 @@ struct Run {
         {
             const auto original = a.options;
             const auto tools = a.keys;
-            const auto preferred = a.preferred_tools;
+            const auto preferred = a.preferred_tool;
             const auto pen = brush::builtins().at(0);
             a.keys.add_brush(pen, a.options);
             a.choose_tool(Tool::Ink, pen.id);
@@ -3533,7 +3536,7 @@ struct Run {
                     "unified group shortcut lost the last material pen after erasing");
             a.options = original;
             a.keys = tools;
-            a.preferred_tools = preferred;
+            a.preferred_tool = preferred;
             layout();
         }
         stage = "close view without closing the cut";
@@ -4220,7 +4223,7 @@ struct Run {
         a.keys = InputProfile::read({}, a.options);
         a.choose_layout(StudioLayout::standard());
         a.load(cut());
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.select_tool(Tool::Pen);
         layout();
         wait_for_drawings();
@@ -7055,8 +7058,10 @@ struct Run {
         require(!a.project.modified() && result.drawings().size() == 2 &&
                     result.resolve(animation, 0, 0) == result.drawings()[1].id && result.drawings()[1].picture &&
                     read_file(folder / "A/A0002.png") == raw && read_file(pages.front().file) == first_page &&
-                    fs::is_regular_file(folder / "A/A0002.clip"),
-                "saved paint lost its native clip, scan, or exposure in another timeline");
+                    fs::is_regular_file(folder / "A/A0002.spider") && result.drawings()[1].picture->spider &&
+                    result.drawings()[1].document->data.active_plane()->raster->same_pixels(
+                        *a.project.drawing(second).document->data.active_plane()->raster),
+                "saved scan lost its editable companion, painted pixels, or alternate exposure");
     }
     void sheet_image_fixture() {
         stage = "discover loose sheet images and export a cut";
@@ -7450,6 +7455,278 @@ struct Run {
         a.load(cut());
         layout();
     }
+    void measure_filters(bool all) {
+        stage = "full page filter editing";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        auto drawing = make_document(3507, 2481);
+        auto& pixels = *drawing.active_plane()->raster;
+        for (int y = 0; y < pixels.height; ++y)
+            for (int x = 0; x < pixels.width;) {
+                auto line = pixels.writable_row8(x, y);
+                for (int i = 0; i < line.count; ++i, ++x) {
+                    line.r[i] = std::uint8_t((x / 7) * 9 + y / 3);
+                    line.g[i] = std::uint8_t(x * 2 + y);
+                    line.b[i] = std::uint8_t(y / 7 + x % 17 + 37);
+                    line.a[i] = std::uint8_t(x * 13 + y * 4);
+                }
+            }
+        a.load(Project::picture(std::move(drawing), "Prism", false));
+        layout();
+        wait_for_drawings();
+        layout();
+        auto& doc = *a.project.active().document;
+        ui::Offscreen gpu;
+        auto ms = [](Clock::time_point start) {
+            return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        };
+        double drawing_ms = 0, submit_ms = 0;
+        unsigned draws = 0, lenses = 0;
+        auto present = [&] {
+            auto started = Clock::now();
+            if (a.rebuild)
+                layout();
+            auto current = a.filter_picture(a.project.active_id());
+            require(current && current->compute && current->width == 3507 && current->height == 2481,
+                    "no complete filtered canvas");
+            auto frame = s().paint(1);
+            a.prepare_frame(frame);
+            require(std::ranges::any_of(frame.draws, [&](auto& part) { return part.image == current; }),
+                    "filtered image missing from workspace");
+            drawing_ms = ms(started);
+            gpu.submit(frame);
+            submit_ms = ms(started) - drawing_ms;
+            gpu.wait_idle();
+            draws = frame.draws.size();
+            lenses = std::ranges::count(frame.draws, ui::Primitive::Glass, &ui::Draw::kind);
+        };
+        std::cout << "Workspace " << gpu.driver() << " document=3507x2481 viewport=" << s().viewport().w << "x"
+                  << s().viewport().h << std::endl;
+        const std::array typical{fx::Op::Brightness, fx::Op::HSL,    fx::Op::Gaussian, fx::Op::HighPass,
+                                 fx::Op::Motion,     fx::Op::Median, fx::Op::Border,   fx::Op::Watercolor};
+        // Every filter has a continuously adjustable amount, even if the
+        // algorithm itself only offers a toggle or discrete choices.
+        const auto control = all ? ui::Id(FilterParam + 8 * 3) : ui::Id(FilterParam);
+        for (auto& def : fx::catalog()) {
+            const auto op = def.op;
+            if (!all && std::ranges::find(typical, op) == typical.end())
+                continue;
+            auto& field = def.fields.front();
+            auto opened = Clock::now();
+            a.menu_action("FX/" + std::string(def.key));
+            layout();
+            while (a.filter_task.valid() || (a.filter_editor && a.filter_editor->pending)) {
+                a.poll_filters();
+                if (ms(opened) > 30000)
+                    throw std::runtime_error("filter source timeout");
+                std::this_thread::yield();
+            }
+            require(a.filter_editor && !a.filter_editor->failed, "cannot prepare editor");
+            s().invalidate();
+            present();
+            auto first = ms(opened);
+            auto bounds = s().bounds(control);
+            auto pen = [&](int i) {
+                auto value = field.initial + field.step * (i % (op == fx::Op::Median ? 3 : 5));
+                auto ratio = all ? (15 + i * 2) * .01f : (value - field.low) / (field.high - field.low);
+                return P{bounds.x + 8 + (bounds.w - 16) * ratio, center(bounds).y};
+            };
+            pointer(Input::Down, Device::Pen, pen(0));
+            require(s().captured() == control, "pen failed to capture filter slider");
+            std::vector<double> samples;
+            for (int i = 1; i <= 36; ++i) {
+                auto prior = a.filter_picture(a.project.active_id());
+                auto start = Clock::now();
+                pointer(Input::Move, Device::Pen, pen(i));
+                present();
+                auto elapsed = ms(start);
+                require(a.filter_picture(a.project.active_id()) != prior, "parameter did not reach GPU");
+                if (i > 4)
+                    samples.push_back(elapsed);
+            }
+            auto last = Clock::now();
+            pointer(Input::Move, Device::Pen, pen(37));
+            pointer(Input::Up, Device::Pen, pen(37));
+            present();
+            auto release = ms(last);
+            auto submission = submit_ms, paint = drawing_ms;
+            auto n = draws, optical = lenses;
+            auto apply = Clock::now();
+            click(FilterApply, Device::Mouse);
+            s().invalidate();
+            present();
+            auto commit = ms(apply);
+            std::ranges::sort(samples);
+            std::cout << "workspace " << def.key << " first=" << first << " p50=" << samples[16]
+                      << " p95=" << samples[30] << " release=" << release << " apply=" << commit << " scene=" << paint
+                      << " submit=" << submission << " draws=" << n << " lenses=" << optical << std::endl;
+            require(doc.can_undo(), "missing edit");
+            a.close_filters(false);
+            doc.undo();
+            a.refresh();
+            layout();
+            wait_for_drawings();
+            layout();
+        }
+    }
+    void live_filters() {
+        stage = "live full-size layer effects and editable output";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        auto drawing = make_document(315, 213);
+        auto& paper = *drawing.active_plane()->raster;
+        for (int y = 0; y < 213; ++y)
+            for (int x = 0; x < 315; ++x)
+                paper.set_pixel(x, y, Pixel::rgba8(x % 256, y, 155));
+        a.load(Project::picture(std::move(drawing), "Prism", false));
+        layout();
+        wait_for_drawings();
+        auto& doc = *a.project.active().document;
+        auto settle = [&] {
+            const auto start = Clock::now();
+            while (a.filter_task.valid() || (a.filter_editor && a.filter_editor->pending && a.filter_editor->show)) {
+                a.poll_filters();
+                if (Clock::now() - start > std::chrono::seconds(12))
+                    throw std::runtime_error("preview timeout");
+                std::this_thread::yield();
+            }
+            a.poll_filters();
+            if (a.rebuild)
+                layout();
+        };
+        auto revision = doc.state_generation();
+        auto menu = a.export_menu(true);
+        require(menu.children.front().action == "EXPORT/jpg" && menu.children[4].action == "EXPORT/still",
+                "image export menu");
+        a.menu_action("EXPORT/tga");
+        layout();
+        require(s().contains(84225) && s().contains(84226) && s().contains(84228), "TGA thresholds missing");
+        auto export_view = [&] {
+            a.poll_image_export();
+            if (a.image_preview_work.valid()) {
+                a.image_preview_work.wait();
+                a.poll_image_export();
+            }
+            if (a.rebuild)
+                layout();
+        };
+        export_view();
+        image("export-tga");
+        click(84225);
+        require(!s().contains(84226), "TGA binary controls did not collapse");
+        click(84244);
+        a.menu_action("EXPORT/still");
+        layout();
+        export_view();
+        require(s().contains(84206) && s().get(84206).items.size() >= 8 && s().get(84242).items.size() == 6 &&
+                    s().get(84205).text.find("315 × 213") != std::string::npos,
+                "single output preview or selectors");
+        image("export-png");
+        click(84244);
+        require(!a.image_export && doc.state_generation() == revision, "cancel export touched drawing");
+        require(a.dispatch_shortcut("STUDIO_EXPORT_PNG"), "PNG shortcut was not handled");
+        layout();
+        export_view();
+        require(a.image_export && s().contains(84206) && s().get(84206).value == 0,
+                "shortcut bypassed the PNG output settings");
+        click(84244);
+        a.menu_action("FX/Brightness");
+        layout();
+        settle();
+        require(s().contains(FilterFlyout) && s().contains(FilterParam), "menu did not open parameter controls");
+        auto slider = s().bounds(FilterParam);
+        auto from = center(slider), to = from;
+        to.x += slider.w * .31f;
+        auto shown = a.filter_picture(a.project.active_id());
+        require(shown && shown->width == 315 && shown->height == 213, "preview not at document resolution");
+        pointer(Input::Down, Device::Pen, from);
+        pointer(Input::Move, Device::Pen, to);
+        settle();
+        require(a.filter_picture(a.project.active_id()) != shown && doc.state_generation() == revision &&
+                    doc.data.layers[0].appearance.effects.nodes.empty(),
+                "live slider altered the source or stopped previewing");
+        pointer(Input::Up, Device::Pen, to);
+        click(studio::FilterPreview);
+        require(!a.filter_picture(a.project.active_id()), "before/after switch did not reveal source");
+        click(studio::FilterPreview);
+        settle();
+        image("filter-brightness");
+        click(FilterCancel);
+        require(doc.state_generation() == revision && !doc.can_undo(), "cancel added an undo event");
+        a.menu_action("FX/Invert");
+        layout();
+        settle();
+        require(a.filter_editor && a.filter_editor->draft.nodes.front().op == fx::Op::Invert, "wrong menu action");
+        a.filter_editor->insert(a, fx::Op::Curve);
+        layout();
+        settle();
+        require(s().contains(FilterCurve), "curve missing");
+        auto box = s().bounds(FilterCurve);
+        press_at({box.x + box.w * .48f, box.y + box.h * .25f}, 0, Device::Pen);
+        settle();
+        require(a.filter_editor->draft.nodes.back().stops.size() == 3, "curve point not added");
+        click(FilterStackRow + 3);
+        require(a.filter_editor->draft.nodes.front().op == fx::Op::Curve, "filter order did not change");
+        click(FilterStackRow);
+        require(!a.filter_editor->draft.nodes.front().enabled, "could not disable a filter");
+        click(FilterStackRow);
+        image("filter-stack");
+        click(FilterApply);
+        require(doc.can_undo() && doc.data.layers[0].appearance.effects.nodes.size() == 2 &&
+                    doc.data.active_plane()->raster->pixel(52, 77) == Pixel::rgba8(52, 77, 155),
+                "filter commit baked the source");
+        doc.undo();
+        require(doc.data.layers[0].appearance.effects.nodes.empty() && !doc.can_undo(), "filter edit is not atomic");
+        doc.redo();
+        require(doc.data.layers[0].appearance.effects.nodes.size() == 2, "redo stack");
+        a.refresh();
+        layout();
+        wait_for_drawings();
+        a.poll_filters();
+        a.menu_action("FX/new");
+        layout();
+        settle();
+        click(FilterApply);
+        require(doc.data.layers.size() == 2 && doc.data.layers.back().appearance.effects.adjustment &&
+                    !a.supports(Tool::Pen),
+                "adjustment carrier accepted a pen stroke");
+        doc.undo();
+        require(doc.data.layers.size() == 1, "new adjustment layer undo");
+        a.refresh();
+        layout();
+        wait_for_drawings();
+        a.poll_filters();
+        a.set_compact(true);
+        layout();
+        a.menu_action("FX/Gradient");
+        layout();
+        settle();
+        require(s().contains(FilterPicker), "compact gradient color selection");
+        image("filter-gradient");
+        click(FilterCancel);
+        a.set_compact(false);
+        layout();
+        a.cut_page(CutPage::Single);
+        layout();
+        require(s().get(15906).items.size() == 3 && s().get(15906).items[2] == ".spider" && !a.cut.films.format,
+                "Spider should be an opt-in single format");
+        a.cut.parent = tmp;
+        a.cut.local = false;
+        a.cut.fields[0] = "Fresh";
+        a.cut.fields[3] = "300";
+        a.cut.fields[4] = "207";
+        a.cut.films.format = FilmPicker::spider_format;
+        layout();
+        image("new-spider");
+        click(15904);
+        if (a.opening.valid()) {
+            a.opening.wait();
+            a.idle();
+            layout();
+        }
+        require(fs::is_regular_file(tmp / "Fresh.spider") && Project::open(tmp / "Fresh.spider").spider_file(),
+                "single creator failed to produce a Spider file");
+    }
     void root_artwork() {
         stage = "open JPEG, PSD and CLIP from folder and ZIP roots";
         a.set_compact(false);
@@ -7571,7 +7848,7 @@ struct Run {
                             "root image decoded incorrectly");
                 }
                 auto host = a.session(original)->project.root();
-                auto target = host / (clip || layered ? name : fs::path("Cover.clip"));
+                auto target = host / (clip || layered ? name : fs::path("Cover.spider"));
                 auto old = read_file(host / name);
                 a.choose_tool(Tool::Pen, "pen/normal");
                 layout();
@@ -7619,7 +7896,8 @@ struct Run {
                 else
                     require(read_file(location / name) != old, "did not update the original layered document");
                 auto copy = Project::open(location / target.filename(), a.opts.open);
-                require(copy.editable() && (layered || copy.clip_file()) && (clip == bool(copy.sheet())),
+                require(copy.editable() && (layered || (clip ? copy.clip_file() : copy.spider_file())) &&
+                            (clip == bool(copy.sheet())),
                         "saved image could not be edited after reopening");
                 const auto actual = render_retas_image_base(copy.active().document->data, 32);
                 require(actual.width == expected.width && actual.height == expected.height &&
@@ -7629,7 +7907,7 @@ struct Run {
                 if (!clip && !layered)
                     require(std::ranges::find(a.session(original)->project.image_files(), target) !=
                                 a.session(original)->project.image_files().end(),
-                            "parent gallery did not discover the newly saved CLIP");
+                            "parent gallery did not discover the newly saved Spider file");
                 a.close_session();
                 a.focus_project(original);
                 layout();
@@ -9055,7 +9333,7 @@ struct Run {
         a.options = {};
         a.keys = InputProfile::read({}, a.options);
         a.set_compact(false);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         StudioLayout panels;
         const auto props = panels.make(Panel::Properties);
         panels.dock.dock(props, ui::DockLayout::document, ui::DockEdge::Right, .28f);
@@ -10073,6 +10351,20 @@ struct Run {
             return std::hypot(before.x - now.x, before.y - now.y) < .002 && std::abs(a.paper.w - old_paper.w) < .002 &&
                    std::abs(a.paper.h - old_paper.h) < .002;
         };
+        const auto window = s().viewport();
+        s().resize(window.w - 136, window.h - 78);
+        layout();
+        s().invalidate();
+        s().paint(1);
+        require(aligned(), "shrinking the desktop window rescaled or shifted the drawing");
+        s().resize(window.w + 44, window.h + 36);
+        layout();
+        s().invalidate();
+        s().paint(1);
+        require(aligned(), "expanding the desktop window changed the brush mapping");
+        s().resize(window.w, window.h);
+        layout();
+        s().paint(1);
         key(Key::Tab);
         require(a.hide_panels && aligned() && s().hit(at) == Canvas, "Tab failed to uncover the same area");
         image("canvas-focused");
@@ -10967,6 +11259,15 @@ struct Run {
         click(entry(20405));
         require(!a.panels.layout.panels.at(light).light_expanded && s().bounds(entry(18456)).h >= 40,
                 "collapsed controls hid the inbetween action");
+        const auto compact_height = s().bounds(entry(18466)).h;
+        click(entry(18475));
+        require(!a.panels.control(light, 18467) && s().bounds(entry(18466)).h > compact_height,
+                "compact shared list still occupied its previous height");
+        click(entry(18474));
+        require(!a.panels.control(light, 18466) && s().contains(entry(18474)) && s().contains(entry(18475)),
+                "compact table headers disappeared while folded");
+        click(entry(18475));
+        click(entry(18474));
         stage = "resize a compact light table";
         auto sizer = entry(PanelSizer);
         auto parent = s().get(sizer).parent;
@@ -15525,7 +15826,7 @@ struct Run {
         a.set_compact(false);
         a.hide_panels = false;
         a.keys = InputProfile::read({}, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         StudioLayout desk;
         auto view = desk.make(Panel::Layers);
         desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .27f);
@@ -15550,7 +15851,9 @@ struct Run {
         };
         auto row = [&](const char* k) -> Id {
             for (auto& [_, id] : a.panels.controls.at(view))
-                if (s().get(id).tip == tr(k) || s().get(id).accessible_name == tr(k))
+                if (s().get(id).tip == tr(k) || s().get(id).accessible_name == tr(k) ||
+                    (std::string_view(k) == "layers.drag_owner" &&
+                     s().get(id).tip.ends_with("  ·  " + tr("layers.drag_owner"))))
                     return id;
             return 0;
         };
@@ -15685,9 +15988,9 @@ struct Run {
         a.hide_panels = false;
         a.options = StrokeOptions{};
         a.keys = InputProfile::read({}, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(Project::create(320, 200, 144, 1, false));
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.reset_view();
         StudioLayout desk;
         auto layers = desk.make(Panel::Layers);
@@ -15976,7 +16279,7 @@ struct Run {
             a.keys.add_brush(item, a.options);
         a.load(Project::create(320, 200, 144, 1, true));
         a.choose_layout(StudioLayout::standard());
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.set_compact(true);
         a.reset_view();
         auto& doc = *a.project.active().document;
@@ -16053,7 +16356,7 @@ struct Run {
         a.hide_panels = false;
         a.options = StrokeOptions{};
         a.keys = InputProfile::read({}, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(Project::create(350, 200, 144, 1, false));
         a.reset_view();
         StudioLayout desk;
@@ -16286,7 +16589,7 @@ struct Run {
         stage = "editing gradient stops on an existing drawing pen";
         a.load(Project::create(350, 200, 144, 1, false));
         a.reset_view();
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.choose_tool(Tool::Pen, "pen/thin");
         layout();
         wait_for_drawings();
@@ -16349,7 +16652,7 @@ struct Run {
         a.load(Project::create(320, 180, 144, 1, true));
         a.reset_view();
         a.choose_layout(StudioLayout::standard());
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.choose_tool(Tool::Pen, "pen/thin");
         layout();
         wait_for_drawings();
@@ -17592,7 +17895,7 @@ struct Run {
         const auto bindings = a.keys;
         auto old_options = a.options;
         a.set_compact(false);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(Project::create(420, 240, 144, 1, false));
         a.keys = InputProfile::read({}, a.options);
         for (auto preset : brush::builtins())
@@ -18290,7 +18593,7 @@ struct Run {
         stage = "apply vector art to a shadow boundary";
         a.set_compact(false);
         a.keys = InputProfile::read({}, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         auto desk = StudioLayout{};
         auto view = desk.make(Panel::Layers);
         desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .27f);
@@ -18387,7 +18690,7 @@ struct Run {
                 const auto& cell = s().get(real);
                 if (cell.parent != port || cell.kind != ui::Kind::Button)
                     continue;
-                if (cell.tip == tr("layers.drag_owner"))
+                if (cell.tip.ends_with("  ·  " + tr("layers.drag_owner")))
                     owners.push_back(s().bounds(real));
                 else if (cell.accessible_name.starts_with("1."))
                     planes.push_back(s().bounds(real));
@@ -19284,7 +19587,7 @@ struct Run {
         a.hide_panels = false;
         a.options = StrokeOptions{};
         a.keys = InputProfile::read({}, a.options);
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.load(cut());
         a.reset_view();
         StudioLayout desk;
@@ -19941,7 +20244,7 @@ struct Run {
         a.set_compact(false);
         a.hide_panels = false;
         a.choose_layout(StudioLayout::standard());
-        a.mode_change(Mode::Stylos);
+        a.resolve_tool();
         a.options = {};
         a.keys = InputProfile::read({}, a.options);
         a.preferences_.history = {};
@@ -20562,6 +20865,17 @@ struct Run {
         a.choose_layout(std::move(layout_only));
         layout();
         auto field = [&](ui::Id local_id) { return a.panels.control(table, local_id).value(); };
+        auto height = s().bounds(field(18467)).h;
+        click(field(18474), Device::Pen);
+        require(!a.panels.control(table, 18466) && s().bounds(field(18467)).h > height &&
+                    a.project.references(ReferenceScope::Drawing) == mapped,
+                "folding per-cel table lost data or did not free space");
+        click(field(18475));
+        require(!a.panels.control(table, 18466) && !a.panels.control(table, 18467),
+                "second table could not fold independently");
+        click(field(18474));
+        require(s().bounds(field(18466)).h > height, "expanding per-cel table did not reclaim space");
+        click(field(18475));
         const ui::Id row = ui::Id{1} << 40;
         auto drag = [&](P from, P to) {
             pointer(Input::Down, Device::Touch, from);
@@ -20830,6 +21144,9 @@ int main(int argc, char** argv) {
         const bool on_objects = argc == 4 && std::string_view(argv[2]) == "--objects";
         const bool on_views = (argc == 4 || argc == 5) && std::string_view(argv[2]) == "--view-tools";
         const bool on_catalog = argc == 4 && std::string_view(argv[2]) == "--catalog";
+        const bool all_filters = argc == 4 && std::string_view(argv[2]) == "--filter-matrix";
+        const bool measure_filters = all_filters || (argc == 4 && std::string_view(argv[2]) == "--filter-interaction");
+        const bool on_filters = argc == 4 && std::string_view(argv[2]) == "--filters";
         const bool on_files = argc == 4 && std::string_view(argv[2]) == "--files";
         const bool on_text = argc == 4 && std::string_view(argv[2]) == "--text";
         const bool on_paths = argc == 4 && std::string_view(argv[2]) == "--paths";
@@ -20861,9 +21178,9 @@ int main(int argc, char** argv) {
               (on_edits && argc == 3) || on_dual                     ? fs::path{}
               : on_sheet || on_links                                 ? fs::path(argv[5])
               : on_pages || on_proof || on_clip_media || on_material ? fs::path(argv[4])
-              : on_open_ui || on_play_ui || on_controls || on_orbs || on_sut || on_tools || on_vectors || on_views || on_objects ||
-                      on_erasers || on_workspace || on_desk || on_stage || on_edits || on_files || on_detail ||
-                      on_catalog || on_paths || on_text
+              : on_open_ui || on_play_ui || on_controls || on_orbs || on_sut || on_tools || on_vectors || on_views ||
+                      on_objects || on_erasers || on_workspace || on_desk || on_stage || on_edits || on_filters ||
+                      measure_filters || on_files || on_detail || on_catalog || on_paths || on_text
                   ? fs::path(argv[3])
               : !o.brushes.empty()     ? fs::path(argv[4])
               : argc > 2 && !on_sample ? fs::path(argv[2])
@@ -20995,6 +21312,10 @@ int main(int argc, char** argv) {
                     r.layer_motion();
                     r.light_properties();
                     r.material_layers();
+                } else if (measure_filters) {
+                    r.measure_filters(all_filters);
+                } else if (on_filters) {
+                    r.live_filters();
                 } else if (on_files) {
                     r.moved_recent();
                     r.root_artwork();

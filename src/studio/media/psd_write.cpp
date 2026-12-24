@@ -1,4 +1,7 @@
 #include "psd_preview.hpp"
+#include "psd_effects.hpp"
+#include "bake.hpp"
+#include "../../canvas/parallel.hpp"
 #include "../../document/layer_groups.hpp"
 #include "../../io/image/psd_source.hpp"
 #include "../paths.hpp"
@@ -27,21 +30,36 @@ void tagged(Writer& out, std::string_view key, const Writer& value, bool wide = 
     if (value.data.size() % 2)
         out.u8(0);
 }
-void resources(Writer& out, std::span<const std::uint8_t> original, double dpi) {
+void resources(Writer& out, std::span<const std::uint8_t> original, double dpi, std::span<const std::uint8_t> profile,
+               const DocumentData& doc, std::span<const std::uint8_t> layers) {
     Reader src(original);
-    src.take(26);
-    src.section();
-    auto old = src.section();
+    if (!original.empty()) {
+        src.take(26);
+        src.section();
+    }
+    auto old = original.empty() ? Reader({}) : src.section();
     Writer kept;
+    if (!profile.empty()) {
+        require(profile.size() <= UINT32_MAX);
+        kept.raw(ascii("8BIM"));
+        kept.u16(1039);
+        kept.u16(0);
+        kept.section(profile);
+        if (profile.size() & 1)
+            kept.u8(0);
+    }
     while (old.remaining()) {
         auto start = old.offset();
         require(old.u32() == 0x3842494d);
         auto type = old.u16();
         auto count = unsigned(old.u8()) + 1;
-        old.take(count - 1 + (count % 2));
+        auto label = old.take(count - 1);
+        old.take(count % 2);
         auto length = old.u32();
-        old.take(length);
+        auto contents = old.take(length);
         old.take(length % 2);
+        if (psd_fx::ours(type, label, contents))
+            continue;
         // Retain ICC, EXIF, IPTC and other unrelated resources. A stale
         // embedded thumbnail would hide the edits in file previews.
         if (type != 1005 && type != 1033 && type != 1036)
@@ -57,6 +75,8 @@ void resources(Writer& out, std::span<const std::uint8_t> original, double dpi) 
         kept.u16(1);
         kept.u16(1);
     }
+    if (!original.empty())
+        psd_fx::write(kept, doc, layers);
     out.section(kept.data);
 }
 Bytes samples(const Raster& image, int channel, unsigned bits) {
@@ -98,21 +118,16 @@ struct Layers {
     unsigned bits;
     NativePreferenceEncoding encoding;
     Writer records, pixels;
-    void channel(int id, const Raster* image) {
-        records.u16(std::uint16_t(id));
-        if (!image) {
-            records.integer(2, large ? 8 : 4);
-            pixels.u16(0);
-            return;
-        }
+    Bytes channel(int id, const Raster* image) const {
+        if (!image)
+            return {};
         auto data = samples(*image, id, bits);
         auto length = compressBound(uLong(data.size()));
         require(length >= data.size() && length <= UINT32_MAX - 2);
         Bytes buffer(length);
         require(compress2(buffer.data(), &length, data.data(), uLong(data.size()), Z_BEST_SPEED) == Z_OK);
-        records.integer(length + 2, large ? 8 : 4);
-        pixels.u16(2);
-        pixels.raw(std::span(buffer).first(length));
+        buffer.resize(length);
+        return buffer;
     }
     void record(const std::string& name, const Layer* layer, std::uint8_t blend, unsigned opacity, bool visible,
                 unsigned section = 0) {
@@ -135,10 +150,17 @@ struct Layers {
         records.i32(y + (image ? image->height : 0));
         records.i32(x + (image ? image->width : 0));
         records.u16(mask ? 5 : 4);
-        for (int id : {-1, 0, 1, 2})
-            channel(id, image);
-        if (mask)
-            channel(-2, mask);
+        constexpr int ids[]{-1, 0, 1, 2, -2};
+        std::array<Bytes, 5> channels{};
+        unsigned count = mask ? 5 : 4;
+        canvas::parallel_tiles(count, image && std::size_t(image->width) * image->height >= 65536, {},
+                               [&](auto i) { channels[i] = channel(ids[i], i == 4 ? mask : image); });
+        for (unsigned i = 0; i < count; ++i) {
+            records.u16(std::uint16_t(ids[i]));
+            records.integer(channels[i].size() + 2, large ? 8 : 4);
+            pixels.u16(channels[i].empty() ? 0 : 2);
+            pixels.raw(channels[i]);
+        }
         records.raw(ascii("8BIM"));
         auto key = psd_blend_key(blend);
         records.raw(ascii(key == "pass" ? "norm" : key));
@@ -201,8 +223,13 @@ struct Layers {
 };
 }  // namespace
 
-Bytes write_psd(const DocumentData& doc, std::span<const std::uint8_t> original, NativePreferenceEncoding code) {
-    const auto source = psd_detail::read(original);
+static Bytes write_document(const DocumentData& doc, std::span<const std::uint8_t> original,
+                            NativePreferenceEncoding code, std::span<const std::uint8_t> profile) {
+    auto source = psd_detail::Psd{};
+    if (!original.empty())
+        source = psd_detail::read(original);
+    else
+        source.bits = 8;
     const bool large = source.large;
     const int width = doc.base.width(), height = doc.base.height(), limit = large ? 300000 : 30000;
     const auto count = doc.layers.size() + 2 * doc.groups.size();
@@ -219,7 +246,6 @@ Bytes write_psd(const DocumentData& doc, std::span<const std::uint8_t> original,
     out.u16(bits);
     out.u16(3);
     out.u32(0);
-    resources(out, original, doc.base.dpi);
     {
         Layers layers{large, bits, code, Writer(), Writer()};
         // Negative layer count identifies a merged transparency channel.
@@ -241,14 +267,31 @@ Bytes write_psd(const DocumentData& doc, std::span<const std::uint8_t> original,
             block(mask, info.data, large);
             mask.u32(0);
         }
+        resources(out, original, doc.base.dpi, profile, doc, mask.data);
         block(out, mask.data, large);
     }
-    auto composite = doc.composite(bits * 4);
+    auto composite = [&] {
+        if (!fx::attached(doc))
+            return doc.composite(bits * 4);
+        auto clean = doc;
+        for (auto& layer : clean.layers)
+            layer.appearance.effects = {};
+        for (auto& folder : clean.groups)
+            folder.effects = {};
+        return clean.composite(bits * 4);
+    }();
     out.u16(0);
     for (auto channel : {0, 1, 2, -1})
         out.raw(samples(composite, channel, bits));
     auto parsed = psd_detail::read(out.data);
     require(parsed.layers.size() == count && parsed.height == height && parsed.width == width);
     return std::move(out.data);
+}
+Bytes write_psd(const DocumentData& doc, std::span<const std::uint8_t> original, NativePreferenceEncoding code) {
+    require(!original.empty());
+    return write_document(doc, original, code, {});
+}
+Bytes export_psd(const DocumentData& doc, NativePreferenceEncoding code, std::span<const std::uint8_t> profile) {
+    return write_document(bake_export(doc, DeliveryKind::Photoshop, code), {}, code, profile);
 }
 }  // namespace retas::studio::media

@@ -1,4 +1,6 @@
 #include "finish_export.hpp"
+#include "../media/bake.hpp"
+#include "../../io/cel/attached_effects.hpp"
 #include "../drawing_planes.hpp"
 #include "../render/lettering.hpp"
 #include "../../vector/edit/vector_line_paint_convert.hpp"
@@ -264,6 +266,8 @@ DocumentData prepare_art(DocumentData data, const Style& style, bool margins, Na
                (l.family == 0x40020000 && !included(style, C::VanishingPoint));
     });
     lettering::prepare(data, enc);
+    if (fx::attached(data))
+        data = media::bake_export(std::move(data), media::DeliveryKind::Drawing, enc, stop);
     std::set<std::size_t> text_layers;
     for (auto& l : data.layers)
         if (l.family == lettering::normal || l.family == lettering::indication) {

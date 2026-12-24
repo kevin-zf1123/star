@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+// One tap contributes to four adjacent convolutions. Off-support
+// coefficients are zero. No workgroup memory or intermediate readback.
+void writeResult(ivec2 at,vec4 sum){
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    vec4 v=255.*straight(sum,Q.x);
+    if(kind==7){
+        vec4 ref=original(at);
+        vec3 diff=ref.rgb-quantize(v).rgb;
+        v=vec4(op==27?128.+diff:ref.rgb+step(vec3(P.z),abs(diff))*diff*P.y*.01,ref.a);
+    }
+    storePixel(at,v);
+}
+void main(){
+    ivec2 axis=kind==5?ivec2(1,0):ivec2(0,1);
+    ivec2 first=point*(ivec2(1)+3*axis);
+    if(any(greaterThanEqual(first,sizeXY)))return;
+    vec4 a=vec4(0),b=vec4(0),c=vec4(0),d=vec4(0);
+    #define W(x) float(params.lut[abs(x)>>2][abs(x)&3])
+    #define ADD(I) { vec4 t=premultiply(texelFetch(source,clipped(first+I*axis),0)); a+=t*W(I); b+=t*W(I-1); c+=t*W(I-2); d+=t*W(I-3); }
+    if(P.x>=9.){ADD(-9) ADD(12)}
+    if(P.x>=8.){ADD(-8) ADD(11)}
+    if(P.x>=7.){ADD(-7) ADD(10)}
+    if(P.x>=6.){ADD(-6) ADD(9)}
+    ADD(-5) ADD(-4) ADD(-3) ADD(-2) ADD(-1) ADD(0) ADD(1)
+    ADD(2) ADD(3) ADD(4) ADD(5) ADD(6) ADD(7) ADD(8)
+    #undef ADD
+    #undef W
+    writeResult(first,a);writeResult(first+axis,b);
+    writeResult(first+2*axis,c);writeResult(first+3*axis,d);
+}

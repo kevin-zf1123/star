@@ -36,7 +36,7 @@ std::string App::project_label(const ProjectSession& s) const {
         name = p.active().name;
     if (name.empty())
         name = tr("cut.untitled");
-    if (p.packed() || (p.clip_file() && !p.source_path().empty())) {
+    if (p.packed() || ((p.clip_file() || p.spider_file()) && !p.source_path().empty())) {
         const auto archive = utf8(p.source_path().filename());
         name = name == utf8(p.source_path().stem()) ? archive : name + " [" + archive + "]";
     } else if (p.working_cut())
@@ -287,7 +287,8 @@ void App::open_canvas(BrowserItem item, CanvasTarget target, std::shared_ptr<voi
     if (item.serial) {
         auto& owner = session(item.serial)->project;
         if (owner.packed()) {
-            if (media::editable_image(item.file) || ascii_lower(utf8(item.file.extension())) == ".clip")
+            if (media::editable_image(item.file) || ascii_lower(utf8(item.file.extension())) == ".clip" ||
+                ascii_lower(utf8(item.file.extension())) == ".spider")
                 member = owner.package_lease();
             else
                 lease = owner.package_lease();
@@ -597,7 +598,7 @@ void App::main_document_tabs(Box b) {
     const auto first = std::min(ids.size() - count, index > count / 2 ? index - count / 2 : 0);
     const float width = std::min(206.f, room / count);
     ui::Widget bar{DocumentTabBar, 0, Kind::Group, b};
-    bar.paint = [this](auto& p, Box r) { p.box(r, ui::palette(scene().theme()).panel, 6); };
+    bar.paint = [this](auto& p, Box r) { p.control(r, ui::palette(scene().theme()).panel, 12); };
     put(std::move(bar));
     if (overflow) {
         icon(
@@ -883,7 +884,7 @@ void App::passive_document(Id view, Box area) {
             }
             return;
         }
-        if (wallpaper.image) {
+        if (wallpaper.image && !root) {
             const bool shared = !panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
             auto background = clipped.clipped(r);
             paint_background(background, shared ? scene().viewport() : r);

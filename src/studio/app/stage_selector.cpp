@@ -725,7 +725,7 @@ void App::stage_select_panel() {
                            Align::Left);
                 } else {
                     if (item.branch)
-                        glyph(p, {start, line.y, 23, line.h}, item.expanded ? Glyph::Down : Glyph::Forward, c.secondary,
+                        glyph(p, {start, line.y, 23, line.h}, item.expanded ? Glyph::Down : Glyph::Expand, c.secondary,
                               13);
                     start += item.branch ? 23 : 6;
                     Rect box{start + 1, line.y + 8, 17, 17};
@@ -841,7 +841,7 @@ void App::stage_select_panel() {
                     stage_selector->apply_camera = !stage_selector->apply_camera;
                     rebuild = true;
                 },
-                pop.tree.camera() != nullptr);
+                pop.tree.camera() != nullptr, {}, 0, Glyph::CinemaCamera);
         else
             button(
                 StageGrouping, StageSelect, {10, h - 42, std::min(195.f, w - 128), 32}, tr("stage.selectGroup"),

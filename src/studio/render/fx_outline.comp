@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define FX_WIDTH 32
+#include "fx_common.glsl"
+shared float coverage[40*24];
+// Reflect a circular stencil across both axes. Each squared distance
+// has one weight, including the fractional support at the edge.
+float across(int c,int d){return max(coverage[c-d],coverage[c+d]);}
+float diag(int c,int x,int y){return max(across(c,x+40*y),across(c,x-40*y));}
+float diagEight(int c,int x,int y){return max(diag(c,x,y),diag(c,y,x));}
+float crossAt(int c,int r){return max(across(c,r),across(c,40*r));}
+void main(){
+    ivec2 first=ivec2(gl_WorkGroupID.xy)*ivec2(32,16)-4;
+    int index=int(gl_LocalInvocationIndex);
+    if(index<240){
+        int x=(index%20)*2,y=(index/20)*2;
+        vec2 uv=vec2(first+ivec2(x,y)+1)/vec2(sizeXY);
+        vec4 v=textureGather(source,uv,3);
+        int n=y*40+x;
+        coverage[n]=v.w;coverage[n+1]=v.z;
+        coverage[n+40]=v.x;coverage[n+41]=v.y;
+    }
+    barrier();
+    for(int row=0;row<=8;row+=8){
+    ivec2 at=first+4+ivec2(gl_LocalInvocationID.xy)+ivec2(0,row);
+    if(any(greaterThanEqual(at,sizeXY)))return;
+    int c=(int(gl_LocalInvocationID.y)+4+row)*40+int(gl_LocalInvocationID.x+4u);
+    vec4 t=sampleAt(at);
+    float peak=coverage[c]*uintBitsToFloat(params.lut[0].x);
+    #define RING(D,V) peak=max(peak,(V)*uintBitsToFloat(params.lut[D>>2][D&3]));
+    RING(1,crossAt(c,1)) RING(2,diag(c,1,1))
+    if(P.x>1.49){
+        RING(4,crossAt(c,2)) RING(5,diagEight(c,1,2)) RING(8,diag(c,2,2))
+        if(P.x>2.49){
+            RING(9,crossAt(c,3)) RING(10,diagEight(c,1,3)) RING(13,diagEight(c,2,3)) RING(18,diag(c,3,3))
+            if(P.x>3.49){
+                RING(16,crossAt(c,4)) RING(17,diagEight(c,1,4)) RING(20,diagEight(c,2,4))
+            }
+        }
+    }
+    #undef RING
+    float b=peak*(255.-t.a);
+    vec4 color=t.a+b>0.?vec4((t.rgb*t.a+P.yzw*b)/(t.a+b),t.a+b):t;
+    storePixel(at,color);
+    }
+}

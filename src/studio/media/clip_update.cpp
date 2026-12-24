@@ -3,6 +3,7 @@
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
 #include "clip_look.hpp"
+#include "clip_effects.hpp"
 #include "clip_media_write.hpp"
 #include "clip_output.hpp"
 #include "clip_tiles.hpp"
@@ -375,7 +376,7 @@ class NativeWriter {
                                -native.offset_x, -native.offset_y, id) == 1);
             refresh_preview = true;
         }
-        updated.remember(layer, entry.address, unchanged ? native.fill : nullptr);
+        updated.remember(layer, entry.address, unchanged ? native.fill : nullptr, native.native);
     }
     bool under(Id child, Id parent) const {
         for (std::size_t depth = 0; depth < input.nodes.size(); ++depth) {
@@ -1714,6 +1715,7 @@ public:
         }
         extend_composition();
         refresh_preview |= write_track_looks(file, updated, &chunks);
+        write_layer_graphs(file, updated, &chunks);
         preview();
         new_brushes.finish();
         if (book.light_table && (book.light_changed || first_cel || resized))

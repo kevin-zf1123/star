@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+vec4 readWeight(ivec2 at){
+    return premultiply(sampleAt(at));
+}
+void main(){
+    bool horizontal=kind==5;
+    int n=int(params.options.w);
+    ivec2 axis=horizontal?ivec2(1,0):ivec2(0,1);
+    ivec2 pos=point*(ivec2(1)+(n-1)*axis);
+    if(any(greaterThanEqual(pos,sizeXY)))return;
+    int radius=int(P.x);
+    int count=2*radius+1;
+    int lengthRun=min(n,horizontal?sizeXY.x-pos.x:sizeXY.y-pos.y);
+    vec4 sum=vec4(0);
+    for(int k=-radius;k<=radius;++k)sum+=readWeight(pos+axis*k);
+    for(int j=0;j<lengthRun;++j){
+        storePixel(pos,straight(sum,float(count)));
+        sum+=readWeight(pos+axis*(radius+1))-readWeight(pos-axis*radius);
+        pos+=axis;
+    }
+}

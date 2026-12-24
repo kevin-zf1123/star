@@ -7,6 +7,7 @@
 #include "clip_layout.hpp"
 #include "clip_light.hpp"
 #include "clip_look.hpp"
+#include "clip_effects.hpp"
 #include "clip_timing.hpp"
 #include "media/clip_media.hpp"
 #include "media/projected_image.hpp"
@@ -24,6 +25,7 @@ struct Source {
     ReaderState state;
     explicit Source(const fs::path& path) : chunks(path), db(database(chunks)), state(chunks, db.get()) {
         state.load();
+        read_layer_graphs(state);
     }
 };
 std::string uuid(const Bytes& bytes) {
@@ -346,6 +348,8 @@ struct Renderer {
         dst.common.name = opt.name;
         dst.pixels_changed = true;
         auto& target = *dst.raster;
+        if (l.type == 4098)
+            return layer;
         if (l.type == 1584) {
             layer.appearance.purpose = LayerAppearance::Purpose::SolidFill;
             auto c = Pixel::rgba8(l.color[0], l.color[1], l.color[2]);
@@ -354,7 +358,7 @@ struct Renderer {
                     target.set_pixel(x, y, c);
             return layer;
         }
-        if (!l.raster && !l.embedded)
+        if (!l.raster && !l.embedded && !l.fill)
             return layer;
         if (l.embedded) {
             const auto grid = file.raster(l.embedded);
@@ -371,8 +375,12 @@ struct Renderer {
             return layer;
         }
         read_pixels(file, l, target);
-        if (l.type == 2)
-            layer.appearance.purpose = LayerAppearance::Purpose::Gradient;
+        if (l.type == 2) {
+            layer.appearance.purpose = l.fill && solid_fill(*l.fill) ? LayerAppearance::Purpose::SolidFill
+                                                                     : LayerAppearance::Purpose::Gradient;
+            if (l.fill && target.tiles.empty())
+                project_fill(*l.fill, target);
+        }
         return layer;
     }
     DocumentData film(Id owner, bool select_visible = false, ClipLayout* layout = nullptr, Id track = 0,
@@ -446,16 +454,22 @@ struct Renderer {
             style.label = node.label;
             style.lock_alpha = node.alpha_lock;
             style.draft = node.draft;
+            if (!raw_vector) {
+                style.effects = node.effects;
+                style.source_id = node.source_id;
+            }
             if (!raw_vector && node.mask) {
                 style.mask = read_mask(file, node);
                 style.mask_enabled = node.use_mask;
+                style.mask_source = node.mask_source;
+                style.mask_inverted = node.inverted_mask;
             }
         }
         folders::rebuild_effects(data);
         if (layout) {
             for (std::size_t i = 0; i < art.size(); ++i)
                 layout->remember(data.layers[i], {art[i].id, owner, track ? track : owner},
-                                 file.nodes.at(art[i].id).fill);
+                                 file.nodes.at(art[i].id).fill, file.nodes.at(art[i].id).native);
             for (const auto& group : data.groups)
                 layout->folders[{owner, group.id}] = {Id(group.id), group};
         }

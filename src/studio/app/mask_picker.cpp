@@ -29,7 +29,7 @@ std::string mask_name(App& app, const MaskChoice& source) {
     return tr("matte.unavailable");
 }
 }  // namespace
-void App::choose_mask() {
+void App::choose_mask(fx::Target effect) {
     if (!project.editable() || gesture || helper_drag || free_transform || motion)
         return;
     if (masks.busy()) {
@@ -43,12 +43,15 @@ void App::choose_mask() {
     if (l.opaque || l.common.flags[0])
         return;
     MaskPicker pick;
-    pick.choices = mask_choices(project, project.active_id(), d.current_layer);
+    pick.choices = mask_choices(project, project.active_id(), d.current_layer, effect.group);
     if (pick.choices.empty()) {
         message(tr("matte.needSource"));
         return;
     }
-    const auto& stored = l.appearance.mask_source;
+    const auto* node = effect_at(d, d.current_layer, effect);
+    if (effect && !node)
+        return;
+    const auto& stored = node ? node->mask_source : l.appearance.mask_source;
     auto index = std::size_t{};
     if (stored) {
         for (std::size_t i = 0; i < pick.choices.size(); ++i) {
@@ -61,8 +64,12 @@ void App::choose_mask() {
         }
     }
     pick.index = index;
-    pick.edit = {project.key(project.active_id()), l.common.runtime_identity, pick.choices[index],
-                 bool(stored && l.appearance.mask_inverted), true};
+    pick.edit = {project.key(project.active_id()),
+                 l.common.runtime_identity,
+                 pick.choices[index],
+                 bool(stored && (node ? node->mask_inverted : l.appearance.mask_inverted)),
+                 true,
+                 effect};
     pick.type = unsigned(pick.edit.source.link.kind);
     if (stored)
         pick.edit.source.link.channel = stored->channel;
@@ -162,7 +169,8 @@ void App::mask_dialog(ui::Rect screen) {
         m.edit.live);
     label(27409, 27401, {11, 173, span, 41}, tr(m.edit.live ? "matte.followHelp" : "matte.singleHelp"), 12);
     label(27410, 27401, {11, 211, span, 38}, tr("matte.lumaHelp"), 12);
-    if (project.active().document->data.layers.at(project.active().document->data.current_layer).appearance.mask)
+    if (!m.edit.effect &&
+        project.active().document->data.layers.at(project.active().document->data.current_layer).appearance.mask)
         label(27411, 27401, {11, 250, span, 28}, tr("matte.replace"), 12);
     scene().set_vertical_scroll(27401, 280, 0);
     button(27412, Dlg, {12, h - 46, (w - 30) / 2, 35}, tr("dialogs.cancel"), close);

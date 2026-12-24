@@ -28,7 +28,8 @@ using Rgba = std::span<const std::uint8_t>;
 
 media::MovieFormat format_of(const fs::path& file) {
     const auto ext = ascii_lower(utf8(file.extension()));
-    for (auto format : {media::MovieFormat::Mp4, media::MovieFormat::Avi, media::MovieFormat::Mkv})
+    for (auto format : {media::MovieFormat::Mp4, media::MovieFormat::Avi, media::MovieFormat::Mkv,
+                        media::MovieFormat::Gif, media::MovieFormat::APng, media::MovieFormat::WebP})
         if (ext == media::movie_extension(format))
             return format;
     throw std::invalid_argument("movie.format_error");
@@ -226,6 +227,7 @@ MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> trac
     const auto source = options.timeline ? MotionSource::Display : MotionSource::Authored;
     job.artwork = MotionPlan::capture(p, tracks, first, last, true, source, styles, preview);
     job.show_shadow = options.show_shadow;
+    job.output = options.output;
     job.stage = options.timeline && preview ? *preview : p.stage();
     job.paper_width = p.active_id() ? p.active().document->data.base.width() : job.artwork.result.width;
     job.paper_height = p.active_id() ? p.active().document->data.base.height() : job.artwork.result.height;
@@ -241,7 +243,7 @@ MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> trac
     job.title = p.cut_name();
     job.cache = std::move(store);
     for (auto& clip : p.media().tracks()) {
-        if (options.sound && clip.info.audio && !clip.muted && clip.gain > 0)
+        if (!media::animation(options.format) && options.sound && clip.info.audio && !clip.muted && clip.gain > 0)
             job.sound.push_back(clip);
         if (options.underlay && clip.info.video() && clip.opacity > 0 && clip.view == MediaView::Underlay) {
             const auto* node = job.stage.video(clip.id);
@@ -295,8 +297,9 @@ fs::path MoviePlan::write(const MovieTarget& target, MovieStatus& status, const 
     const auto first = result.first;
     const ThumbnailRequest full{result.width, result.height, true, false, needs_alpha(), show_shadow};
     media::MovieSpec spec{result.width, result.height, fps, result.frames.size()};
+    spec.output = output;
     Mix mix;
-    if (!sound.empty())
+    if (!media::animation(format) && !sound.empty())
         spec.audio = [&](std::size_t local) { return mix.read(sound, first + local, fps); };
     auto output = media::movie_writer(staging.file, format, spec, stop);
     // Rendering unique exposures out of order would require retaining the

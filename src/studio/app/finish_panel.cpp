@@ -185,6 +185,8 @@ void App::start_finish() {
         if (d.parent.empty())
             throw std::runtime_error("finish.choose");
         auto dest = d.parent / cut_io::component(d.name);
+        if (d.draft.zip && ascii_lower(utf8(dest.extension())) != ".zip")
+            dest += ".zip";
         if (fs::symlink_status(dest).type() != fs::file_type::not_found)
             throw std::runtime_error("finish.exists");
         if (project.sheet() && d.draft.core_sheet && project.sheet()->data().general.frame_count < 4)
@@ -516,7 +518,11 @@ void App::finish_panel(Rect v) {
                          o.interlaced = bool(n & 2);
                      });
         }
-        label(23812, body, {2, 160, width, 31}, tr("finish.targets"), 15);
+        label(23812, body, {2, 160, half, 31}, tr("finish.targets"), 15);
+        dropdown(23878, body, {other, 160, half, 31}, {tr("save.folder"), "ZIP"}, o.zip, [this](std::size_t i) {
+            finishing.draft.zip = i == 1;
+            rebuild = true;
+        });
         for (unsigned i = 0; i < 4; ++i) {
             float x = (i % 2) * other, y = 197 + 43 * (i / 2);
             const auto reserve = std::min(79.f, half * .39f);

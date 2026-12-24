@@ -1,5 +1,7 @@
 #include "retas/studio/project.hpp"
 #include "../media/clip_layout.hpp"
+#include "../media/spider.hpp"
+#include "../media/bake.hpp"
 #include "../media/clip_source.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
@@ -67,6 +69,14 @@ std::vector<MediaClip> native_media(const std::vector<MediaClip>& inputs) {
 
 std::shared_ptr<const PictureEdit> cut_io::picture_snapshot(const PictureEdit& before, DocumentData data,
                                                             NativePreferenceEncoding code, const ColorProfile& color) {
+    if (ascii_lower(utf8(before.file.extension())) == ".spider") {
+        media::SpiderInfo meta;
+        meta.encoding = code;
+        meta.name = utf8(before.file.stem());
+        meta.profile = color;
+        auto file = std::make_shared<const media::SpiderFile>(media::encode_spider(data, meta, before.spider.get()));
+        return std::make_shared<const PictureEdit>(PictureEdit{before.file, file->bytes, {}, {}, std::move(file)});
+    }
     ImportedAnimation book;
     book.name = utf8(before.file.stem());
     book.color = color;
@@ -152,6 +162,8 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
                                            source_file = clip_bytes_, member = member_package_, original,
                                            replace_current, code = encoding()]() mutable {
         std::shared_ptr<const Bytes> output;
+        if (!result.working)
+            media::bake_clip(book, code);
         auto instances = separate_cels(book, layout.get());
         if (result.working) {
             result.media = references.clip_snapshot();
@@ -192,7 +204,7 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
 }
 
 void Project::finish_clip(CutDelivery result) {
-    if (!result.working || !result.clip_bytes)
+    if (!result.working || (!result.clip_bytes && !result.spider))
         throw std::logic_error("clip.invalidDocument");
     for (const auto& film : result.saved)
         (void)drawing(film.key.id);
@@ -201,6 +213,8 @@ void Project::finish_clip(CutDelivery result) {
     for (auto& saved : result.saved) {
         auto& film = *std::ranges::find(drawings_, saved.key.id, &Drawing::id);
         film.document->accept_saved_snapshot(saved.key.generation, {}, {});
+        if (result.spider)
+            film.name = utf8(result.project_file.filename());
         film.reference_only = film.relocating = film.pending_registration = false;
         film.registration.reset();
         film.saved_preview = saved.preview;
@@ -212,6 +226,7 @@ void Project::finish_clip(CutDelivery result) {
     source_ = std::move(result.project_file);
     cut_name_ = utf8(source_.stem());
     clip_bytes_ = std::move(result.clip_bytes);
+    spider_ = std::move(result.spider);
     if (page_generation_ == result.timelines.structure)
         clip_paper_ = std::move(result.clip_paper);
     clip_layout_ = std::move(result.clip_layout);

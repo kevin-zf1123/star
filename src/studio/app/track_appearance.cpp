@@ -464,7 +464,7 @@ void App::toggle_timeline_background() {
 void App::timeline_background_button(Id parent, Rect b) {
     glass_toggle(
         TimelineBackground, parent, b, tr("film.bg"), timeline_background(), [this] { toggle_timeline_background(); },
-        !motion, tr(separate_background() ? "mix.backdrop" : "pager.bg"));
+        !motion, tr(separate_background() ? "mix.backdrop" : "pager.bg"), 0, Glyph::Photo);
 }
 std::span<const MediaClip> App::preview_media() const {
     if (project.sheet() && project.media().tracks().size() > 1) {

@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fx_common.glsl"
+vec4 tap(vec2 location){
+    // Round in pixel coordinates before clamping. This avoids normalization
+    // and a second conversion to texel coordinates on every sample.
+    ivec2 loc=ivec2(location+.5);
+    return premultiply(texelFetch(source,clipped(loc),0));
+}
+// A constant displacement is shared across the page. At exact half
+// steps we choose the higher pixel, including for negative offsets.
+vec4 fixedTap(int i,ivec2 at){
+    ivec2 offset=ivec2(params.lut[i].zw);
+    return premultiply(texelFetch(source,clipped(at+offset),0));
+}
+vec4 samplePath(int i,vec2 at,vec2 origin){
+    vec4 t=uintBitsToFloat(params.lut[i]);
+    if(op<21)return tap(at+t.xy);
+    if(op==21)return tap(at+origin*t.z);
+    return tap(at+origin*t.z+vec2(-origin.y,origin.x)*t.w);
+}
+void main(){
+    ivec2 pos=point;
+    if(any(greaterThanEqual(pos,sizeXY)))return;
+    int samples=clamp(int(Q.y),5,63);
+    vec2 at=vec2(pos);
+    vec2 origin=at-vec2(sizeXY)*P.yz*.01;
+    if(params.options.w!=0.){
+        vec4 sum=fixedTap(0,pos);
+        int j=1;
+        for(;j+3<samples;j+=4){
+            vec4 a=fixedTap(j,pos),b=fixedTap(j+1,pos);
+            vec4 c=fixedTap(j+2,pos),d=fixedTap(j+3,pos);
+            sum+=(a+b)+(c+d);
+        }
+        for(;j<samples;++j)sum+=fixedTap(j,pos);
+        vec4 v=quantize(255.*straight(sum,float(samples)));
+        if(op==19)v.rgb*=1.+P.y*.01*max(0.,(luma(v)-128.)/127.);
+        storePixel(pos,v);
+        return;
+    }
+    // Keep the common nine-tap trajectory in registers. All nine
+    // coordinates can be issued before the first sample is consumed.
+    if(samples==9&&op>=21){
+        vec2 tangent=vec2(-origin.y,origin.x);
+        vec4 taps[9];
+        for(int k=0;k<9;++k){
+            vec2 delta=uintBitsToFloat(params.lut[k].zw);
+            taps[k]=tap(at+origin*delta.x+tangent*delta.y);
+        }
+        vec4 a=(taps[1]+taps[2])+(taps[3]+taps[4]);
+        vec4 b=(taps[5]+taps[6])+(taps[7]+taps[8]);
+        storePixel(pos,255.*straight((taps[0]+a)+b,9.));
+        return;
+    }
+    vec4 sum=samplePath(0,at,origin);
+    int i=1;
+    for(;i+3<samples;i+=4){
+        vec4 a=samplePath(i,at,origin),b=samplePath(i+1,at,origin);
+        vec4 c=samplePath(i+2,at,origin),d=samplePath(i+3,at,origin);
+        sum+=(a+b)+(c+d);
+    }
+    for(;i<samples;++i)sum+=samplePath(i,at,origin);
+    vec4 v=quantize(255.*straight(sum,float(samples)));
+    if(op==19)v.rgb*=1.+P.y*.01*max(0.,(luma(v)-128.)/127.);
+    storePixel(pos,v);
+}

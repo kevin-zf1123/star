@@ -414,7 +414,7 @@ void DisplayColors::present(ui::Frame& frame, const std::function<DisplayColors&
         } else if (draw.image && draw.image->color_space) {
             auto& colors = source && draw.color_space ? source(draw.color_space) : *this;
             begin(colors);
-            if (playback && colors.managed() && draw.image->rgba.size() >= 256 * 1024 &&
+            if (colors.managed() && (draw.image->compute || (playback && draw.image->rgba.size() >= 256 * 1024)) &&
                 (draw.kind == ui::Primitive::Image || draw.kind == ui::Primitive::Multiply))
                 draw.color_cube = colors.transforms_->playback_cube();
             else

@@ -145,7 +145,7 @@ void App::animation_paper_dialog(ui::Rect viewport) {
                     model->draft.show_action = true;
                 rebuild = true;
             },
-            enabled);
+            enabled, {}, 0, id == 39110 ? std::optional{Glyph::Eye} : std::nullopt);
     };
     toggle(39106, 0, 0, block, "animationPaper.enabled", model->enabled);
     field(0, "animationPaper.width", 0, 41, block);
@@ -170,7 +170,7 @@ void App::animation_paper_dialog(ui::Rect viewport) {
     Widget pic{preview, body, Kind::Canvas, {short_side ? 0 : col + 8, p_top, block, p_height}};
     pic.paint = [this, model](auto& p, Box r) {
         auto c = ui::palette(scene().theme());
-        p.box(r, c.background, 12);
+        p.control(r, c.background, 12);
         auto paper = model->read();
         if (!paper || !model->enabled) {
             p.text(r, tr(model->enabled ? "animationPaper.invalid" : "dialogs.off"), c.secondary, 12,

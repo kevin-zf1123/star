@@ -61,6 +61,7 @@
 !src/studio/extensions/hover_picker/LICENSE.txt
 !src/**/*.mm
 !src/**/*.comp
+!src/**/*.glsl
 !src/**/*.metal
 
 # Maintained behavioral tests and native reference fixtures.

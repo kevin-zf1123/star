@@ -24,12 +24,12 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - name: Compile UI, exposure and warp shaders
+      - name: Compile UI, exposure, image effect and warp shaders
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends glslang-tools
           mkdir shaders
-          for source in external/spiderUI/shaders/{ui.vert,ui.frag,paint.frag} src/studio/render/{exposure,warp}.comp; do
+          for source in external/spiderUI/shaders/{ui.vert,ui.frag,paint.frag} src/studio/render/{exposure,warp,fx_*}.comp; do
             glslangValidator -V "$source" -o "shaders/$(basename "$source").spv"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

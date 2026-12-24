@@ -77,6 +77,23 @@ ui::Picture from_thumb(Thumbnail& thumb) {
     return image;
 }
 }  // namespace
+std::shared_ptr<const Thumbnail> ProjectSession::spider_thumbnail() const {
+    if (!project.active_id())
+        return {};
+    auto where = cache.find(project.active_id());
+    if (where == cache.end())
+        return {};
+    const auto& cached = where->second;
+    const auto& image = cached.thumb;
+    if (!image || cached.key != project.key(project.active_id()) || !cached.updates.empty() || image->width > 2048 ||
+        image->height > 2048 || image->compute)
+        return {};
+    auto thumbnail = std::make_shared<Thumbnail>();
+    thumbnail->width = int(image->width);
+    thumbnail->height = int(image->height);
+    thumbnail->rgba.assign(image->rgba.begin(), image->rgba.end());
+    return thumbnail;
+}
 void Cached::set_thumbnail(Thumbnail& value) {
     sizes.clear();
     thumb = from_thumb(value);
