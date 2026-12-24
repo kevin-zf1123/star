@@ -679,7 +679,7 @@ void App::light_toolbar(Box b) {
     swatch.paint = [this, active](auto& p, Box b) {
         const auto c = ui::palette(scene().theme());
         auto color = active ? ui::Color::rgb(active->tint) : c.panel;
-        p.box(b.inset(1), c.background, 7, c.edge, 1);
+        p.control(b.inset(1), c.background, 7, false, c.edge, 1);
         p.box(b.inset(4), color, 4, c.secondary, 1);
         if (active && active->mode == PreviewReferenceMode::Color) {
             p.line({b.x + 5, b.y + b.h - 5}, {b.x + b.w - 5, b.y + 5}, c.background, 3);
@@ -810,11 +810,11 @@ void App::light_table_panel(ui::Rect b) {
         const float top = toolbar + group * (heights[0] + 5);
         const float height = heights[group];
         ui::Widget region{section, PanelScroll, ui::Kind::Panel, {6, top, w, height}};
-        region.radius = 8;
-        region.paint = [this](auto& p, ui::Rect r) {
-            auto c = ui::palette(scene().theme());
-            p.control(r, c.panel, 10, false, c.edge, .5f);
-        };
+        region.radius = 10;
+        region.control_glass =
+            preferences_.placement == GlassPlacement::Panels ||
+            ((panels.layout.liquid || panels.floating) && preferences_.placement != GlassPlacement::Off);
+        region.translucent = region.control_glass;
         put(region);
         auto target = *panels.control(view, section);
         light_drop_targets.emplace(target, std::pair{view, scope});

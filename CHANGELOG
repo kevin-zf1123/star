@@ -18,7 +18,7 @@ Delivery
 
 Workspace
 - Draw and paint in one workspace. Resize the window to crop the view at its current scale. Use Fit to reset the framing.
-- Adjust secondary glass blur and opacity. The canvas extends beneath the rounded tabs, title and status capsules. Captions adapt to the local background.
+- Adjust secondary glass blur and opacity. The canvas extends beneath the rounded tabs, title and status capsules. Captions adapt to the local background. The light table and scrollable lists keep the underlying image visible.
 - Restore antialiased edges after erasing across multiple input batches, including strokes on offset layers.
 - Use fixed-width switches, layer and effect icons, and chevrons to expand groups. Fold the drawing and shared light tables independently in either layout. Alt or Option + 1 keeps the starting drawing.
 

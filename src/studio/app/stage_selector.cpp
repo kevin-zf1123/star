@@ -703,10 +703,11 @@ void App::stage_select_panel() {
                 return;
             auto& pop = *stage_selector;
             const auto c = ui::palette(scene().theme());
-            p.box(r, c.panel, 6);
+            const auto viewport = scene().bounds(host);
+            p.control({r.x, viewport.y, r.w, viewport.h}, c.panel, 6);
             float scroll = scene().scroll_y(host);
             auto first = std::size_t(std::max(0.f, scroll) / step);
-            auto end = std::min(lines->size(), first + 2 + std::size_t(scene().bounds(host).h / step));
+            auto end = std::min(lines->size(), first + 2 + std::size_t(viewport.h / step));
             for (auto i = first; i < end; ++i) {
                 const auto& item = (*lines)[i];
                 auto count =
@@ -714,9 +715,9 @@ void App::stage_select_panel() {
                 bool checked = count > 0 && std::size_t(count) == item.tracks.size();
                 Rect line{r.x + 1, r.y + i * step, r.w - 2, step - 1};
                 if (checked && !right)
-                    p.box(line, c.hover, 5);
+                    p.control(line, c.hover, 5, true);
                 else if (item.branch)
-                    p.box(line, c.elevated, 5);
+                    p.control(line, c.elevated, 5);
                 auto ink = checked && !right ? c.accent : c.ink;
                 float start = line.x + std::min(line.w * .27f, item.depth * 15.f);
                 if (right) {
@@ -729,7 +730,7 @@ void App::stage_select_panel() {
                               13);
                     start += item.branch ? 23 : 6;
                     Rect box{start + 1, line.y + 8, 17, 17};
-                    p.box(box, checked ? c.accent : c.background, 4, checked ? c.accent : c.edge, 1);
+                    p.control(box, checked ? c.accent : c.background, 4, checked, checked ? c.accent : c.edge, 1);
                     if (checked)
                         glyph(p, box, Glyph::Check, c.on_accent, 11);
                     else if (count)

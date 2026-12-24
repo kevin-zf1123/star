@@ -935,7 +935,7 @@ void App::passive_document(Id view, Box area) {
     caption.hit_test = [](auto, auto) { return false; };
     caption.paint = [this, view, title](ui::Painter& p, Box r) {
         const auto colors = ui::palette(scene().theme());
-        p.box(r, colors.panel, 8);
+        p.control(r, colors.panel, 8);
         const float reserve = view ? 61.f : 0.f;
         p.text({r.x + 9, r.y, std::max(0.f, r.w - 18 - reserve), r.h}, title, colors.secondary, 12);
     };

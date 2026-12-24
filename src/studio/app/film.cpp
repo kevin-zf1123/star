@@ -485,7 +485,7 @@ void App::film(Rect b) {
             const auto body = grid.rect(r, grid.header, v, grid.room(), grid.lane - grid.bar);
             const auto header = grid.rect(r, 1, v + 1, grid.header - 3, grid.lane - grid.bar - 2);
             const bool active = !project.blank() && std::ranges::find(row.ids, active_film) != row.ids.end();
-            p.box(header, active ? c.hover : c.background, 5);
+            p.control(header, active ? c.hover : c.background, 5, active);
             auto h = p.clipped(header);
             auto mid = header.y + header.h * .5f;
             h.text({header.x, mid - (row.path.empty() ? 9.f : 17.f), header.w, 19}, row.title,
@@ -510,7 +510,7 @@ void App::film(Rect b) {
                     const auto size = unsigned(std::max(1.f, std::max(box.w - 8, box.h - 21) * draw.scale()));
                     BrowserImages::Key key{file, 0, size, 0, appearance.crop_film};
                     wanted.insert(key);
-                    draw.box(box, c.background, 5, c.edge, 1);
+                    draw.control(box, c.background, 5, false, c.edge, 1);
                     const auto it = browser_images.loaded.find(key);
                     auto cell = draw.clipped(box);
                     if (it != browser_images.loaded.end() && it->second.picture && box.h > 22 && box.w > 10) {
@@ -554,8 +554,8 @@ void App::film(Rect b) {
                             const auto mark = hit.inset(std::min(3.f, hit.w * .12f));
                             const auto checked =
                                 ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x65e1ad : 0x087c56);
-                            cell.box(mark, task->complete ? checked : c.background, 4,
-                                     task->complete ? checked : c.secondary, 1.25f);
+                            cell.control(mark, task->complete ? checked : c.background, 4, task->complete,
+                                         task->complete ? checked : c.secondary, 1.25f);
                             if (task->complete)
                                 glyph(cell, mark, Glyph::Check,
                                       scene().theme() == ui::Theme::Dark ? ui::Color::rgb(0x122b23)

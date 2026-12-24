@@ -94,7 +94,7 @@ void App::area_adjustments(const Subtool& item, float w, float& y) {
         box.paint = [this, title = tr(key), active, value](auto& p, Box b) {
             auto colors = ui::palette(scene().theme());
             Box check{b.x + 2, b.y + 5, 18, 18};
-            p.box(check, value && active ? colors.accent : colors.background, 4, colors.edge, 1);
+            p.control(check, value && active ? colors.accent : colors.background, 4, value && active, colors.edge, 1);
             if (value)
                 glyph(p, check, Glyph::Check, active ? colors.on_accent : colors.secondary, 13);
             p.text({b.x + 26, b.y, b.w - 26, b.h}, title, active ? colors.ink : colors.secondary, 13);
@@ -291,7 +291,7 @@ void App::tool_parameters(float width, float& y) {
                 option.paint = [this, text, on](auto& p, Box b) {
                     auto c = ui::palette(scene().theme());
                     Box square{b.x + 3, b.y + 5, 18, 18};
-                    p.box(square, on ? c.accent : c.background, 4, c.edge, 1);
+                    p.control(square, on ? c.accent : c.background, 4, on, c.edge, 1);
                     if (on)
                         glyph(p, square, Glyph::Check, c.on_accent, 13);
                     p.text({b.x + 27, b.y, b.w - 27, b.h}, text, c.ink, 12);
@@ -340,7 +340,8 @@ void App::tool_parameters(float width, float& y) {
             toggle.paint = [this, on, enabled, title](ui::Painter& p, Box b) {
                 auto colors = ui::palette(scene().theme());
                 Box box{b.x + 3, b.y + 5, 20, 20};
-                p.box(box, on && enabled ? colors.accent : colors.background, 4, colors.edge, 1);
+                p.control(box, on && enabled ? colors.accent : colors.background, 4, on && enabled,
+                          colors.edge, 1);
                 if (on)
                     glyph(p, box, Glyph::Check, enabled ? colors.on_accent : colors.secondary, 14);
                 p.text({b.x + 31, b.y, b.w - 31, b.h}, title, enabled ? colors.ink : colors.secondary, 13);

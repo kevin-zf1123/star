@@ -372,9 +372,9 @@ void App::stage_line(ui::Painter& p, const StageLine& row, Rect box, bool vertic
     auto ink = active ? palette.accent : palette.ink;
     auto selected = opts.selection.contains(row.id);
     if (selected || active)
-        p.box(box, palette.hover, 4);
+        p.control(box, palette.hover, 4, true);
     else
-        p.box(box, palette.elevated, 3);
+        p.control(box, palette.elevated, 3);
     if (!row.id) {
         p.text(box, tr("stage.show"), palette.accent, 11, ui::Align::Center);
         return;

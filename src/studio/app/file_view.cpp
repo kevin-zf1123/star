@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "panel_rows.hpp"
 #include "../project/labels.hpp"
 #include "../project/local_files.hpp"
 #include "../media/image_types.hpp"
@@ -237,7 +238,7 @@ void paint_file_preview(ui::Painter& p, Rect area, const ui::Palette& colors, co
         Rect head{x + 4, top, grid.width - 8, grid.path_height};
         auto lines = wrap_path(file_location(project, state.directory), head.w - 14);
         auto label = p.clipped(head);
-        label.box(head, side == right ? colors.hover : colors.elevated, 6);
+        label.control(head, side == right ? colors.hover : colors.elevated, 6, side == right);
         float y = head.y + std::min(4.f, head.h - 16 * lines.size() - 4);
         for (const auto& text : lines) {
             label.text({head.x + 7, y, head.w - 14, 16}, text, colors.ink, 11);
@@ -248,15 +249,14 @@ void paint_file_preview(ui::Painter& p, Rect area, const ui::Palette& colors, co
             return;
         Rect view{x + 6, top + grid.path_height + 24, grid.width - 12, grid.height - grid.path_height - 24};
         auto files = p.clipped(view);
-        files.box(view, colors.background, 7);
+        files.control(view, colors.background, 7);
         for (auto i = std::size_t(std::max(0.f, state.scroll) / line); i < state.rows->size(); ++i) {
             const auto& item = state.rows->at(i);
             const auto row = view.y + line * i - state.scroll;
             if (row >= view.y + view.h)
                 break;
             const bool selected = state.contains(item.name);
-            if (selected || (i & 1))
-                files.box({view.x + 1, row + 1, view.w - 15, line - 2}, selected ? colors.hover : colors.panel, 5);
+            paint_list_row(files, {view.x + 1, row + 1, view.w - 15, line - 2}, colors, selected, i);
             glyph(files, {view.x + 5, row, 27, line}, file_icon(item), item.folder ? colors.accent : colors.secondary,
                   18);
             files.text({view.x + 35, row, view.w - 48, line}, utf8(item.name), selected ? colors.accent : colors.ink,
@@ -1197,6 +1197,7 @@ void App::file_workspace(Rect b) {
     const float w = b.w, slot = narrow ? 44 : 63;
     Widget backdrop{FileArea, 0, Kind::Panel, b};
     backdrop.radius = 12;
+    backdrop.translucent = preferences_.placement == GlassPlacement::Panels;
     put(std::move(backdrop));
     std::vector<SwitchChoice> modes{{FileDone, tr("reference.drawing"),
                                      [this] {
@@ -1344,7 +1345,7 @@ void App::file_workspace(Rect b) {
         const auto width = std::min(202.f, area.w - 8);
         Rect badge{std::clamp(drag.pointer.x + 12, area.x + 4, area.x + area.w - width - 4),
                    std::clamp(drag.pointer.y + 12, area.y + 4, area.y + area.h - 37), width, 32};
-        p.box(badge, c.elevated, 7, drag.target ? c.accent : c.edge, 1);
+        p.control(badge, c.elevated, 7, false, drag.target ? c.accent : c.edge, 1);
         auto n = file_view.pane(drag.right).count();
         glyph(p, {badge.x + 5, badge.y, 24, badge.h}, drag.copy ? Glyph::Duplicate : file_icon(drag.source), c.accent,
               17);
@@ -1378,7 +1379,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
     Widget holder{controls.scroll, FileArea, Kind::Group, path_box};
     holder.paint = [this, active](auto& p, auto r) {
         auto c = palette(scene().theme());
-        p.box(r, active ? c.hover : c.elevated, 6, active ? c.accent : c.edge, 1);
+        p.control(r, active ? c.hover : c.elevated, 6, active, active ? c.accent : c.edge, 1);
     };
     put(std::move(holder));
     const float height = std::max(path_height, 8.f + 16 * lines.size());
@@ -1459,12 +1460,12 @@ void App::file_pane(Rect b, bool side, float path_height) {
     list.accessible_name = path;
     list.paint = [this, side, controls, rows, ids, number, number_x, size](Painter& p, Rect box) {
         const auto c = palette(scene().theme());
-        p.box(box, c.background, 7);
+        const auto viewport = scene().bounds(controls.list);
+        p.control({box.x, viewport.y, box.w, viewport.h}, c.background, 7);
         if (!rows || rows->empty()) {
             p.text(box, rows ? tr("files.drop_here") : tr("files.reading"), c.secondary, 13, Align::Center);
             return;
         }
-        const auto viewport = scene().bounds(controls.list);
         auto first = std::size_t(std::max(0.f, (viewport.y - box.y) / line));
         for (auto i = first; i < rows->size(); ++i) {
             const auto y = box.y + line * i;
@@ -1473,10 +1474,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             const auto& row = rows->at(i);
             const bool selected = file_view.pane(side).contains(row.name);
             Rect r{box.x + 1, y + 1, box.w - 2, line - 2};
-            if (selected)
-                p.box(r, c.hover, 6, c.accent, 1);
-            else if (i & 1)
-                p.box(r, c.panel, 4);
+            paint_list_row(p, r, c, selected, i);
             glyph(p, {r.x + 4, r.y, 27, r.h}, file_icon(row), row.folder ? c.accent : c.secondary, 18);
             const auto drawing = ids->find(row.name);
             if (drawing != ids->end())
@@ -1488,7 +1486,7 @@ void App::file_pane(Rect b, bool side, float path_height) {
             if (has_number) {
                 const auto& d = project.drawing(drawing->second);
                 Rect cell{box.x + number_x + 2, r.y + 4, number - 4, r.h - 8};
-                p.box(cell, c.elevated, 7, c.edge, 1);
+                p.control(cell, c.elevated, 7, false, c.edge, 1);
                 p.text({cell.x + 3, cell.y, cell.w - 21, cell.h}, d.number.empty() ? "—" : d.number, c.ink, 12,
                        Align::Center);
                 glyph(p, {cell.x + cell.w - 21, cell.y, 18, cell.h}, Glyph::Pen, c.secondary, 13);

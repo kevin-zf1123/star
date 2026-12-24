@@ -10,6 +10,20 @@
 #include <vector>
 
 namespace retas::studio {
+// Share the list's lens between ordinary rows. A selected item gets its
+// own tint, while zebra stripes keep the backdrop visible while scrolling.
+inline void paint_list_row(spiderui::Painter& p, spiderui::Rect r, const spiderui::Palette& c, bool selected,
+                           std::size_t index) {
+    if (selected)
+        p.control(r, c.hover, 5, true, c.accent, 1);
+    else if (index & 1) {
+        auto stripe = c.panel;
+        if (p.has_material())
+            stripe.a = .18f;
+        p.box(r, stripe, 4);
+    }
+}
+
 // One instance belongs to one panel layout. The real order stays unchanged
 // until Up. Rebuilding the panel or losing capture discards any pending move.
 struct PanelRows : std::enable_shared_from_this<PanelRows> {

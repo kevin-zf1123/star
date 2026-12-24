@@ -1063,7 +1063,7 @@ void App::time_grid(Box b) {
                                   : Box{0, bounds.y, grid.rows.w - 1, bounds.h - 1};
             r = offset(r);
             if (focused || stage_options().selection.contains(stage.id))
-                row_head.box(r, c.hover, 4);
+                row_head.control(r, c.hover, 4, true);
             else if (draft)
                 row_head.box(r, Color::rgb(0x598180, .2f), 3);
             std::string name;

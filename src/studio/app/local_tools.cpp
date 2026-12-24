@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "panel_rows.hpp"
 #ifdef __ANDROID__
 #include "../../platform/android.hpp"
 #endif
@@ -229,7 +230,7 @@ void App::local_tools(ui::Rect screen) {
             return;
         auto box = scene().bounds(viewport);
         const auto c = palette(scene().theme());
-        painter.box(b, c.background, 7);
+        painter.control({b.x, box.y, b.w, box.h}, c.background, 7);
         if (rows->empty()) {
             auto text = brush_book.listing.valid() ? tr("brush.loading")
                         : !brush_book.installed    ? tr("shelf.noCatalog")
@@ -243,9 +244,7 @@ void App::local_tools(ui::Rect screen) {
                 break;
             const auto& item = brush_book.choices.at(rows->at(i));
             const bool active = brush_book.picker->chosen == item.id;
-            if (active || (i & 1))
-                painter.box({b.x + 2, y + 1, b.w - 4, pitch - 2}, active ? c.hover : c.panel, 5,
-                            active ? c.accent : c.panel, 1);
+            paint_list_row(painter, {b.x + 2, y + 1, b.w - 4, pitch - 2}, c, active, i);
             auto pos = b.x + active * 24 + 8;
             if (active)
                 glyph(painter, {b.x + 5, y, 25, pitch}, Glyph::Check, c.accent, 16);

@@ -328,7 +328,7 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
             const bool target = !state.album_hover.empty() && state.album_hover == branch.key;
             const auto ink = selected ? c.on_accent : c.ink;
             if (selected || target)
-                p.box(b, selected ? c.accent : c.hover, 5, c.accent, target ? 2 : 0);
+                p.control(b, selected ? c.accent : c.hover, 5, true, c.accent, target ? 2 : 0);
             auto x = b.x + std::min(.32f * r.w, branch.level * 12.f);
             if (branch.children)
                 glyph(p, {x, b.y, 17, b.h}, branch.collapsed ? Glyph::Forward : Glyph::Down, ink, 11);

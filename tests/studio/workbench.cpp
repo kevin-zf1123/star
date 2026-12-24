@@ -11259,6 +11259,7 @@ struct Run {
         click(entry(20405));
         require(!a.panels.layout.panels.at(light).light_expanded && s().bounds(entry(18456)).h >= 40,
                 "collapsed controls hid the inbetween action");
+        table_material(light);
         const auto compact_height = s().bounds(entry(18466)).h;
         click(entry(18475));
         require(!a.panels.control(light, 18467) && s().bounds(entry(18466)).h > compact_height,
@@ -14384,6 +14385,27 @@ struct Run {
             image(vertical ? "compact-vertical" : "compact-horizontal");
         }
         a.set_compact(false);
+    }
+    void table_material(Id view) {
+        const auto saved = a.preferences_.placement;
+        a.preferences_.placement = GlassPlacement::Panels;
+        a.poll_display();
+        layout();
+        s().invalidate();
+        const auto frame = s().paint(1);
+        for (Id section : {18460, 18461}) {
+            const auto area = s().bounds(a.panels.control(view, section).value());
+            const auto lens = std::ranges::count_if(frame.draws, [&](const ui::Draw& d) {
+                return d.rect == area && d.kind == ui::Primitive::Glass && d.control_glass;
+            });
+            const bool blocked = std::ranges::any_of(frame.draws, [&](const ui::Draw& d) {
+                return d.rect == area && d.kind == ui::Primitive::Box && d.fill.a >= 1;
+            });
+            require(lens == 1 && !blocked, "light table placed opaque paint underneath its nested glass");
+        }
+        a.preferences_.placement = saved;
+        a.poll_display();
+        layout();
     }
     void light_stack_controls() {
         stage = "place a film above the working sheet, hide and move the sheet";
@@ -20865,6 +20887,7 @@ struct Run {
         a.choose_layout(std::move(layout_only));
         layout();
         auto field = [&](ui::Id local_id) { return a.panels.control(table, local_id).value(); };
+        table_material(table);
         auto height = s().bounds(field(18467)).h;
         click(field(18474), Device::Pen);
         require(!a.panels.control(table, 18466) && s().bounds(field(18467)).h > height &&
