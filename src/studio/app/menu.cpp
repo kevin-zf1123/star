@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include <algorithm>
+#include <initializer_list>
 
 namespace retas::studio {
 ui::MenuItem App::recent_menu() const {
@@ -282,12 +283,12 @@ void App::update_menus() {
     add("STUDIO_RECALL_WINDOWS", tr("dock.recall"), !panels.detached.empty());
     // Keep Add panel and the visibility menu in the same order. A local
     // item avoids retaining a reference into the growing menu vector.
-    const auto groups = {
-        std::initializer_list{Panel::Commands, Panel::Tools, Panel::Subtools, Panel::Properties, Panel::ToolDetail},
-        std::initializer_list{Panel::Wheel, Panel::Channels, Panel::Palette, Panel::Recent, Panel::Chart},
-        std::initializer_list{Panel::Document, Panel::Drawing, Panel::Layers, Panel::Navigator, Panel::Subview},
-        std::initializer_list{Panel::Timing, Panel::Exposure, Panel::Filmstrip, Panel::LightTable, Panel::Versions},
-        std::initializer_list{Panel::Assignments, Panel::Tasks, Panel::Batch},
+    const std::initializer_list<Panel> groups[] = {
+        {Panel::Commands, Panel::Tools, Panel::Subtools, Panel::Properties, Panel::ToolDetail},
+        {Panel::Wheel, Panel::Channels, Panel::Palette, Panel::Recent, Panel::Chart},
+        {Panel::Document, Panel::Drawing, Panel::Layers, Panel::Navigator, Panel::Subview},
+        {Panel::Timing, Panel::Exposure, Panel::Filmstrip, Panel::LightTable, Panel::Versions},
+        {Panel::Assignments, Panel::Tasks, Panel::Batch},
     };
     ui::MenuItem append{tr("dock.add_panel")};
     for (const auto& group : groups) {

@@ -34,6 +34,7 @@ Tools
 
 Builds
 - Fix Linux and FreeBSD compiler errors and match the FreeBSD JPEG ABI.
+- Declare panel menu groups explicitly so Linux builds using libstdc++ accept the same menu layout.
 
 STAR 0.5.57
 
