@@ -37,17 +37,17 @@ The input thread appends ordered samples and a release marker to the [stroke que
 
 ## Interfaces and ownership
 
-The following types belong to [the project interface](../include/retas/studio/project.hpp). The session allocates IDs independently of file paths and cel numbers.
+The session allocates a `DrawingId` independently of file paths and cel numbers. A [drawing key](../include/retas/studio/project.hpp) pairs the ID with a content generation. In this C++23 example, editing drawing 17 or switching to drawing 18 makes the requested key unsuitable for the active view.
 
 ```cpp
-namespace retas::studio {
-using DrawingId = std::uint64_t;
-struct DrawingKey {
-    DrawingId id{};
-    std::uint64_t generation{};
-    bool operator==(const DrawingKey&) const = default;
-};
-}
+#include "retas/studio/project.hpp"
+
+using retas::studio::DrawingKey;
+
+constexpr DrawingKey requested{.id = 17, .generation = 4};
+static_assert(requested == DrawingKey{17, 4});
+static_assert(requested != DrawingKey{17, 5});
+static_assert(requested != DrawingKey{18, 4});
 ```
 
 The application serializes edits on its window thread. A `Drawing` keeps a strong reference to its `Document`. Selecting a different exposure changes the active ID, the cursor and the view. A held exposure resolves back to the earlier drawing, so both locations edit the same artwork. An unresolved or empty exposure blocks edits even while the project retains a previously selected ID. A file name, displayed label or exposure index never serves as a render result key.

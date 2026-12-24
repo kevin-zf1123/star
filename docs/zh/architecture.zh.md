@@ -37,17 +37,17 @@
 
 ## 接口与所有权
 
-以下类型来自[工程接口](../../include/retas/studio/project.hpp)。会话分配的 ID 独立于路径和张号。
+会话分配的 `DrawingId` 独立于路径和张号。[画张键](../../include/retas/studio/project.hpp)由 ID 和内容代次共同确定。下面的 C++23 示例中，编辑画张 17 或切换到画张 18 后，先前请求的结果都不能直接用于当前视图。
 
 ```cpp
-namespace retas::studio {
-using DrawingId = std::uint64_t;
-struct DrawingKey {
-    DrawingId id{};
-    std::uint64_t generation{};
-    bool operator==(const DrawingKey&) const = default;
-};
-}
+#include "retas/studio/project.hpp"
+
+using retas::studio::DrawingKey;
+
+constexpr DrawingKey requested{.id = 17, .generation = 4};
+static_assert(requested == DrawingKey{17, 4});
+static_assert(requested != DrawingKey{17, 5});
+static_assert(requested != DrawingKey{18, 4});
 ```
 
 窗口线程串行提交编辑。每个 `Drawing` 强引用一个 `Document`。选择曝光会改变当前画张 ID、光标和视图。延续曝光引用前面的画张，两处编辑作用于同一份画稿。工程可以记住前一张的 ID，但空曝和未解析曝光会禁止编辑。渲染结果的身份由画张 ID 和变更代次决定，独立于文件名、显示张号和曝光位置。
