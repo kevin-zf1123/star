@@ -248,7 +248,7 @@ void App::color_panel(Box screen) {
         std::vector<std::string> items{tr(proof ? "icc.none" : "icc.srgb")};
         std::size_t selected = 0;
         std::vector<StockProfile> named;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(RETAS_USE_LCMS)
         for (auto value : {StockProfile::SRGB, StockProfile::DisplayP3, StockProfile::AdobeRGB, StockProfile::Rec709,
                            StockProfile::Rec2020, StockProfile::GenericCMYK}) {
             if (!proof && value == StockProfile::GenericCMYK)

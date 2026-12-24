@@ -50,7 +50,13 @@ retas::Bytes scaled_png(const retas::studio::still::Source& snapshot,
 }
 ```
 
-The [processor](../src/studio/app/image_export.cpp) bounds source and destination samples at 128 × 1024² each and output axes at 65,535. The [encoders](../src/studio/app/image_codecs.cpp) restrict profiles to 16 MiB and check the RGBA length. PNG filters and compresses independent horizontal stripes, joins byte-aligned DEFLATE streams and combines their checksums. TIFF prepares independent strips. JPEG uses a quality setting and splits large ICC data into numbered segments. WebP supports quality and lossless modes. TGA, BMP, SGI and PIC share the native raster conversion. Compression can run in parallel with other work, so reserve memory for the source, result, scratch buffers and encoded bytes.
+The [processor](../src/studio/app/image_export.cpp) bounds source and destination samples at 128 × 1024² each and output axes at 65,535. The [encoders](../src/studio/app/image_codecs.cpp) restrict profiles to 16 MiB and check the RGBA length. PNG filters and compresses independent horizontal stripes, joins byte-aligned DEFLATE streams and combines their checksums. TIFF prepares independent strips. JPEG uses a quality setting and splits large ICC data into numbered segments. WebP supports quality and lossless modes. TGA packs scanlines in parallel and publishes them from bottom to top. The still encoder uses the rendered RGBA surface directly. A sequence can read tiled drawing rows through the same packet writer. Both paths keep each run within its scanline and limit a packet to 128 pixels. BMP, SGI and PIC share the native raster conversion. Compression can run in parallel with other work, so reserve memory for the source, result, scratch buffers and encoded bytes.
+
+### Color profiles in the file
+
+Apple builds use ColorSync. Builds with Little CMS construct RGB profiles from D65 primaries. Display P3 uses the sRGB transfer curve, Adobe RGB uses a 563/256 decoding exponent, and the Rec. 709 and Rec. 2020 choices represent SDR display light with gamma 2.4. See [CSS Color 4](https://www.w3.org/TR/css-color-4/#predefined), [ICC BT.709](https://registry.color.org/rgb-registry/bt709) and [ICC BT.2020](https://registry.color.org/rgb-registry/bt2020). A build without a color engine offers the source profile and sRGB only. Converting a tagged source requires a supported transform.
+
+Selecting sRGB with embedding enabled requests an actual sRGB profile from the color engine. Disabling embedding keeps the transformed pixels. JPEG stores density in the JFIF segment and inserts ICC data at a marker boundary. All parts of a multipart profile use the same count and one-based sequence numbers. For acceptance, decode the image and compare the reconstructed profile with the requested bytes.
 
 ## Working files and delivery copies
 

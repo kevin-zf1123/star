@@ -183,7 +183,7 @@ Result process(const Source& source, const Options& o, std::stop_token stop) {
             auto converted = converter.convert(out.rgba);
             out.rgba.assign(converted.begin(), converted.end());
         }
-        out.profile = std::move(target);
+        out.profile = o.profile == 1 && o.embed ? stock_profile(StockProfile::SRGB) : std::move(target);
     } else
         out.profile = source.profile.working;
     if (!o.embed)

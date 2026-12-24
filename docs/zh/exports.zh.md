@@ -50,7 +50,13 @@ retas::Bytes scaled_png(const retas::studio::still::Source& snapshot,
 }
 ```
 
-[处理器](../../src/studio/app/image_export.cpp)分别限制源区域和目标区域最多为 128 × 1024² 个样本，输出单轴最多为 65,535。[编码器](../../src/studio/app/image_codecs.cpp)限制配置文件最多 16 MiB，并核对 RGBA 长度。PNG 并行处理独立的横向条带，将字节对齐的 DEFLATE 流拼接并合并校验值。TIFF 分条带准备。JPEG 支持质量设置，将较大的 ICC 资料拆成编号分段。WebP 支持质量与无损模式。TGA、BMP、SGI 和 PIC 共用原生光栅转换。多个工作可能同时压缩，需给源图、结果、临时缓冲和编码后字节留出空间。
+[处理器](../../src/studio/app/image_export.cpp)分别限制源区域和目标区域最多为 128 × 1024² 个样本，输出单轴最多为 65,535。[编码器](../../src/studio/app/image_codecs.cpp)限制配置文件最多 16 MiB，并核对 RGBA 长度。PNG 并行处理独立的横向条带，将字节对齐的 DEFLATE 流拼接并合并校验值。TIFF 分条带准备。JPEG 支持质量设置，将较大的 ICC 资料拆成编号分段。WebP 支持质量与无损模式。TGA 并行打包扫描行，再按从下到上的顺序输出。单张编码器直接读取渲染好的 RGBA 表面。序列可以通过同一个包写入器读取分块的画稿行。两条路径都保证行程不跨行，每包最多 128 个像素。BMP、SGI 和 PIC 共用原生光栅转换。多个工作可能同时压缩，需给源图、结果、临时缓冲和编码后字节留出空间。
+
+### 文件的颜色配置
+
+Apple 构建使用 ColorSync。带 Little CMS 的构建按 D65 白点与对应的原色坐标创建 RGB 配置。Display P3 使用 sRGB 传递曲线，Adobe RGB 的解码指数为 563/256，Rec. 709 和 Rec. 2020 采用伽马 2.4 的 SDR 显示光表示。参见 [CSS Color 4](https://www.w3.org/TR/css-color-4/#predefined)、[ICC BT.709](https://registry.color.org/rgb-registry/bt709) 和 [ICC BT.2020](https://registry.color.org/rgb-registry/bt2020)。没有颜色引擎的构建只提供画稿配置和 sRGB。转换带有配置的源图需要相应的颜色变换支持。
+
+选中 sRGB 并启用嵌入时，颜色引擎会提供实际的 sRGB 配置。关闭嵌入会保留转换后的像素。JPEG 在 JFIF 段中记录物理分辨率，在标记的边界处插入 ICC 数据。拆为多段时，各段都使用相同的总段数，序号从 1 开始。验收时需解码图像，并把重组出的配置与指定的字节逐一比较。
 
 ## 工作文件与交付副本
 

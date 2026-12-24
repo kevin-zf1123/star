@@ -1,5 +1,6 @@
 #include "support.hpp"
 #include "interchange.hpp"
+#include "display.hpp"
 #include "../media/bake.hpp"
 #include "../media/psd_preview.hpp"
 #include "retas/layer_plane.hpp"
@@ -77,6 +78,95 @@ void sampling() {
     auto large = media::resize_rgba(rgba, 2, 1, 4, 1, media::ScaleFilter::Nearest);
     require(large[0] == 255 && large[4] == 255 && large[10] == 255 && large[14] == 255, "nearest replication");
 }
+void packed_rows() {
+    // Non-power-of-two dimensions cross both RLE packet and tile edges.
+    constexpr int width = 775, height = 199;
+    still::Result frame{width, height, 144, Bytes(width * height * 4)};
+    auto raster = Raster(width, height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            auto at = 4 * (std::size_t(y) * width + x);
+            unsigned v = unsigned((x < 129 || (x >= 255 && x < 512) ? 0 : x) + y) & 255;
+            frame.rgba[at] = std::uint8_t(v);
+            frame.rgba[at + 1] = std::uint8_t(255 - v);
+            frame.rgba[at + 2] = std::uint8_t(y);
+            frame.rgba[at + 3] = std::uint8_t(y % 3 ? 255 : x % 256);
+            raster.set_pixel(x, y, Pixel::rgba8(v, 255 - v, y, frame.rgba[at + 3]));
+        }
+    still::Options options;
+    options.format = still::Format::Tga;
+    for (bool alpha : {false, true})
+        for (bool rle : {false, true}) {
+            options.alpha = alpha;
+            options.rle = rle;
+            auto data = still::encode(frame, options);
+            auto native = encode_tga(raster, {rle, alpha ? 32 : 24});
+            if (alpha)
+                native.at(17) = 8;
+            require(data == native, "packed and tiled TGA paths disagree");
+            auto read = decode_tga(data, TgaPacketPolicy::Continuous);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    auto expected = raster.pixel(x, y);
+                    if (!alpha)
+                        expected.a = 65535;
+                    require(read.pixel(x, y) == expected, "TGA row extent, color or alpha");
+                }
+        }
+    options.format = still::Format::WebP;
+    options.lossless = true;
+    options.alpha = true;
+    auto data = still::encode(frame, options);
+    int w = 0, h = 0;
+    auto raw = WebPDecodeRGBA(data.data(), data.size(), &w, &h);
+    std::unique_ptr<std::uint8_t, decltype(&WebPFree)> pixels(raw, WebPFree);
+    require(raw && w == width && h == height && std::equal(frame.rgba.begin(), frame.rgba.end(), raw),
+            "lossless WebP lost hidden color");
+}
+void jpeg_profile() {
+    still::Result frame{19, 17, 300, Bytes(19 * 17 * 4, 204), ICC(3144, 0x53)};
+    still::Options opts;
+    opts.format = still::Format::Jpeg;
+#if defined(STAR_TEST_ICC_PROFILES)
+    frame.profile = stock_profile(StockProfile::DisplayP3);
+#endif
+    const auto codecs = default_batch_image_codecs();
+    const auto* jpg = codecs.find("jpg");
+    require(jpg && jpg->decode && !frame.profile.empty(), "no JPEG profile fixture");
+    auto check = [&] {
+        const auto bytes = still::encode(frame, opts);
+        auto decoded = jpg->decode("jpg", bytes, {});
+        require(decoded.data.base.width() == frame.width && decoded.data.base.height() == frame.height,
+                "JPEG profile broke the quantization table");
+        Reader in(bytes);
+        require(in.u16() == 0xffd8 && in.u16() == 0xffe0, "JPEG JFIF header");
+        auto jfif = in.take(in.u16() - 2);
+        require(jfif.size() >= 14 && jfif[7] == 1 && jfif[8] == 1 && jfif[9] == 44 && jfif[10] == 1 && jfif[11] == 44,
+                "JPEG print density is not 300 dpi");
+        ICC rebuilt;
+        unsigned blocks = 0, sequence = 0;
+        while (rebuilt.size() < frame.profile.size()) {
+            require(in.u16() == 0xffe2, "JPEG profile must start at a marker boundary");
+            Reader record(in.take(in.u16() - 2));
+            require(record.bytes(11) == ascii("ICC_PROFILE") && !record.u8() && record.u8() == ++sequence,
+                    "JPEG ICC sequence");
+            auto total = record.u8();
+            if (sequence == 1)
+                blocks = total;
+            require(total == blocks && record.remaining() > 0, "missing JPEG profile part");
+            auto section = record.take(record.remaining());
+            rebuilt.insert(rebuilt.end(), section.begin(), section.end());
+        }
+        require(blocks == sequence && rebuilt == frame.profile && in.u8() == 0xff, "JPEG ICC bytes changed");
+    };
+    check();
+    // Exercise more than one APP2 block. The JPEG decoder treats the
+    // profile as opaque application data.
+    frame.profile.resize(150000, 0x79);
+    check();
+    frame.profile.clear();
+    check();
+}
 void pictures(const fs::path& dir) {
     still::Source source;
     auto& doc = source.drawing;
@@ -87,6 +177,23 @@ void pictures(const fs::path& dir) {
     doc.layers[0].appearance.effects.nodes.push_back(fx::make(fx::Op::Invert));
     still::Options opts;
     auto rendered = still::process(source, opts);
+#ifdef STAR_TEST_ICC_PROFILES
+    for (unsigned profile = 1; profile <= 5; ++profile) {
+        auto target = opts;
+        target.profile = profile;
+        target.embed = true;
+        auto tagged = still::process(source, target);
+        require(!tagged.profile.empty() && inspect_icc(tagged.profile) == ProfileSpace::RGB &&
+                    tagged.profile == stock_profile(StockProfile(profile - 1)) && tagged.rgba[3] == 0 &&
+                    tagged.rgba[4 * (7 * 513 + 5) + 3] == 255,
+                "stock output profile or alpha mismatch");
+        target.embed = false;
+        auto untagged = still::process(source, target);
+        require(untagged.profile.empty() && tagged.rgba == untagged.rgba, "disabling ICC changed the conversion");
+        if (profile > 1)
+            require(tagged.rgba != rendered.rgba, "RGB primaries were assigned without a transform");
+    }
+#endif
     auto offset = 4 * (7 * 513 + 5);
     require(rendered.rgba[offset] == 230 && rendered.rgba[offset + 1] == 179 && rendered.rgba[offset + 2] == 156 &&
                 rendered.rgba[offset + 3] == 255 && rendered.rgba[3] == 0,
@@ -231,6 +338,8 @@ int main(int argc, char** argv) try {
     const auto dir = argc == 2 ? fs::path(argv[1]) : temp.path;
     fs::create_directories(dir);
     sampling();
+    jpeg_profile();
+    packed_rows();
     animations(dir);
     zipped(dir);
     pictures(dir);

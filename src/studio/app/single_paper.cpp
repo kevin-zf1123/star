@@ -460,7 +460,7 @@ void App::single_paper_controls(Id body, float w) {
     names = {tr("icc.srgb")};
     std::vector<StockProfile> profiles;
     selected = 0;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(RETAS_USE_LCMS)
     for (auto value : {StockProfile::SRGB, StockProfile::DisplayP3, StockProfile::AdobeRGB, StockProfile::Rec709,
                        StockProfile::Rec2020}) {
         try {

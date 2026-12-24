@@ -124,6 +124,70 @@ ICC stock_profile(StockProfile kind) {
     if (!data)
         throw std::runtime_error("Cannot export ColorSync profile");
     return {CFDataGetBytePtr(data.get()), CFDataGetBytePtr(data.get()) + CFDataGetLength(data.get())};
+#elif defined(RETAS_USE_LCMS)
+    if (kind == StockProfile::GenericCMYK)
+        throw std::runtime_error("Select a local CMYK profile");
+    // Use output-referred SDR curves for the two video spaces. All
+    // primaries are D65. Little CMS adapts their colorants to the ICC PCS.
+    auto build = [](StockProfile choice) {
+        Profile result;
+        if (choice == StockProfile::SRGB)
+            result.reset(cmsCreate_sRGBProfile());
+        else {
+            const cmsCIExyY white{.3127, .3290, 1};
+            cmsCIExyYTRIPLE primaries{};
+            const char* name{};
+            using Curve = std::unique_ptr<cmsToneCurve, decltype(&cmsFreeToneCurve)>;
+            Curve curve(nullptr, cmsFreeToneCurve);
+            switch (choice) {
+            case StockProfile::DisplayP3: {
+                name = "Display P3";
+                primaries = {{.680, .320, 1}, {.265, .690, 1}, {.150, .060, 1}};
+                constexpr cmsFloat64Number srgb[]{2.4, 1 / 1.055, .055 / 1.055, 1 / 12.92, .04045};
+                curve.reset(cmsBuildParametricToneCurve(nullptr, 4, srgb));
+                break;
+            }
+            case StockProfile::AdobeRGB:
+                name = "Adobe RGB (1998)";
+                primaries = {{.640, .330, 1}, {.210, .710, 1}, {.150, .060, 1}};
+                curve.reset(cmsBuildGamma(nullptr, 563. / 256.));
+                break;
+            case StockProfile::Rec709:
+                name = "Rec. 709 SDR";
+                primaries = {{.640, .330, 1}, {.300, .600, 1}, {.150, .060, 1}};
+                curve.reset(cmsBuildGamma(nullptr, 2.4));
+                break;
+            case StockProfile::Rec2020:
+                name = "Rec. 2020 SDR";
+                primaries = {{.708, .292, 1}, {.170, .797, 1}, {.131, .046, 1}};
+                curve.reset(cmsBuildGamma(nullptr, 2.4));
+                break;
+            default:
+                throw std::invalid_argument("Unknown profile");
+            }
+            if (!curve)
+                throw std::runtime_error("Cannot create RGB transfer curve");
+            cmsToneCurve* curves[]{curve.get(), curve.get(), curve.get()};
+            result.reset(cmsCreateRGBProfile(&white, &primaries, curves));
+            std::unique_ptr<cmsMLU, decltype(&cmsMLUfree)> label(cmsMLUalloc(nullptr, 1), cmsMLUfree);
+            if (!result || !label || !cmsMLUsetASCII(label.get(), "en", "US", name) ||
+                !cmsWriteTag(result.get(), cmsSigProfileDescriptionTag, label.get()))
+                throw std::runtime_error("Cannot create named RGB profile");
+        }
+        cmsUInt32Number length = 0;
+        if (!result || !cmsSaveProfileToMem(result.get(), nullptr, &length) || !length)
+            throw std::runtime_error("Cannot size RGB profile");
+        ICC bytes(length);
+        if (!cmsSaveProfileToMem(result.get(), bytes.data(), &length) || bytes.size() != length ||
+            inspect_icc(bytes) != ProfileSpace::RGB)
+            throw std::runtime_error("Cannot encode RGB profile");
+        return bytes;
+    };
+    // Keep the same serialized profile for UI comparisons and export jobs.
+    static const std::array profiles{build(StockProfile::SRGB), build(StockProfile::DisplayP3),
+                                     build(StockProfile::AdobeRGB), build(StockProfile::Rec709),
+                                     build(StockProfile::Rec2020)};
+    return profiles.at(std::size_t(kind));
 #else
     if (kind != StockProfile::SRGB)
         throw std::runtime_error("Select a local ICC file");

@@ -433,11 +433,14 @@ void App::image_export_panel(Box screen) {
     if (o.color == still::Color::Mono)
         adjust(84232, "export.mono", o.threshold, 1, 255);
     caption("export.icc");
-    dropdown(84234, Body, row(), {tr("export.source"), "sRGB", "Display P3", "Adobe RGB", "Rec. 709", "Rec. 2020"},
-             o.profile, [state, changed](auto n) {
-                 state->options.profile = unsigned(n);
-                 changed();
-             });
+    std::vector<std::string> spaces{tr("export.source"), "sRGB"};
+#if defined(__APPLE__) || defined(RETAS_USE_LCMS)
+    spaces.insert(spaces.end(), {"Display P3", "Adobe RGB", "Rec. 709", "Rec. 2020"});
+#endif
+    dropdown(84234, Body, row(), std::move(spaces), o.profile, [state, changed](auto n) {
+        state->options.profile = unsigned(n);
+        changed();
+    });
     const bool icc =
         o.format == Format::Png || o.format == Format::Jpeg || o.format == Format::Tiff || o.format == Format::WebP;
     const bool alpha = o.format != Format::Jpeg && o.format != Format::Pic;

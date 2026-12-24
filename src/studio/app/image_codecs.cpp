@@ -1,5 +1,6 @@
 #include "image_export.hpp"
 #include "../../canvas/parallel.hpp"
+#include "../../io/image/tga_rows.hpp"
 #include "retas/batch_image_codec.hpp"
 #ifdef STAR_MOVIE_JPEG
 #include "../../io/image/batch_image_native.h"
@@ -217,8 +218,10 @@ Bytes jpeg(const Result& in, unsigned quality) {
     // Rewrite the density in the original JFIF segment where available.
     std::size_t offset = 2;
     if (b.size > 20 && b.data[2] == 0xff && b.data[3] == 0xe0 && std::memcmp(b.data + 6, "JFIF", 5) == 0) {
-        offset = 6 + unsigned(b.data[4]) * 256 + b.data[5];
-        check(offset >= 18 && offset <= b.size);
+        // The length includes its two-byte length field. Insert APP2
+        // before the next marker, never between DQT and its payload.
+        offset = 4 + unsigned(b.data[4]) * 256 + b.data[5];
+        check(offset >= 20 && offset <= b.size);
         out.raw(View(b.data + 2, 11));
         out.u8(1);
         out.u16(unsigned(std::lround(in.dpi)));
@@ -262,6 +265,7 @@ Bytes webp(const Result& in, const Options& opt) {
     } guard{&img, &encoded};
     c.method = 2;
     c.lossless = opt.lossless;
+    c.exact = opt.lossless;
     c.quality = float(opt.quality);
     c.thread_level = 1;
     img.width = in.width;
@@ -297,6 +301,8 @@ Bytes encode(const Result& in, const Options& opt, std::stop_token stop) {
         return webp(in, opt);
     if (opt.format == Format::Jpeg)
         return jpeg(in, opt.quality);
+    if (opt.format == Format::Tga)
+        return tga_detail::encode_rgba8(in.rgba, in.width, in.height, {opt.rle, opt.alpha ? 32 : 24}, stop);
     Raster raster(in.width, in.height, 32, in.dpi);
     for (int y = 0; y < in.height; ++y) {
         if (stop.stop_requested())
@@ -320,12 +326,6 @@ Bytes encode(const Result& in, const Options& opt, std::stop_token stop) {
         return encode_sgi(raster, opt.rle);
     case Format::Pic:
         return encode_pic(raster);
-    case Format::Tga: {
-        auto bytes = encode_tga(raster, {opt.rle, opt.alpha ? 32 : 24});
-        if (opt.alpha)
-            bytes[17] |= 8;
-        return bytes;
-    }
     default:
         throw std::invalid_argument("finish.codec");
     }

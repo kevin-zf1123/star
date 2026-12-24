@@ -11,6 +11,7 @@ Drawings and filters
 Delivery
 - Choose File > Export for stills, layered copies, video, image sequences, animated images, OpenToonz scenes and timing files.
 - Preview a still, choose its crop, color profile, alpha, resolution and scaling method, or set independent binary line levels for TGA.
+- Keep embedded JPEG profiles intact, preserve transparent colors in lossless WebP and encode TGA scanlines in parallel. Use the built-in RGB profile choices on ColorSync and Little CMS systems.
 - Render affected layers and folders into raster artwork when delivering a PSD, CLIP or DGA. The editable source keeps its filter stack.
 - Queue video from the Xsheet, playback selection or drawing record. Set output dimensions, bitrate and available encoders. Export GIF, WebP and APNG with timed holds.
 - Send a folder or ZIP of finished artwork, a self-contained OpenToonz scene with PNG levels, or timing in CSV, XDTS, ATS or SXF.
