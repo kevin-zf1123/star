@@ -7,6 +7,11 @@ namespace retas::vector_joint_detail {
 // Special junctions must be local even with a long correction interval
 // or a large endpoint pairing gap. Coordinates are in sixteenths of a pixel.
 inline constexpr int junction_radius = 4 * 16;
+// Paths run from each original tip to the exact retained anchor. Geometry
+// is in document pixels so the overlay can share the canvas transform.
+struct JoinPreview {
+    std::vector<std::vector<VectorPoint>> ends;
+};
 struct JoinBoundary {
     int line{}, subcurve{};
     bool start{};
@@ -24,6 +29,7 @@ struct JoinFit {
 // Distances use the native 1/16-pixel grid. Plan both cuts before touching
 // the graph so a degenerate pair can be skipped without consuming its tips.
 std::optional<JoinFit> fit_tips(vector_graph_detail::Editor&, int first, bool first_start, int second,
-                                bool second_start, double reach, double endpoint_weight);
+                                bool second_start, double reach, double endpoint_weight,
+                                JoinPreview* preview = nullptr);
 void splice_tips(vector_graph_detail::Editor&, const JoinFit&, const std::map<int, std::size_t>& planes);
 }  // namespace retas::vector_joint_detail

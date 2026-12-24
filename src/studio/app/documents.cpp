@@ -82,7 +82,8 @@ DocumentPosition App::live_position() const {
             file_view.second_opened,
             file_view.marked,
             file_view.anchor,
-            file_view.access};
+            file_view.access,
+            main_frame};
 }
 void App::remember_document() {
     if (project_serial)
@@ -142,8 +143,7 @@ void App::apply_document(DocumentPosition pos) {
     flip_x = pos.flip_x;
     flip_y = pos.flip_y;
     last_fit_scale = pos.last_fit;
-    last_focus = hide_panels;
-    last_compact = panels.layout.liquid;
+    main_frame = pos.main_frame;
     for (auto& [_, v] : panels.layout.panels) {
         if (v.kind == Panel::Timing || v.kind == Panel::Filmstrip)
             v.manual_page = false;
@@ -234,7 +234,77 @@ void App::open_project(Project incoming) {
     load(std::move(incoming), true);
     remember_document();
 }
-bool App::focus_existing(const fs::path& path) {
+void App::canvas_menu(std::vector<ui::MenuItem>& menu) const {
+    const bool ready = !opening.valid() && !gesture && !helper_drag && !dialog;
+    menu.push_back({tr("views.openMain"), "canvasMain", "", ready});
+    menu.push_back({tr("views.openFloating"), "canvasFloat", "", ready});
+}
+void App::open_canvas(BrowserItem item, CanvasTarget target, std::shared_ptr<void> lease) {
+    if (opening.valid() || gesture || helper_drag || dragging || dialog || autosave.quit)
+        return;
+    subview_tap.reset();
+    if (item.serial && !session(item.serial))
+        return;
+    if (item.drawing) {
+        const auto serial = item.serial ? item.serial : project_serial;
+        auto* from = session(serial);
+        if (!from || !has_drawing(from->project, item.drawing))
+            return;
+        const auto& source = from->project.drawing(item.drawing);
+        if (source.reference_only && (source.registration || source.bank || from->project.sheet()))
+            from->project.edit_picture(source.id);
+        if (!source.reference_only) {
+            // Switch views before choosing the film. Reopening a live drawing
+            // from disk would lose its edits, exposure and undo stack.
+            prepare_canvas(target);
+            focus_project(serial);
+            file_view.from_sheet = false;
+            file_view.open = xview.open = false;
+            activate(item.drawing);
+            remember_document();
+            return;
+        }
+        if (source.pinned || source.document->path.empty()) {
+            auto copy = Project::picture(source.document->data.materialize_reference(), item.name, false, opts.open);
+            prepare_canvas(target);
+            open_project(std::move(copy));
+            return;
+        }
+        item.file = source.document->path;
+    }
+    if (item.file.empty())
+        return;
+    if (item.record) {
+        const auto* record = gallery.library.find(item.record);
+        if (!record)
+            return;
+        auto access = media::resolve(record->file, record->locator);
+        item.file = access.file;
+        if (access.scope)
+            home.grants.push_back(std::move(access));
+    }
+    std::shared_ptr<StarPackage> member;
+    if (item.serial) {
+        auto& owner = session(item.serial)->project;
+        if (owner.packed()) {
+            if (media::editable_image(item.file) || ascii_lower(utf8(item.file.extension())) == ".clip")
+                member = owner.package_lease();
+            else
+                lease = owner.package_lease();
+        }
+    }
+    const bool standalone = file_view.standalone;
+    open(std::move(item.file), std::move(lease), target, std::move(member));
+    if (standalone)
+        return_to_browser = opening.valid();
+}
+void App::prepare_canvas(CanvasTarget target) {
+    if (target == CanvasTarget::Floating)
+        new_document();
+    else if (target == CanvasTarget::Main && active_view != panels.layout.front_document)
+        focus_document(panels.layout.front_document);
+}
+bool App::focus_existing(const fs::path& path, CanvasTarget destination) {
     if (path.empty())
         return false;
     std::error_code ec;
@@ -250,13 +320,21 @@ bool App::focus_existing(const fs::path& path) {
             same_path(target, p.sheet_path()) ||
             (p.working_cut() &&
              (same_path(target, p.root()) || same_path(target, p.root() / path_of(p.cut_name() + ".mn6"))))) {
+            prepare_canvas(destination);
             focus_project(serial);
+            if (destination != CanvasTarget::Current) {
+                file_view.open = false;
+                xview.open = false;
+                rebuild = true;
+            }
             return true;
         }
         for (auto& d : p.drawings())
-            if (!d.pinned && same_path(target, d.document->path) &&
-                !(d.reference_only && target.parent_path() == p.root())) {
+            if (!d.pinned && !d.reference_only &&
+                (same_path(target, d.document->path) ||
+                 (d.picture && d.picture->bytes && same_path(target, d.picture->file)))) {
                 auto id = d.id;
+                prepare_canvas(destination);
                 focus_project(serial);
                 if (xview.open)
                     toggle_sheet();
@@ -294,7 +372,7 @@ void App::focus_project(std::uint64_t serial) {
 }
 bool App::independent_view(Id id) const {
     auto at = panels.layout.panels.find(id);
-    return id && at != panels.layout.panels.end() && at->second.kind == Panel::Document &&
+    return id && !panels.layout.in_main(id) && at != panels.layout.panels.end() && at->second.kind == Panel::Document &&
            at->second.independent_document;
 }
 void App::follow_document(Id id) {
@@ -410,6 +488,8 @@ void App::focus_document(Id target) {
     reset_document_ui();
     remember_document();
     active_view = target;
+    if (panels.layout.in_main(target))
+        panels.layout.front_document = target;
     follow_document(target);
     if (pos.serial != project_serial) {
         // Switching a project normally replaces the current view. Preserve the
@@ -441,6 +521,7 @@ void App::new_document(bool detach) {
     auto& layout = panels.layout;
     auto id = layout.make(Panel::Document);
     documents[id] = live_position();
+    documents[id].main_frame = {};
     auto host = scene().viewport();
     const auto w = std::min(host.w - 24, std::max(448.f, host.w * .55f));
     const auto h = std::min(host.h - 46, std::max(296.f, host.h * .65f));
@@ -461,13 +542,133 @@ void App::new_document(bool detach) {
     focus_document(id);
     panels.changed = rebuild = true;
 }
+void App::dock_document(Id view, Id before) {
+    auto& desk = panels.layout;
+    if (!view || !documents.contains(view) || !desk.panels.contains(view) ||
+        desk.panels.at(view).kind != Panel::Document || opening.valid() || gesture || helper_drag)
+        return;
+    if (before != view) {
+        desk.dock.close(view);
+        desk.remove_main_tab(view);
+        auto dest = std::ranges::find(desk.main_tabs, before);
+        desk.main_tabs.insert(dest, view);
+    }
+    desk.front_document = view;
+    hide_panels = false;
+    focus_document(view);
+    follow_document(view);
+    panels.expanded.clear();
+    panels.changed = rebuild = true;
+}
+void App::detach_document(Id view, std::optional<ui::Point> where) {
+    auto& desk = panels.layout;
+    if (!view || !documents.contains(view) || !desk.in_main(view) || opening.valid() || gesture || helper_drag)
+        return;
+    auto screen = panels.host;
+    const auto w = std::min(screen.w, std::max(320.f, screen.w * .48f));
+    const auto h = std::min(screen.h, std::max(228.f, screen.h * .65f));
+    auto at = where.value_or(ui::Point{screen.x + screen.w * .68f, screen.y + screen.h * .12f});
+    desk.remove_main_tab(view);
+    desk.dock.float_view(view, {std::clamp(at.x - w * .5f, screen.x, screen.x + screen.w - w),
+                                std::clamp(at.y - 12, screen.y, screen.y + screen.h - h), w, h});
+    focus_document(view);
+    panels.changed = rebuild = true;
+}
+void App::close_document_view(Id view) {
+    if (!view || !documents.contains(view) || opening.valid() || gesture || helper_drag)
+        return;
+    auto& desk = panels.layout;
+    desk.remove_main_tab(view);
+    if (active_view == view)
+        focus_document(desk.front_document);
+    desk.close(view);
+    documents.erase(view);
+    panels.changed = rebuild = true;
+}
+void App::main_document_tabs(Box b) {
+    auto& desk = panels.layout;
+    std::vector<Id> ids{0};
+    ids.insert(ids.end(), desk.main_tabs.begin(), desk.main_tabs.end());
+    const auto index = std::size_t(std::ranges::find(ids, desk.front_document) - ids.begin());
+    const auto slots = std::max<std::size_t>(1, std::size_t(b.w / 102.f));
+    const bool overflow = ids.size() > slots;
+    const float room = std::max(1.f, b.w - (overflow ? 52.f : 0.f));
+    const auto count = std::min(ids.size(), slots);
+    const auto first = std::min(ids.size() - count, index > count / 2 ? index - count / 2 : 0);
+    const float width = std::min(206.f, room / count);
+    ui::Widget bar{DocumentTabBar, 0, Kind::Group, b};
+    bar.paint = [this](auto& p, Box r) { p.box(r, ui::palette(scene().theme()).panel, 6); };
+    put(std::move(bar));
+    if (overflow) {
+        icon(
+            dynamic_id++, DocumentTabBar, {0, 1, 25, 26}, Glyph::Back, tr("views.previous"),
+            [this, ids, index] {
+                if (index)
+                    focus_document(ids[index - 1]);
+            },
+            false, index > 0, 14);
+        icon(
+            dynamic_id++, DocumentTabBar, {b.w - 25, 1, 25, 26}, Glyph::Forward, tr("views.next"),
+            [this, ids, index] {
+                if (index + 1 < ids.size())
+                    focus_document(ids[index + 1]);
+            },
+            false, index + 1 < ids.size(), 14);
+    }
+    for (std::size_t i = first; i < first + count; ++i) {
+        const auto id = ids.at(i);
+        if (!documents.contains(id))
+            continue;
+        const auto& pos = documents.at(id);
+        auto* source = session(pos.serial);
+        if (!source)
+            continue;
+        const auto& p = source->project;
+        auto name = pos.files                     ? tr("files.title")
+                    : pos.sheet                   ? tr("xsheet.title")
+                    : has_drawing(p, pos.drawing) ? p.drawing(pos.drawing).name
+                                                  : project_label(*source);
+        auto title = project_label(*source);
+        if (title != name)
+            title += "  ·  " + name;
+        const bool selected = id == desk.front_document;
+        const float x = (overflow ? 26.f : 0.f) + width * (i - first);
+        const auto extra = id && selected && width >= 90 ? 46.f : 0.f;
+        ui::Widget tab{dynamic_id++, DocumentTabBar, Kind::Button, {x + 1, 1, std::max(1.f, width - extra - 2), 26}};
+        tab.selected = selected;
+        tab.plain = true;
+        tab.radius = 6;
+        tab.accessible_name = tab.tip = title;
+        tab.text = (id ? "" : tr("views.main") + " · ") + name;
+        tab.font_size = 12;
+        main_tab_buttons[id] = tab.id;
+        if (id)
+            dock_handle(std::move(tab), Grip::Tab, id, ui::DockLayout::document, 0);
+        else {
+            tab.on_event = [this](auto&, Id, const auto& e) {
+                if (e.type == ui::Input::Action)
+                    focus_document(0);
+            };
+            put(std::move(tab));
+        }
+        if (extra) {
+            icon(
+                DocumentDetach, DocumentTabBar, {x + width - 46, 2, 22, 24}, Glyph::Float, tr("views.detach"),
+                [this, id] { detach_document(id); }, false, true, 15);
+            icon(
+                DocumentCloseView, DocumentTabBar, {x + width - 23, 2, 22, 24}, Glyph::Close, tr("views.closeView"),
+                [this, id] { close_document_view(id); }, false, true, 14);
+        }
+    }
+}
 void App::reconcile_documents() {
     document_switches.clear();
+    main_tab_buttons.clear();
     linked_widgets.clear();
     auto displayed = [&](Id id) {
-        if (!id)
-            return true;
         auto& l = panels.layout;
+        if (l.in_main(id))
+            return id == l.front_document;
         auto it = l.panels.find(id);
         if (it == l.panels.end() || it->second.kind != Panel::Document)
             return false;
@@ -481,18 +682,19 @@ void App::reconcile_documents() {
     };
     if (!documents.contains(0))
         documents[0] = live_position();
-    if (!displayed(active_view))
-        focus_document(0);
-    if (!displayed(linked_view) || !documents.contains(linked_view) || independent_view(linked_view))
-        linked_view = 0;
-    follow_document(active_view);
     std::erase_if(documents, [&](auto& e) {
         auto it = panels.layout.panels.find(e.first);
         return e.first && (it == panels.layout.panels.end() || it->second.kind != Panel::Document);
     });
     for (auto& [id, v] : panels.layout.panels)
-        if (v.kind == Panel::Document && panels.layout.dock.stack(id) && !documents.contains(id))
+        if (v.kind == Panel::Document && (panels.layout.dock.stack(id) || panels.layout.in_main(id)) &&
+            !documents.contains(id))
             documents.emplace(id, live_position());
+    if (!displayed(active_view))
+        focus_document(panels.layout.front_document);
+    if (!displayed(linked_view) || !documents.contains(linked_view) || independent_view(linked_view))
+        linked_view = panels.layout.front_document;
+    follow_document(active_view);
     passive_documents.clear();
     remember_document();
 }
@@ -556,6 +758,16 @@ void App::close_session() {
             pos = live_position();
     remember_document();
 }
+void App::document_icons(Id view, Id parent, Box area, bool active) {
+    const auto independent = independent_view(view);
+    icon(
+        active ? Id(DocumentIndependent) : dynamic_id++, parent, {area.x, area.y, 27, area.h},
+        independent ? Glyph::BreakLink : Glyph::Link, tr(independent ? "views.follow" : "views.independent"),
+        [this, view] { set_independent_view(view, !independent_view(view)); }, independent, true, 17);
+    icon(
+        active ? Id(DocumentMerge) : dynamic_id++, parent, {area.x + 29, area.y, 27, area.h}, Glyph::DockCanvas,
+        tr("views.merge"), [this, view] { dock_document(view); }, false, !opening.valid(), 18);
+}
 void App::document_header(Id view, Box area) {
     const auto w = area.w;
     if (w < 125)
@@ -570,18 +782,14 @@ void App::document_header(Id view, Box area) {
     for (auto& [_, s] : parked)
         add(s);
     const auto picker = 20300u;
-    const auto buttons = w >= (view ? 340 : 265) ? 4 : 2;
-    const auto control = !view ? 0.f : w >= 411 ? 154.f : w >= 175 ? 51.f : 0.f;
+    const auto control = !panels.layout.in_main(view) && w >= 148 ? 58.f : 0.f;
+    const auto buttons = w >= 265 + control ? 4 : 2;
     auto main = area.w - buttons * 30.f - 4 - control;
     dropdown(picker, 0, {area.x, area.y + 1, main, 26}, std::move(names), 0,
              [this, keys = std::move(keys)](auto n) { focus_project(keys.at(n)); });
     float x = area.x + main + 2;
     if (control) {
-        const auto title = tr("views.independent");
-        glass_toggle(
-            DocumentIndependent, 0, {x, area.y + 2, control - 4, 24}, control > 100 ? title : "",
-            independent_view(view), [this, view] { set_independent_view(view, !independent_view(view)); }, true, title,
-            view, control > 100 ? std::nullopt : std::optional{Glyph::BreakLink});
+        document_icons(view, 0, {x, area.y + 1, control, 26}, true);
         x += control;
     }
     icon(20301, 0, {x, area.y, 28, 28}, Glyph::Duplicate, tr("views.new"), [this] { new_document(); });
@@ -605,7 +813,7 @@ void App::passive_document(Id view, Box area) {
         auto& g = p.sheet()->data().general;
         pos.track = std::min(pos.track, std::size_t(g.layer_count - 1));
         pos.frame = std::min(pos.frame, std::size_t(g.frame_count - 1));
-        pos.drawing = p.resolve(pos.bank, pos.track, pos.frame).value_or(0);
+        pos.drawing = p.displayed(pos.bank, pos.track, pos.frame).value_or(0);
     }
     auto title = project_label(*ctx);
     const bool sheet = pos.sheet && p.sheet();
@@ -615,27 +823,30 @@ void App::passive_document(Id view, Box area) {
         title += "   ·   " + tr("xsheet.title");
     else if (has_drawing(p, pos.drawing))
         title += "   ·   " + p.drawing(pos.drawing).name;
-    if (pos.drawing && !sheet && !pos.files && pos.serial == project_serial)
-        request(pos.drawing, false);
+    if (!sheet && !pos.files && has_drawing(p, pos.drawing))
+        request(*ctx, pos.drawing, false, false);
     const auto host = dynamic_id++;
+    const bool root = !document_parent && !pos.files && !sheet;
     ui::Widget pane{host, 0, Kind::Canvas, area};
+    if (root) {
+        pane.z = -3;
+        pane.paint_extent = scene().viewport();
+    }
     pane.accessible_name = title;
     pane.tip = tr("views.focus");
-    pane.paint = [this, host, pos, sheet, view, title = std::move(title)](ui::Painter& paint, Box r) {
+    pane.paint = [this, host, pos, sheet, root](ui::Painter& paint, Box r) {
         auto* ctx = session(pos.serial);
         if (!ctx)
             return;
         const auto& p = ctx->project;
         auto colors = ui::palette(scene().theme());
-        paint.box(r, colors.background, 9);
-        paint.box({r.x, r.y, r.w, 28}, colors.panel, 8);
-        const float reserve = view && r.w >= 175 ? (r.w >= 411 ? 155.f : 52.f) : 0.f;
-        paint.text({r.x + 12, r.y, r.w - 24 - reserve, 28}, title, colors.secondary, 12);
+        if (!root)
+            paint.box(r, colors.background, 9);
         r.y += 29;
         r.h -= 29;
         if (r.empty())
             return;
-        auto clipped = paint.clipped(r);
+        auto clipped = paint.clipped(root ? scene().viewport() : r);
         if (pos.files) {
             const FilePosition left{pos.folder,    pos.file_selection, pos.file_scroll,
                                     pos.file_rows, pos.file_marks,     pos.file_anchor};
@@ -674,7 +885,8 @@ void App::passive_document(Id view, Box area) {
         }
         if (wallpaper.image) {
             const bool shared = !panels.layout.liquid && !panels.host.empty() && !scene().surface_of(host);
-            paint_background(clipped, shared ? panels.host : r);
+            auto background = clipped.clipped(r);
+            paint_background(background, shared ? panels.host : r);
         }
         if (!has_drawing(p, pos.drawing) || pos.hidden) {
             clipped.text(r, tr("commands.blank_exposure"), colors.secondary, 13, ui::Align::Center);
@@ -699,19 +911,14 @@ void App::passive_document(Id view, Box area) {
             r.w -= 17;
             r.h -= 17;
         }
-        auto stage = r.inset(std::min({22.f, r.w / 4, r.h / 4}));
         auto& base = p.drawing(pos.drawing).document->data.base;
-        const auto scale = float(pos.zoom * std::min(stage.w / base.width(), stage.h / base.height()));
-        const float w = base.width() * scale, h = base.height() * scale;
-        auto center = ui::Point{stage.x + stage.w * .5f + pos.pan.x, stage.y + stage.h * .5f + pos.pan.y};
-        auto paper = Box{center.x - w / 2, center.y - h / 2, w, h};
-        auto a = pos.angle * std::numbers::pi / 180;
-        float co = float(std::cos(a)), sn = float(std::sin(a)), sx = pos.flip_x ? -1.f : 1.f,
-              sy = pos.flip_y ? -1.f : 1.f;
-        ui::Affine transform{{co * sx, sn * sx}, {-sn * sy, co * sy}, {}};
-        auto at = transform.map(center);
-        transform.offset = {center.x - at.x, center.y - at.y};
-        auto canvas = clipped.clipped(r);
+        const auto frame =
+            root && !pos.main_frame.window.empty() ? pos.main_frame.mapped(scene().viewport(), orientation_turns) : r;
+        const auto placement = place_paper(frame, base.width(), base.height(), pos.zoom, pos.pan, pos.angle, pos.flip_x,
+                                           pos.flip_y, orientation_turns);
+        const auto& [paper, transform, fit_scale] = placement;
+        const auto scale = float(fit_scale * pos.zoom);
+        auto canvas = clipped.clipped(root ? scene().viewport() : r);
         canvas.transformed_image(paper, pic, transform, {1, 1, 1, 1}, ui::Sampling::Linear, pos.serial);
         if (c.updated_key == p.key(pos.drawing))
             for (auto& patch : c.updates) {
@@ -723,14 +930,17 @@ void App::passive_document(Id view, Box area) {
     };
     put(std::move(pane));
     passive_documents.emplace(host, view);
-    if (view && area.w >= 175) {
-        const auto title = tr("views.independent");
-        const float w = area.w >= 411 ? 150.f : 47.f;
-        glass_toggle(
-            dynamic_id++, host, {area.w - w - 6, 2, w, 24}, w > 100 ? title : "", independent_view(view),
-            [this, view] { set_independent_view(view, !independent_view(view)); }, true, title, view,
-            w > 100 ? std::nullopt : std::optional{Glyph::BreakLink});
-    }
+    ui::Widget caption{dynamic_id++, host, Kind::Group, {0, 0, area.w, 28}};
+    caption.hit_test = [](auto, auto) { return false; };
+    caption.paint = [this, view, title](ui::Painter& p, Box r) {
+        const auto colors = ui::palette(scene().theme());
+        p.box(r, colors.panel, 8);
+        const float reserve = view ? 61.f : 0.f;
+        p.text({r.x + 9, r.y, std::max(0.f, r.w - 18 - reserve), r.h}, title, colors.secondary, 12);
+    };
+    put(std::move(caption));
+    if (!panels.layout.in_main(view) && area.w >= 148)
+        document_icons(view, host, {area.w - 59, 1, 56, 26}, false);
     if (area.w >= 144 && area.h > 90) {
         auto& ids = document_switches[view];
         const bool files = ProjectFiles::available(p);

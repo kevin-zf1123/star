@@ -114,6 +114,10 @@ void App::position_panel(Id view, std::size_t position) {
             w = std::min(566.f, b.w - 20);
             h = std::min(692.f, b.h - 20);
         }
+        if (p.kind == Panel::PressureIR) {
+            w = std::min(410.f, b.w - 16);
+            h = std::min(594.f, b.h - 16);
+        }
         if (p.kind == Panel::Tools) {
             w = 112;
             h = 435;
@@ -123,6 +127,10 @@ void App::position_panel(Id view, std::size_t position) {
         const auto* canvas = panels.cell(doc);
         const auto r = canvas ? canvas->area : b;
         Box rect{r.x + (r.w - w) / 2 + delta, r.y + (r.h - h) / 2 + delta, w, h};
+        if (p.kind == Panel::PressureIR) {
+            rect.x = std::max(8.f, b.w - w - 12);
+            rect.y = std::max(8.f, (b.h - h) * .25f);
+        }
         if (p.kind == Panel::ToolDetail) {
             rect.x = std::clamp(rect.x, 8.f, std::max(8.f, b.w - w - 8));
             rect.y = std::clamp(rect.y, 8.f, std::max(8.f, b.h - h - 8));

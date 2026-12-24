@@ -49,6 +49,14 @@ struct FilmDisplay {
     std::string version;
     bool operator==(const FilmDisplay&) const = default;
 };
+// An exposed scan retains its original CF06 identity. Its editable pixels
+// are saved separately, with the association in the project's metadata.
+struct PictureEdit {
+    std::filesystem::path file;
+    std::shared_ptr<const Bytes> bytes;
+    std::shared_ptr<const media::ClipLayout> layout;
+    std::shared_ptr<const EncodedReference> scan;
+};
 struct Drawing {
     DrawingId id{};
     std::string name, track, number;
@@ -71,6 +79,7 @@ struct Drawing {
     // Names too long for an SXF cell can still round-trip to the CLIP folder.
     std::string clip_name, clip_track;
     bool stationary{};
+    std::shared_ptr<const PictureEdit> picture;
 };
 // Film identity follows the actual drawing folder. A sheet column can be
 // renamed or can explicitly map one exposure to a different folder.
@@ -239,6 +248,7 @@ struct WrittenDrawing {
     std::shared_ptr<const DocumentData> baseline;
     std::shared_ptr<const Bytes> ink;
     NativePreviewOptions preview;
+    std::shared_ptr<const PictureEdit> picture;
 };
 struct WrittenSheet {
     std::filesystem::path path;
@@ -346,7 +356,7 @@ struct NewDrawings {
 class StarPackage;
 struct CutDelivery {
     TimelineRevision timelines;
-    std::shared_ptr<const Bytes> clip_bytes;
+    std::shared_ptr<const Bytes> clip_bytes, psd_bytes;
     std::shared_ptr<const media::ClipLayout> clip_layout;
     std::optional<ClipPaper> clip_paper;
     std::shared_ptr<StarPackage> package;
@@ -418,12 +428,14 @@ class Project {
     friend struct EditObservers;
     friend struct PanelDocumentScope;
     void note_file(const std::filesystem::path&);
+    friend struct App;
     friend struct MoviePlan;
     friend class SessionArchive;
     friend class SymmetryStroke;
     friend class StrokeQueue;
     friend class SessionHistory;
-    std::shared_ptr<StarPackage> package_;
+    std::shared_ptr<StarPackage> package_, member_package_;
+    std::shared_ptr<const Bytes> psd_bytes_;
     // A temporary CLIP can link to media beside it in the same archive.
     std::shared_ptr<void> import_lease_;
     std::shared_ptr<const Bytes> clip_bytes_;
@@ -434,6 +446,7 @@ class Project {
     ExpressionColor expression_{};
     bool clip_copy_required_{};
     bool simplified_picture_{};
+    static Project open_archive(std::shared_ptr<StarPackage>, OpenOptions, std::stop_token);
     static std::optional<Project> open_clip(const std::filesystem::path&, const OpenOptions&);
     enum class InputKind { Document, TrackFile };
     static Project read_input(const std::filesystem::path&, OpenOptions, std::stop_token, InputKind);
@@ -552,7 +565,15 @@ public:
     bool packed() const { return bool(package_); }
     // Keep extracted members readable through asynchronous import. Their
     // paths are temporary and must never become independent save targets.
-    std::shared_ptr<void> package_lease() const { return package_; }
+    std::shared_ptr<StarPackage> package_lease() const { return package_; }
+    // A document opened from the cut browser retains the same archive writer.
+    // Provider-owned temporary drops, in contrast, remain detached.
+    void bind_member(std::shared_ptr<StarPackage>);
+    bool package_member() const { return bool(member_package_); }
+    std::filesystem::path picture_target() const;
+    bool edit_picture(DrawingId);
+    bool edited_pictures() const;
+    std::future<CutDelivery> publish_psd() const;
     bool folder_project() const { return packed() || (!root_.empty() && source_ == root_); }
     bool can_add_timeline() const { return sheet() || editable() || folder_project(); }
     bool first_sheet_pending() const { return folder_project() && sheet() && sheet_path_.empty(); }

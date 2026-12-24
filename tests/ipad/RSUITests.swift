@@ -7,7 +7,7 @@ final class RSUITests: XCTestCase {
 
     private enum Control: Int {
         case paper = 2
-        case compactExit = 28948, lockCanvasOrientation = 28925, discardSettings = 29005
+        case compactExit = 28948, lockCanvasOrientation = 28925, discardSettings = 29005, thisSession = 347
         case save = 104, undo = 105, redo = 106, settings = 109, export = 192
         case openColor = 3550, cancelColor = 13028, proof = 13011, preview = 13018
         case workspace = 14503, subview = 21, subDrawings = 20800, subPictures = 20802
@@ -91,6 +91,89 @@ final class RSUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         if demo { menu() } else { ready(.newCut) }
+    }
+
+    func testDeveloperPressureIR() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        ready(.compactExit).tap()
+        let developer = app.buttons["Developer"].firstMatch
+        XCTAssertTrue(developer.waitForExistence(timeout: 4))
+        developer.tap()
+        // The context rows are painted by spiderUI within a single popup.
+        developer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            .withOffset(CGVector(dx: 0, dy: 16)).tap()
+        let enabled = app.buttons["Pressure IR on"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 4))
+        let pad = app.descendants(matching: .any)["Test pad · Last 6 s"].firstMatch
+        XCTAssertTrue(pad.isHittable)
+        pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            .press(forDuration: 0.15, thenDragTo: pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        enabled.tap()
+        XCTAssertTrue(app.buttons["Bypass · Use input pressure"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["Reset"].firstMatch.tap()
+        XCTAssertTrue(enabled.waitForExistence(timeout: 3))
+        XCTAssertFalse(item(.undo).isEnabled)
+    }
+
+    func testPaperPositionThroughLayoutAndRotation() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        // Compare the actual ink in the middle of the screen. The canvas
+        // accessibility frame is clipped to the unobstructed input area.
+        let side = 96
+        func sample(_ name: String) -> [UInt8] {
+            ready(.paper)
+            let screen = XCUIScreen.main.screenshot()
+            let record = XCTAttachment(screenshot: screen)
+            record.name = name
+            record.lifetime = .keepAlways
+            add(record)
+            let image = screen.image
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let size = CGSize(width: side, height: side)
+            let cropped = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(at: CGPoint(x: (size.width - image.size.width) / 2,
+                                       y: (size.height - image.size.height) / 2))
+            }
+            var pixels = [UInt8](repeating: 0, count: side * side)
+            pixels.withUnsafeMutableBytes { bytes in
+                let context = CGContext(data: bytes.baseAddress, width: side, height: side,
+                                        bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                        bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                context.draw(cropped.cgImage!, in: CGRect(origin: .zero, size: size))
+            }
+            return pixels
+        }
+        let reference = sample("Compact")
+        XCTAssertGreaterThan(reference.filter { $0 < 100 }.count, 50)
+        func compare(_ name: String, rotated: Bool = false) {
+            let result = sample(name)
+            var delta = 0
+            for i in reference.indices {
+                let p = rotated ? (i % side) * side + side - 1 - i / side : i
+                delta += abs(Int(reference[i]) - Int(result[p]))
+            }
+            XCTAssertLessThan(Double(delta) / Double(reference.count), 4, name)
+        }
+        ready(.compactExit).tap()
+        XCTAssertTrue(item(.compactExit).waitForNonExistence(timeout: 5))
+        compare("Normal with side panels")
+        ready(.settings).tap()
+        ready(.display).tap()
+        ready(.lockCanvasOrientation).tap()
+        ready(.thisSession).tap()
+        XCTAssertTrue(item(.thisSession).waitForNonExistence(timeout: 4))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 4))
+        compare("Portrait with orientation lock", rotated: true)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        compare("Back to landscape")
     }
 
     func testReturnOrbAndCanvasOrientation() {

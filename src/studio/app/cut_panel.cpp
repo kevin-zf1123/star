@@ -431,7 +431,8 @@ void App::finish_publish() {
                 project.finish_cut(std::move(result));
                 if (!project.modified())
                     clear_write_error();
-                remember_recent();
+                saved_artwork(*this, cut.completed);
+                remember_recent(true);
                 if (project.active_id())
                     refresh();
                 message((project.modified() ? tr("app.saved_there_are_more_recent_changes") : tr("cut.saved")) +

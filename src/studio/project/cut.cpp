@@ -404,6 +404,8 @@ Project Project::picture(DocumentData image, std::string title, bool paper, Open
 }
 void Project::detach_import(std::shared_ptr<void> lease) {
     imported_from_.clear();
+    member_package_.reset();
+    psd_bytes_.reset();
     if (clip_file()) {
         // The provider or the parent ZIP owns this URL. Keep it alive for
         // linked media, but never advertise a temporary file as a save target.

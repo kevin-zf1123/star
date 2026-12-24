@@ -31,7 +31,8 @@ constexpr PanelType types[] = {{Panel::Commands, "commands", "workspace.command_
                                {Panel::Batch, "batch", "key_manager.batch", {238, 212}},
                                {Panel::Subtools, "subtools", "shelf.title", {208, 154}},
                                {Panel::Versions, "versions", "versions.title", {252, 252}},
-                               {Panel::ToolDetail, "tool-detail", "shelf.details", {248, 190}}};
+                               {Panel::ToolDetail, "tool-detail", "shelf.details", {248, 190}},
+                               {Panel::PressureIR, "pressure-ir", "ir.title", {295, 260}}};
 }  // namespace
 std::string PanelType::title() const {
     return tr(title_key);
@@ -83,7 +84,19 @@ Id StudioLayout::duplicate(Id source) {
     panels.at(id) = view;
     return id;
 }
+bool StudioLayout::in_main(Id view) const {
+    return !view || std::ranges::find(main_tabs, view) != main_tabs.end();
+}
+void StudioLayout::remove_main_tab(Id view) {
+    auto slot = std::ranges::find(main_tabs, view);
+    if (slot == main_tabs.end())
+        return;
+    if (front_document == view)
+        front_document = slot == main_tabs.begin() ? 0 : *std::prev(slot);
+    main_tabs.erase(slot);
+}
 void StudioLayout::close(Id id) {
+    remove_main_tab(id);
     dock.close(id);
     if (id == standard_pager)
         standard_pager = 0;

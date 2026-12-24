@@ -119,6 +119,7 @@ void App::poll_group() {
             }
             if (!SessionArchive::finish(owner->project, part))
                 clean = false;
+            saved_checkpoint(*owner, part);
             owner->checkpoint_notice(part);
             if (!result.published && owner->recovery == Recovery::Local)
                 owner->recovery = Recovery::Failed;
@@ -169,7 +170,7 @@ void App::restore_projects(RestoredSession& restored) {
             auto id = ui::Id(v.id);
             if (v.id != id ||
                 (id && (!panels.layout.panels.contains(id) || panels.layout.panels.at(id).kind != Panel::Document ||
-                        !panels.layout.dock.stack(id))))
+                        (!panels.layout.dock.stack(id) && !panels.layout.in_main(id)))))
                 continue;
             auto& d = documents[id];
             d.serial = serial;
@@ -455,6 +456,7 @@ void App::poll_checkpoint() {
             const bool clean = same && SessionArchive::finish(project, result);
             if (same) {
                 auto previous = recovery;
+                saved_checkpoint(*this, result);
                 checkpoint_notice(result);
                 if (previous != recovery || !result.error.empty())
                     rebuild = true;

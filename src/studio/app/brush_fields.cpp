@@ -227,7 +227,7 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
     constexpr std::array pages{"brush.size",       "shelf.ink",        "brush.dynamics",     "brush.texture",
                                "shelf.correction", "brush.taper",      "brush.tint",         "brush.spray",
                                "detail.dualShape", "brush.water_edge", "brush.referenceTab", "brush.eraseTab"};
-    if (live)
+    if (live && !edit.join)
         property_group(secondary ? (page == 0   ? "detail.dualTip"
                                     : page == 7 ? "detail.dualSpray"
                                     : page == 4 ? "detail.dualStroke"
@@ -240,6 +240,12 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
         if (!view)
             return;
         auto* item = keys.slot(model->id);
+        if (model->join) {
+            const auto& controls = item ? item->options.join_controls : options.join_controls;
+            if (auto it = controls.find(*model->join); it != controls.end())
+                model->style.control(brush::Channel::Size) = it->second;
+            return;
+        }
         if (item && outline_pen(item->target(), item->options.process.output)) {
             auto root = outline_setting(item->options.process);
             if (!secondary)
@@ -272,6 +278,17 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
         if (!panels.layout.panels.contains(view) || gesture || helper_drag)
             return;
         const auto* item = keys.slot(keys.current(options.tool));
+        if (model->join) {
+            if ((item ? item->id != model->id || item->target() != Tool::Join
+                      : !model->id.empty() || options.tool != Tool::Join))
+                return;
+            auto* slot = item ? keys.edit_slot(model->id) : nullptr;
+            auto& controls = slot ? slot->options.join_controls : options.join_controls;
+            controls[*model->join] = model->style.control(brush::Channel::Size);
+            queue_input_settings();
+            rebuild |= layout;
+            return;
+        }
         if (!item || item->id != model->id)
             return;
         if (outline_pen(item->target(), item->options.process.output)) {
@@ -308,6 +325,8 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
         if (!live)
             return;
         auto identity = std::string(key);
+        if (edit.join)
+            identity = "jointDynamics/" + std::to_string(unsigned(*edit.join)) + "/" + identity;
         const auto index = occurrences[identity]++;
         if (index)
             identity += "/" + std::to_string(index);
@@ -316,7 +335,7 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
             (key == "brush.size" || key == "brush.opacity" || key == "brush.aa" || key == "brush.hardness" ||
              key == "brush.stabilization" || key == "brush.flick" || key == "brush.flow" || key == "brush.mix" ||
              key == "brush.blend" || key == "brush.pressure");
-        property_key(identity, quick, brush_help(key));
+        property_key(identity, edit.join || quick, brush_help(key));
     };
     auto caption = [&](std::string_view name) {
         begin(name);
@@ -393,9 +412,13 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
                 }
                 if (view) {
                     auto& pane = panels.layout.panels.at(view);
-                    pane.dynamic_channel = model->driver;
-                    pane.dynamic_input = model->input;
-                    pane.taper_target = model->taper_target;
+                    if (model->join)
+                        pane.join_axis = model->input;
+                    else {
+                        pane.dynamic_channel = model->driver;
+                        pane.dynamic_input = model->input;
+                        pane.taper_target = model->taper_target;
+                    }
                 }
                 rebuild = true;
             },
@@ -620,15 +643,16 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
         if (!live && style.continuous && !style.timed())
             hint(tr("brush.timer_unavailable"));
     } else if (page == 2) {
-        choose("brush.driver",
-               {tr("brush.size"), tr("brush.flow"), tr("brush.opacity"), tr("brush.thickness"), tr("brush.interval"),
-                tr("brush.ink"), tr("brush.ink_density"), tr("brush.texture_strength"), tr("brush.blur"),
-                tr("brush.secondary"), tr("brush.hue"), tr("brush.saturation"), tr("brush.value"), tr("brush.particle"),
-                tr("brush.count")},
-               edit.driver, [model](auto i) {
-                   model->driver = unsigned(i);
-                   model->node.reset();
-               });
+        if (!edit.join)
+            choose("brush.driver",
+                   {tr("brush.size"), tr("brush.flow"), tr("brush.opacity"), tr("brush.thickness"),
+                    tr("brush.interval"), tr("brush.ink"), tr("brush.ink_density"), tr("brush.texture_strength"),
+                    tr("brush.blur"), tr("brush.secondary"), tr("brush.hue"), tr("brush.saturation"), tr("brush.value"),
+                    tr("brush.particle"), tr("brush.count")},
+                   edit.driver, [model](auto i) {
+                       model->driver = unsigned(i);
+                       model->node.reset();
+                   });
         choose("brush.input", {tr("brush.pressure"), tr("brush.tilt"), tr("brush.speed"), tr("brush.random")},
                edit.input, [model](auto i) {
                    model->input = unsigned(i);

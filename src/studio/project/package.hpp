@@ -29,6 +29,7 @@ class StarPackage final {
     explicit StarPackage(fs::path);
     static Fingerprint fingerprint(const fs::path&);
     void check_file() const;
+    void publish_locked(const fs::path&, std::span<const fs::path>, bool);
 
 public:
     ~StarPackage();
@@ -48,5 +49,6 @@ public:
     void publish(const fs::path& overlay, std::span<const fs::path> removed = {}, bool replace_current = false);
     void write_drawing(WrittenDrawing&, const Bytes* prior_ink);
     void put(const fs::path& member, std::span<const std::uint8_t> contents);
+    void put_matching(const fs::path& member, std::span<const std::uint8_t> contents, const Bytes* before);
 };
 }  // namespace retas::studio

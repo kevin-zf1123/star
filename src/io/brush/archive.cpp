@@ -338,27 +338,7 @@ std::shared_ptr<const Style> decode_style(const J& config, const Assets& assets,
             auto where = it->find(channels[i]);
             if (where == it->end())
                 continue;
-            const auto& input = *where;
-            auto& target = style->dynamics[i];
-            target.flags = input.value("flags", 0u);
-            target.minimum = percentage(input.value("minimum", 0.));
-            target.random_min = percentage(input.value("randomMin", 0.));
-            target.tilt_min = percentage(input.value("tiltMin", 0.));
-            target.tilt_max = percentage(input.value("tiltMax", normalized ? 1. : 100.));
-            target.speed_min = percentage(input.value("speedMin", 0.));
-            auto read = [&](const char* name, Graph& g) {
-                if (!input.contains(name))
-                    return;
-                auto& points = input.at(name);
-                require(points.is_array());
-                for (auto& pair : points) {
-                    require(pair.is_array() && pair.size() == 2);
-                    g.points.push_back({pair.at(0).get<double>(), pair.at(1).get<double>()});
-                }
-            };
-            read("pressure", target.pressure);
-            read("tilt", target.tilt);
-            read("speed", target.speed);
+            style->dynamics[i] = library_data::decode_dynamics(*where, normalized);
         }
     }
     style->validate();
@@ -381,17 +361,7 @@ J encode_style(const Style& s, Assets& assets) {
     for (auto [id, value] : s.taper)
         out["taper"][std::to_string(id)] = value;
     for (std::size_t i = 0; i < std::size(channels); ++i) {
-        const auto& d = s.dynamics[i];
-        J data = {{"flags", d.flags},      {"minimum", d.minimum},      {"tiltMin", d.tilt_min},
-                  {"tiltMax", d.tilt_max}, {"randomMin", d.random_min}, {"speedMin", d.speed_min}};
-        auto put = [&](const char* name, const Graph& g) {
-            for (auto p : g.points)
-                data[name].push_back(J::array({p.x, p.y}));
-        };
-        put("pressure", d.pressure);
-        put("tilt", d.tilt);
-        put("speed", d.speed);
-        out["dynamics"][channels[i]] = std::move(data);
+        out["dynamics"][channels[i]] = library_data::encode_dynamics(s.dynamics[i]);
     }
     return out;
 }
@@ -449,6 +419,42 @@ J binding(const NativeStroke& g) {
 }  // namespace
 Library read_library(const std::filesystem::path& file) {
     return read_overrides(file, {});
+}
+Dynamics library_data::decode_dynamics(const J& input, bool normalized) {
+    Dynamics target;
+    auto percentage = [&](double x) { return normalized ? x : x / 100.; };
+    target.flags = input.value("flags", 0u);
+    target.minimum = percentage(input.value("minimum", 0.));
+    target.random_min = percentage(input.value("randomMin", 0.));
+    target.tilt_min = percentage(input.value("tiltMin", 0.));
+    target.tilt_max = percentage(input.value("tiltMax", normalized ? 1. : 100.));
+    target.speed_min = percentage(input.value("speedMin", 0.));
+    auto read = [&](const char* name, Graph& g) {
+        if (!input.contains(name))
+            return;
+        auto& points = input.at(name);
+        require(points.is_array());
+        for (auto& pair : points) {
+            require(pair.is_array() && pair.size() == 2);
+            g.points.push_back({pair.at(0).get<double>(), pair.at(1).get<double>()});
+        }
+    };
+    read("pressure", target.pressure);
+    read("tilt", target.tilt);
+    read("speed", target.speed);
+    return target;
+}
+J library_data::encode_dynamics(const Dynamics& d) {
+    J data = {{"flags", d.flags},      {"minimum", d.minimum},      {"tiltMin", d.tilt_min},
+              {"tiltMax", d.tilt_max}, {"randomMin", d.random_min}, {"speedMin", d.speed_min}};
+    auto put = [&](const char* name, const Graph& g) {
+        for (auto p : g.points)
+            data[name].push_back(J::array({p.x, p.y}));
+    };
+    put("pressure", d.pressure);
+    put("tilt", d.tilt);
+    put("speed", d.speed);
+    return data;
 }
 J library_data::source_parameters(const Style& style) {
     J result = {{"blend", unsigned(style.blend)}};

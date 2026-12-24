@@ -186,7 +186,7 @@ bool App::paint_size_preview(ui::Painter& p) {
         !project.active_id() || project.blank() || paper.empty() || size_preview.drawing != project.active_id())
         return false;
     auto at = cursor.value_or(size_preview.last_canvas_point.value_or(screen_center()));
-    if (!canvas_view.contains(at))
+    if (!canvas_input.contains(at))
         at = screen_center();
     const double width = dragging_size ? preview_width : size_preview.width;
     const auto scale = paper.w / project.active().document->data.base.width();
@@ -201,7 +201,7 @@ bool App::paint_size_preview(ui::Painter& p) {
     auto c = Color::rgb(0x101725);
     p.box({at.x - 2, at.y - 2, 4, 4}, Color::rgb(0xffffff), 2, c, 1);
     auto number = width_caption(t, width, scale);
-    const auto b = canvas_view.inset(4);
+    const auto b = canvas_input.inset(4);
     const float side = std::clamp(float(diameter) * .5f + 8, 17.f, 56.f);
     float y = at.y - side - 25;
     if (y < b.y)

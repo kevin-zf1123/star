@@ -217,7 +217,7 @@ void App::begin_transform(bool references, std::optional<ReferenceTarget> target
             // Place the proxy in the visible workspace even on a panned or
             // rotated canvas. Its size is independent of the reference paper.
             const auto inverse = transform_view().inverse();
-            const auto box = canvas_view;
+            const auto box = canvas_input;
             auto c = inverse.map({box.x + box.w / 2, box.y + box.h / 2});
             const double scale = paper.w / doc.data.base.width();
             // Fit the whole circumcircle, including room to grab the lower
@@ -720,7 +720,7 @@ void App::transform_input(const ui::Event& e, Screen doc) {
             return;
         }
         auto hit = transform_target(e);
-        if (!hit && active.lighting() && canvas_view.contains(e.position))
+        if (!hit && active.lighting() && canvas_input.contains(e.position))
             hit = Handle::Translate;
         if (!hit)
             return;
@@ -888,7 +888,7 @@ void App::paint_transform(ui::Painter& p) {
         }
         if (show_selection) {
             p.projected_outline(preview.mask, (projected * target).m, float(dash_phase));
-            selection_damage = canvas_view;
+            selection_damage = canvas_is_root ? scene().viewport() : canvas_input;
         }
     }
     if (state.committing)

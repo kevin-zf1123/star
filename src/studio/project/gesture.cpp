@@ -20,6 +20,7 @@
 #include "retas/vector_clear_menu.hpp"
 #include "../drawing_planes.hpp"
 #include "stroke_surface.hpp"
+#include "pressure_ir.hpp"
 #include "../../canvas/stroke_projection.hpp"
 #include "../../tools/vector/ink_stream.hpp"
 #include "../../tools/vector/stylos_append.hpp"
@@ -172,6 +173,7 @@ struct Gesture::State {
     std::uint64_t layer_id{}, plane_id{}, selection_generation{};
     StrokeOptions options;
     std::vector<VectorBrushStrokeSample> samples;
+    std::optional<JoinSignal> joint_signal;
     // Direct callers have no worker-owned document. Run compound line
     // operations on a candidate so undo restores the original paint order
     // and never exposes an intermediate join or a half-applied mask.
@@ -754,6 +756,8 @@ struct Gesture::State {
                 edit_targets();
         }
         if (filter) {
+            if (s.tool == Tool::Join && !s.join_controls.empty())
+                joint_signal.emplace().push(sample_of(press, axes));
             if (!d.dga || plane->raster)
                 throw std::invalid_argument("brush.target");
             return;
@@ -910,6 +914,10 @@ struct Gesture::State {
     }
     void feed(VectorBrushStrokeSample sample, PenAxes axes) {
         validate();
+        if (joint_signal) {
+            joint_signal->push(sample_of(sample, axes));
+            return;
+        }
         if (mask_ink) {
             mask_ink->append(sample_of(sample, axes));
             pending = true;
@@ -1516,8 +1524,14 @@ struct Gesture::State {
             std::map<int, int> parents;
             return apply(*owner, parents);
         }
-        if (filter)
+        if (filter) {
+            if (joint_signal) {
+                const auto& last = *joint_signal->last;
+                const auto hold = axes.time_ns > last.time_ns ? double(axes.time_ns - last.time_ns) * 1e-9 : 0.;
+                options.joint = joint_signal->evaluate(options, hold);
+            }
             return filter_finish(sample.client, committed);
+        }
         if (painted) {
             bool changed =
                 painted->finish(material_sample(sample, axes), erasing ? "@layout.eraser" : options.ink_title);

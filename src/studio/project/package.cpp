@@ -439,6 +439,9 @@ std::shared_ptr<StarPackage> StarPackage::open(const fs::path& path, std::stop_t
 }
 void StarPackage::publish(const fs::path& overlay, std::span<const fs::path> removed, bool replace_current) {
     std::lock_guard guard(writer_);
+    publish_locked(overlay, removed, replace_current);
+}
+void StarPackage::publish_locked(const fs::path& overlay, std::span<const fs::path> removed, bool replace_current) {
     auto expected = saved_;
     if (replace_current) {
         require(saved_.has_value(), "save.invalidTarget");
@@ -632,6 +635,19 @@ void StarPackage::write_profile(const fs::path& file, ProjectMetadata& metadata,
         next.write(dest, settings);
     publish(stage.folder);
     metadata = ProjectMetadata::read(file);
+}
+void StarPackage::put_matching(const fs::path& path, std::span<const std::uint8_t> contents, const Bytes* before) {
+    require(contains(path) && path == path.lexically_normal(), "star.name");
+    Stage temp(scratch_);
+    auto dest = temp.folder / path.lexically_relative(root_);
+    fs::create_directories(dest.parent_path());
+    write_file_atomic(dest, contents);
+    // Two windows can have different revisions of the same ZIP member.
+    // Recheck the member under the very same lock as the outer publication.
+    std::lock_guard guard(writer_);
+    const auto type = fs::symlink_status(path);
+    require(before ? fs::is_regular_file(type) && read_file(path) == *before : !fs::exists(type), "star.changed");
+    publish_locked(temp.folder, {}, false);
 }
 void StarPackage::put(const fs::path& path, std::span<const std::uint8_t> contents) {
     require(contains(path), "star.name");

@@ -97,6 +97,7 @@ public:
     static RestoredSession read(const std::filesystem::path&, OpenOptions = {});
 
 private:
-    static RestoredSession read_record(const std::filesystem::path&, OpenOptions, bool allow_group);
+    using Packages = std::map<std::filesystem::path, std::shared_ptr<StarPackage>>;
+    static RestoredSession read_record(const std::filesystem::path&, OpenOptions, bool allow_group, Packages&);
 };
 }  // namespace retas::studio

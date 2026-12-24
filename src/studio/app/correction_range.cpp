@@ -165,6 +165,10 @@ bool App::correction_input(const ui::Event& event, Screen doc) {
             }
         }
     }
+    if (path.edit.tool == Tool::Join && helper_drag) {
+        const bool pen = event.device == ui::Device::Pen || event.device == ui::Device::Eraser;
+        join_contact(path.edit, event, doc, pen ? tablet_pressure(event) : 1.);
+    }
     scene().invalidate(Canvas);
     if (event.type == Up && helper_drag) {
         helper_drag = false;
@@ -176,19 +180,16 @@ bool App::correction_input(const ui::Event& event, Screen doc) {
     return true;
 }
 
-void App::finish_polygon() {
-    if (!correction || helper_drag)
-        return;
-    auto path = std::move(correction);
-    if (scene().contains(Canvas))
-        scene().invalidate(Canvas);
-    rebuild = true;
+bool App::outline_region(StrokeOptions& edit) const {
+    const auto& path = correction;
+    if (!path)
+        return false;
     if (!path->current(*this) || path->vertices.empty())
-        return;
+        return false;
     auto& doc = *project.active().document;
     const auto& layer = doc.data.layers.at(path->layer).common;
     const auto target = vector_temporary_detail::common(doc, layer);
-    auto edit = std::move(path->edit);
+    auto points = path->vertices;
     const auto first = path->vertices.front(), last = path->tip;
     const auto view = transform_view();
     const bool rectangle = path->kind == 1;
@@ -197,16 +198,16 @@ void App::finish_polygon() {
         const auto a = view.map(first), b = view.map(last);
         const auto inverse = view.inverse();
         const double right = b.x + (a.x == b.x), bottom = b.y + (a.y == b.y);
-        path->vertices = {first, inverse.map({right, a.y}), inverse.map({right, bottom}), inverse.map({a.x, bottom})};
+        points = {first, inverse.map({right, a.y}), inverse.map({right, bottom}), inverse.map({a.x, bottom})};
     }
     if (rectangle && !rotated)
-        path->vertices.push_back(last);
-    if ((!rectangle || rotated) && path->vertices.size() < 3)
-        return;
+        points.push_back(last);
+    if ((!rectangle || rotated) && points.size() < 3)
+        return false;
     auto vertices = std::make_shared<std::vector<MaskPoint>>();
-    vertices->reserve(path->vertices.size());
+    vertices->reserve(points.size());
     int x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
-    for (const auto p : path->vertices) {
+    for (const auto p : points) {
         MaskPoint v{coordinate(p.x - layer.x), coordinate(p.y - layer.y)};
         x0 = std::min(x0, v.x);
         y0 = std::min(y0, v.y);
@@ -225,12 +226,26 @@ void App::finish_polygon() {
     x1 = std::clamp(x1, 0, target.width);
     y1 = std::clamp(y1, 0, target.height);
     if (x1 <= x0 || y1 <= y0)
-        return;
+        return false;
     if (!rectangle || rotated)
         edit.range_polygon = std::move(vertices);
     edit.range_bounds = {x0, y0, x1 - x0, y1 - y0};
-    auto label = tool_name(edit.tool);
-    queue_filter(std::move(edit), std::move(label));
+    return true;
+}
+void App::finish_polygon() {
+    if (!correction || helper_drag)
+        return;
+    auto edit = correction->edit;
+    const bool valid = outline_region(edit);
+    correction.reset();
+    end_join(valid ? &edit : nullptr);
+    if (scene().contains(Canvas))
+        scene().invalidate(Canvas);
+    rebuild = true;
+    if (valid) {
+        auto label = tool_name(edit.tool);
+        queue_filter(std::move(edit), std::move(label));
+    }
 }
 
 void App::paint_correction(ui::Painter& p) {

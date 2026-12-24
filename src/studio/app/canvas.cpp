@@ -397,6 +397,38 @@ double App::owner_dpi() const {
     const auto& d = project.active().document->data;
     return d.layers.at(d.current_layer).common.resolution;
 }
+ui::Rect CanvasFrame::mapped(ui::Rect surface, int orientation) const {
+    if (window.empty() || surface.empty())
+        return surface;
+    // Rotate the original fit around the physical display centre. Always
+    // start from the original rectangle to avoid drift on successive turns.
+    const auto delta = (orientation - turns + 4) % 4;
+    auto r = fit_area;
+    r.x -= window.x;
+    r.y -= window.y;
+    float w = window.w, h = window.h;
+    for (int i = 0; i < delta; ++i) {
+        r = {h - r.y - r.h, r.x, r.h, r.w};
+        std::swap(w, h);
+    }
+    const auto sx = surface.w / w, sy = surface.h / h;
+    return {surface.x + r.x * sx, surface.y + r.y * sy, r.w * sx, r.h * sy};
+}
+PaperPlacement place_paper(ui::Rect view, int width, int height, double zoom, ui::Point pan, double angle, bool flip_x,
+                           bool flip_y, int turns) {
+    const auto stage = view.inset(std::min({22.f, view.w / 4, view.h / 4}));
+    const auto scale =
+        std::min(double(stage.w) / (turns % 2 ? height : width), double(stage.h) / (turns % 2 ? width : height));
+    const auto w = float(width * scale * zoom), h = float(height * scale * zoom);
+    const ui::Point center{view.x + view.w * .5f + pan.x, view.y + view.h * .5f + pan.y};
+    const auto a = (angle + turns * 90.) * std::numbers::pi / 180;
+    const auto c = float(std::cos(a)), sn = float(std::sin(a));
+    const auto sx = flip_x ? -1.f : 1.f, sy = flip_y ? -1.f : 1.f;
+    ui::Affine transform{{c * sx, sn * sx}, {-sn * sy, c * sy}, {}};
+    const auto at = transform.map(center);
+    transform.offset = {center.x - at.x, center.y - at.y};
+    return {{center.x - w * .5f, center.y - h * .5f, w, h}, transform, scale};
+}
 void App::position_paper(ui::Rect viewport) {
     const bool playback = motion && playing_picture && visible_motion_frame;
     if (viewport.empty() || (!playback && (!project.active_id() || (project.blank() && other_exposures().empty() &&
@@ -408,42 +440,18 @@ void App::position_paper(ui::Rect viewport) {
     const auto* sheet = playback ? nullptr : &paper_owner();
     const auto width = playback ? clip.width : sheet->document->data.base.width();
     const auto height = playback ? clip.height : sheet->document->data.base.height();
-    auto stage = viewport.inset(std::min({22.f, viewport.w / 4, viewport.h / 4}));
-    const bool portrait_swap = orientation_turns % 2 != 0;
-    const auto fit_scale = std::min(double(stage.w) / (portrait_swap ? height : width),
-                                    double(stage.h) / (portrait_swap ? width : height));
-    // Tab uncovers the paper already painted behind the docks. Preserve
-    // its window coordinates even when those docks have unequal sizes.
-    // Compact mode and detached canvases keep their own centre anchor.
-    const bool mode_change = last_focus != hide_panels || last_compact != panels.layout.liquid;
-    if (last_fit_scale > 0 && mode_change && fit_scale > 0) {
-        zoom *= last_fit_scale / fit_scale;
-        if (last_focus != hide_panels && !last_compact && !panels.layout.liquid && !active_view &&
-            !canvas_view.empty()) {
-            pan.x += (canvas_view.x - viewport.x) + (canvas_view.w - viewport.w) * .5f;
-            pan.y += (canvas_view.y - viewport.y) + (canvas_view.h - viewport.h) * .5f;
-        }
+    if (canvas_is_root) {
+        const auto surface = scene().viewport();
+        if (main_frame.window.empty())
+            main_frame = {surface, viewport, orientation_turns};
+        viewport = main_frame.mapped(surface, orientation_turns);
     }
     canvas_view = viewport;
-    last_fit_scale = fit_scale;
-    last_focus = hide_panels;
-    last_compact = panels.layout.liquid;
-    paper = fit(stage, width, height);
-    if (portrait_swap) {
-        paper = fit(stage, height, width);
-        paper = {stage.x + (stage.w - paper.h) * .5f, stage.y + (stage.h - paper.w) * .5f, paper.h, paper.w};
-    }
-    const auto center = ui::Point{paper.x + paper.w / 2 + pan.x, paper.y + paper.h / 2 + pan.y};
-    paper.w *= zoom;
-    paper.h *= zoom;
-    paper.x = center.x - paper.w / 2;
-    paper.y = center.y - paper.h / 2;
-
-    const auto a = (angle + orientation_turns * 90.) * std::numbers::pi / 180;
-    float c = float(std::cos(a)), sn = float(std::sin(a)), sx = flip_x ? -1.f : 1.f, sy = flip_y ? -1.f : 1.f;
-    paper_transform = {{c * sx, sn * sx}, {-sn * sy, c * sy}, {}};
-    auto transformed = paper_transform.map(center);
-    paper_transform.offset = {center.x - transformed.x, center.y - transformed.y};
+    const auto placed = place_paper(viewport, width, height, zoom, pan, angle, flip_x, flip_y, orientation_turns);
+    paper = placed.paper;
+    paper_transform = placed.transform;
+    last_fit_scale = placed.fit_scale;
+    const ui::Point center{paper.x + paper.w / 2, paper.y + paper.h / 2};
     if (playback || sheet->id == project.active_id())
         return;
 
@@ -474,6 +482,7 @@ void App::position_paper(ui::Rect viewport) {
     paper_transform.offset = {start.x - origin.x, start.y - origin.y};
 }
 void App::reset_view() {
+    main_frame = {};
     last_fit_scale = 0;
     zoom = 1;
     pan = {};
@@ -492,7 +501,7 @@ void App::zoom_at(ui::Point p, double factor) {
     redraw(NavigatorImage);
 }
 ui::Point App::screen_center() {
-    if (active_view && !hide_panels && !panels.layout.liquid && !canvas_view.empty())
+    if (!canvas_is_root && !canvas_view.empty())
         return {canvas_view.x + canvas_view.w * .5f, canvas_view.y + canvas_view.h * .5f};
     auto v = scene().viewport();
     return {v.x + v.w * .5f, v.y + v.h * .5f};
@@ -728,6 +737,9 @@ bool editing_helper(Tool tool) {
 }
 }  // namespace
 void App::start_view(const ui::Event& e, const ModifierRule* rule) {
+    navigation_device = e.device;
+    navigation_pointer = e.pointer;
+    navigation_surface = e.surface;
     const auto pos = e.position;
     const auto effect = rule ? rule->action : Native;
     view_config = {};
@@ -839,6 +851,8 @@ void App::pointer(const ui::Event& raw_event) {
         return;
     }
     pen_rate.sample(e);
+    if (join_feedback)
+        monitor_pressure(e);
     if (sweep_color(e))
         return;
     if (e.type == Down) {
@@ -936,7 +950,7 @@ void App::pointer(const ui::Event& raw_event) {
     if (!free_transform && e.device == ui::Device::Touch && preferences_.liquid.touch != TouchPolicy::Draw)
         return;
     if ((e.type == Move || e.type == Enter || e.type == Down || e.type == Up || e.type == PenAxis) &&
-        canvas_view.contains(e.position))
+        canvas_input.contains(e.position))
         size_preview.last_canvas_point = e.position;
     if (e.type == Down && size_preview.until != Clock::time_point{}) {
         size_preview.until = {};

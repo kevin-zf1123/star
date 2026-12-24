@@ -157,7 +157,9 @@ enum class Glyph {
     Opacity,
     ShadeAuto,
     AddLight,
-    CinemaCamera
+    CinemaCamera,
+    DockCanvas,
+    PressureResponse
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);

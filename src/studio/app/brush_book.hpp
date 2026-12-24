@@ -1,6 +1,7 @@
 #pragma once
 #include "../../io/brush/sut_catalog.hpp"
 #include "retas/brush/archive.hpp"
+#include "retas/studio/gesture.hpp"
 #include <spiderui/ui.hpp>
 #include <deque>
 #include <future>
@@ -58,6 +59,7 @@ struct BrushEditor {
     std::string id, name;
     brush::Style style;
     unsigned page{}, driver{}, input{}, taper_target{};
+    std::optional<JoinParameter> join;
     bool dirty{}, confirm_delete{};
     float list_offset{}, property_offset{};
     std::optional<std::size_t> node;

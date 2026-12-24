@@ -33,13 +33,15 @@ Use **Animation Paper Settings** when creating a cut or from **Edit** to set the
 
 Choose **Edit > Change Canvas Size** for one drawing or **Resize All Cels** for the editable cels in a cut. Drag an edge or corner, drag inside the boundary to move it, or type dimensions and choose a fixed anchor. Hold Space and drag to pan. Press Enter to apply or Escape to cancel. The commands have no default shortcuts. Cels in one CLIP share a canvas. Resizing changes the boundary without scaling the drawing. On editable native layers, expanding the boundary can reveal content beyond the edge.
 
-Open a JPEG, PNG or TIFF to start an editable RGB drawing. Save the drawing to a new file to keep the source intact. PSD files retain supported pixel layers, groups, visibility, opacity, clipping and masks. STAR reports effects that require raster previews. Choose **File > New from clipboard** to put the copied image above a locked white paper layer at the copied size.
+Open a JPEG, PNG or TIFF and use the pen directly on the RGB layer. **Save** creates a CLIP beside the original. For example, saving `Cover.JPG` creates `Cover.clip`. If that name is taken, STAR asks for another location. Further saves update the CLIP.
+
+For a supported RGB PSD or PSB, **Save** updates the original file with its pixel layers, groups, visibility, opacity, clipping and masks. When STAR must simplify Photoshop effects on import, it warns you and saves edits to a CLIP copy. Choose **File > New from clipboard** to put the copied image above a locked white paper layer at the copied size.
 
 Drop an external image or CLIP on the main canvas to open it. Drop it on **Layers** to insert the composite as an editable raster layer, or on the **Light table** to register it as a reference. Dragging from the gallery or filmstrip offers the light-table stack on the canvas.
 
 Use **Insert image layer** in Layers, **Open image** in the gallery or **Choose image** under Background image to open a source picker. On mobile, choose **Photos** or **Files**. A **Folder** button appears when the target accepts directories. You can also drag onto the picker itself. The blue area turns solid when the pointer is inside. A background accepts one image. Dropping several files there leaves the current background intact.
 
-On the desktop, open a `.star` or `.zip` project, a cut folder, a root MN6 file or its SXF. Opening a particular sheet selects it when a folder contains several sheets. STAR skips links, hidden directories and nested cuts. Registered artwork can have a leading dot, as in `BG/.bg.jpg` or `Layout/.lo.jpg`. A directly selected CEL or DGA opens on its own. Registered JPEG, PNG, BMP, TGA and TIFF images are read-only when their decoders are available. The filmstrip uses CF06 positions and the exposure resolver uses registered numbers before file-name inference.
+On the desktop, open a `.star` or `.zip` project, a cut folder, a root MN6 file or its SXF. Opening a particular sheet selects it when a folder contains several sheets. STAR skips links, hidden directories and nested cuts. Registered artwork can have a leading dot, as in `BG/.bg.jpg` or `Layout/.lo.jpg`. A directly selected CEL or DGA opens on its own. When you edit a registered scan, saving the project keeps the original image and writes an editable CLIP beside it. The project metadata links the CLIP to the same cel, including holds on other timelines. Keep the metadata and both files together. Scanned Xsheets stay separate from the artwork. The filmstrip uses CF06 positions and the exposure resolver uses registered numbers before file-name inference.
 
 Open a `.clip` from **File** to edit a still or a set of animation timelines. STAR follows the saved timeline order and resolves each cel by name within its animation folder. If the saved selection is a group, STAR looks for a visible animation track in that group. A held exposure reuses the same drawing. A blank clears that track while other visible tracks and footage continue. Light table snapshots and movie posters do not appear as extra drawings.
 
@@ -97,15 +99,17 @@ Resolve duplicate names within each destination folder before exporting. With Co
 
 The folder with an × at the end of the file controls opens **Close Current Project**. With several projects or views open, the same button appears beside the project selector. Check the project name in the prompt. Cancel keeps working. If changes are unsaved, save them and close after the write completes, or explicitly discard them. The next open project takes focus. Closing the last one returns to the home screen. On macOS **Command + W** closes the drawing tab or returns from the Xsheet to the drawing. The project stays open.
 
-**Option + N** adds a canvas or Xsheet view in the supplied desktop profile. Each view remembers its own frame, zoom and rotation. The timeline normally follows the focused view. Turn on **Do not follow this window** in the new view to draw there while the timeline, sub view and layer panel continue to control the previous view. Turn it off to follow the active view again. A detached view can be moved to another display. Other projects can continue saving and preparing previews. Drawings and the sheet each have their own undo history. In the same session STAR can reattach saved history when the same source bytes and brush data reopen.
+**Option + N** adds a canvas or Xsheet view in the supplied desktop profile. Each view remembers its own frame, zoom and rotation. The timeline normally follows the focused view. Click the chain icon in a floating view to break the link. You can draw there while the timeline, sub view and layer panel stay with the previous view. Click the broken chain to resume following it. Use **Dock as a main canvas tab** or drop the floating header on the main tab strip. Select a tab to switch views. Drag it out to float it again. A detached view can be moved to another display. Other projects can continue saving and preparing previews. Drawings and the sheet each have their own undo history. In the same session STAR can reattach saved history when the same source bytes and brush data reopen.
 
 Reopen a project from Home, **File > Open Recent** or the file picker to return to the last drawing and frame. Home shows the drawing name under the project title. A folder and its ZIP keep separate positions on this device. If someone changes the timing, STAR looks for the drawing again. A drawing without an exposure opens independently. If the drawing is missing, STAR falls back to the project's starting view.
+
+For a moved file or folder, STAR checks the saved file identity and updates the recent entry when it locates the original. If automatic lookup fails, select **Locate** on the entry and choose the file or project folder. This may be necessary after a move across volumes or when the original drive is offline.
 
 ### Organize project files
 
 Open **File browser** on Home to work with local files before opening a cut. Right-click a folder and choose **Open folder as project**. An empty folder can receive drawings or its first Xsheet. In a cut, use **Browse local folders** in either pane to switch to the filesystem. The home icon returns to the cut root.
 
-Double-click a JPEG, PNG, PSD or CLIP at the top level of a project folder or ZIP to open it on the main canvas. On a touchscreen, double-tap the filename. A CLIP opened from inside a ZIP asks for a new location when you save.
+Double-click an image in **Files** or a sub view to open it in the main canvas. On a touchscreen, double-tap it. Right-click for **Open in main canvas** and **Open in floating canvas**. These commands also work at the top level of a project directory or ZIP. Saving an image opened inside a ZIP updates that archive. STAR checks for a conflicting change before replacing a member.
 
 Local panes support creating folders, renaming, copying, moving and deleting. A drag between a cut and a local folder copies the selection. To import local files, select the files inside their folder. For an open cut, use its own **Files** tab to keep the catalog and in-memory paths synchronized.
 
@@ -290,9 +294,11 @@ The thumbnail grid can use a saved preview. Opening a CLIP image renders the ful
 
 ## Workspaces and input profiles
 
-In the main drawing view, moving the canvas reveals the paper behind translucent panels during both drawing and motion checks. Panel controls still receive input there. Tab enters and leaves focus mode without recentering the artwork.
+The main drawing stays visible under translucent panels during drawing and playback, even when a floating view has focus. Panel controls receive input above the paper. Folding, opening or moving a panel preserves the drawing position. On a tablet, orientation lock keeps the paper aligned with the physical screen during rotation.
 
-The desktop canvas extends to the top of the main window. To show the glass window controls, move the pointer to the top-left corner on macOS or the top-right corner on other desktops. Red closes the window, yellow minimizes it and green maximizes or restores it. Drag the grip beside the buttons or the top center to move the window. Drag an edge or corner to resize. The layout follows the moving edge. On desktops without support for custom window hit testing, use the system border.
+The desktop canvas extends to the top of the main window. To show the glass window controls, move the pointer to the top-left corner on macOS or the top-right corner on other desktops. The buttons on Windows run green, yellow, red from left to right. Red closes the window and yellow minimizes it. Green enters or leaves full screen. Hold Option on macOS or Alt on other desktops and click green to maximize or restore. You can also double-click the top center handle. Drag the handle or the grip beside the buttons to move the window. Drag an edge or corner to resize. The layout follows the moving edge. On desktops without support for custom window hit testing, use the system border.
+
+When STAR is in the background on macOS, tapping the canvas activates the window. Lift the pen and start a new stroke to draw. Hold Space and drag with a pen to pan. If you release Space first, the pan lasts until the pen lifts.
 
 In the Apple profile an assigned shortcut can take precedence over a native window command. For example, if Option + Command + M starts a motion check, it will leave the work window open. Reassigning the chord in the shortcut editor releases it.
 
@@ -304,7 +310,7 @@ Click **Use compact mode** on the command bar to enter compact mode. Press **Shi
 
 Open a submenu with the arrow beside an item. The parent menu stays open so you can move back to another command. If space is tight, the next column can open on the other side.
 
-Switching between the standard, focused and compact workspaces preserves the scale and the point at the centre of the visible canvas. A zoom drag holds the point where the drag started, including in the grey area outside the paper. A modifier assigned to rotate the canvas gives continuous rotation. To snap to an angle, add a separate snapping modifier or enable angle steps on the rotation tool.
+Switching between the standard, focused and compact workspaces preserves the scale and screen position of the artwork. A zoom drag holds the point where the drag started, including in the grey area outside the paper. A modifier assigned to rotate the canvas gives continuous rotation. To snap to an angle, add a separate snapping modifier or enable angle steps on the rotation tool.
 
 On a normal desktop quit, STAR remembers the main window's size, position and maximised state in the local settings file. Quitting while minimised or in full screen preserves the last windowed size. When the display is missing or smaller, STAR fits the window to an available desktop. On Wayland the compositor chooses the position. iPadOS manages its own windows. A launch with `--window-size` uses the supplied dimensions for that run and leaves the saved position alone.
 
@@ -525,6 +531,12 @@ Choose a control point subtool on an editable vector plane. Tap a span to add a 
 The connection, width, smoothing and pinch tools keep separate settings in each copy. Use **Pair nearby endpoints** when a single sweep should connect several pairs. You can simplify after connecting. With pinch enabled, the radius is measured along the line. The pressure option varies the affected length.
 
 Enable **Correct joins** to fit a smooth cubic curve between tips within the pairing gap. STAR preserves a V by fitting its sides separately only if both tips are within four pixels of each other and their forward extensions meet within four pixels of each tip. More distant intersections use the smooth fit. For a T junction, the branch must reach the interior of the other line within four pixels in the forward direction at an angle of at least 30°. A line that has already crossed the other is left in place. **Correction distance** limits the length adjusted on each stroke. Increase **End weight** to favor the original shape at the outer ends. STAR removes overlapping tips and inserts editable points along the fit.
+
+Click the sliders icon beside **Join distance**, **Correction distance** or **End weight** to set an independent response to pressure, tilt, speed or random variation. Enable each input you need and adjust its minimum or curve. With **Correct joins** enabled, the highlighted portions of the original lines show the range that will be fitted. Keep the tip down and change pressure to adjust all selected pairs together. Lift to apply the change in one undo step. Cancel to keep the original lines.
+
+**Developer > Pen pressure IR** shows the pressure weighting curve and a six-second trace of input and filtered pressure. Press in the test pad or drag the mouse vertically. You can use linear or logarithmic scales independently for time and amplitude. The default weight falls to −3 dB at 3 seconds, then drops by 20 dB per second. STAR normalizes the weights over the elapsed contact time, so steady pressure works even on a short tap. Bypass uses the unfiltered pressure for joins.
+
+Adjust the two sliders to try a different response. **Save** keeps the settings for the next launch. **Set default** stores the current values separately. **Reset** recalls that default, or the factory values if you have never set one.
 
 After erasing the middle of a material stroke, cover both cut ends with **Connect lines**. Set the gap large enough to reach both ends. The surviving parts keep their pressure and tilt information. Keep the brush attachment with the DGA when moving it to another STAR installation. The DGA also contains the editable native curves.
 

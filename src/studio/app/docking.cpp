@@ -195,7 +195,7 @@ void App::show_panel(Panel type, bool toggle) {
         auto& l = panels.layout;
         auto it = std::ranges::find_if(
             l.orbs, [&](const auto& item) { return l.panels.at(item.first).kind == type && !item.second.pager(); });
-        if (type == Panel::ToolDetail) {
+        if (type == Panel::ToolDetail || type == Panel::PressureIR) {
             if (it == l.orbs.end()) {
                 place_orb(type, {liquid.safe.x + liquid.safe.w * .92f, liquid.safe.y + liquid.safe.h * .25f});
                 it = l.orbs.find(liquid.active);
@@ -333,12 +333,26 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
         return;
     }
     if (e.type == Action && e.device == ui::Device::Keyboard && view) {
-        layout.dock.select(view);
+        if (layout.in_main(view))
+            focus_document(view);
+        else
+            layout.dock.select(view);
         panels.changed = rebuild = true;
         return;
     }
     if (e.type == Down) {
         if (e.button == 3 && view) {
+            if (node == document) {
+                scene().context_menu(main_tab_buttons.at(view), e.position,
+                                     {{tr("views.detach"), "detach"}, {tr("views.closeView"), "close"}},
+                                     [this, view](auto action) {
+                                         if (action == "detach")
+                                             detach_document(view);
+                                         else if (action == "close")
+                                             close_document_view(view);
+                                     });
+                return;
+            }
             panels.menu_view = view;
             rebuild = true;
             return;
@@ -385,13 +399,22 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
             fold(node, DockFold::Open);
         }
         if (kind == Grip::Tab) {
-            layout.dock.select(view);
+            if (node != document)
+                layout.dock.select(view);
             if (layout.panels.at(view).kind == Panel::Document)
                 focus_document(view);
             if (floating)
                 layout.dock.raise(floating);
             panels.changed = rebuild = true;
         }
+        return;
+    }
+    if (kind == Grip::Tab && g.target == document && g.edge == DockEdge::Tab &&
+        layout.panels.at(view).kind == Panel::Document) {
+        const auto actual = g.copy ? layout.duplicate(view) : view;
+        if (g.copy && documents.contains(view))
+            documents[actual] = view == active_view ? live_position() : documents.at(view);
+        dock_document(actual, g.before);
         return;
     }
     if (kind == Grip::Split) {
@@ -405,6 +428,7 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
     } else {
         auto next = layout;
         Id actual = g.copy ? next.duplicate(view) : view;
+        next.remove_main_tab(actual);
         auto& v = next.panels.at(actual);
         if (g.target) {
             const auto target = panels.cell(g.target);
@@ -418,6 +442,11 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
             place_float(next.dock, root, g.preview);
         }
         layout = std::move(next);
+        if (layout.panels.at(actual).kind == Panel::Document) {
+            if (g.copy && documents.contains(view))
+                documents[actual] = view == active_view ? live_position() : documents.at(view);
+            focus_document(actual);
+        }
         if (auto id = layout.first(Panel::Timing))
             vertical = layout.panels.at(id).vertical;
         panels.expanded.clear();
@@ -483,6 +512,24 @@ void App::drag_preview(ui::Point p) {
         if (!outside && n.fold != DockFold::Open)
             return false;
         const float x = p.x - box.x, y = p.y - box.y;
+        // The central document is a fixed dock leaf. Its document tabs are
+        // owned by Studio, not by the palette tab tree.
+        if (!outside && id == document && v.kind == Panel::Document && y < 32 && x > 6 && x < box.w - 6) {
+            g.target = document;
+            g.preview = {box.x, box.y, box.w, 30};
+            for (auto tab : panels.layout.main_tabs) {
+                auto it = main_tab_buttons.find(tab);
+                if (it == main_tab_buttons.end())
+                    continue;
+                const auto r = scene().bounds(it->second);
+                if (p.x < r.x + r.w * .5f) {
+                    g.before = tab;
+                    g.preview = {r.x - 2, r.y, 4, r.h};
+                    break;
+                }
+            }
+            return true;
+        }
         const bool tab = !outside && id != document && y < title_height && y >= 4 && x > 5 && x < box.w - 5;
         // Keep floating views free over the canvas and palette body. The
         // header is the stacking target, the thin perimeter splits a group.
@@ -555,7 +602,7 @@ void App::drag_preview(ui::Point p) {
         g.proposed = 0;
         return;
     }
-    if (!g.floating || preferences_.snap != DockSnap::Deliberate)
+    if (!g.floating || preferences_.snap != DockSnap::Deliberate || (g.target == document && g.edge == DockEdge::Tab))
         return;
     const auto now = Clock::now();
     if (g.proposed != g.target || g.proposed_edge != g.edge) {
@@ -912,6 +959,9 @@ void App::panel_contents(Panel type, Box local) {
     case Panel::Assignments:
         work_panel(local);
         break;
+    case Panel::PressureIR:
+        pressure_ir_panel(local);
+        break;
     case Panel::Tasks:
         task_panel(local);
         break;
@@ -1010,8 +1060,15 @@ void App::dock_workspace(Box host) {
         if (cell.node == document) {
             if (hide_panels && (!active_view || !dock.stack(active_view)))
                 document_panel(cell.area);
-            else
-                document_view(0, cell.area);
+            else {
+                auto area = cell.area;
+                if (!hide_panels && !u.layout.main_tabs.empty() && area.h > 90 && area.w >= 100) {
+                    main_document_tabs({area.x, area.y, area.w, 29});
+                    area.y += 30;
+                    area.h -= 30;
+                }
+                document_view(u.layout.front_document, area);
+            }
             continue;
         }
         if (n.fold != DockFold::Open) {

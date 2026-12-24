@@ -8,10 +8,12 @@ namespace retas::vector_draw_history_detail {
 class EncodedDrawing;
 }
 namespace retas::vector_joint_detail {
+struct JoinPreview;
 struct ToolHistory {
     // Release snapping can join a moved endpoint only to a stationary
     // one. An ordinary pair brush leaves this set empty.
     std::set<std::pair<int, bool>> moved;
+    JoinPreview* preview{};
     bool verify_endpoint_output{};
     std::set<std::size_t> planes;
     VectorBounds raw{}, display{};
@@ -29,6 +31,8 @@ struct PenJoin {
     std::optional<vector_draw_history_detail::EncodedDrawing> after{};
     StylosInputPlatform input_platform{StylosInputPlatform::Win32};
 };
+JointLineResult preview_join(Document&, const JointLineSettings&, bool metric, Rect, const BinaryMask*,
+                             StylosInputPlatform, std::stop_token, JoinPreview&);
 bool owner(const DocumentData&, const JointLineSettings&, LineEditCaller);
 JointLineResult apply(DocumentData&, const JointLineSettings&, bool, const std::optional<Rect>&, const BinaryMask*,
                       const std::optional<Rect>&, std::stop_token, LineEditCaller,

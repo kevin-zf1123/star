@@ -3036,26 +3036,23 @@ struct Run {
         auto old = a.paper;
         auto src = norm(center(a.canvas_view));
         const auto old_view = a.canvas_view;
+        const auto old_input = s().bounds(Canvas);
         const auto still = [&] {
             return std::abs(a.paper.w - old.w) < .001 && std::abs(a.paper.h - old.h) < .001 &&
                    std::abs(a.paper.x - old.x) < .001 && std::abs(a.paper.y - old.y) < .001 &&
                    same(src, norm(center(old_view)));
         };
         key(Key::Tab);
-        require(a.hide_panels && a.canvas_view != old_view && still(), "Tab moved the paper when uncovering it");
+        require(a.hide_panels && s().bounds(Canvas) != old_input && still(), "Tab moved the paper when uncovering it");
         s().paint(1);
         require(still(), "first focused paint changed the transform");
         key(Key::Tab);
         require(!a.hide_panels && still(), "Tab return moved the paper");
         for (int i = 0; i < 3; ++i) {
             key(Key::Tab, ui::Shift);
-            require(a.panels.layout.liquid && std::abs(a.paper.w - old.w) < .001 &&
-                        same(src, norm(center(a.canvas_view))),
-                    "compact entry changed the scale or centre point");
+            require(a.panels.layout.liquid && still(), "compact entry changed the scale or centre point");
             key(Key::Tab, ui::Shift);
-            require(!a.panels.layout.liquid && std::abs(a.paper.w - old.w) < .001 &&
-                        same(src, norm(center(a.canvas_view))),
-                    "compact exit changed the scale or centre point");
+            require(!a.panels.layout.liquid && still(), "compact exit changed the scale or centre point");
         }
         a.reset_view();
         layout();
@@ -6430,8 +6427,9 @@ struct Run {
         a.load(Project::open(folder));
         layout();
         wait_for_drawings();
-        require(!a.project.sheet() && !a.project.editable() && !a.project.sheet_images().empty(),
-                "unusable scan fixture");
+        require(!a.project.sheet() && a.project.editable() && !a.project.sheet_images().empty() &&
+                    a.project.active().document->path != a.project.sheet_images().front().file,
+                "scan artwork must be editable independently of the timing scan");
         const auto pages = a.project.sheet_images();
         const auto first = a.project.drawings()[0].id;
         const auto second = a.project.drawings()[1].id;
@@ -6483,6 +6481,25 @@ struct Run {
                 "edited alternative timing did not survive reopen");
         a.toggle_sheet();
         layout();
+        a.activate(second);
+        a.choose_tool(Tool::Pen, "pen/normal");
+        layout();
+        wait_for_drawings();
+        auto raw = read_file(folder / "A/A0002.png");
+        auto first_page = read_file(pages.front().file);
+        stroke(Device::Pen, .5f);
+        require(a.project.edited_pictures(), "pen did not edit an exposed PNG");
+        a.save(false);
+        require(a.cut.job.valid(), "exposed PNG did not enter project save");
+        a.cut.job.wait();
+        a.finish_publish();
+        auto result = Project::open(folder, a.opts.open);
+        result.select_timeline(1);
+        require(!a.project.modified() && result.drawings().size() == 2 &&
+                    result.resolve(animation, 0, 0) == result.drawings()[1].id && result.drawings()[1].picture &&
+                    read_file(folder / "A/A0002.png") == raw && read_file(pages.front().file) == first_page &&
+                    fs::is_regular_file(folder / "A/A0002.clip"),
+                "saved paint lost its native clip, scan, or exposure in another timeline");
     }
     void sheet_image_fixture() {
         stage = "discover loose sheet images and export a cut";
@@ -6525,6 +6542,76 @@ struct Run {
         browse_project_images();
         browse_layered_reference();
         gallery_folders();
+    }
+    void moved_recent() {
+        stage = "find a renamed cut and ZIP after restarting the recent list";
+        auto original = std::move(a.home);
+        const auto base = tmp / "recent-projects";
+        const auto settings = base / "studio.json";
+        const auto old = base / "作画" / "测试.工程", folder = base / "归档" / "改名";
+        const auto zip = old.parent_path() / "1.zip", moved = folder.parent_path() / "2.zip";
+        fs::create_directories(old.parent_path());
+        fs::create_directories(folder.parent_path());
+        auto source = cut();
+        source.finish_cut(source.publish_cut(old, animation, true).get());
+        StarPackage::create(zip)->publish(old);
+        Home stored;
+        stored.start(settings, {});
+        stored.remember({old, "cut"});
+        stored.remember({zip, "package"});
+        stored.recent.front().playback.emplace();
+        stored.recent.front().playback->last = 17;
+        stored.flush();
+        fs::rename(old, folder);
+        fs::rename(zip, moved);
+        // An unrelated project has since taken the old name.
+        fs::create_directory(old);
+        write_file_atomic(zip, ascii("unrelated"));
+        a.home = {};
+        a.home.start(settings, {});
+        a.home.flush();
+        auto visit = [&](const fs::path& path) {
+            a.open_recent(path);
+            if (a.home.locating.valid()) {
+                a.home.locating.wait();
+                a.idle();
+            }
+            if (a.opening.valid())
+                a.opening.wait();
+            a.idle();
+            layout();
+            wait_for_drawings();
+        };
+        visit(old);
+        require(a.project.source_path() == fs::canonical(folder) && a.project.frame_count() == 93,
+                "recent folder opened its replacement instead of the moved cut");
+        visit(zip);
+        require(a.project.source_path() == fs::canonical(moved) && a.project.packed() && a.home.playback(a.project) &&
+                    a.home.playback(a.project)->last == 17,
+                "lost the moved package or its playback selection");
+        a.home.flush();
+        Home restored;
+        restored.start(settings, {});
+        restored.flush();
+        require(restored.recent.size() == 2 &&
+                    std::ranges::any_of(restored.recent, [&](auto& r) { return fs::equivalent(r.path, moved); }) &&
+                    std::ranges::any_of(restored.recent, [&](auto& r) { return fs::equivalent(r.path, folder); }),
+                "moved projects kept stale or duplicate entries after restart");
+        const auto missing = base / "removed.zip";
+        write_file_atomic(missing, ascii("removed"));
+        a.home.remember({missing, "gone"});
+        fs::remove(missing);
+        const auto current = a.project_serial;
+        visit(missing);
+        require(a.home.missing == missing && !a.opening.valid() && a.project_serial == current,
+                "missing recent tried to decode a nonexistent file or changed the active project");
+        const auto far = base / "other" / "moved";
+        fs::create_directories(far.parent_path());
+        fs::rename(folder, far);
+        auto found = locate_recent({folder, "original", {}, {}, {}, {}, {}, {}, {}, recent_identity(far)}, {});
+        require(!found.file.empty() && fs::equivalent(found.file, far),
+                "directory could not be found without a bookmark");
+        a.home = std::move(original);
     }
     void root_artwork() {
         stage = "open JPEG, PSD and CLIP from folder and ZIP roots";
@@ -6603,28 +6690,76 @@ struct Run {
                     throw std::runtime_error("Root file failed to open: " + a.status);
                 wait_for_drawings();
                 require(!a.file_view.open && a.project.editable(), "root file was not editable in main canvas");
-                if (name.extension() == ".clip") {
+                const bool clip = name.extension() == ".clip", layered = name.extension() == ".psd";
+                if (clip)
                     require(a.project.clip_file() && a.project.sheet() && a.project.frame_count() == 93,
                             "CLIP lost its timeline");
-                    require(packed ? a.project.requires_clip_copy() && a.project.source_path().empty()
-                                   : a.project.source_path() == fs::canonical(folder / name),
-                            "CLIP save target did not match its storage");
-                    if (packed) {
-                        a.save(false);
-                        layout();
-                        require(a.cut.page == CutPage::ClipSave && !a.cut.job.valid(),
-                                "save wrote into the ZIP extraction directory");
-                        a.cut_page(CutPage::None);
-                        layout();
-                    }
-                } else {
+                else {
                     const auto& data = a.project.active().document->data;
                     require(!a.project.sheet() && data.active_plane()->raster &&
-                                data.active_plane()->raster->depth == 32 &&
-                                data.base.width() == (name.extension() == ".psd" ? 16 : 64) &&
-                                (!packed || a.project.import_origin().empty()),
+                                data.active_plane()->raster->depth == 32 && data.base.width() == (layered ? 16 : 64),
                             "root image decoded incorrectly");
                 }
+                auto host = a.session(original)->project.root();
+                auto target = host / (clip || layered ? name : fs::path("Cover.clip"));
+                auto old = read_file(host / name);
+                a.choose_tool(Tool::Pen, "pen/normal");
+                layout();
+                auto& doc = *a.project.active().document;
+                auto before = doc.state_generation();
+                stroke(Device::Pen, .5f);
+                require(before != doc.state_generation() && doc.can_undo() && doc.modified(),
+                        "pen could not mark a root image in its default workspace");
+                auto expected = render_retas_image_base(doc.data, 32);
+                if (packed) {
+                    // Restore with the child first as well as with the parent
+                    // open. The previous extraction tree must not be reused.
+                    const auto session_file = tmp / "root-views.msgpack";
+                    std::vector<SessionMember> group{{std::string(32, 'a'), &a.project, {}},
+                                                     {std::string(32, 'b'), &a.session(original)->project, {}}};
+                    auto checkpoint =
+                        SessionArchive::save_group(std::move(group), session_file, false, {}, false).get();
+                    require(checkpoint.published && checkpoint.error.empty(), "unable to checkpoint ZIP artwork");
+                    auto session = SessionArchive::read(session_file, a.opts.open);
+                    const auto& resumed = session.project;
+                    require(!session.partial && session.others.size() == 1 && resumed.package_member() &&
+                                resumed.editable() && session.others[0].project.root() != host &&
+                                (clip ? resumed.source_path() : resumed.import_origin()) ==
+                                    session.others[0].project.root() / name,
+                            "session restored a private ZIP path or opened two copies of the same package");
+                    if (!clip)
+                        require(resumed.picture_target().filename() == target.filename(),
+                                "resumed PSD or photo forgot its native save target");
+                }
+                a.save(false);
+                if (a.cut.job.valid()) {
+                    a.cut.job.wait();
+                    a.finish_publish();
+                }
+                while (!a.saving.empty()) {
+                    a.saving.begin()->second.job.wait();
+                    a.finish_saves();
+                }
+                if (a.dialog || doc.modified() || !fs::is_regular_file(target))
+                    throw std::runtime_error("saving root artwork did not publish a working document: " + a.status);
+                auto fresh = packed ? StarPackage::open(zip, {}, a.project.encoding()) : nullptr;
+                auto location = fresh ? fresh->root() : host;
+                if (!clip && !layered)
+                    require(read_file(location / name) == old, "overwrote the imported photo");
+                else
+                    require(read_file(location / name) != old, "did not update the original layered document");
+                auto copy = Project::open(location / target.filename(), a.opts.open);
+                require(copy.editable() && (layered || copy.clip_file()) && (clip == bool(copy.sheet())),
+                        "saved image could not be edited after reopening");
+                const auto actual = render_retas_image_base(copy.active().document->data, 32);
+                require(actual.width == expected.width && actual.height == expected.height &&
+                            actual.pixel(actual.width * 2 / 5, actual.height / 2) ==
+                                expected.pixel(expected.width * 2 / 5, expected.height / 2),
+                        "round trip lost the painted pixels");
+                if (!clip && !layered)
+                    require(std::ranges::find(a.session(original)->project.image_files(), target) !=
+                                a.session(original)->project.image_files().end(),
+                            "parent gallery did not discover the newly saved CLIP");
                 a.close_session();
                 a.focus_project(original);
                 layout();
@@ -8389,8 +8524,8 @@ struct Run {
         auto item = row_at(true, "A1.dga");
         stage = "file manager unlinks, sheet cancellation and relink";
         menu(item, FileRowsRight);
-        key(Key::Down);
-        key(Key::Down);
+        for (int i = 0; i < 3; ++i)
+            key(Key::Down);
         key(Key::Return);
         layout();
         require(files.editor == FileView::Editor::Unlink && s().focused() == FileSkip &&
@@ -8509,7 +8644,7 @@ struct Run {
                 "cross-pane move displaced the open hold or lost its undo state");
         files.choose("A1.dga");
         menu(row_at(true, "A2.dga"), FileRowsRight);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
             key(Key::Down);
         key(Key::Return);
         layout();
@@ -11706,6 +11841,263 @@ struct Run {
         click(15307);
         require(labels() == "123456", "film transfer from UI");
     }
+    void window_canvas_geometry() {
+        stage = "stable paper while panels cover the main window";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        a.appearance.lock_orientation = true;
+        a.canvas_orientation(0);
+        a.preferences_.placement = GlassPlacement::Panels;
+        layout();
+        wait_for_drawings();
+        const auto screen = s().viewport();
+        auto& desk = a.panels.layout;
+        auto sub = desk.first(Panel::Subview);
+        const auto node = desk.dock.stack(sub);
+        a.zoom = 1.71;
+        a.angle = 24;
+        a.pan = {23, -67};
+        layout();
+        const auto view = a.transform_view();
+        const auto center_before = s().bounds(Canvas);
+        auto check = [&](const char* failure, bool rotated = false) {
+            auto close = [&] {
+                for (auto pt : {P{0, 0}, P{120, 97}, P{300, 180}}) {
+                    auto expected = view.map({pt.x, pt.y});
+                    auto actual = a.transform_view().map({pt.x, pt.y});
+                    if (rotated)
+                        expected = {screen.h - expected.y, expected.x};
+                    require(std::hypot(expected.x - actual.x, expected.y - actual.y) < .003, failure);
+                }
+            };
+            layout();
+            close();
+            s().invalidate();
+            s().paint();
+            close();
+        };
+        a.fold(node, ui::DockFold::Icons);
+        check("folding the subview moved the drawing");
+        require(s().bounds(Canvas) != center_before, "subview did not change the available area");
+        a.set_compact(true);
+        check("compact mode moved the paper");
+        a.set_compact(false);
+        check("return from compact moved the paper");
+        a.fold(node, ui::DockFold::Open);
+        check("expanding the subview moved the drawing");
+        auto parent = desk.dock.parent(desk.group(node));
+        auto ratio = desk.dock.state().nodes.at(parent).fraction;
+        desk.dock.resize(parent, ratio * .7f);
+        check("dragging a divider moved the drawing");
+        s().resize(screen.h, screen.w);
+        a.canvas_orientation(1);
+        check("orientation lock lost the physical drawing position", true);
+        a.fold(node, ui::DockFold::Icons);
+        check("rotated tablet layout changed the drawing", true);
+        a.set_compact(true);
+        check("compact tablet did not preserve the locked orientation", true);
+        a.set_compact(false);
+        s().resize(screen.w, screen.h);
+        a.canvas_orientation(0);
+        check("returning from tablet rotation accumulated drift");
+        a.appearance.lock_orientation = false;
+        a.canvas_orientation({});
+        a.fold(node, ui::DockFold::Open);
+        desk.dock.resize(parent, ratio);
+        layout();
+        const auto glass = s().bounds(s().get(a.panels.tab_handles.at(sub)).parent);
+        const auto at = center(glass);
+        a.pan = {at.x - center(a.canvas_view).x, at.y - center(a.canvas_view).y};
+        layout();
+        wait_for_drawings();
+        const auto home = a.project.active_id();
+        const auto main = a.transform_view();
+        auto covered = [&] {
+            s().invalidate();
+            auto frame = s().paint();
+            auto picture = a.cache.at(home).picture;
+            auto ink = std::ranges::find_if(frame.draws, [&](auto& d) {
+                return d.image && d.image == picture && d.clip.contains(at) && d.transform.bounds(d.rect).contains(at);
+            });
+            auto lens = std::ranges::find_if(frame.draws, [&](auto& d) {
+                return d.kind == ui::Primitive::Glass && d.rect == glass && d.glass_base.a == 0;
+            });
+            require(picture && lens != frame.draws.end() && ink != frame.draws.end() && ink < lens &&
+                        s().hit(at) != Canvas,
+                    "focusing the other window hid the paper behind the subview");
+        };
+        a.new_document();
+        layout();
+        a.seek(6);
+        layout();
+        wait_for_drawings();
+        covered();
+        image("floating-active-backdrop");
+        a.focus_document(0);
+        layout();
+        require(a.transform_view() == main && a.project.active_id() == home, "reactivating paper lost its view");
+        a.choose_layout(StudioLayout::standard());
+        layout();
+    }
+    void document_destinations() {
+        stage = "open a drawing in the main canvas or in a floating window";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        auto cut_folder = tmp / "window-cut";
+        auto original = cut();
+        original.finish_cut(original.publish_cut(cut_folder, animation, true).get());
+        a.load(std::move(original));
+        a.keys = InputProfile::read({}, a.options);
+        a.select_tool(Tool::Pen);
+        layout();
+        wait_for_drawings();
+        auto& desk = a.panels.layout;
+        const auto first = a.project.active_id();
+        const auto second = a.project.drawings()[1].id;
+        const auto third = a.project.drawings()[2].id;
+        const auto view = desk.first(Panel::Subview);
+        a.subview = second;
+        desk.panels.at(view).subview_mode = SubviewMode::Drawing;
+        a.request(second, true);
+        layout();
+        wait_for_drawings();
+        auto choose = [&](Id owner, P pt, bool floating) {
+            ui::Event click{Input::Down, Device::Mouse, 91};
+            click.position = pt;
+            click.button = 3;
+            s().dispatch(click);
+            require(s().popup() == owner, "missing open destination menu");
+            auto f = s().paint();
+            for (auto label : {"views.openMain", "views.openFloating"})
+                require(std::ranges::find(f.draws, tr(label), &ui::Draw::text) != f.draws.end(),
+                        "destination unavailable on context menu");
+            if (floating)
+                key(Key::Down);
+            key(Key::Return);
+            layout();
+            wait_for_drawings();
+        };
+        auto sub = [&] { return a.panels.control(view, SubviewImage).value(); };
+        choose(sub(), center(s().bounds(sub())), true);
+        const auto extra = a.active_view;
+        require(extra && desk.dock.stack(extra) && a.project.active_id() == second &&
+                    a.documents.at(0).drawing == first,
+                "opening in a new view changed the original drawing");
+        require(s().get(DocumentIndependent).text.empty() &&
+                    s().get(DocumentIndependent).tip == tr("views.independent"),
+                "follow is not a compact icon");
+        click(DocumentIndependent);
+        require(s().get(DocumentIndependent).tip == tr("views.follow"), "the follow action did not change");
+        click(DocumentIndependent);
+        a.pan = {-42, 13};
+        a.zoom = 1.23;
+        a.angle = 17;
+        a.remember_document();
+        click(DocumentMerge);
+        require(!desk.dock.stack(extra) && desk.front_document == extra && a.active_view == extra &&
+                    s().contains(DocumentTabBar) && a.main_tab_buttons.size() == 2,
+                "merge created no document tab");
+        image("docked-canvases");
+        click(a.main_tab_buttons.at(0));
+        require(!a.active_view && a.project.active_id() == first, "main tab lost its drawing");
+        click(a.main_tab_buttons.at(extra));
+        require(a.active_view == extra && a.project.active_id() == second && a.angle == 17 && a.zoom == 1.23 &&
+                    a.pan == P{-42, 13},
+                "switching tabs lost the independent camera");
+        Layouts config;
+        config.session = desk;
+        const auto layout_file = tmp / "window-tabs.json";
+        config.save(layout_file);
+        auto restored = Layouts::read(layout_file);
+        require(restored.session && restored.session->main_tabs == desk.main_tabs &&
+                    restored.session->front_document == extra,
+                "saved workspace forgot the merged tab");
+        click(DocumentDetach);
+        require(desk.main_tabs.empty() && desk.dock.stack(extra) && s().contains(DocumentMerge),
+                "detaching a tab lost the floating window");
+        const auto from = center(s().bounds(a.panels.tab_handles.at(extra)));
+        auto root = a.panels.cell(ui::DockLayout::document)->area;
+        P to{root.x + 44, root.y + 15};
+        pointer(Input::Down, Device::Mouse, from, 72);
+        pointer(Input::Move, Device::Mouse, to, 72);
+        pointer(Input::Up, Device::Mouse, to, 72);
+        layout();
+        require(desk.in_main(extra) && desk.front_document == extra, "dropping onto the main header did not merge");
+        click(DocumentCloseView);
+        require(!a.active_view && !a.documents.contains(extra) && a.project.active_id() == first,
+                "closing tab lost owner");
+        stage = "double-click standalone and gallery subviews";
+        auto double_click = [&](P pt, Device input) {
+            for (int n : {1, 2}) {
+                for (auto phase : {Input::Down, Input::Up}) {
+                    ui::Event e{phase, input, 35};
+                    e.button = 1;
+                    e.position = pt;
+                    e.clicks = input == Device::Touch || phase == Input::Up ? 0 : n;
+                    s().dispatch(e);
+                }
+                if (a.rebuild)
+                    layout();
+            }
+        };
+        double_click(center(s().bounds(sub())), Device::Mouse);
+        require(!a.active_view && a.project.active_id() == second, "double-click of subview did not open its cel");
+        a.browse_group(view, "project");
+        layout();
+        auto tile = [&](DrawingId id) {
+            const auto& grid = a.browser_images.grids.at(view);
+            const auto it = std::ranges::find(*grid.items, id, &BrowserItem::drawing);
+            require(it != grid.items->end(), "file not listed");
+            const auto i = std::size_t(it - grid.items->begin());
+            const auto box = s().bounds(grid.canvas);
+            P pos{box.x + (i % grid.columns + .5f) * (box.w / grid.columns),
+                  box.y + (i / grid.columns + .35f) * grid.row};
+            require(s().hit(pos) == grid.canvas, "gallery tile is covered");
+            return pos;
+        };
+        double_click(tile(first), Device::Touch);
+        require(a.project.active_id() == first && !a.active_view, "grid to detail double-tap missed the drawing");
+        a.open_browser(view, true);
+        layout();
+        choose(a.browser_images.grids.at(view).canvas, tile(second), true);
+        require(a.active_view && a.project.active_id() == second && a.documents.at(0).drawing == first,
+                "gallery context ignored floating destination");
+        a.close_document_view(a.active_view);
+        layout();
+        stage = "files menu and double-click from a floating file manager";
+        a.show_files();
+        a.browse_pane(false, "Inbetween/A");
+        auto settle = [&] {
+            for (int i = 0; i < 4; ++i) {
+                if (a.file_view.scan.valid())
+                    a.file_view.scan.wait();
+                a.poll_file_views();
+                layout();
+            }
+        };
+        settle();
+        auto file = [&](auto name) {
+            const auto& rows = *a.file_view.rows;
+            auto it = std::ranges::find(rows, name, &ProjectFiles::Entry::name);
+            require(it != rows.end(), "missing file menu target");
+            const auto r = s().bounds(FileRows);
+            return P{r.x + 60, r.y + 37 * (it - rows.begin()) + 18};
+        };
+        choose(FileRows, file("A2.dga"), true);
+        const auto extra_files = a.active_view;
+        require(extra_files && !a.file_view.open && a.documents.at(0).files && a.project.active_id() == second,
+                "opening a file in a float did not preserve the browser");
+        a.show_files();
+        a.browse_pane(false, "Inbetween/A");
+        settle();
+        double_click(file("A3.dga"), Device::Mouse);
+        require(!a.active_view && !a.file_view.open && a.project.active_id() == third &&
+                    a.documents.at(extra_files).files,
+                "floating file browser double-click did not target the main view");
+        a.close_document_view(extra_files);
+        layout();
+    }
     void independent_document() {
         stage = "Opt+N editing with the panels attached to the original drawing";
         a.set_compact(false);
@@ -14087,6 +14479,56 @@ struct Run {
         a.preferences_.trackpad_zoom = true;
         a.reset_view();
         layout();
+        stage = "Space plus tablet hand releases, with and without a following stroke";
+        auto hand = [&](bool focus_change) {
+            const auto origin = center(s().bounds(Canvas));
+            auto id = a.project.key(a.project.active_id());
+            const auto start = a.pan;
+            space(Input::KeyDown);
+            ui::Event tablet{Input::Down, Device::Pen, 54};
+            tablet.position = origin;
+            tablet.pressure = .76f;
+            tablet.buttons = tablet.button = 1;
+            tablet.pressed = true;
+            s().dispatch(tablet);
+            require(a.dragging && a.navigation == App::Navigation::Pan && s().captured() == Canvas,
+                    "Space hand failed to take the tablet");
+            tablet.type = Input::Move;
+            tablet.position.x += 29;
+            s().dispatch(tablet);
+            space(Input::KeyUp);
+            if (focus_change) {
+                s().dispatch({Input::WindowBlur});
+                s().dispatch({Input::WindowFocus});
+            } else {
+                // A tablet tip can lift with a plain mouse release followed
+                // by a pen hover, without a pen-specific Up packet.
+                ui::Event release{Input::Up, Device::Mouse, 1};
+                release.position = tablet.position;
+                release.button = 1;
+                s().dispatch(release);
+                tablet.pressure = 0;
+                tablet.pressed = false;
+                tablet.buttons = 0;
+                tablet.position.x += 78;
+                s().dispatch(tablet);
+            }
+            require(!s().captured() && !a.dragging && !a.motion && a.pan == P{start.x + 29, start.y} &&
+                        a.project.current(id),
+                    "tablet hover kept the entire UI captured after Space pan");
+            // The next click must be dispatched to a control on its first press.
+            click(SheetToggle, Device::Mouse);
+            require(a.xview.open, "first panel click after hand was ignored");
+            click(SheetToggle, Device::Mouse);
+            require(!a.xview.open, "could not return from sheet after hand");
+        };
+        hand(true);
+        hand(false);
+        stroke(Device::Pen, .42f);
+        hand(false);
+        a.reset_view();
+        layout();
+        stage = "motion-only pause key and space modifiers";
         space(Input::KeyDown);
         require(!a.motion && a.space_held, "space-down started playback");
         space(Input::KeyUp, false, 100);
@@ -17614,6 +18056,143 @@ struct Run {
         a.load(cut());
         layout();
     }
+    void join_preview() {
+        stage = "pressure IR panel and live ranges at two vector joins";
+        const auto settings = a.opts.settings;
+        const auto demo = a.opts.demo;
+        a.opts.demo = false;
+        a.opts.settings = tmp / "pressure-ir.json";
+        a.options = StrokeOptions{};
+        a.keys = InputProfile::read({}, a.options);
+        a.choose_layout(StudioLayout::standard());
+        auto draft = Project::create(400, 230, 254, 1);
+        auto& art = *draft.active().document;
+        for (auto y : {70., 150.})
+            for (int right = 0; right < 2; ++right) {
+                auto pt = [=](double t) {
+                    const auto x = std::lerp(right ? 194. : 25., right ? 375. : 206., t);
+                    return ContinuousViewPoint{x, y + (x - 200) * (x - 200) * .0013 + (right ? 6. : -6.)};
+                };
+                StrokeOptions pen;
+                pen.pen.sampling = pen.pen.pressure = pen.pen.magnet = false;
+                Gesture g(draft, pen, {pt(0), 1});
+                for (int i = 1; i < 64; ++i)
+                    g.feed({pt(i / 64.), 1});
+                require(g.finish({pt(1), 1}), "join preview fixture");
+            }
+        a.load(std::move(draft));
+        a.set_compact(false);
+        a.hide_panels = false;
+        a.reset_view();
+        a.select_tool(Tool::Join);
+        a.keys.native_units[Tool::Join] = false;
+        a.keys.joint.correct_join = true;
+        a.keys.joint.gap_px = 22;
+        a.keys.joint.correction_px = 72;
+        a.keys.joint.range.pen_type = 0;
+        a.keys.joint.range.pen_width_px = 47;
+        a.keys.joint.range.pressure_on = 0;
+        auto& curve = a.options.join_controls[JoinParameter::Distance];
+        curve.flags = 16;
+        curve.pressure.points = {{0, 0}, {1, 1}};
+        layout();
+        wait_for_drawings();
+        a.menu_action("SHOW/pressure-ir");
+        layout();
+        const auto view = a.panels.layout.first(Panel::PressureIR);
+        auto get = [&](Id local) { return a.panels.control(view, local).value(); };
+        auto set = [&](Id local, double value) {
+            auto id = get(local);
+            s().set_value(id, value);
+            auto fn = s().get(id).on_event;
+            fn(s(), id, {Input::Change});
+            layout();
+        };
+        require(view && s().contains(get(39102)), "Developer menu did not open the pressure monitor");
+        auto test = center(s().bounds(get(39102)));
+        pointer(Input::Down, Device::Mouse, test);
+        pointer(Input::Move, Device::Mouse, {test.x, test.y - 28});
+        pointer(Input::Up, Device::Mouse, test);
+        set(39106, 1);
+        set(39107, 1);
+        set(39103, 2.5);
+        set(39104, 27);
+        click(get(39109));
+        set(39103, 1.25);
+        click(get(39108));
+        auto config = Preferences::read(a.opts.settings);
+        require(config.ir_settings.knee == 1.25 && config.ir_default.knee == 2.5 && config.ir_default.slope == 27 &&
+                    config.ir_settings.log_time && config.ir_settings.log_amplitude,
+                "pressure IR saved settings and defaults were coupled");
+        click(get(39110));
+        require(s().get(get(39103)).value == 2.5, "IR reset did not use the stored default");
+        image("pressure-ir-log");
+        set(39106, 0);
+        set(39107, 0);
+        set(39103, 3.);
+        set(39104, 20.);
+        const auto point = [&](double y) {
+            auto xy = a.transform_view().map({200, y});
+            return P{float(xy.x), float(xy.y)};
+        };
+        auto pen = [&](Input type, double y, float pressure, unsigned ms) {
+            ui::Event ev{type, Device::Pen, 19};
+            ev.position = point(y);
+            ev.pressure = pressure;
+            ev.button = 1;
+            ev.pressed = type != Input::Up;
+            ev.buttons = ev.pressed;
+            ev.time_ns = std::uint64_t(ms + 1) * 1000000;
+            if (type == Input::Down)
+                require(s().hit(ev.position) == Canvas, "pressure test panel obscured the stroke");
+            s().dispatch(ev);
+        };
+        const auto before = art.data.layers.at(art.data.current_layer).specific;
+        auto reach = [&](bool strong) {
+            auto until = Clock::now() + 5s;
+            do {
+                a.idle();
+                s().paint();
+                auto ends = a.highlighted_ends();
+                if (ends.size() == 4 && std::ranges::all_of(ends, [&](const auto& path) {
+                        auto dx = std::abs(path.back().x - path.front().x);
+                        return strong ? dx > 50 : dx < 24;
+                    }))
+                    return;
+                std::this_thread::yield();
+            } while (Clock::now() < until);
+            throw std::runtime_error("no matching live correction range, ends=" +
+                                     std::to_string(a.highlighted_ends().size()));
+        };
+        pen(Input::Down, 55, .25f, 0);
+        pen(Input::Move, 164, .25f, 50);
+        reach(false);
+        image("join-light");
+        pen(Input::Move, 164, .95f, 65);
+        pen(Input::Move, 164, .95f, 1300);
+        reach(true);
+        image("join-heavy");
+        require(art.data.layers.at(art.data.current_layer).specific == before,
+                "preview committed the curve before lift");
+        pen(Input::Up, 164, 0, 1320);
+        settle_ink();
+        require(a.highlighted_ends().empty() && count() == 2 && art.can_undo(),
+                "release did not commit both highlighted joins");
+        require(a.command(RETAS_UNDO) == RETAS_OK && art.data.layers.at(art.data.current_layer).specific == before,
+                "live join and preview were not one undo");
+        layout();
+        pen(Input::Down, 55, .25f, 0);
+        pen(Input::Move, 164, .25f, 50);
+        reach(false);
+        s().cancel_capture();
+        require(a.highlighted_ends().empty() && art.data.layers.at(art.data.current_layer).specific == before,
+                "cancelled preview changed native geometry");
+        a.opts.settings = settings;
+        a.opts.demo = demo;
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        layout();
+    }
     void correction_tools() {
         stage = "line correction properties, presets, and range gestures";
         a.set_compact(false);
@@ -17720,6 +18299,30 @@ struct Run {
         require(a.keys.joint.correction_px == 27 && a.keys.joint.correction_mm == 3.2,
                 "correction length did not preserve both units");
         image("weighted-join");
+        constexpr Id response = (Id(1) << 43) + 1024;
+        toggle(24748);
+        set(response + 3, 1);
+        set(response + 6, 17);
+        require(a.options.join_controls.at(JoinParameter::Distance).flags == 16 &&
+                    std::abs(a.options.join_controls.at(JoinParameter::Distance).minimum - .17) < 1.e-6 &&
+                    !a.options.join_controls.contains(JoinParameter::Weight),
+                "pressure response edited another control");
+        image("join-pressure-distance");
+        toggle(24749);
+        set(response + 1, 1);
+        set(response + 3, 1);
+        set(response + 9, 175);
+        auto& weight = a.options.join_controls.at(JoinParameter::Weight);
+        require(weight.flags == 32 && weight.tilt_max == 1.75 && weight.tilt.points.size() == 2,
+                "tilt response failed to publish independently");
+        StrokeOptions reloaded_join;
+        auto restored = InputProfile::decode(a.keys.encoded(a.options), reloaded_join);
+        require(reloaded_join.join_controls.at(JoinParameter::Weight).tilt_max == 1.75 &&
+                    reloaded_join.join_controls.at(JoinParameter::Distance).pressure.points.size() == 2 &&
+                    restored.joint.correction_px == 27,
+                "join dynamics did not survive reloading preferences");
+        toggle(24749);
+        a.options.join_controls.clear();
         toggle(24601);
         toggle(24691);
         toggle(24605);
@@ -18800,7 +19403,7 @@ struct Run {
                     !s().contains(24305) && s().contains(24306),
                 "L did not select the constrained light table tool");
         auto q = a.transform_handles();
-        require(std::hypot(q[10].x - center(a.canvas_view).x, q[10].y - center(a.canvas_view).y) < .01f,
+        require(std::hypot(q[10].x - center(a.canvas_input).x, q[10].y - center(a.canvas_input).y) < .01f,
                 "reference proxy not centered in the viewport");
         move(q[10], {q[10].x + 30, q[10].y - 16}, Device::Pen);
         auto shifted = a.transform_handles();
@@ -19052,6 +19655,7 @@ struct Run {
         track_preview_controls();
         combined_timeline();
         correction_tools();
+        join_preview();
         point_controls();
         view_routes();
         eraser_controls();
@@ -19291,6 +19895,7 @@ int main(int argc, char** argv) {
                     r.light_properties();
                     r.material_layers();
                 } else if (on_files) {
+                    r.moved_recent();
                     r.root_artwork();
                     r.project_files();
                     r.unlink_files_and_cancel_exposures();
@@ -19317,6 +19922,8 @@ int main(int argc, char** argv) {
                     r.dual_gallery(r.tmp / "subview.clip");
                     r.first_clip_timeline();
                 } else if (on_open_ui) {
+                    r.window_canvas_geometry();
+                    r.document_destinations();
                     r.documents();
                     r.independent_document();
                     r.compact_progress();
@@ -19365,6 +19972,7 @@ int main(int argc, char** argv) {
                     r.save_vector_move();
                     r.movie_controls();
                     r.correction_tools();
+                    r.join_preview();
                     r.settings_controls();
                     r.frame_guides();
                     r.finish_controls();

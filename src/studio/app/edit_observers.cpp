@@ -17,7 +17,7 @@ using Layout = StudioLayout;
 // Keep navigation and panel contents out of workspace history. Opening a
 // different tab, scrolling a list or choosing a cel is not a layout edit.
 bool same_dock(const Layout& a, const Layout& b) {
-    if (a.rulers != b.rulers || a.tabs != b.tabs)
+    if (a.rulers != b.rulers || a.tabs != b.tabs || a.main_tabs != b.main_tabs)
         return false;
     const auto& x = a.dock.state();
     const auto& y = b.dock.state();
@@ -91,6 +91,8 @@ void restore_layout(App& app, Layout& other, bool orbs) {
                 v.open = current.orbs.at(id).open;
     } else {
         next.dock = other.dock;
+        next.main_tabs = other.main_tabs;
+        next.front_document = other.front_document;
         next.tabs = other.tabs;
         next.rulers = other.rulers;
     }

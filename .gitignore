@@ -99,6 +99,7 @@
 !tools/ci/*.md
 !tools/ci/sdl-pen.patch
 !tools/ci/sdl-pencil.patch
+!tools/ci/sdl-wayland.patch
 !tools/ci/sdl-pen-batch.h
 !tools/android/AndroidManifest.xml
 !tools/android/*.java

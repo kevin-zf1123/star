@@ -237,6 +237,26 @@ void App::initialize_window(ui::Window& win) {
     touch_policy(preferences_.liquid.touch);
     scene().on_input([this](const ui::Event& event) {
         using Input = ui::Input;
+        // A tablet gesture can end as a mouse release followed by a hover.
+        // Retire only the orphaned view drag, before Scene rejects the next
+        // press during capture. Never use a Space release to end a live pen.
+        if (dragging && !gesture && !helper_drag &&
+            (navigation == Navigation::Pan || navigation == Navigation::Zoom || navigation == Navigation::Rotate)) {
+            const bool pen = navigation_device == ui::Device::Pen || navigation_device == ui::Device::Eraser;
+            const bool owner = event.pointer == navigation_pointer && event.surface == navigation_surface &&
+                               (event.device == navigation_device ||
+                                (pen && (event.device == ui::Device::Pen || event.device == ui::Device::Eraser)));
+            const bool hover = pen && owner && event.type == Input::Move && !event.pressed && !event.pen_packet &&
+                               !event.buttons && event.pressure == 0;
+            if (hover || (owner && event.type == Input::Down) || event.type == Input::WindowBlur ||
+                (event.type == Input::Down && !scene().captured())) {
+                if (scene().captured() == Canvas)
+                    scene().cancel_capture();
+                dragging = false;
+                navigation = Navigation::None;
+                cursor_dirty = true;
+            }
+        }
         if (event.type == Input::WindowBlur || home.visible || motion || playing || opening.valid())
             work_clock = {};
         else if (project_serial && !scene().modal() && !dialog &&
@@ -482,6 +502,7 @@ void App::load(Project incoming, bool recent_position) {
     angle = 0;
     flip_x = flip_y = false;
     paper = {};
+    main_frame = {};
     last_fit_scale = 0;
     if (parked.empty())
         renderer.discard_pending();
@@ -557,6 +578,8 @@ void App::load(Project incoming, bool recent_position) {
         else if (ProjectFiles::available(project))
             file_view.open = true;
     }
+    if (project.active_id() && !project.blank() && !xview.open)
+        project.edit_picture(project.active_id());
     const auto drawing = project.editable() ? project.active().document->data.dga
                                             : std::ranges::any_of(project.drawings(), [](const Drawing& d) {
                                                   return !d.reference_only && d.document->data.dga;
@@ -593,10 +616,10 @@ void App::load(Project incoming, bool recent_position) {
                 position = live_position();
     diagnostics::note("project.in-memory");
     remember_document();
-    remember_recent();
+    remember_recent(true);
     rebuild = true;
 }
-void App::open(fs::path path, std::shared_ptr<void> lease) {
+void App::open(fs::path path, std::shared_ptr<void> lease, CanvasTarget target, std::shared_ptr<StarPackage> member) {
     if (path.empty() || opening.valid())
         return;
     if (gesture || helper_drag || dragging || autosave.quit)
@@ -612,7 +635,7 @@ void App::open(fs::path path, std::shared_ptr<void> lease) {
         queue_brush_import(std::move(path), std::move(lease));
         return;
     }
-    if (auto ext = path.extension().string(); ext == ".rcc" || ext == ".RCC" || ext == ".ccf" || ext == ".CCF") {
+    if (auto ext = ascii_lower(utf8(path.extension())); ext == ".rcc" || ext == ".ccf") {
         chart_file(false, std::move(path));
         return;
     }
@@ -620,7 +643,7 @@ void App::open(fs::path path, std::shared_ptr<void> lease) {
         pick_media(std::move(path));
         return;
     }
-    if (focus_existing(path)) {
+    if (focus_existing(path, target)) {
         home.visible = false;
         rebuild = true;
         return;
@@ -630,14 +653,21 @@ void App::open(fs::path path, std::shared_ptr<void> lease) {
     cancel();
     playing = false;
     message(tr("app.opening_project"));
-    opening =
-        std::async(std::launch::async, [path = std::move(path), op = opts.open, lease = std::move(lease)]() mutable {
-            op.allow_empty_folder = fs::is_directory(path);
-            auto document = Project::open(path, op);
-            if (lease)
-                document.detach_import(std::move(lease));
-            return document;
-        });
+    opening_target = target;
+    opening = std::async(std::launch::async, [path = std::move(path), op = opts.open, lease = std::move(lease),
+                                              member = std::move(member)]() mutable {
+        std::error_code ec;
+        const auto type = fs::status(path, ec);
+        if (ec || (!fs::is_regular_file(type) && !fs::is_directory(type)))
+            throw std::runtime_error("home.unavailable");
+        op.allow_empty_folder = fs::is_directory(type);
+        auto document = Project::open(path, op);
+        if (member)
+            document.bind_member(std::move(member));
+        else if (lease)
+            document.detach_import(std::move(lease));
+        return document;
+    });
 }
 void App::message(std::string text, bool announce) {
     status = std::move(text);
@@ -729,6 +759,9 @@ void App::update_caption() {
 }
 void App::refresh(bool layout_again, bool repaint) {
     visible_previews_dirty = true;
+    if (!motion && !playing && !xview.open && !file_view.open && project.active_id() && !project.blank() &&
+        project.active().reference_only)
+        project.edit_picture(project.active_id());
     // Remember a settled playback position even if the host later suspends
     // the app. Do not serialize the recent list on every scrub or pen packet.
     if (!home.location.empty() && project_serial && !playing && !motion && !in_light_page())
@@ -856,6 +889,8 @@ void App::idle() {
     }
     if (home.poll())
         rebuild = true;
+    poll_recent();
+    poll_join_feedback();
     if (home.visible && scene().contains(HomeVersion::brand) &&
         home.version.advance(Clock::now(), preferences_.liquid.reduce_motion))
         scene().invalidate(HomeVersion::brand);
@@ -900,14 +935,31 @@ void App::idle() {
     if (opening.valid() && !home.reading.valid() && opening.wait_for(seconds(0)) == std::future_status::ready) {
         const auto creating = std::exchange(cut.creating, CutPage::None);
         const bool browser = std::exchange(return_to_browser, false);
+        const auto target = std::exchange(opening_target, CanvasTarget::Current);
+        const auto recent = std::exchange(home.relinking, {});
         try {
             auto incoming = opening.get();
+            const auto& file = incoming.source_path().empty() ? incoming.import_origin() : incoming.source_path();
+            if (!recent.empty() && !file.empty() && recent != file) {
+                auto old = std::ranges::find(home.recent, recent, &RecentProject::path);
+                if (old != home.recent.end())
+                    home.relocate(*old, file);
+            }
             const auto simplified = incoming.simplified_picture();
             if (auto state = std::exchange(autosave.restoring, {})) {
                 load(std::move(incoming));
                 restore_view(std::move(*state));
-            } else
+            } else {
+                // Create the destination only after a successful decode.
+                const bool first = !project_serial;
+                if (!first) {
+                    home.visible = false;
+                    prepare_canvas(target);
+                }
                 open_project(std::move(incoming));
+                if (first && target == CanvasTarget::Floating)
+                    new_document();
+            }
             if (simplified)
                 message(tr("picture.effects"));
         } catch (const std::exception& e) {
@@ -1082,6 +1134,25 @@ void App::save_all() {
         message(tr("app.the_latest_revision_will_be_saved_next"));
         return;
     }
+    if (const auto target = project.picture_target(); !target.empty()) {
+        try {
+            if (target == project.import_origin()) {
+                cut.job = project.publish_psd();
+                cut.work_save = cut.saving_original = true;
+                cut.clip_job = false;
+                rebuild = true;
+                message(tr("cut.writing"));
+            } else if (fs::exists(target)) {
+                cut_page(CutPage::ClipSave);
+                cut.error = tr("clip.exists");
+            } else
+                save_clip(target, true);
+        } catch (const std::exception& e) {
+            fail_saves(e, target);
+            rebuild = true;
+        }
+        return;
+    }
     if (project.clip_file()) {
         if (project.source_path().empty()) {
             cut_page(CutPage::ClipSave);
@@ -1103,7 +1174,7 @@ void App::save_all() {
         cut_page(CutPage::Save);
         return;
     }
-    if (project.packed() || project.first_sheet_pending() ||
+    if (project.packed() || project.edited_pictures() || project.first_sheet_pending() ||
         ((project.pending_relocations() || project.timeline_count() > 1 || project.changed_timeline_settings()) &&
          !project.sheet_path().empty())) {
         if (project.requires_package_copy()) {
@@ -1159,6 +1230,7 @@ void App::finish_saves() {
         autosave.captured = {};
         saved_group.clear();
         update_caption();
+        remember_recent(true);
     }
     rebuild = true;
 }
@@ -1200,7 +1272,8 @@ void App::save(bool save_as) {
         return;
     }
     if (!save_as &&
-        (project.packed() || project.clip_file() || project.first_sheet_pending() ||
+        (project.packed() || project.clip_file() || !project.picture_target().empty() || project.edited_pictures() ||
+         (project.editable() && project.active().picture) || project.first_sheet_pending() ||
          (project.sheet() && project.folder_project() && !project.editable()) || project.timeline_count() > 1 ||
          project.changed_timeline_settings() || project.pending_relocations() || project.media().modified() ||
          (project.light_modified() && !project.metadata().path().empty()))) {

@@ -34,6 +34,12 @@ struct PlaybackSettings {
     std::set<MotionTrack> custom;
     bool operator==(const PlaybackSettings&) const = default;
 };
+struct RecentIdentity {
+    std::uint64_t volume{}, file{}, created{};
+    bool directory{};
+    bool operator==(const RecentIdentity&) const = default;
+    explicit operator bool() const { return file != 0; }
+};
 struct RecentProject {
     fs::path path;
     std::string name, detail;
@@ -43,7 +49,11 @@ struct RecentProject {
     std::optional<TrackMix> preview;
     std::optional<RecentDrawing> drawing;
     std::optional<PlaybackSettings> playback;
+    RecentIdentity identity;
+    bool attached{};
 };
+RecentIdentity recent_identity(const fs::path&);
+media::Access locate_recent(const RecentProject&, const std::vector<fs::path>& nearby);
 std::string studio_version();
 struct HomeVersion {
     static constexpr spiderui::Id brand = 21001;
@@ -65,6 +75,9 @@ struct Home {
     std::future<std::vector<RecentProject>> reading;
     std::future<void> writing;
     std::vector<media::Access> grants;
+    std::future<media::Access> locating;
+    fs::path requested, missing, relinking;
+    void relocate(RecentProject&, const fs::path& to);
     void remember_drawing(const App&);
     std::optional<std::chrono::steady_clock::time_point> drawing_due;
     std::optional<RestoredDrawing> restore_drawing(Project&) const;

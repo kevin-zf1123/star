@@ -123,6 +123,7 @@ struct Film {
     Blob original, ink;
     std::optional<DocumentData> data;
     bool reference{}, retired{}, change{};
+    std::shared_ptr<const PictureEdit> picture;
 };
 struct Catalog {
     std::set<std::size_t> erase;
@@ -184,7 +185,7 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
     require(!root_.empty() && (sheet_path_.empty() || sheet_path_.parent_path() == root_) && !metadata_.path_.empty() &&
             metadata_.error().empty() && (replace_current || !requires_package_copy()));
     const bool create = sheet() && ascii_lower(utf8(sheet_path_.extension())) != ".sxf";
-    if ((!sheet() && !package_) || (create && !first_sheet_pending() && !package_))
+    if ((!sheet() && !package_ && !edited_pictures()) || (create && !first_sheet_pending() && !package_))
         throw std::invalid_argument("timing.saveCopy");
     CutDelivery out;
     out.timelines = timeline_revision();
@@ -213,7 +214,7 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
             require(unique.insert(ascii_lower(utf8(relative))).second);
             files.emplace(d.id, relative);
         }
-        auto old = d.reference_only ? d.source_image : doc.data.original;
+        auto old = d.source_image ? d.source_image : doc.data.original;
         Film item{{d.id, doc.state_generation()},
                   path,
                   dest,
@@ -224,12 +225,13 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                   std::move(old),
                   d.ink_source,
                   {},
-                  d.reference_only,
+                  d.reference_only || bool(d.picture),
                   retired,
-                  relocated};
+                  relocated,
+                  d.picture};
         // Without an index, loose images would cease to be films as soon as
         // the first SXF exists. Never register the timing scans as cels.
-        if (create && !retired && d.reference_only && !d.registration && !d.bank &&
+        if (create && !retired && item.reference && !d.registration && !d.bank &&
             !cut_io::reference_bank(path.parent_path()) &&
             std::ranges::find(sheet_images_, path, &SheetImage::file) == sheet_images_.end())
             item.change = true;
@@ -239,7 +241,7 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                 throw std::logic_error("session.finish_tool");
             if (d.ink_mismatch)
                 throw std::invalid_argument("brush.stale");
-            if (!d.reference_only)
+            if (!item.reference || (d.picture && doc.modified()))
                 item.data = doc.data;
             else
                 require(bool(item.original));
@@ -295,6 +297,26 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                     continue;
                 const bool moving = item.target != item.path;
                 if (item.reference) {
+                    if (item.picture && (item.data || moving)) {
+                        // Preserve the scan and its CF06 record. Publish the
+                        // native CLIP and its relative link in one transaction.
+                        const auto source = member(out.directory, item.path);
+                        check_member(out.directory, source, item.original);
+                        auto working = item.picture;
+                        if (item.data) {
+                            working = cut_io::picture_snapshot(*working, std::move(*item.data), enc, settings);
+                            tx.put(working->file, item.picture->bytes, working->bytes);
+                            auto& saved = out.saved.emplace_back();
+                            saved.key = item.key;
+                            saved.path = item.target;
+                            saved.picture = working;
+                        }
+                        if (working->bytes) {
+                            meta.picture_edits_.erase(cut_io::picture_member(source));
+                            meta.picture_edits_[cut_io::picture_member(member(out.directory, item.target))] =
+                                cut_io::picture_member(member(out.directory, working->file));
+                        }
+                    }
                     if (moving)
                         place(item.target, {}, item.original, true);
                     continue;

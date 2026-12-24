@@ -10,6 +10,8 @@
 #include "../render/lettering.hpp"
 #include "../drawing_planes.hpp"
 #include "../media/image_types.hpp"
+#include "../media/psd_preview.hpp"
+#include "../media/clip.hpp"
 #include "../paths.hpp"
 #include "labels.hpp"
 #include "package.hpp"
@@ -204,6 +206,18 @@ void cut_io::publish_native(WrittenDrawing& snapshot, const Bytes* original, con
 Project Project::open(const fs::path& selected, OpenOptions options, std::stop_token stop) {
     return read_input(selected, options, stop, InputKind::Document);
 }
+Project Project::open_archive(std::shared_ptr<StarPackage> archive, OpenOptions options, std::stop_token stop) {
+    options.allow_empty_folder = false;
+    auto out = Project::open(archive->root(), options, stop);
+    if (!out.sheet_path_.empty() && out.sheet_path_.parent_path() != archive->root())
+        throw std::invalid_argument("star.missing");
+    if (out.sheet_path_.empty())
+        out.cut_name_ = utf8(archive->title());
+    out.source_ = archive->path();
+    out.package_ = std::move(archive);
+    out.working_cut_ = true;
+    return out;
+}
 Project Project::read_input(const fs::path& selected, OpenOptions options, std::stop_token stop, InputKind kind) {
     Project out;
     out.options_ = options;
@@ -221,7 +235,18 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         poll(stop);
         bool simplified = false;
         DocumentData image;
-        if (options.decode_picture)
+        const bool psd = ext(input) == ".psd" || ext(input) == ".psb";
+        auto psd_source = psd ? std::make_shared<const Bytes>(read_file(input)) : nullptr;
+        if (psd_source) {
+            try {
+                image = media::psd_drawing(*psd_source, options.encoding, simplified);
+            } catch (const FormatError&) {
+                if (!options.decode_picture)
+                    throw;
+                image = options.decode_picture(input, options.encoding, simplified);
+                simplified = true;
+            }
+        } else if (options.decode_picture)
             image = options.decode_picture(input, options.encoding, simplified);
         else if (options.decode_reference)
             image = options.decode_reference(input);
@@ -237,21 +262,12 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         auto single = Project::picture(std::move(image), utf8(input.stem()), false, options);
         single.imported_from_ = input;
         single.simplified_picture_ = simplified;
+        if (psd_source && !simplified)
+            single.psd_bytes_ = std::move(psd_source);
         return single;
     }
-    if (cut_io::project_archive(input) && fs::is_regular_file(input)) {
-        auto archive = StarPackage::open(input, stop, options.encoding);
-        options.allow_empty_folder = false;
-        out = Project::open(archive->root(), options, stop);
-        if (!out.sheet_path_.empty() && out.sheet_path_.parent_path() != archive->root())
-            throw std::invalid_argument("star.missing");
-        if (out.sheet_path_.empty())
-            out.cut_name_ = utf8(archive->title());
-        out.source_ = input;
-        out.package_ = std::move(archive);
-        out.working_cut_ = true;
-        return out;
-    }
+    if (cut_io::project_archive(input) && fs::is_regular_file(input))
+        return open_archive(StarPackage::open(input, stop, options.encoding), options, stop);
     if (ext(input) == ".mn6" && fs::is_regular_file(input))
         input = input.parent_path();
     out.source_ = input;
@@ -390,6 +406,22 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     }
     std::ranges::sort(out.image_files_);
     std::ranges::sort(out.sheet_images_, page_before);
+    auto metadata = directory && out.sheet_path_.empty() ? input / "retas-studio.msgpack"
+                                                         : (out.sheet_path_.empty() ? input : out.sheet_path_);
+    if (!directory || !out.sheet_path_.empty())
+        metadata += ".retas.msgpack";
+    out.metadata_ = ProjectMetadata::read(metadata);
+    // Only associate files already admitted by this cut's discovery walk.
+    // A relative path in metadata must never grant access outside the cut.
+    std::map<fs::path, fs::path> edits;
+    std::set<fs::path> linked;
+    for (const auto& [from, to] : out.metadata_.picture_edits_) {
+        auto src = out.root_ / path_of(from), dest = out.root_ / path_of(to);
+        if (!media::editable_image(src) || ext(dest) != ".clip" || !std::ranges::binary_search(out.image_files_, src) ||
+            !std::ranges::binary_search(out.image_files_, dest) || !linked.insert(dest).second)
+            continue;
+        edits.emplace(src, dest);
+    }
     const auto codecs = default_batch_image_codecs();
     // A CF06 cut can arrive with scans but no electronic timing. Loose
     // placement guides beside the banks still belong in the image browser.
@@ -415,6 +447,8 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     // Layered supervisor drawings inside a film folder follow the same
     // discovery rules as PNGs. Loose illustrations stay in the browser.
     for (const auto& file : extra_images) {
+        if (linked.contains(file))
+            continue;
         auto index = folders.find(file.parent_path());
         const auto& folder = file.parent_path();
         const auto type = ext(file);
@@ -446,6 +480,7 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         DocumentData data;
         ContentId revision{};
         std::shared_ptr<const Bytes> source;
+        std::shared_ptr<const PictureEdit> picture;
     };
     std::vector<Loaded> loaded(drawings.size());
     std::atomic_size_t next{};
@@ -469,7 +504,15 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
                     const auto format = type.substr(1);
                     const auto* codec = codecs.find(format);
                     slot.source = std::make_shared<const Bytes>(read_file(file));
-                    if (codec && codec->decode) {
+                    if (auto edit = edits.find(file); edit != edits.end()) {
+                        auto bytes = std::make_shared<const Bytes>(read_file(edit->second));
+                        auto book = media::read_clip_still(edit->second, options.encoding);
+                        if (!book || !book->still || book->requires_copy)
+                            throw std::runtime_error("picture.invalidEdit");
+                        slot.data = std::move(*book->still);
+                        slot.picture = std::make_shared<const PictureEdit>(
+                            PictureEdit{edit->second, std::move(bytes), std::move(book->source_layout)});
+                    } else if (codec && codec->decode) {
                         auto decoded = codec->decode(format, *slot.source, cancel.get_token());
                         slot.data = std::move(decoded.data);
                     } else if (options.decode_reference) {
@@ -479,14 +522,16 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
                     // Keep each imported JPEG/PNG only once. The worker decodes
                     // this immutable stream, including its RETAS resource
                     // directory, on a cache miss. Leave multi-plane assets alone.
-                    if ((format == "jpg" || format == "jpeg" || format == "png") && slot.data.layers.size() == 1 &&
-                        slot.data.layers.front().planes.size() == 1 && slot.data.active_plane() &&
-                        slot.data.active_plane()->raster) {
+                    if (!slot.picture && (format == "jpg" || format == "jpeg" || format == "png") &&
+                        slot.data.layers.size() == 1 && slot.data.layers.front().planes.size() == 1 &&
+                        slot.data.active_plane() && slot.data.active_plane()->raster) {
                         slot.data.encoded_reference = std::make_shared<const EncodedReference>(format, slot.source);
                         slot.data.active_plane()->raster->tiles.clear();
                     }
                 }
-                slot.revision = content_id(slot.source ? *slot.source : *slot.data.original);
+                slot.revision = content_id(slot.picture  ? *slot.picture->bytes
+                                           : slot.source ? *slot.source
+                                                         : *slot.data.original);
             }
         } catch (...) {
             {
@@ -522,7 +567,8 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         out.append(std::move(slot.data), file, utf8(file.filename()));
         auto& item = out.drawings_.back();
         if (slot.source) {
-            item.reference_only = true;
+            item.reference_only = !slot.picture;
+            item.picture = std::move(slot.picture);
             item.source_image = std::move(slot.source);
         } else {
             cut_io::load_ink(item, out.encoding());
@@ -589,12 +635,7 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         out.build_sequence_sheet();
     if (out.drawings_.empty() && !out.sheet() && !(directory && options.allow_empty_folder))
         throw std::invalid_argument("No readable CEL, DGA, SXF, ATS or XDTS in the selection");
-    auto metadata = directory && out.sheet_path_.empty() ? input / "retas-studio.msgpack"
-                                                         : (out.sheet_path_.empty() ? input : out.sheet_path_);
-    if (!directory || !out.sheet_path_.empty())
-        metadata += ".retas.msgpack";
     out.media_ = MediaTimeline::read(out.sheet_path_);
-    out.metadata_ = ProjectMetadata::read(metadata);
     if (out.sheet())
         out.restore_timelines(out.metadata_.timelines_);
     if (!out.sheet_path_.empty()) {
@@ -612,6 +653,76 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     out.restore_mappings();
     out.load_light();
     return out;
+}
+bool Project::edit_picture(DrawingId id) {
+    auto it = std::ranges::find(drawings_, id, &Drawing::id);
+    if (it == drawings_.end() || !it->reference_only || !it->source_image || it->pinned || root_.empty())
+        return false;
+    auto& doc = *it->document;
+    auto type = ext(doc.path);
+    if (!media::editable_image(doc.path) || type == ".psd" || type == ".psb" ||
+        std::ranges::find(sheet_images_, doc.path, &SheetImage::file) != sheet_images_.end())
+        return false;
+    auto data = doc.data.materialize_reference();
+    if (!data.active_plane() || !data.active_plane()->raster || !data.active_plane()->raster->can_edit())
+        return false;
+    auto working = doc.path;
+    working.replace_extension(".clip");
+    // A pre-existing same-stem CLIP is a different document unless it was
+    // explicitly linked by the cut. Never silently claim or replace it.
+    for (std::size_t n = 2;
+         std::ranges::find(image_files_, working) != image_files_.end() ||
+         std::ranges::any_of(drawings_,
+                             [&](const auto& other) { return other.picture && other.picture->file == working; });
+         ++n)
+        working = doc.path.parent_path() / path_of(utf8(doc.path.stem()) + "-" + std::to_string(n) + ".clip");
+    auto picture =
+        std::make_shared<const PictureEdit>(PictureEdit{std::move(working), {}, {}, doc.data.encoded_reference});
+    data.original.reset();
+    data.original_content.reset();
+    doc.data = std::move(data);
+    it->picture = std::move(picture);
+    it->reference_only = false;
+    return true;
+}
+bool Project::edited_pictures() const {
+    return std::ranges::any_of(drawings_, [](const Drawing& d) { return d.picture && d.document->modified(); });
+}
+void Project::bind_member(std::shared_ptr<StarPackage> package) {
+    const auto& file = source_.empty() ? imported_from_ : source_;
+    if (!package || !package->contains(file) || (!clip_file() && !media::editable_image(file)))
+        throw std::invalid_argument("star.name");
+    member_package_ = std::move(package);
+}
+fs::path Project::picture_target() const {
+    if (imported_from_.empty() || sheet() || !editable() || !active().document->path.empty() ||
+        !media::editable_image(imported_from_))
+        return {};
+    if (psd_bytes_)
+        return imported_from_;
+    auto path = imported_from_;
+    return path.replace_extension(".clip");
+}
+std::future<CutDelivery> Project::publish_psd() const {
+    if (!psd_bytes_ || picture_target() != imported_from_)
+        throw std::invalid_argument("save.invalidTarget");
+    const auto& doc = *active().document;
+    if (doc.has_floating_selection() || doc.has_frame_move() || doc.has_floating_transform() ||
+        doc.has_text_preview() || doc.has_vanishing_point_move())
+        throw std::logic_error("session.finish_tool");
+    return std::async(std::launch::async, [key = key(active_id()), path = imported_from_, data = doc.data,
+                                           original = psd_bytes_, member = member_package_, code = encoding()] {
+        CutDelivery result;
+        result.working = true;
+        result.project_file = path;
+        result.saved.emplace_back().key = key;
+        result.psd_bytes = std::make_shared<const Bytes>(media::write_psd(data, *original, code));
+        if (member)
+            member->put_matching(path, *result.psd_bytes, original.get());
+        else
+            storage_detail::write_matching(path, *result.psd_bytes, original.get());
+        return result;
+    });
 }
 void Project::save_profile(const fs::path& file, const ColorProfile& settings) {
     if (ext(file) != ".msgpack")
@@ -691,6 +802,16 @@ bool Project::finish_save(WrittenDrawing result) {
     auto it = std::ranges::find(drawings_, result.key.id, &Drawing::id);
     if (it == drawings_.end())
         return false;
+    if (result.picture) {
+        const auto path = it->document->path;
+        const bool clean = it->document->accept_saved_snapshot(result.key.generation, {}, {});
+        it->document->path = path;
+        it->picture = std::move(result.picture);
+        note_file(it->picture->file);
+        return clean;
+    }
+    if (it->picture)
+        return current(result.key);
     // An explicit DGA/CEL export from a package must never redirect later
     // drawing saves to a path outside the package.
     if (clip_file() || (package_ && !package_->contains(result.path)))

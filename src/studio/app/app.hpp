@@ -5,6 +5,7 @@
 #include "home.hpp"
 #include "../process/memory.hpp"
 #include "../project/mask_links.hpp"
+#include "../project/pressure_ir.hpp"
 #include "shadow_sync.hpp"
 #include "free_transform.hpp"
 #include "file_view.hpp"
@@ -185,6 +186,8 @@ struct Preferences {
     bool bridge_drag_gaps{true};
     bool exponential_size{};
     double brush_size_base{1.20};
+    PressureIRSettings ir_settings, ir_default;
+    void save_ir(const fs::path&) const;
     bool trackpad_pan{true}, trackpad_rotate{true}, trackpad_zoom{true}, trackpad_swipe{true};
     bool all_tracks{true}, timeline_thumbnails{true};
     bool timeline_edits{true}, timeline_solo{};
@@ -349,6 +352,20 @@ struct PressureEditor : PressureDraft {
 };
 // A session owns the mutable cut and jobs that publish into it. Focusing a
 // different view never redirects an outstanding completion to another cut.
+// The unobstructed rectangle is sampled on explicit fit. Later changes to
+// docks and toolbars only change the hit area, never the paper transform.
+struct CanvasFrame {
+    ui::Rect window{}, fit_area{};
+    int turns{};
+    ui::Rect mapped(ui::Rect surface, int orientation) const;
+};
+struct PaperPlacement {
+    ui::Rect paper;
+    ui::Affine transform;
+    double fit_scale{};
+};
+PaperPlacement place_paper(ui::Rect, int width, int height, double zoom, ui::Point pan, double angle, bool flip_x,
+                           bool flip_y, int turns);
 struct ProjectSession {
     std::shared_ptr<recording::Session> recording;
     std::map<DrawingId, ArtChecks> art_checks;
@@ -491,6 +508,7 @@ struct ProjectSession {
     DrawingId reference_to_move{};
     double zoom{1};
     double last_fit_scale{};
+    CanvasFrame main_frame;
     std::size_t track{}, frame{};
     ui::Point pan{};
     bool unbound{};
@@ -551,7 +569,9 @@ struct DocumentPosition {
     std::set<fs::path> file_marks;
     fs::path file_anchor;
     std::shared_ptr<void> folder_access;
+    CanvasFrame main_frame;
 };
+enum class CanvasTarget { Current, Main, Floating };
 struct App : ProjectSession {
     EditHistory edits;
     std::shared_ptr<EditObservers> observers;
@@ -571,7 +591,7 @@ struct App : ProjectSession {
     std::vector<fs::path> protected_files() const;
     fs::path browser_root() const;
     void choose_browser_folder(bool right);
-    void open_from_browser(fs::path);
+    void open_from_browser(fs::path, CanvasTarget target = CanvasTarget::Current);
     void update_local_panes(std::span<const ProjectFiles::Item>);
     DrawingId number_target() const;
     void show_files(bool open = true);
@@ -589,7 +609,7 @@ struct App : ProjectSession {
     FileView::Rename* pending_rename();
     std::optional<FileTarget> file_target(ui::Point, ui::Id);
     void file_pane(ui::Rect, bool right, float top);
-    void open_file_item(const fs::path&);
+    void open_file_item(const fs::path&, CanvasTarget target = CanvasTarget::Main);
     void import_file_item(fs::path, fs::path, std::shared_ptr<void> lease = {});
     bool accept_file_drop(const ui::DroppedFile&);
     void poll_file_views();
@@ -631,8 +651,12 @@ struct App : ProjectSession {
     void home_page(ui::Rect);
     unsigned diagnostic_frames{};
     bool diagnostic_image{}, diagnostic_exposure{}, diagnostic_complete{};
-    void remember_recent();
+    void remember_recent(bool update_identity = false);
+    void saved_artwork(ProjectSession&, const fs::path&);
+    void saved_checkpoint(ProjectSession&, const Checkpoint&);
     void open_recent(const fs::path&);
+    void poll_recent();
+    void locate_manually(const fs::path&, bool directory);
     ui::MenuItem recent_menu() const;
     void menu_bar(std::vector<ui::MenuItem>);
     std::future<void> retiring;
@@ -661,10 +685,30 @@ struct App : ProjectSession {
     void follow_document(ui::Id);
     ui::Point document_origin{};
     void open_project(Project);
-    bool focus_existing(const fs::path&);
+    bool focus_existing(const fs::path&, CanvasTarget);
+    void prepare_canvas(CanvasTarget);
+    void open_canvas(BrowserItem, CanvasTarget, std::shared_ptr<void> lease = {});
+    void canvas_menu(std::vector<ui::MenuItem>&) const;
+    void open_subview(ui::Id view, const BrowserItem&, CanvasTarget);
+    bool double_open(ui::Id view, const BrowserItem&, const ui::Event&, bool native);
+    std::optional<BrowserItem> subview_item(ui::Id view, DrawingId drawing = 0) const;
+    struct SubviewTap {
+        ui::Id view{};
+        ui::Point position{};
+        ui::Device device{};
+        BrowserItem item;
+        Clock::time_point time;
+    };
+    std::optional<SubviewTap> subview_tap;
     void focus_project(std::uint64_t);
     void focus_document(ui::Id);
     void new_document(bool detach = false);
+    void dock_document(ui::Id, ui::Id before = 0);
+    void detach_document(ui::Id, std::optional<ui::Point> where = {});
+    void close_document_view(ui::Id);
+    void main_document_tabs(ui::Rect);
+    void document_icons(ui::Id view, ui::Id parent, ui::Rect, bool active);
+    std::map<ui::Id, ui::Id> main_tab_buttons;
     void document_view(ui::Id, ui::Rect, ui::Id parent = 0);
     void document_header(ui::Id, ui::Rect);
     void passive_document(ui::Id, ui::Rect);
@@ -1524,6 +1568,9 @@ struct App : ProjectSession {
     Navigation navigation{};
     ui::Point drag_start{}, start_pan{}, start_paper_center{};
     unsigned navigation_trigger{};
+    ui::Device navigation_device{};
+    std::uint64_t navigation_pointer{};
+    ui::Id navigation_surface{};
     bool zoom_travelled{};
     double start_zoom{}, start_angle{};
     double start_width{}, preview_width{};
@@ -1688,6 +1735,17 @@ struct App : ProjectSession {
     void paint_line_highlight(ui::Painter&);
     struct RangeStroke;
     std::shared_ptr<RangeStroke> range_stroke;
+    struct JoinFeedback;
+    std::shared_ptr<JoinFeedback> join_feedback;
+    void pressure_ir_panel(ui::Rect);
+    void join_contact(const StrokeOptions&, const ui::Event&, ui::Point, double pressure);
+    void monitor_pressure(const ui::Event&);
+    void poll_join_feedback();
+    void end_join(StrokeOptions* output = nullptr);
+    bool copy_join_brush(StrokeOptions&) const;
+    bool outline_region(StrokeOptions&) const;
+    void paint_join_feedback(ui::Painter&);
+    std::span<const std::vector<VectorPoint>> highlighted_ends() const;
     void select_region(RegionSelection, const std::string& label);
     void queue_filter(StrokeOptions, std::string);
     DrawingId selection_owner{};
@@ -1722,6 +1780,7 @@ struct App : ProjectSession {
     void start_batch(const fs::path&);
     bool modal_references{}, modal_previews{};
     std::future<Project> opening;
+    CanvasTarget opening_target{CanvasTarget::Current};
     std::array<Tool, 3> preferred_tools{Tool::Pen, Tool::Brush, Tool::Pen};
     std::size_t plugin_start{};
     ui::Id dynamic_id{};
@@ -1799,8 +1858,8 @@ struct App : ProjectSession {
     void close_pressure(bool apply, bool persist = true);
 
     ui::Point previous{}, box_start{}, box_end{};
-    ui::Rect paper{}, canvas_view{};
-    bool last_focus{}, last_compact{};
+    ui::Rect paper{}, canvas_view{}, canvas_input{};
+    bool canvas_is_root{};
     ui::Point screen_center();
     double owner_dpi() const;
     void set_view_angle(double degrees);
@@ -1895,7 +1954,8 @@ struct App : ProjectSession {
     void switch_language(std::string);
     int run();
     void load(Project, bool recent_position = false);
-    void open(fs::path, std::shared_ptr<void> lease = {});
+    void open(fs::path, std::shared_ptr<void> lease = {}, CanvasTarget target = CanvasTarget::Current,
+              std::shared_ptr<StarPackage> member = {});
     void new_from_clipboard();
     void insert_picture_layer(DrawingId, const std::string&, const DocumentData&);
     void request(DrawingId, bool urgent, bool thumbnail_only = false);
@@ -2113,7 +2173,7 @@ struct App : ProjectSession {
     ui::Picture browser_source(ui::Id);
     void open_browser(ui::Id, bool);
     void choose_picture(ui::Id, const BrowserItem&);
-    void organize_references(ui::Id, ui::Id, ui::Point, bool blank = false);
+    void organize_references(ui::Id, ui::Id, ui::Point, bool blank = false, std::optional<BrowserItem> item = {});
     void pick_library_root(bool copy);
     void browse_directory(ui::Id);
     void browse_group(ui::Id, const std::string&);
@@ -2159,7 +2219,7 @@ struct App : ProjectSession {
 #endif
     void open_reference_image(ui::Id, std::uint64_t replace = 0);
     void import_reference_image(ui::Id, fs::path, std::uint64_t, std::shared_ptr<void>);
-    void gallery_menu(ui::Id, ui::Id, ui::Point);
+    void gallery_menu(ui::Id, ui::Id, ui::Point, DrawingId drawing = 0);
     void subview_sheet(ui::Id, ui::Rect);
     ui::Picture subview_source(ui::Id, DrawingId);
     struct Replacement {
@@ -2600,6 +2660,10 @@ enum : ui::Id {
     BrowserRuleCurrent,
     BrowserRuleAll,
     DocumentIndependent = 20306,
+    DocumentMerge,
+    DocumentTabBar,
+    DocumentDetach,
+    DocumentCloseView,
     BrowserScrub = 23240,
     BrowserTimePage,
     BrowserTimeReadout,

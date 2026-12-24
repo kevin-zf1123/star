@@ -41,6 +41,7 @@ class ProjectMetadata {
     std::vector<std::uint8_t> original_;
     ColorProfile color_;
     std::vector<ExposureBinding> bindings_;
+    std::map<std::string, std::string> picture_edits_;
     std::vector<std::uint8_t> timelines_;
     std::string error_;
 

@@ -348,6 +348,7 @@ void App::service_parked() {
             if (ready(s.autosave.job)) {
                 auto result = s.autosave.job.get();
                 auto clean = SessionArchive::finish(s.project, result);
+                saved_checkpoint(s, result);
                 if (!result.published || !clean || !result.error.empty())
                     s.autosave.captured = {};
                 s.checkpoint_notice(result);
@@ -380,6 +381,7 @@ void App::service_parked() {
                 s.cut.missing = result.missing_labels;
                 if (result.working) {
                     s.project.finish_cut(std::move(result));
+                    saved_artwork(s, s.cut.completed);
                     if (!s.project.modified())
                         s.clear_write_error();
                     s.last_notice = tr("cut.saved") + utf8(s.cut.completed.filename());
@@ -396,7 +398,15 @@ void App::service_parked() {
                 if (s.project.clip_file()) {
                     s.cut.clip_job = s.cut.work_save = true;
                     s.cut.job = s.project.publish_clip(s.project.source_path(), s.bank, true, s.stored_profile());
-                } else if (s.project.packed() || s.project.first_sheet_pending() ||
+                } else if (auto path = s.project.picture_target(); !path.empty()) {
+                    s.cut.work_save = true;
+                    if (path == s.project.import_origin())
+                        s.cut.job = s.project.publish_psd();
+                    else {
+                        s.cut.clip_job = true;
+                        s.cut.job = s.project.publish_clip(path, s.bank, true, s.stored_profile());
+                    }
+                } else if (s.project.packed() || s.project.edited_pictures() || s.project.first_sheet_pending() ||
                            ((s.project.pending_relocations() || s.project.timeline_count() > 1) &&
                             !s.project.sheet_path().empty())) {
                     s.cut.work_save = true;

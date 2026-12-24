@@ -42,10 +42,17 @@ void App::canvas_orientation(std::optional<int> quarter) {
     const int next = orientation_start ? (*quarter - *orientation_start + 4) % 4 : 0;
     if (next == orientation_turns)
         return;
-    const double a = (next - orientation_turns) * std::numbers::pi / 2.;
-    pan = {float(std::cos(a) * pan.x - std::sin(a) * pan.y), float(std::sin(a) * pan.x + std::cos(a) * pan.y)};
+    const int steps = (next - orientation_turns + 4) % 4;
+    auto turn = [steps](ui::Point& p) {
+        for (int i = 0; i < steps; ++i)
+            p = {-p.y, p.x};
+    };
+    turn(pan);
+    for (auto& [_, view] : documents)
+        turn(view.pan);
+    for (auto& [_, session] : parked)
+        turn(session.pan);
     orientation_turns = next;
-    last_fit_scale = 0;
     rebuild = cursor_dirty = true;
     scene().invalidate();
 }

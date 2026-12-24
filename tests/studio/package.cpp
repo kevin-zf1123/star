@@ -4,6 +4,7 @@
 #include "../../src/studio/project/files.hpp"
 #include "retas/cel_folder.hpp"
 #include "retas/tga.hpp"
+#include "retas/png.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "support.hpp"
 #include <algorithm>
@@ -177,6 +178,117 @@ void dot_artwork(const fs::path& tmp, const Bytes& sheet) {
     const auto dest = tmp / "dot-refs.star";
     (void)p.publish_cut(dest, bank).get();
     verify(Project::open(dest));
+}
+void exposed_scan(const fs::path& tmp, const Bytes& sheet) {
+    const auto dir = tmp / "scan-folder", zip = tmp / "scan-archive.zip";
+    const fs::path folder = "Inbetween/A", photo = folder / "A1.png", work = folder / "A1.clip";
+    fs::create_directories(dir / folder);
+    Raster pixels(64, 40);
+    pixels.set_pixel(5, 5, Pixel::rgba8(241, 52, 6));
+    const auto original = encode_png(pixels);
+    CelFolderIndex index;
+    index.entries.push_back({"A1.png", "1", 1});
+    auto catalog = save_native_cel_folder_index(index, {}, {65001});
+    write_file_atomic(dir / photo, original);
+    write_file_atomic(dir / folder / "cfinfo.cf6", catalog);
+    write_file_atomic(dir / "shot.sxf", sheet);
+    write_zip(
+        zip,
+        {{"take/shot.sxf", sheet}, {"take/Inbetween/A/A1.png", original}, {"take/Inbetween/A/cfinfo.cf6", catalog}});
+    for (auto path : {dir, zip}) {
+        auto p = Project::open(path);
+        const auto id = p.active_id();
+        require(p.resolve(bank, 0, 0) == id && p.edit_picture(id) && p.editable() && !p.modified() &&
+                    !fs::exists(p.root() / work) && !p.active().document->data.encoded_reference,
+                "failed to acquire an editable scan without writing on visit");
+        const auto mark = Pixel::rgba8(27, 143, 55);
+        const auto paint = [&](Project& project, int x) {
+            project.active().document->transact("mark scan", [&](auto& data) {
+                data.active_plane()->raster->set_pixel(x, 11, mark);
+                data.active_plane()->pixels_changed = true;
+            });
+        };
+        paint(p, 10);
+        const auto recovery = tmp / "scan-recovery.msgpack";
+        auto result = SessionArchive::save(p, {}, recovery, false).get();
+        auto restored = SessionArchive::read(recovery);
+        require(result.recovered && restored.project.editable() && restored.project.edited_pictures() &&
+                    restored.project.active().document->data.active_plane()->raster->pixel(10, 11) == mark &&
+                    !fs::exists(p.root() / work),
+                "a local checkpoint lost the unsaved scan or wrote to the project");
+        auto saving = p.publish_cut(path, bank, true);
+        paint(p, 12);
+        p.finish_cut(saving.get());
+        require(p.modified() && p.active_id() == id && p.active().document->can_undo() &&
+                    p.active().document->data.active_plane()->raster->pixel(12, 11) == mark,
+                "a queued scan save cleared a later edit");
+        p.finish_cut(p.publish_cut(path, bank, true).get());
+        require(!p.modified() && fs::is_regular_file(p.root() / work), "working CLIP missing or save remained dirty");
+        auto again = Project::open(path);
+        auto& data = again.active().document->data;
+        require(again.drawings().size() == 1 && again.active().picture && again.editable() &&
+                    again.resolve(bank, 0, 0) == again.active_id() && again.active().number == "1" &&
+                    data.active_plane()->raster->pixel(5, 5) == pixels.pixel(5, 5) &&
+                    data.active_plane()->raster->pixel(10, 11) == mark &&
+                    data.active_plane()->raster->pixel(12, 11) == mark && read_file(again.root() / photo) == original &&
+                    read_file(again.root() / folder / "cfinfo.cf6") == catalog,
+                "edited CLIP did not replace the visible exposure or damaged the original PNG or registration");
+        auto standalone = Project::open(again.root() / work);
+        require(standalone.clip_file() && standalone.editable() &&
+                    standalone.active().document->data.active_plane()->raster->pixel(12, 11) == mark,
+                "working image is not an editable native CLIP");
+        paint(again, 14);
+        auto saved = SessionArchive::save(again, {}, recovery, true).get();
+        require(saved.error.empty() && saved.package.has_value(), "named checkpoint did not publish the working image");
+        auto reread = Project::open(path);
+        require(reread.active().document->data.active_plane()->raster->pixel(14, 11) == mark &&
+                    read_file(reread.root() / photo) == original,
+                "autosave wrote into the original scan");
+        const auto renamed = folder / "ink.clip";
+        auto rename = [&](const fs::path& from, const fs::path& to) {
+            ProjectFiles::Change change;
+            change.action = ProjectFiles::Action::Rename;
+            change.directory = folder;
+            change.items.push_back({from, to});
+            ProjectFiles::finish(reread, ProjectFiles::write(reread, std::move(change)).get());
+            require(reread.drawings().size() == 1 && reread.active().picture->file == reread.root() / to &&
+                        read_file(reread.root() / folder / "cfinfo.cf6") == catalog,
+                    "renaming a companion CLIP created an independent cel");
+            auto check = Project::open(path);
+            require(check.drawings().size() == 1 && check.active().picture &&
+                        check.active().picture->file == check.root() / to &&
+                        check.active().document->data.active_plane()->raster->pixel(14, 11) == mark &&
+                        check.resolve(bank, 0, 0) == check.active_id(),
+                    "editing link did not follow the renamed companion CLIP");
+        };
+        rename(work, renamed);
+        rename(renamed, work);
+        if (path == dir) {
+            const auto reused = tmp / "new-scan";
+            fs::copy(dir, reused, fs::copy_options::recursive);
+            auto example = Project::open(reused);
+            auto change = [&](ProjectFiles::Action action) {
+                ProjectFiles::Change request;
+                request.action = action;
+                request.item = photo;
+                ProjectFiles::finish(example, ProjectFiles::write(example, std::move(request)).get());
+            };
+            change(ProjectFiles::Action::Unlink);
+            require(!example.seek_display(bank, 0, 0), "unlinked photo still displayed");
+            change(ProjectFiles::Action::Trash);
+            write_file_atomic(reused / photo, original);
+            auto replaced = Project::open(reused);
+            require(replaced.drawings().size() == 1 && !replaced.drawings().front().picture &&
+                        fs::is_regular_file(reused / work) && replaced.unlinked(bank, 0, 0),
+                    "unrelated scan inherited the deleted photo's CLIP or timing");
+            write_file_atomic(dir / work, ascii("external revision"));
+            paint(reread, 15);
+            refused([&] { (void)reread.publish_cut(path, bank, true).get(); }, "replaced a modified working CLIP");
+            require(read_file(dir / work) == ascii("external revision") && read_file(dir / photo) == original &&
+                        reread.modified(),
+                    "a failed CLIP save changed the original, the working file, or the dirty bit");
+        }
+    }
 }
 void scan_only_zip(const fs::path& tmp) {
     const auto file = tmp / "scanned.zip";
@@ -377,6 +489,7 @@ int main(int argc, char** argv) {
         dot_artwork(tmp.path, sheet);
         legacy_zip(tmp.path, source, sheet);
         scan_only_zip(tmp.path);
+        exposed_scan(tmp.path, sheet);
         extracted_catalog(tmp.path, source, sheet);
         zip_autosave(tmp.path, source, sheet);
         round_trip(tmp.path, source, sheet);

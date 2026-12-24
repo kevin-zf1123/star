@@ -15,6 +15,7 @@
 #include <atomic>
 #include "retas/layer_plane.hpp"
 #include "retas/studio/gesture.hpp"
+#include "../../src/studio/project/pressure_ir.hpp"
 #include "retas/vector_clear_menu.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include <algorithm>
@@ -1455,6 +1456,55 @@ void point_edits() {
     doc.undo();
     require(!brush::ink_layer(doc.data) && geometry(doc) == wider, "undo opacity did not restore plain line");
 }
+void pressure_response() {
+    PressureIRSettings profile;
+    require(std::abs(20 * std::log10(profile.gain(3)) + 3) < 1.e-10 &&
+                std::abs(20 * std::log10(profile.gain(4)) + 23) < 1.e-10,
+            "wrong amplitude or decay at the pressure knee");
+    for (auto config : {profile, PressureIRSettings{.37, 7}, PressureIRSettings{.01, 100}}) {
+        PressureIR filter(config);
+        auto p = [](double s) { return .5 + .38 * std::sin(1.16 * s); };
+        double time = 0;
+        std::vector<std::pair<double, double>> samples;
+        for (unsigned i = 0; i < 1400; ++i) {
+            time += .003 + .001 * (i % 9);
+            filter.push(time, p(time));
+            samples.emplace_back(time, p(time));
+        }
+        for (auto hold : {0., .18, 2.7, 25.}) {
+            // Independent trapezoid-free midpoint quadrature of the original
+            // input polyline, including a long stationary contact.
+            double sum = 0., weight = 0.;
+            const auto now = time + hold;
+            std::size_t next = 1;
+            for (int i = 0; i < 200000; ++i) {
+                const auto t = std::lerp(samples.front().first, now, (i + .5) / 200000.);
+                while (next < samples.size() && samples[next].first < t)
+                    ++next;
+                const auto& a = samples[next - 1];
+                const auto raw = next == samples.size() ? a.second
+                                                        : std::lerp(a.second, samples[next].second,
+                                                                    (t - a.first) / (samples[next].first - a.first));
+                const auto age = now - t;
+                const auto loss = 3. * std::min(age / config.knee, 1.) + config.slope * std::max(0., age - config.knee);
+                const auto w = std::pow(10., -loss / 20.);
+                sum += raw * w;
+                weight += w;
+            }
+            require(std::abs(filter.value(now) - sum / weight) < 2.e-6, "IR disagrees with direct integration");
+        }
+        require(filter.retained() < 550, "pressure response retained the full gesture");
+    }
+    PressureIR sparse, dense;
+    sparse.push(0, .1);
+    sparse.push(8, .9);
+    for (int i = 0; i <= 1920; ++i)
+        dense.push(i / 240., .1 + i / 2400.);
+    require(std::abs(sparse.value(8) - dense.value(8)) < 1.e-10, "tablet rate changed the integrated pressure");
+    PressureIR short_tap;
+    short_tap.push(2., .6);
+    require(std::abs(short_tap.value(2.00001) - .6) < 1.e-8, "short taps attenuated by missing history");
+}
 void fitted_joins() {
     auto connect = [](Project& p, double distance, int weight, bool metric, Rect area) {
         StrokeOptions join;
@@ -1547,6 +1597,26 @@ void fitted_joins() {
             return result;
         };
         const auto fitted = join(4, false);
+        if (!orientation) {
+            StrokeOptions dynamic;
+            dynamic.tool = Tool::Join;
+            dynamic.joint.correct_join = true;
+            dynamic.joint.gap_px = 22;
+            dynamic.joint.correction_px = 112;
+            dynamic.joint.endpoint_weight = 8;
+            dynamic.range_bounds = {173, 44, 54, 60};
+            auto& response = dynamic.join_controls[JoinParameter::Distance];
+            response.flags = 16;
+            response.pressure.points = {{0, 0}, {1, 1}};
+            dynamic.join_controls[JoinParameter::Weight] = response;
+            Gesture g(p, dynamic, {{200, 72}, .5}, {0, 0, 0, 1000000});
+            require(g.finish({{200, 72}, 0}) && geometry(doc) == fitted,
+                    "dynamic join did not match half distance and half weight, or used lift pressure");
+            doc.undo();
+            dynamic.join_controls[JoinParameter::Gap] = response;
+            Gesture limited(p, dynamic, {{200, 72}, .2});
+            require(!limited.finish({{200, 72}, 0}) && geometry(doc) == old, "dynamic pairing gap was ignored");
+        }
         require(fitted == join(4, true), "metric and pixel correction distances disagreed");
         require(fitted != join(20, false), "end weight did not affect the fitted controls");
     }
@@ -2372,6 +2442,7 @@ int main(int argc, char** argv) {
         fixed_trace_ink();
         adjust();
         correction_ranges();
+        pressure_response();
         fitted_joins();
         point_edits();
         sweep_math();

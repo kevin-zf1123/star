@@ -49,11 +49,34 @@ void field(const exchange::Json& j, const char* key, int& destination) {
         throw std::invalid_argument("Invalid tool parameter");
     destination = n.template get<int>();
 }
+constexpr std::pair<JoinParameter, const char*> join_parameters[] = {
+    {JoinParameter::Gap, "gap"}, {JoinParameter::Distance, "distance"}, {JoinParameter::Weight, "weight"}};
 void load_corrections(const exchange::Json& presets, JointLineSettings& joint, LineSmoothToolSettings& smooth,
                       StrokeOptions& opts) {
     if (presets.contains("JointLineTool")) {
         const auto& p = presets.at("JointLineTool");
         auto& v = joint;
+        opts.join_controls.clear();
+        if (auto profiles = p.find("dynamics"); profiles != p.end()) {
+            if (!profiles->is_object())
+                throw std::invalid_argument("studioTools.incompatible");
+            for (auto [channel, name] : join_parameters) {
+                auto entry = profiles->find(name);
+                if (entry == profiles->end())
+                    continue;
+                auto d = brush::library_data::decode_dynamics(*entry, true);
+                auto unit = [](double value) { return value >= 0 && value <= 1; };
+                if ((d.flags & ~240u) || !unit(d.minimum) || !unit(d.tilt_min) || !unit(d.speed_min) ||
+                    !unit(d.random_min) || !(d.tilt_max >= 1 && d.tilt_max <= 10))
+                    throw std::invalid_argument("studioTools.incompatible");
+                for (const auto* graph : {&d.pressure, &d.tilt, &d.speed}) {
+                    if (graph->points.size() > 1024 || !std::ranges::is_sorted(graph->points, {}, &Point::x) ||
+                        !std::ranges::all_of(graph->points, [&](auto p) { return unit(p.x) && unit(p.y); }))
+                        throw std::invalid_argument("studioTools.incompatible");
+                }
+                opts.join_controls.emplace(channel, std::move(d));
+            }
+        }
         v.pair_endpoints = p.value("pairs", false);
         v.allow_different = p.value("different", false);
         v.correct_join = p.value("correctJoin", false);
@@ -705,6 +728,11 @@ void save_corrections(Json& presets, const JointLineSettings& joint, const LineS
     };
     if (used(Tool::Join)) {
         range("JointLineTool", joint.range);
+        auto& join = presets["JointLineTool"];
+        join.erase("dynamics");
+        for (auto [channel, name] : join_parameters)
+            if (auto it = options.join_controls.find(channel); it != options.join_controls.end())
+                join["dynamics"][name] = brush::library_data::encode_dynamics(it->second);
         presets["JointLineTool"].update(Json{{"pairs", joint.pair_endpoints},
                                              {"different", joint.allow_different},
                                              {"correctJoin", joint.correct_join},
@@ -1583,8 +1611,10 @@ void InputProfile::init_correction(Subtool& slot, Tool target, const StrokeOptio
         values.width = live.width;
     if (target == Tool::Push)
         values.push = live.push;
-    if (target == Tool::Join)
+    if (target == Tool::Join) {
         values.joint = joint;
+        values.join_controls = live.join_controls;
+    }
     if (target == Tool::Smooth)
         values.smooth = smooth;
 }
@@ -1852,6 +1882,7 @@ void InputProfile::contact(std::string_view id, StrokeOptions& dest, std::option
         dest.process = tool->options.process;
         dest.width = tool->options.width;
         dest.joint = tool->options.joint;
+        dest.join_controls = tool->options.join_controls;
         dest.smooth = tool->options.smooth;
         dest.push = tool->options.push;
         return;

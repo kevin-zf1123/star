@@ -1,5 +1,7 @@
 #include "app.hpp"
 #include "../strict_json.hpp"
+#include "../project/save_location.hpp"
+#include "../project/package.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include <algorithm>
 #include <cmath>
@@ -278,6 +280,11 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
             if (file.empty())
                 continue;
             RecentProject entry{file, item.value("name", ""), item.value("detail", "")};
+            if (auto id = item.find("identity"); id != item.end() && id->is_array() && id->size() == 4 &&
+                                                 (*id)[0].is_number_unsigned() && (*id)[1].is_number_unsigned() &&
+                                                 (*id)[2].is_number_unsigned() && (*id)[3].is_boolean())
+                entry.identity = {(*id)[0].get<std::uint64_t>(), (*id)[1].get<std::uint64_t>(),
+                                  (*id)[2].get<std::uint64_t>(), (*id)[3].get<bool>()};
             if (item.contains("lastDrawing"))
                 entry.drawing = read_drawing(item);
             if (auto rows = item.find("trackPreview"); rows != item.end() && rows->is_array())
@@ -335,12 +342,24 @@ std::vector<RecentProject> read_home(const fs::path& path, const fs::path& resto
                 add(Header(folder / (entry + ".msgpack")));
     }
     migrate_last_drawing(recent, restore);
+    // Upgrade path-only histories while their original files are still
+    // reachable. A disconnected network share must not delay startup.
+    const volume_detail::SaveLocations volumes;
+    for (auto& item : recent)
+        if (!item.identity && !volumes.remote(item.path)) {
+            item.identity = recent_identity(item.path);
+            if (item.identity && item.bookmark.empty())
+                item.bookmark = media::bookmark(item.path);
+            item.attached = bool(item.identity);
+        }
     return recent;
 }
 void save_home(const fs::path& file, const std::vector<RecentProject>& list) {
     Json rows = Json::array();
     for (auto& recent : list) {
         Json item = {{"file", portable_path(recent.path)}, {"name", recent.name}, {"detail", recent.detail}};
+        if (const auto& id = recent.identity)
+            item["identity"] = {id.volume, id.file, id.created, id.directory};
         if (recent.preview && !recent.preview->empty())
             item["trackPreview"] = write_track_mix(*recent.preview);
         if (const auto& play = recent.playback) {
@@ -396,6 +415,8 @@ bool Home::poll() {
         try {
             auto list = reading.get();
             for (auto& item : list) {
+                if (std::exchange(item.attached, false))
+                    dirty = true;
                 auto existing = recent_entry(recent, item.path);
                 if (existing == recent.end())
                     recent.push_back(std::move(item));
@@ -439,8 +460,16 @@ void Home::flush() {
 void Home::remember(RecentProject entry) {
     if (entry.path.empty() || location.empty())
         return;
+    if (!entry.identity)
+        entry.identity = recent_identity(entry.path);
+    if (entry.identity && entry.bookmark.empty())
+        entry.bookmark = media::bookmark(entry.path);
     auto found = recent_entry(recent, entry.path);
+    if (found == recent.end() && entry.identity)
+        found = std::ranges::find(recent, entry.identity, &RecentProject::identity);
     if (found != recent.end()) {
+        if (!entry.identity)
+            entry.identity = found->identity;
         if (!entry.image)
             entry.image = found->image;
         if (entry.bookmark.empty())
@@ -575,11 +604,46 @@ std::optional<RestoredDrawing> Home::restore_drawing(Project& p) const {
     p.activate(match->id);
     return result;
 }
-void App::remember_recent() {
+void App::saved_artwork(ProjectSession& writer, const fs::path& file) {
+    auto& p = writer.project;
+    const auto& durable = p.member_package_ ? p.member_package_->path() : file;
+    // Atomic replacement gives a successful save a new file ID. Refresh
+    // only a confirmed write, never a same-name occupant on returning home.
+    if (auto it = recent_entry(home.recent, durable); it != home.recent.end()) {
+        if (auto now = recent_identity(durable); now && now != it->identity)
+            home.relocate(*it, durable);
+    }
+    auto refresh = [&](ProjectSession& owner) {
+        if (!owner.project.root().empty() && media::image_extension(file)) {
+            auto rel = file.lexically_relative(owner.project.root());
+            if (!rel.empty() && !rel.has_root_path() && *rel.begin() != "..")
+                owner.project.note_file(file);
+        }
+        owner.file_view.dirty = owner.file_view.second.dirty = true;
+    };
+    refresh(*this);
+    for (auto& [_, owner] : parked)
+        refresh(owner);
+    std::erase_if(browser_images.loaded, [&](const auto& entry) { return entry.first.file == file; });
+    if (browser_images.pending.file == file)
+        ++browser_images.serial;
+    rebuild = true;
+}
+void App::saved_checkpoint(ProjectSession& writer, const Checkpoint& result) {
+    if (result.package || !result.drawings.empty() || result.sheet)
+        saved_artwork(writer, writer.project.source_path());
+}
+void App::remember_recent(bool update_identity) {
     const auto& path = project.source_path().empty() ? project.import_origin() : project.source_path();
-    if (path.empty() || opts.settings.empty() || !opts.capture.empty() || opts.demo)
+    if (path.empty() || project.package_member() || opts.settings.empty() || !opts.capture.empty() || opts.demo)
         return;
     RecentProject item{path, project.cut_name()};
+    if (!update_identity) {
+        if (auto it = recent_entry(home.recent, path); it != home.recent.end()) {
+            item.identity = it->identity;
+            item.bookmark = it->bookmark;
+        }
+    }
     if (item.name.empty())
         item.name = utf8(path.filename());
     if (project.active_id()) {
@@ -592,28 +656,108 @@ void App::remember_recent() {
         item.detail += "    " + frame_rate_text() + " fps";
         item.frames = unsigned(project.frame_count());
     }
-#ifdef RETAS_IPAD
-    item.bookmark = media::bookmark(path);
-#endif
     item.preview = track_mix;
     item.drawing = current_drawing(*this);
     home.remember(std::move(item));
 }
+void Home::relocate(RecentProject& entry, const fs::path& to) {
+    if (entry.name == utf8(entry.path.filename()))
+        entry.name = utf8(to.filename());
+    else if (entry.name == utf8(entry.path.stem()))
+        entry.name = utf8(to.stem());
+    if (missing == entry.path)
+        missing.clear();
+    entry.path = to;
+    entry.identity = recent_identity(to);
+    entry.bookmark = media::bookmark(to);
+    dirty = true;
+}
 void App::open_recent(const fs::path& path) {
-    // Use the same file-provider grant and project focus logic from both
-    // surfaces. A stale menu must never open the new occupant of an MRU slot.
     auto it = recent_entry(home.recent, path);
-    if (it == home.recent.end() || opening.valid())
+    if (it == home.recent.end() || opening.valid() || home.locating.valid() || dialog || gesture || helper_drag)
         return;
-    auto access = media::resolve(path, it->bookmark);
-    auto file = access.file;
-    if (access.scope && std::ranges::find(home.grants, file, &media::Access::file) == home.grants.end())
-        home.grants.push_back(std::move(access));
-    open(file);
-    if (!opening.valid() && !home.visible && project.source_path() == file) {
-        remember_recent();
+    try {
+        // Already open drawings keep their original history even if the
+        // backing volume has gone offline. Never re-decode a resident cut.
+        if (focus_existing(path, CanvasTarget::Current)) {
+            home.visible = false;
+            rebuild = true;
+            if (project.source_path() == path)
+                remember_recent();
+            return;
+        }
+        if (home.missing == path) {
+            locate_manually(path, it->identity ? it->identity.directory : !path.has_extension());
+            return;
+        }
+        std::vector<fs::path> nearby;
+        for (const auto& row : home.recent)
+            if (row.path != path && nearby.size() < 12)
+                nearby.push_back(row.path.parent_path());
+        home.requested = path;
+        home.locating = std::async(std::launch::async, locate_recent, *it, std::move(nearby));
+        message(tr("home.locating"));
         rebuild = true;
+    } catch (const std::exception&) {
+        message(tr("home.unavailable"));
     }
+}
+void App::poll_recent() {
+    if (!home.locating.valid() || home.locating.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    auto old = std::exchange(home.requested, {});
+    rebuild = true;
+    try {
+        auto access = home.locating.get();
+        auto it = recent_entry(home.recent, old);
+        if (it == home.recent.end() || opening.valid() || dialog || gesture || helper_drag || autosave.quit)
+            return;
+        auto file = access.file;
+        if (file.empty()) {
+            home.missing = old;
+            message(tr("home.missing"));
+            return;
+        }
+        if (access.scope && std::ranges::find(home.grants, file, &media::Access::file) == home.grants.end())
+            home.grants.push_back(std::move(access));
+        if (file != old) {
+            home.relocate(*it, file);
+            std::set<fs::path> seen;
+            std::erase_if(home.recent, [&](const auto& row) { return !seen.insert(row.path).second; });
+        }
+        open(file);
+        if (!opening.valid() && !home.visible && project.source_path() == file)
+            remember_recent();
+    } catch (const std::exception&) {
+        home.missing = old;
+        message(tr("home.missing"));
+    }
+}
+void App::locate_manually(const fs::path& old, bool directory) {
+    dialog = true;
+    auto selected = [this, old](std::string name) {
+        dialog = false;
+        home.missing.clear();
+        rebuild = true;
+        if (name.empty() || opening.valid() || recent_entry(home.recent, old) == home.recent.end())
+            return;
+        try {
+            auto path = path_of(name);
+            open(path);
+            if (opening.valid())
+                home.relinking = old;
+            else if (project.source_path() == path || project.import_origin() == path) {
+                home.remove(old);
+                remember_recent();
+            }
+        } catch (const std::exception&) {
+            message(tr("home.unavailable"));
+        }
+    };
+    if (directory)
+        window->open_folder(std::move(selected));
+    else
+        window->open_file(std::move(selected));
 }
 void HomeVersion::hover(bool over) {
     if (hovered == over)
@@ -727,7 +871,7 @@ void App::home_page(Box b) {
         }
     };
     put(std::move(brand));
-    bool idle = !opening.valid() && !dialog;
+    bool idle = !opening.valid() && !home.locating.valid() && !dialog;
     float action_y = b.y + (portrait || low ? 76.f : 121.f);
     int slot = 0;
     auto action = [&](Id id, Glyph mark, const char* key, auto run, bool main = false, bool enabled = true) {
@@ -810,6 +954,8 @@ void App::home_page(Box b) {
             title = title == leaf || title == utf8(path.stem()) ? leaf : title + " [" + leaf + "]";
         else if (ext.empty())
             title += "  ·  " + tr("save.folder");
+        if (home.missing == path)
+            title = tr("home.locate") + "  ·  " + title;
         row.accessible_name = title;
         row.tip = portable_path(path);
 #ifdef RETAS_MOBILE

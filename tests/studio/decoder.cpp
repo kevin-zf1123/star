@@ -260,6 +260,33 @@ void psd_reference(const fs::path& directory, int bits = 8, bool effects = false
     const auto r = rendered.pixel(1, 0), b = rendered.pixel(0, 0);
     require(r.r == 255 && b.b == 255 && r.a >= 126 && r.a <= 129 && b.a >= 126 && b.a <= 129,
             "PSD editable composite lost folder opacity, mask, or hidden state");
+    if (effects) {
+        require(opened.picture_target().extension() == ".clip", "unsupported Photoshop content was writable in place");
+        refused([&] { (void)opened.publish_psd().get(); }, "overwrote a PSD with unrepresented live effects");
+    } else {
+        auto working = Project::open(file, options);
+        auto other = Project::open(file, options);
+        const auto edit = bits == 16 ? Pixel{245, 35678, 65433, 65535} : Pixel::rgba8(2, 100, 229);
+        working.active().document->transact("paint", [&](auto& data) {
+            data.layers[0].planes[0].raster->set_pixel(1, 0, edit);
+            data.layers[0].common.name = encode_native_preference_text("原画", options.encoding);
+        });
+        working.finish_cut(working.publish_psd().get());
+        require(!working.modified() && working.active().document->can_undo(), "lost the PSD save point or undo");
+        auto result = Project::open(file, options);
+        auto& reopened = result.active().document->data;
+        require(!result.simplified_picture() && reopened.groups.size() == 2 && reopened.layers.size() == 3 &&
+                    reopened.layers[0].planes[0].raster->pixel(1, 0) == edit && reopened.layers[1].appearance.mask &&
+                    !reopened.layers[1].appearance.coverage(1, 0) &&
+                    reopened.layers[1].appearance.coverage(0, 0) == 255 && reopened.groups[1].opacity == 50 &&
+                    !reopened.layers[2].common.flags[1] &&
+                    decode_native_preference_text(reopened.layers[0].common.name, options.encoding) == "原画",
+                "PSD save lost native layers, mask, visibility, opacity, name or channel precision");
+        auto current = read_file(file);
+        refused([&] { (void)other.publish_psd().get(); }, "stale PSD window overwrote a more recent save");
+        require(read_file(file) == current, "stale PSD save changed the file");
+        write_file_atomic(file, header.data);
+    }
     auto saved = directory / (effects ? "groups-live.cel" : bits == 16 ? "groups-16.cel" : "groups-8.cel");
     opened.save(opened.active_id(), saved);
     auto q = Project::open(saved);

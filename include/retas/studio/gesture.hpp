@@ -29,6 +29,7 @@ struct PointEdit {
     int subcurve{-1};
     double parameter{}, value{};
 };
+enum class JoinParameter { Gap, Distance, Weight };
 struct StrokeOptions {
     Tool tool{Tool::Pen};
     bool tablet{}, physical_width{}, live_antialias{true}, touch{};
@@ -43,6 +44,7 @@ struct StrokeOptions {
         return width;
     }();
     JointLineSettings joint;
+    std::map<JoinParameter, brush::Dynamics> join_controls;
     LineSmoothToolSettings smooth;
     std::shared_ptr<const BinaryMask> range;
     // Layer-local polygon vertices. Only the stroke worker fills this mask.

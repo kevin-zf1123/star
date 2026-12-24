@@ -531,7 +531,7 @@ void App::sync_cursor() {
         return;
     auto& s = scene();
     if (transform_owns_input(pointer_event) || !s.contains(Canvas) || s.modal() || s.popup() ||
-        !canvas_view.contains(*cursor) || motion || xview.open ||
+        !canvas_input.contains(*cursor) || motion || xview.open ||
         (!s.captured() && s.hit(*cursor, s.surface_of(Canvas)) != Canvas)) {
         clear_cursor();
         return;
@@ -585,7 +585,7 @@ void App::paint_cursor(ui::Painter& p) {
     using enum CursorShape;
     if (paint_size_preview(p))
         return;
-    if (native_cursor || !cursor || !canvas_view.contains(*cursor) || motion || xview.open ||
+    if (native_cursor || !cursor || !canvas_input.contains(*cursor) || motion || xview.open ||
         navigation == Navigation::Resize)
         return;
     const auto& pref = preferences_.cursors;

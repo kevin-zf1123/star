@@ -78,6 +78,8 @@ ProjectMetadata ProjectMetadata::read(const fs::path& file) {
         auto root = load_map(meta.original_);
         if (root.contains("timelines"))
             meta.timelines_ = root.at("timelines").get_binary();
+        if (auto edits = root.find("pictureEdits"); edits != root.end())
+            meta.picture_edits_ = edits->get<std::map<std::string, std::string>>();
         if (root.contains("exposureBindings")) {
             auto& records = root.at("exposureBindings");
             require(records.is_array());
@@ -130,7 +132,7 @@ bool ProjectMetadata::remap_files(const std::map<std::string, std::string>& file
         if (film && !name.starts_with("film/"))
             return;
         auto it = files.find(film ? name.substr(5) : name);
-        if (it == files.end())
+        if (it == files.end() || it->second.empty())
             return;
         name = (film ? "film/" : "") + it->second;
         changed = true;
@@ -144,6 +146,23 @@ bool ProjectMetadata::remap_files(const std::map<std::string, std::string>& file
             property(row, "file", false);
     for (auto& b : bindings_)
         relocate(b.relative_file, false);
+    if (!picture_edits_.empty()) {
+        std::map<std::string, std::string> edits;
+        for (const auto& [original, working] : picture_edits_) {
+            // A discarded source must not claim a new scan with the same name.
+            if (auto it = files.find(original); it != files.end() && it->second.empty()) {
+                changed = true;
+                continue;
+            }
+            auto from = original, to = working;
+            relocate(from, false);
+            relocate(to, false);
+            if (!from.empty() && !to.empty())
+                edits.emplace(std::move(from), std::move(to));
+        }
+        picture_edits_ = std::move(edits);
+        root["pictureEdits"] = picture_edits_;
+    }
     // Crossing a folder can change a film's CF06 number. Make the old
     // implicit match explicit, without overriding a saved unlink or binding.
     if (!carried.empty()) {
@@ -204,6 +223,10 @@ void ProjectMetadata::write(const fs::path& file, const ColorProfile& profile, s
         throw std::invalid_argument("Choose a regular metadata file");
     auto root = load_map(error_.empty() ? original_ : ICC{});
     root["application"] = "RETAS Studio Rebuild";
+    if (picture_edits_.empty())
+        root.erase("pictureEdits");
+    else
+        root["pictureEdits"] = picture_edits_;
     if (timelines_.empty())
         root.erase("timelines");
     else

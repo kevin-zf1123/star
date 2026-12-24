@@ -35,6 +35,8 @@ struct ClipPlayback {
 LayerCatalog clip_catalog(const fs::path&, bool playback = false, std::shared_ptr<void> lease = {});
 spiderui::Picture clip_layer(const fs::path&, std::int64_t id);
 std::optional<ImportedAnimation> read_clip_animation(const fs::path&, NativePreferenceEncoding);
+// A scan companion must be a still. Do not bind any external media on discovery.
+std::optional<ImportedAnimation> read_clip_still(const fs::path&, NativePreferenceEncoding);
 // Explicit document open can also bind local audio and movie tracks.
 std::optional<ImportedAnimation> read_clip_document(const fs::path&, NativePreferenceEncoding);
 Bytes encode_clip(const ImportedAnimation&, NativePreferenceEncoding, ClipLayout* written = nullptr);

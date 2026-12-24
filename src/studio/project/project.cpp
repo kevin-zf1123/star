@@ -139,6 +139,19 @@ void Project::activate(DrawingId id) {
             old.has_text_preview())
             throw std::logic_error("Finish the current modal tool before switching drawings");
     }
+    // Scrubbing a cut should not retain a decoded, full-resolution copy of
+    // every JPEG/PNG. Undo and redo own real edits, including an undone mark.
+    if (active_) {
+        auto& previous = *std::ranges::find(drawings_, active_, &Drawing::id);
+        auto& doc = *previous.document;
+        if (previous.picture && previous.picture->scan && !doc.modified() && !doc.can_undo() && !doc.can_redo() &&
+            doc.data.active_plane() && doc.data.active_plane()->raster) {
+            doc.data.encoded_reference = previous.picture->scan;
+            doc.data.active_plane()->raster->tiles.clear();
+            previous.picture.reset();
+            previous.reference_only = true;
+        }
+    }
     active_ = id;
     blank_ = false;
 }

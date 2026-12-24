@@ -333,7 +333,7 @@ float edge_scale(Editor& e, const JoinBoundary& edge) {
 }  // namespace
 
 std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int second, bool second_start, double reach,
-                                double endpoint_weight) {
+                                double endpoint_weight, JoinPreview* preview) {
     auto tip = [&](int id, bool start) {
         const auto& list = e.line(id).members;
         const auto member = start ? list.front() : list.back();
@@ -350,11 +350,27 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     if (norm(fit.a - fit.b) < 4)
         return {};
     JoinFit result{left->cut, right->cut, {}};
+    auto mark = [&] {
+        if (!preview)
+            return;
+        for (const auto* end : {&*left, &*right}) {
+            auto& path = preview->ends.emplace_back();
+            path.reserve(end->samples.size());
+            for (const auto& sample : end->samples) {
+                e.budget.charge();
+                path.push_back({e.layer.common.x + sample.p.x / 16., e.layer.common.y + sample.p.y / 16.});
+            }
+            const auto anchor = end->cut.anchor;
+            path.back() = {e.layer.common.x + anchor.x / 16., e.layer.common.y + anchor.y / 16.};
+        }
+    };
     const auto u = left->tip_direction() * -1., v = right->tip_direction();
     if (dot(u, v) < corner_cosine && norm(u) > .5 && norm(v) > .5) {
         auto corner = result;
-        if (corner_join(corner, *left, *right, u, v, endpoint_weight, e.budget))
+        if (corner_join(corner, *left, *right, u, v, endpoint_weight, e.budget)) {
+            mark();
             return corner;
+        }
     }
     const auto delta = right->samples.front().p - left->samples.front().p;
     // Overlapping tips describe the same portion twice. Register them in a
@@ -370,6 +386,7 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     approximate(result, fit.a, c, d, fit.b, 0, 1, e.budget);
     if (result.arcs.empty())
         return {};
+    mark();
     return result;
 }
 

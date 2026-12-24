@@ -97,8 +97,9 @@ struct Test {
     }
     void settle() {
         pump([&] {
-            return !app.opening.valid() && !app.busy() && !app.releasing() && !app.group_job.valid() && !app.rebuild &&
-                   app.requested.empty() && !app.recovery_pending() && app.deferred.empty();
+            return !app.home.locating.valid() && !app.opening.valid() && !app.busy() && !app.releasing() &&
+                   !app.group_job.valid() && !app.rebuild && app.requested.empty() && !app.recovery_pending() &&
+                   app.deferred.empty();
         });
         scene().paint();
     }

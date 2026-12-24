@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 namespace retas::studio {
@@ -357,9 +358,66 @@ void App::drop_file(ui::DroppedFile file) {
     }
     open(std::move(path));
 }
-void App::gallery_menu(ui::Id view, ui::Id control, ui::Point anchor) {
+std::optional<BrowserItem> App::subview_item(ui::Id view, DrawingId drawing) const {
+    auto row = panels.layout.panels.find(view);
+    if (row == panels.layout.panels.end() || row->second.kind != Panel::Subview)
+        return {};
+    if (row->second.subview_mode == SubviewMode::Drawing) {
+        if (!drawing)
+            drawing = subview.value_or(0);
+        if (drawing && std::ranges::find(project.drawings(), drawing, &Drawing::id) != project.drawings().end()) {
+            const auto& d = project.drawing(drawing);
+            return BrowserItem{d.name, "project", d.document->path, 0, drawing, {}, {}, project_serial};
+        }
+    } else if (row->second.subview_mode == SubviewMode::Picture) {
+        if (auto it = browser_images.detail.find(view); it != browser_images.detail.end())
+            return it->second;
+        if (auto it = browser_images.grids.find(view); it != browser_images.grids.end()) {
+            if (!browsers.contains(view) || !it->second.items)
+                return {};
+            const auto& state = browsers.at(view);
+            const auto& items = *it->second.items;
+            if (state.anchor && *state.anchor < items.size()) {
+                const auto& item = items[*state.anchor];
+                if (item.drawing  ? state.drawing == item.drawing
+                    : item.record ? state.selection.contains(item.record)
+                                  : state.file == item.file)
+                    return item;
+            }
+        }
+    }
+    return {};
+}
+void App::open_subview(ui::Id view, const BrowserItem& item, CanvasTarget target) {
+    if (auto state = browsers.find(view); state != browsers.end() && item.group.starts_with("external/")) {
+        auto& browser = state->second;
+        if (browser.directory_lease)
+            home.grants.push_back({browser.directory, browser.directory_lease});
+    }
+    open_canvas(item, target);
+}
+bool App::double_open(ui::Id view, const BrowserItem& item, const ui::Event& e, bool native) {
+    using namespace std::chrono;
+    const auto last = std::exchange(subview_tap, {});
+    if (e.button > 1 || e.modifiers & (ui::Control | ui::Command | ui::Alt | ui::Shift))
+        return false;
+    const auto now = Clock::now();
+    const bool same =
+        last && last->view == view && last->device == e.device && last->item.serial == item.serial &&
+        last->item.drawing == item.drawing && last->item.record == item.record && last->item.file == item.file &&
+        std::hypot(e.position.x - last->position.x, e.position.y - last->position.y) <= ui::TapOptions{}.travel;
+    if ((same && now - last->time <= ui::TapOptions{}.duration) || ((native || e.clicks == 2) && (!last || same))) {
+        open_subview(view, item, CanvasTarget::Main);
+        return true;
+    }
+    subview_tap = SubviewTap{view, e.position, e.device, item, now};
+    return false;
+}
+void App::gallery_menu(ui::Id view, ui::Id control, ui::Point anchor, DrawingId drawing) {
     auto& v = panels.layout.panels.at(view);
-    const auto* item = browsers[view].file.empty() ? gallery.library.find(v.image_id) : nullptr;
+    browsers.try_emplace(view);
+    auto selected = subview_item(view, drawing);
+    const auto* item = selected && selected->record ? gallery.library.find(selected->record) : nullptr;
     std::vector<ui::MenuItem> menu{{tr("browser.show"), "browse"},
                                    {tr("browser.import_folder"), "folder"},
                                    {tr("browser.organize"), "organize"},
@@ -373,47 +431,58 @@ void App::gallery_menu(ui::Id view, ui::Id control, ui::Point anchor) {
                                    {tr("reference.register"), "register", "", true, v.register_color},
                                    {tr("reference.sync"), "sync", "", true, v.sync_view},
                                    {tr("reference.replace"), "replace", "", bool(project.active_id())}};
+    if (selected) {
+        std::vector<ui::MenuItem> targets;
+        canvas_menu(targets);
+        targets.emplace_back();
+        menu.insert(menu.begin(), targets.begin(), targets.end());
+    }
     gallery_menu_items(menu, view);
     auto current = item ? v.image_id : 0;
-    scene().context_menu(control, anchor, std::move(menu), [this, view, current, control, anchor](auto action) {
-        if (!panels.layout.panels.contains(view))
-            return;
-        auto& panel = panels.layout.panels.at(view);
-        if (gallery_action(view, action))
-            return;
-        if (action == "browse") {
-            open_browser(view, true);
-            return;
-        }
-        if (action == "folder") {
-            open_reference_folder(view);
-            return;
-        }
-        if (action == "organize") {
-            organize_references(view, control, anchor);
-            return;
-        }
-        if (action == "open" || action == "relink") {
-            open_reference_image(view, action == "relink" ? current : 0);
-            return;
-        }
-        if (action == "remove")
-            gallery.request({GalleryView::Remove, view, current});
-        else if (action == "copy" || action == "link") {
-            preferences_.store_references = action == "copy";
-            if (!opts.settings.empty() && !settings_error)
-                preferences_.save(opts.settings);
-        } else if (action == "pin") {
-            subview = project.active_id();
-            panel.subview_mode = SubviewMode::Drawing;
-            request(*subview, true);
-        } else if (action == "register")
-            panel.register_color = !panel.register_color;
-        else if (action == "sync")
-            panel.sync_view = !panel.sync_view;
-        else if (action == "replace")
-            open_replace();
-        rebuild = panels.changed = true;
-    });
+    scene().context_menu(
+        control, anchor, std::move(menu), [this, view, current, control, anchor, selected](auto action) {
+            if (!panels.layout.panels.contains(view))
+                return;
+            auto& panel = panels.layout.panels.at(view);
+            if (selected && (action == "canvasMain" || action == "canvasFloat")) {
+                open_subview(view, *selected, action == "canvasMain" ? CanvasTarget::Main : CanvasTarget::Floating);
+                return;
+            }
+            if (gallery_action(view, action))
+                return;
+            if (action == "browse") {
+                open_browser(view, true);
+                return;
+            }
+            if (action == "folder") {
+                open_reference_folder(view);
+                return;
+            }
+            if (action == "organize") {
+                organize_references(view, control, anchor);
+                return;
+            }
+            if (action == "open" || action == "relink") {
+                open_reference_image(view, action == "relink" ? current : 0);
+                return;
+            }
+            if (action == "remove")
+                gallery.request({GalleryView::Remove, view, current});
+            else if (action == "copy" || action == "link") {
+                preferences_.store_references = action == "copy";
+                if (!opts.settings.empty() && !settings_error)
+                    preferences_.save(opts.settings);
+            } else if (action == "pin") {
+                subview = project.active_id();
+                panel.subview_mode = SubviewMode::Drawing;
+                request(*subview, true);
+            } else if (action == "register")
+                panel.register_color = !panel.register_color;
+            else if (action == "sync")
+                panel.sync_view = !panel.sync_view;
+            else if (action == "replace")
+                open_replace();
+            rebuild = panels.changed = true;
+        });
 }
 }  // namespace retas::studio

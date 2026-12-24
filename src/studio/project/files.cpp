@@ -937,6 +937,7 @@ struct FileBatch {
     fs::path root, folder;
     BatchPaths paths;
     std::map<fs::path, Drawing> films;
+    std::set<fs::path> working_images;
     std::map<fs::path, std::shared_ptr<const Bytes>> originals;
     std::map<fs::path, Bytes> catalogs;
     FilmNumbers occupied;
@@ -1045,6 +1046,18 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
             if (intended.parent_path() == folder)
                 batch.target.files.insert(lower(intended.filename()));
         }
+        if (d.picture && d.picture->bytes && !copy) {
+            if (auto hit = batch.paths.find(d.picture->file)) {
+                ensure(!remove, "files.referenced");
+                const auto& change = request.items[*hit];
+                auto dest = rebase(d.picture->file, root / change.from, root / change.to);
+                ensure(lower(dest.extension()) == ".clip", "files.invalid_name");
+                batch.renamed.emplace(portable_name(d.picture->file.lexically_relative(root)),
+                                      portable_name(dest.lexically_relative(root)));
+                batch.originals.emplace(d.picture->file, d.picture->bytes);
+                batch.working_images.insert(d.picture->file);
+            }
+        }
         auto found = batch.paths.find(path);
         if (!remove && path.parent_path() == folder && (copy || !found)) {
             batch.target.files.insert(ascii_lower(d.name));
@@ -1064,7 +1077,9 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
                    "files.referenced");
         batch.films.emplace(path, d);
         batch.originals.emplace(path, d.source_image ? d.source_image : d.document->data.original);
-        if (!d.reference_only)
+        if (remove && d.picture && d.picture->bytes)
+            batch.renamed.emplace(portable_name(path.lexically_relative(root)), std::string{});
+        if (!d.reference_only && !d.picture)
             batch.originals.emplace(brush::ink_path(path), d.ink_source);
         if (copy)
             continue;
@@ -1399,6 +1414,10 @@ std::future<ProjectFiles::Receipt> ProjectFiles::organize(Project& p, Change req
                     if (info.folder)
                         continue;
                     const auto source = path.empty() ? from : from / path;
+                    // The original scan owns the exposure and CF06 slot.
+                    // Moving its working CLIP must not register a second cel.
+                    if (batch.working_images.contains(source))
+                        continue;
                     const auto dest = path.empty() ? to : to / path;
                     const auto dir = dest.parent_path();
                     const auto bank = dir == root ? std::optional<ScoreBank>{} : cut_io::drawing_bank(dir);
@@ -1642,6 +1661,17 @@ void ProjectFiles::finish_organization(Project& p, Receipt& result) {
     for (auto& d : p.drawings_) {
         if (auto updated = target(d.watched_file))
             d.watched_file = std::move(*updated);
+        if (d.picture) {
+            auto next = target(d.picture->file);
+            if (!d.picture->bytes)
+                if (auto move = target(d.document->path))
+                    next = move->replace_extension(".clip");
+            if (next) {
+                auto picture = std::make_shared<PictureEdit>(*d.picture);
+                picture->file = std::move(*next);
+                d.picture = std::move(picture);
+            }
+        }
         auto& file = d.document->path;
         if (d.registration && file.parent_path() == paths.parent && !result.erased_slots.empty())
             *d.registration -= std::size_t(

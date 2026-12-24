@@ -21,8 +21,8 @@ Glyph symbol(Panel t) {
     constexpr Glyph list[] = {CommandBar,  Pen,        DropPalette, ColorChannels, Swatches, History,
                               FilmGallery, Sliders,    Navigator,   File,          Sheet,    Layers,
                               Film,        Timeline,   Light,       TaskList,      Check,    DocumentView,
-                              ColorChart,  BatchStack, BrushSet,    VersionTree,   Wrench};
-    static_assert(std::size(list) == unsigned(Panel::ToolDetail) + 1);
+                              ColorChart,  BatchStack, BrushSet,    VersionTree,   Wrench,   PressureResponse};
+    static_assert(std::size(list) == unsigned(Panel::PressureIR) + 1);
     return list[unsigned(t)];
 }
 namespace {
@@ -304,6 +304,17 @@ struct Ink {
             line({{3, 19}, {3, 5}, {10, 5}, {12, 7}, {21, 7}, {21, 19}, {3, 19}});
             edge({9, 13}, {15, 13}, 2);
             edge({12, 10}, {12, 16}, 2);
+            break;
+        case PressureResponse:
+            line({{3, 4}, {3, 20}, {22, 20}});
+            line({{5, 15}, {7, 15}, {9, 5}, {11, 7}, {14, 10}, {16, 14}, {18, 16}, {21, 17}}, 1.8f);
+            break;
+        case DockCanvas:
+            rect(2, 4, 20, 16, 2);
+            edge({3, 9}, {21, 9}, 1.6f);
+            edge({11, 4}, {11, 9});
+            line({{9, 14}, {12, 11}, {15, 14}}, 2);
+            edge({12, 12}, {12, 17}, 2);
             break;
         case BreakLink:
             line({{6, 11}, {3, 14}, {3, 17}, {7, 21}, {10, 21}, {13, 18}});

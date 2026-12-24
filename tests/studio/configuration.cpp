@@ -1,6 +1,7 @@
 #include "support.hpp"
 #include "../media/preview_image.hpp"
 #include "config_comparison.hpp"
+#include "home.hpp"
 #include "retas/studio/content_id.hpp"
 #include <algorithm>
 #include <iostream>
@@ -10,6 +11,33 @@ using namespace retas;
 using namespace retas::studio;
 using namespace retas::studio::config;
 namespace {
+void recent_paths(const fs::path& tmp) {
+    const auto base = tmp / "history", old = base / "in" / fs::path(u8"工程.目录");
+    const auto dest = base / "out" / fs::path(u8"移動後");
+    auto settings = base / "prefs.json";
+    fs::create_directories(old);
+    fs::create_directories(dest.parent_path());
+    write_file_atomic(old / "page.clip", ascii("first"));
+    Home before;
+    before.start(settings, {});
+    before.remember({old, "cut"});
+    before.remember({old / "page.clip", "page"});
+    before.flush();
+    fs::rename(old, dest);
+    fs::rename(dest / "page.clip", dest / "new.clip");
+    fs::create_directory(old);
+    write_file_atomic(old / "page.clip", ascii("other"));
+    Home after;
+    after.start(settings, {});
+    after.flush();
+    require(!after.read_error && after.recent.size() == 2, "failed to reload recent file identities");
+    auto file = locate_recent(after.recent[0], {}), folder = locate_recent(after.recent[1], {});
+    require(!file.file.empty() && !folder.file.empty() && fs::equivalent(file.file, dest / "new.clip") &&
+                fs::equivalent(folder.file, dest) && read_file(file.file) == ascii("first"),
+            "a new occupant at the old path hijacked a moved recent file or folder");
+    fs::remove(dest / "new.clip");
+    require(locate_recent(after.recent[0], {}).file.empty(), "a deleted recent resolved to a different file");
+}
 void tool_units() {
     StrokeOptions state;
     auto input = InputProfile::read({}, state);
@@ -491,6 +519,7 @@ void staged_tools() {
 int main(int argc, char** argv) {
     try {
         Temporary tmp;
+        recent_paths(tmp.path);
         tool_units();
         preview_filters();
         auto values = factory();

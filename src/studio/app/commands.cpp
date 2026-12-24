@@ -249,7 +249,7 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return line && mode != Mode::PaintMan;
     const bool brushable = plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane));
     if (tool == Tool::Pen)
-        return mode != Mode::PaintMan && (line || brushable);
+        return brushable || (mode != Mode::PaintMan && line);
     if (tool == Tool::Push)
         return mode != Mode::PaintMan && line && can_stylos_line_push(d);
     if (tool == Tool::Width)

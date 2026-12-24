@@ -313,13 +313,13 @@ void App::choose_browser_folder(bool side) {
         }
     });
 }
-void App::open_from_browser(fs::path file) {
+void App::open_from_browser(fs::path file, CanvasTarget target) {
     if (opening.valid() || dialog || !file_view.pending.empty())
         return;
     const bool standalone = file_view.standalone;
     if (standalone)
         show_files(false);
-    open(std::move(file));
+    open(std::move(file), {}, target);
     return_to_browser = standalone && opening.valid();
 }
 std::vector<fs::path> App::protected_files() const {
@@ -342,6 +342,18 @@ std::vector<fs::path> App::protected_files() const {
     return result;
 }
 void App::update_local_panes(std::span<const ProjectFiles::Item> items) {
+    // Evaluate the complete rename against the old paths, including A -> B,
+    // B -> C, so an entry is never translated twice.
+    for (auto& recent : home.recent) {
+        auto path = recent.path;
+        for (const auto& item : items) {
+            if (item.from.empty() || item.to.empty() || !under(path, item.from))
+                continue;
+            moved_path(path, item.from, item.to);
+            home.relocate(recent, path);
+            break;
+        }
+    }
     auto update = [&](fs::path& dir, auto& rows) {
         if (!dir.is_absolute())
             return;
@@ -631,7 +643,7 @@ bool App::accept_file_drop(const ui::DroppedFile& drop) {
     import_file_item(target ? target->folder : file_view.current().directory, path_of(drop.path), drop.temporary);
     return true;
 }
-void App::open_file_item(const fs::path& name) {
+void App::open_file_item(const fs::path& name, CanvasTarget target) {
     if (file_view.organizing())
         return;
     const auto relative = file_view.current().directory / name;
@@ -646,37 +658,27 @@ void App::open_file_item(const fs::path& name) {
     }
     if (relative.is_absolute()) {
         if (openable(name))
-            open_from_browser(relative);
+            open_from_browser(relative, target);
         return;
     }
-    if (relative.parent_path().empty() &&
-        (media::editable_image(name) || ascii_lower(utf8(name.extension())) == ".clip")) {
-        open(project.root() / relative, project.package_lease());
-        return;
-    }
-    if (auto id = file_drawing(project, relative)) {
+    const auto full = project.root() / relative;
+    if (project.sheet_path() == full) {
+        const auto serial = project_serial;
+        prepare_canvas(target);
+        focus_project(serial);
         file_view.from_sheet = false;
         show_files(false);
-        activate(id);
+        if (!xview.open)
+            toggle_sheet();
         return;
     }
-    if (project.sheet_path() == project.root() / relative) {
-        file_view.from_sheet = false;
-        show_files(false);
-        toggle_sheet();
+    const auto drawing = file_drawing(project, relative);
+    if (drawing || media::image_extension(name)) {
+        open_canvas({utf8(name), "project", full, 0, drawing, {}, {}, project_serial}, target);
         return;
     }
-    if (!media::image_extension(name))
-        return;
-    if (panels.layout.liquid)
-        set_compact(false);
-    show_panel(Panel::Subview);
-    auto id = panels.layout.first(Panel::Subview);
-    if (!id)
-        return;
-    auto& b = browsers[id];
-    b.group = "project";
-    choose_picture(id, {utf8(name), "project", project.root() / relative});
+    if (openable(name))
+        open(full, project.package_lease(), target);
 }
 void App::edit_film_number(DrawingId id) {
     if (!id || motion || gesture || opening.valid() || file_view.conflict())
@@ -1597,11 +1599,15 @@ void App::file_pane(Rect b, bool side, float path_height) {
         const auto item = ids->find(row.name);
         if (e.type == Context) {
             cancel();
-            std::vector<MenuItem> menu{
-                {tr(row.folder ? "files.enter" : "files.view"),
-                 "open",
-                 {},
-                 row.folder || item != ids->end() || (pane.external() ? openable(row.name) : displayable(row.name))}};
+            std::vector<MenuItem> menu;
+            if (!row.folder && openable(row.name) && ascii_lower(utf8(row.name.extension())) != ".sut")
+                canvas_menu(menu);
+            else
+                menu.push_back({tr(row.folder ? "files.enter" : "files.view"),
+                                "open",
+                                {},
+                                row.folder || item != ids->end() ||
+                                    (pane.external() ? openable(row.name) : displayable(row.name))});
             if (row.folder && pane.count() == 1 && (pane.external() || !project.packed()))
                 menu.push_back({tr("files.open_project_folder"), "project", {}, v.pending.empty()});
             if (row.folder)
@@ -1648,8 +1654,8 @@ void App::file_pane(Rect b, bool side, float path_height) {
                     if (serial != project_serial || dir != v.pane(side).directory)
                         return;
                     v.right = side;
-                    if (action == "open")
-                        open_file_item(row.name);
+                    if (action == "open" || action == "canvasMain" || action == "canvasFloat")
+                        open_file_item(row.name, action == "canvasFloat" ? CanvasTarget::Floating : CanvasTarget::Main);
                     else if (action == "project")
                         open_from_browser(dir.is_absolute() ? dir / row.name : project.root() / dir / row.name);
                     else if (action == "number")

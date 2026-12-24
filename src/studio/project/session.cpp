@@ -4,6 +4,7 @@
 #include "light_archive.hpp"
 #include "save_location.hpp"
 #include "clip_archive.hpp"
+#include "../media/image_types.hpp"
 #include "labels.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
@@ -74,7 +75,7 @@ struct Art {
     std::optional<NativePreviewOptions> preview;
     std::size_t index{};
     std::shared_ptr<const Bytes> old_ink;
-    bool dirty{};
+    bool dirty{}, picture{};
 };
 void report(Checkpoint& result, const std::exception& e, const fs::path& target = {}) {
     if (!result.error.empty())
@@ -193,7 +194,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         const volume_detail::SaveLocations locations;
         // Do not publish any part of a project onto a network volume.
         // The local recovery checkpoint still includes all unsaved edits.
-        if (locations.remote(source) || locations.remote(p.sheet_path_) || locations.remote(p.metadata_.path()) ||
+        if ((p.member_package_ && locations.remote(p.member_package_->path())) || locations.remote(source) ||
+            locations.remote(p.sheet_path_) || locations.remote(p.metadata_.path()) ||
             std::ranges::any_of(p.drawings_, [&](const auto& item) {
                 return !item.reference_only && item.document->modified() && locations.remote(item.document->path);
             }))
@@ -230,6 +232,21 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
               {"subtool", view.subtool},
               {"sheetFile", relative(p.sheet_path_)},
               {"active", p.active_}};
+    // Member documents have durable archive-relative addresses. Never write
+    // a private extraction directory into the restore index.
+    const bool picture = !p.picture_target().empty();
+    if (p.member_package_ && (p.clip_file() || picture)) {
+        const auto& file = picture ? p.imported_from_ : source;
+        if (!p.member_package_->contains(file))
+            throw std::runtime_error("session.unreadable");
+        j["source"] = path_value(p.member_package_->path());
+        j["archiveMember"] = cut_io::picture_member(file.lexically_relative(p.member_package_->root()));
+    }
+    if (picture) {
+        j["pictureSource"] = p.member_package_ ? "" : path_value(p.imported_from_);
+        if (p.psd_bytes_)
+            j["psdRevision"] = content_id(*p.psd_bytes_);
+    }
     if (source.empty() && !view.local_recording.empty())
         j["recording"] = view.local_recording;
     if (!p.production_path_.empty())
@@ -276,8 +293,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         session_light = p.capture_light(keys);
         // The recovery index tracks an untitled drawing by its local id.
         // Only the cut sidecar can be exchanged, so it uses relative names.
-        if (write_named && !p.package_ && p.timeline_count() <= 1 && !p.pending_relocations() && p.light_modified() &&
-            !p.metadata_.path().empty()) {
+        if (write_named && !p.package_ && !p.edited_pictures() && p.timeline_count() <= 1 && !p.pending_relocations() &&
+            p.light_modified() && !p.metadata_.path().empty()) {
             auto files = p.light_paths();
             if (files.size() == keys.size()) {
                 file_light = p.capture_light(files);
@@ -293,7 +310,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         const auto& doc = *d.document;
         if (discard && doc.path.empty() && !p.clip_file())
             continue;
-        Art a{p.key(d.id), doc.path, {}, d.saved_preview, entries.size(), d.ink_source, doc.modified()};
+        Art a{p.key(d.id),    doc.path,       {}, d.saved_preview, entries.size(), d.ink_source,
+              doc.modified(), bool(d.picture)};
         if (!d.reference_only && !discard && (p.clip_file() ? clip_dirty : doc.path.empty() || a.dirty)) {
             if (doc.has_floating_selection() || doc.has_floating_transform() || doc.has_frame_move() ||
                 doc.has_vanishing_point_move() || doc.has_text_preview())
@@ -314,6 +332,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                            {"registration", d.pending_registration},
                            {"dirty", a.dirty && !discard},
                            {"reference", d.reference_only}});
+        if (d.picture)
+            entries.back()["pictureEdit"] = true;
         if (clip_dirty && p.clip_layout_ && a.data) {
             entries.back()["csp"] = p.clip_layout_->addresses(*a.data);
             auto planes = p.clip_layout_->plane_addresses(*a.data);
@@ -371,7 +391,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         write_named = false;
     }
     if (!p.package_ && write_named && !discard &&
-        ((p.first_sheet_pending() && p.timelines_modified()) ||
+        (p.edited_pictures() || (p.first_sheet_pending() && p.timelines_modified()) ||
          ((p.pending_relocations() || p.timeline_count() > 1 || p.changed_timeline_settings()) &&
           !p.sheet_path_.empty()))) {
         packed = p.publish_cut(p.source_, view.bank, true, minimum);
@@ -470,7 +490,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                 // two legacy file thumbnails per cel would stall a whole cut
                 // after just one pen stroke. Ordinary CEL/DGA saves still emit
                 // their native previews, including the configured minimum width.
-                if (clip && a.data && !a.data->encoded_reference && !a.data->unrestored_external_content) {
+                if ((clip || a.picture) && a.data && !a.data->encoded_reference &&
+                    !a.data->unrestored_external_content) {
                     a.data->original.reset();
                     a.data->original_content.reset();
                     storage_detail::optimize(*a.data);
@@ -487,7 +508,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                     auto output = cut_io::native_snapshot(a.key, std::move(*a.data), a.file, a.preview, minimum);
                     a.data.reset();
                     bool saved = false;
-                    if (write_named && a.dirty && !a.file.empty() && original) {
+                    if (write_named && !a.picture && a.dirty && !a.file.empty() && original) {
                         try {
                             if (fs::is_symlink(a.file))
                                 throw std::runtime_error("session.changed");
@@ -567,9 +588,11 @@ bool SessionArchive::finish(Project& p, Checkpoint& result) {
     return current;
 }
 RestoredSession SessionArchive::read(const fs::path& file, OpenOptions opts) {
-    return read_record(file, opts, true);
+    Packages packages;
+    return read_record(file, opts, true, packages);
 }
-RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions opts, bool allow_group) {
+RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions opts, bool allow_group,
+                                            Packages& packages) {
     auto j = Json::from_msgpack(read_file(file));
     if (allow_group && j.at("version") == 2) {
         if (!j.at("projects").is_array())
@@ -585,7 +608,7 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
                 auto path = member_path(file, key);
                 if (!fs::is_regular_file(fs::symlink_status(path)))
                     throw std::runtime_error("session.missing");
-                auto opened = read_record(path, opts, false);
+                auto opened = read_record(path, opts, false, packages);
                 opened.key = std::move(key);
                 if (!first)
                     first = std::move(opened);
@@ -609,6 +632,37 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     opts.encoding.code_page = j.at("encoding").get<std::uint32_t>();
     opts.xdts_table = j.at("table").get<std::size_t>();
     const bool clip = j.value("clip", false);
+    const bool package = j.value("package", false);
+    auto archive = [&]() {
+        if (source.empty() || !cut_io::project_archive(source))
+            throw std::runtime_error("session.unreadable");
+        auto& shared = packages[source];
+        if (!shared)
+            shared = StarPackage::open(source, {}, opts.encoding);
+        return shared;
+    };
+    std::shared_ptr<StarPackage> owner;
+    fs::path imported;
+    if (j.contains("archiveMember")) {
+        if (package || (!clip && !j.contains("pictureSource")))
+            throw std::runtime_error("session.unreadable");
+        const auto name = j.at("archiveMember").get<std::string>();
+        auto relative = path_of(name);
+        if (name.empty() || name.find('\0') != name.npos || relative.has_root_path() ||
+            relative != relative.lexically_normal() || *relative.begin() == ".." || relative == "." ||
+            !(clip ? ascii_lower(utf8(relative.extension())) == ".clip" : media::editable_image(relative)))
+            throw std::runtime_error("session.unreadable");
+        if (fs::is_regular_file(source)) {
+            owner = archive();
+            source = owner->root() / relative;
+        } else {
+            source.clear();
+            out.external_change = true;
+        }
+        if (!clip)
+            imported = std::exchange(source, {});
+    } else if (j.contains("pictureSource") && source.empty() && !clip)
+        imported = local_path(j.at("pictureSource").get<std::string>());
     const auto expression = j.value("canvasExpression", 0u);
     if (expression > unsigned(ExpressionColor::Monochrome))
         throw std::invalid_argument("session.unreadable");
@@ -653,9 +707,25 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
                 }
             } else
                 out.external_change = true;
-        } else
+        } else if (package)
+            p = Project::open_archive(archive(), opts, {});
+        else
             p = Project::open(source, opts);
     }
+    if (media::editable_image(imported) && fs::is_regular_file(fs::symlink_status(imported))) {
+        p.imported_from_ = imported;
+        if (j.contains("psdRevision")) {
+            auto bytes = std::make_shared<const Bytes>(read_file(imported));
+            if (content_id(*bytes) == j.at("psdRevision").get<ContentId>())
+                p.psd_bytes_ = std::move(bytes);
+            else {
+                out.external_change = true;
+                p.simplified_picture_ = true;
+            }
+        }
+    }
+    if (owner && (!p.imported_from_.empty() || p.clip_file()))
+        p.bind_member(std::move(owner));
     p.work_time_ms_ = std::max(p.work_time_ms_, j.value("workTimeMs", std::int64_t{}));
     if (j.contains("referenceMedia")) {
         p.media_.restore(j.at("referenceMedia").get_binary(), j.value("mediaDirty", true));
@@ -664,7 +734,6 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
     p.options_ = opts;
     if (source.empty() || p.cut_name_.empty())
         p.cut_name_ = j.at("name").get<std::string>();
-    const bool package = j.value("package", false);
     const bool package_changed =
         package && (j.value("packageConflict", false) || !p.package_ || j.at("packageStamp") != stamp(source));
     auto resolve_path = [&](const std::string& name) {
@@ -701,6 +770,8 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
             // A local recovery is not the on-disk save baseline. A newer
             // external change must never be replaced on the next autosave.
             if (it != p.drawings_.end() && !changed) {
+                if (row.value("pictureEdit", false) && it->reference_only && !p.edit_picture(it->id))
+                    throw std::runtime_error("session.unreadable");
                 data.original = it->document->data.original;
                 data.original_content = it->document->data.original_content;
                 it->document = std::make_shared<Document>(std::move(data));

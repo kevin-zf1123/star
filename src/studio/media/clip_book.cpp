@@ -499,7 +499,8 @@ spiderui::Picture vector_preview(ReaderState& source, Id owner) {
 
 namespace retas::studio::media {
 namespace {
-std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferenceEncoding code, bool document) {
+std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferenceEncoding code, bool document,
+                                           bool still_only = false) {
     using namespace clip_detail;
     try {
         Source file(input);
@@ -537,6 +538,8 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
             return out;
         }
 
+        if (still_only)
+            return {};
         // Discover all movie layers before collecting stationary art, even
         // when a movie is only used on a different timeline.
         std::vector<Sheet> sheets;
@@ -707,6 +710,9 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
 }  // namespace
 std::optional<ImportedAnimation> read_clip_animation(const fs::path& input, NativePreferenceEncoding code) {
     return read_book(input, code, false);
+}
+std::optional<ImportedAnimation> read_clip_still(const fs::path& input, NativePreferenceEncoding code) {
+    return read_book(input, code, true, true);
 }
 std::optional<ImportedAnimation> read_clip_document(const fs::path& input, NativePreferenceEncoding code) {
     return read_book(input, code, true);

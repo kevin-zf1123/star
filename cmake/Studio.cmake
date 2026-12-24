@@ -29,6 +29,8 @@ add_library(retas_studio STATIC
   src/studio/media/clip_media.cpp
   src/studio/media/clip_media_write.cpp
   src/studio/media/projected_image.cpp
+  src/studio/media/psd_preview.cpp
+  src/studio/media/psd_write.cpp
   src/studio/media/clip_vectors.cpp
   src/studio/media/clip_vector_write.cpp
   src/studio/media/clip_timing.cpp
@@ -119,6 +121,7 @@ add_library(retas_studio STATIC
   src/studio/project/storage.cpp
   src/studio/project/stroke_queue.cpp
   src/studio/project/gesture.cpp
+  src/studio/project/pressure_ir.cpp
   src/studio/render/lettering.cpp
   src/studio/render/text_layout.cpp
   src/studio/render/text_shape.cpp
@@ -237,9 +240,9 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/replace.cpp
   src/studio/media/image.cpp
   src/studio/media/preview_image.cpp
-  src/studio/media/psd_preview.cpp
   src/studio/media/decoder.cpp
   src/studio/app/home.cpp
+  src/studio/app/recent_files.cpp
   src/studio/app/session.cpp
   src/studio/app/app.cpp
   src/studio/app/layout.cpp
@@ -317,6 +320,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/reference_properties.cpp
   src/studio/app/drawing_tools.cpp
   src/studio/app/correction_options.cpp
+  src/studio/app/join_feedback.cpp
   src/studio/app/correction_range.cpp
   src/studio/app/commands.cpp
   src/studio/app/inspector.cpp
@@ -365,8 +369,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.5.57" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "57" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.5.58" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "58" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

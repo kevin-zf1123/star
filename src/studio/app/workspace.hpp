@@ -34,7 +34,8 @@ enum class Panel {
     Batch,
     Subtools,
     Versions,
-    ToolDetail
+    ToolDetail,
+    PressureIR
 };
 constexpr bool property_panel(Panel kind) {
     return kind == Panel::Properties || kind == Panel::ToolDetail;
@@ -84,6 +85,7 @@ struct PanelView {
     bool object_types_open{}, object_actions_open{};
     float category_scroll{};
     unsigned dynamic_channel{}, dynamic_input{}, taper_target{};
+    unsigned join_panel{}, join_axis{};
     std::optional<std::size_t> curve_node;
     std::uint64_t editing_group{}, group_document{};
     std::string group_name;
@@ -144,6 +146,12 @@ struct StudioLayout {
     static constexpr float timing_height = .197f, timing_width = .24f;
     ui::DockLayout dock;
     std::map<ui::Id, PanelView> panels;
+    // View zero is the permanent tab in the central canvas. Other views
+    // belong either to this strip or to a regular dock stack.
+    std::vector<ui::Id> main_tabs;
+    ui::Id front_document{};
+    bool in_main(ui::Id view) const;
+    void remove_main_tab(ui::Id view);
     bool rulers{true}, tabs{true}, liquid{};
     std::map<ui::Id, OrbPlacement> orbs;
     ui::Id standard_pager{};

@@ -26,6 +26,8 @@ struct Entry {
     std::shared_ptr<const Bytes> ink;
     bool register_entry{};
     std::optional<DocumentData> data;
+    std::shared_ptr<const PictureEdit> picture;
+    fs::path working;
 };
 Bytes score_id(const ScoreNumber& n) {
     const auto value = unsigned(n[0]) << 24 | unsigned(n[1]) << 16 | unsigned(n[2]) << 8 | n[3];
@@ -109,7 +111,8 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
     // An imported scan package has a real source before it has an SXF.
     // Write the first electronic sheet and its other timelines together.
     if (working && address == source_ &&
-        (first_sheet_pending() || (package_ && (!sheet() || ascii_lower(utf8(sheet_path_.extension())) != ".sxf"))))
+        (edited_pictures() || first_sheet_pending() ||
+         (package_ && (!sheet() || ascii_lower(utf8(sheet_path_.extension())) != ".sxf"))))
         return publish_relocations(minimum, std::move(colors), replace_current);
     if (!sheet())
         throw std::logic_error("A timing sheet is required");
@@ -174,7 +177,16 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
         Entry entry{key(d.id), path, d.number, d.registration, d.position, d.saved_preview};
         entry.register_entry = !updating || d.pending_registration || !package->contains(doc.path);
         entry.ink = d.ink_source;
-        if (d.reference_only) {
+        if (d.reference_only || d.picture) {
+            if (d.picture && !updating && (d.picture->bytes || doc.modified())) {
+                entry.picture = d.picture;
+                entry.working = path;
+                entry.working.replace_extension(".clip");
+                if (!unique.insert(ascii_lower(utf8(entry.working))).second)
+                    throw std::invalid_argument("files.invalid_name");
+                if (doc.modified())
+                    entry.data = doc.data;
+            }
             if (!d.source_image || (working && !updating))
                 throw std::invalid_argument("Missing source image");
             entry.original = d.source_image;
@@ -292,7 +304,15 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
                     result.catalogs[catalog] = std::move(bytes);
                 }
             }
+            if (!updating)
+                meta.picture_edits_.clear();
             for (auto& entry : entries) {
+                if (entry.picture) {
+                    if (entry.data)
+                        entry.picture = cut_io::picture_snapshot(*entry.picture, std::move(*entry.data), enc, settings);
+                    put(root / entry.working, *entry.picture->bytes);
+                    meta.picture_edits_[cut_io::picture_member(entry.relative)] = cut_io::picture_member(entry.working);
+                }
                 if (entry.original) {
                     if (updating && !entry.register_entry)
                         continue;
@@ -360,6 +380,14 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
         });
 }
 void Project::finish_cut(CutDelivery result) {
+    if (result.psd_bytes) {
+        if (!result.working || result.saved.size() != 1 || result.project_file != imported_from_ || !psd_bytes_)
+            throw std::logic_error("save.invalidTarget");
+        auto saved = result.saved.front().key;
+        drawing(saved.id).document->accept_saved_snapshot(saved.generation, {}, {});
+        psd_bytes_ = std::move(result.psd_bytes);
+        return;
+    }
     if (result.clip_bytes) {
         finish_clip(std::move(result));
         return;
@@ -398,7 +426,7 @@ void Project::finish_cut(CutDelivery result) {
         withdrawn_.erase(id);
     for (auto& item : drawings_) {
         if (auto pos = result.relocated.find(item.id); pos != result.relocated.end()) {
-            if (item.reference_only)
+            if (item.reference_only || item.picture)
                 item.document->path = pos->second;
             item.relocating = false;
             item.pending_registration = false;

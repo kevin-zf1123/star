@@ -247,13 +247,21 @@ ui::Picture App::browser_source(Id view) {
     return it == browser_images.loaded.end() ? nullptr : it->second.picture;
 }
 
-void App::organize_references(Id view, Id control, Point anchor, bool blank) {
+void App::organize_references(Id view, Id control, Point anchor, bool blank, std::optional<BrowserItem> item) {
     auto& state = browsers[view];
     const auto record = panels.layout.panels.at(view).image_id;
-    const auto personal = !blank && state.file.empty() ? gallery.library.find(record) : nullptr;
+    if (!blank && !item)
+        item = subview_item(view);
+    const auto personal = !blank && !state.drawing && state.file.empty() ? gallery.library.find(record) : nullptr;
     const auto folder = state.group.starts_with("album/") ? state.group.substr(6) : std::string{};
     std::vector<ui::MenuItem> items{
         {tr("browser.new"), "create"}, {tr("browser.import_folder"), "folder"}, {tr("reference.open"), "import"}};
+    if (item) {
+        std::vector<ui::MenuItem> targets;
+        canvas_menu(targets);
+        targets.emplace_back();
+        items.insert(items.begin(), targets.begin(), targets.end());
+    }
     if (personal) {
         if (!state.selection.contains(record))
             state.selection = {record};
@@ -281,9 +289,13 @@ void App::organize_references(Id view, Id control, Point anchor, bool blank) {
     gallery_menu_items(items, view);
     scene().context_menu(
         control, anchor, std::move(items),
-        [this, view, record, file = state.file, folder, serial = project_serial](std::string_view action) {
+        [this, view, record, file = state.file, folder, serial = project_serial, item](std::string_view action) {
             if (serial != project_serial || !panels.layout.panels.contains(view) || !browsers.contains(view))
                 return;
+            if (item && (action == "canvasMain" || action == "canvasFloat")) {
+                open_subview(view, *item, action == "canvasMain" ? CanvasTarget::Main : CanvasTarget::Floating);
+                return;
+            }
             if (gallery_action(view, action))
                 return;
             using Edit = BrowserView::Edit;
@@ -968,7 +980,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             auto pressed = std::make_shared<std::optional<std::size_t>>();
             struct Press {
                 Point at{};
-                bool moved{};
+                bool moved{}, twice{};
             };
             auto start = std::make_shared<Press>();
             grid.on_event = [this, view, list, cell, row, cols, pressed, start, scope,
@@ -1040,7 +1052,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 auto& item = list->at(index);
                 if (e.type == Down) {
                     *pressed = index;
-                    *start = Press{e.position};
+                    *start = Press{e.position, false, e.clicks == 2};
                     if (e.device != ui::Device::Touch || manual || std::fmod(y, row) < 32)
                         s.claim_drag();
                     return;
@@ -1058,7 +1070,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                     if (item.record)
                         panels.layout.panels.at(view).image_id = item.record;
                     v.anchor = index;
-                    organize_references(view, id, e.position);
+                    organize_references(view, id, e.position, false, item);
                     return;
                 }
                 auto from = std::exchange(*pressed, {});
@@ -1087,7 +1099,8 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 }
                 v.selection.clear();
                 v.anchor = index;
-                choose_picture(view, item);
+                if (!double_open(view, item, e, start->twice))
+                    choose_picture(view, item);
             };
             put(std::move(grid));
             browser_images.grids[view] = {host, panels.control(view, BrowserGrid).value(), list, cols, row, edge};

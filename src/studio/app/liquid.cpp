@@ -1334,6 +1334,7 @@ Box App::compact_home(Id id) const {
                          : kind == Panel::Filmstrip  ? (desk.panels.at(id).vertical ? P{138, 512} : P{512, 138})
                          : kind == Panel::Navigator  ? P{296, 206}
                          : kind == Panel::LightTable ? P{330, 468}
+                         : kind == Panel::PressureIR ? P{410, 594}
                          : kind == Panel::ToolDetail ? P{532, 632}
                                                      : P{296, 326};
     const auto width = std::min(free.w, std::max(minimum.x, desired.x));

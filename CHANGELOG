@@ -1,3 +1,24 @@
+STAR 0.5.58
+
+Files and drawings
+- Find renamed files and cut folders from Home and Open Recent. Check file identity before opening a path that may have been reused. If automatic lookup fails, choose the entry again to locate it.
+- Double-click a file or sub view image to open it in the main canvas. The context menu can also open it in a floating canvas.
+- Draw on RGB photos with the pen. Save scans to companion CLIP documents while preserving the source pixels, original cel number and exposures.
+- Save supported CLIP and layered RGB PSD documents in place, including files opened inside a ZIP. Check the previous revision before replacing it and restore the archive link when reopening a workspace.
+
+Canvas and window controls
+- Use the chain button to switch panel follow behavior. Dock a floating canvas as a main tab or drag it back out.
+- Keep the main canvas behind panels when a floating window has focus. Keep the drawing in place when switching modes, rearranging the workspace or rotating a tablet with orientation lock.
+- Drag the top handle to move the desktop window and double-click to maximize or restore. Green toggles full screen. Option or Alt with green toggles maximization. Keep controls on screen after moves, resizes and display changes.
+- Release an interrupted pen pan and keep the macOS activation contact out of the drawing.
+
+Line correction
+- Set independent pressure, tilt, speed and random controls for join distance, correction distance and end weight. Highlight the original sections that will be fitted. Adjust all selected joins together and commit once on lift.
+- Open Developer > Pen pressure IR to test the time response, compare linear and logarithmic scales, save startup settings or set and restore personal defaults.
+
+Builds
+- Fix Linux and FreeBSD compiler errors and match the FreeBSD JPEG ABI.
+
 STAR 0.5.57
 
 Files, gallery and document windows

@@ -17,7 +17,7 @@ struct ViewDrag {
     Tool tool{};
     ui::Point start{};
     PagePose pose;
-    bool down{}, out{}, moved{};
+    bool down{}, out{}, moved{}, twice{};
 };
 Box image_area(Box r, const PanelView& v, const ui::Picture& pic) {
     auto b = fit(r.inset(3), pic->width, pic->height);
@@ -444,7 +444,8 @@ void App::subview_panel(Box b, bool navigator) {
             auto r = s.bounds(id);
             using enum ui::Input;
             if (e.type == Context) {
-                gallery_menu(view, id, e.position);
+                subview_tap.reset();
+                gallery_menu(view, id, e.position, which);
                 return;
             }
             if (e.type == Wheel || e.type == Magnify) {
@@ -499,7 +500,9 @@ void App::subview_panel(Box b, bool navigator) {
                         e.position,
                         {v.zoom, v.pan, v.rotation, v.mirror_x, v.mirror_y},
                         true,
-                        bool(mask & keys.zoom_out_mask) && action != DragZoom};
+                        bool(mask & keys.zoom_out_mask) && action != DragZoom,
+                        false,
+                        e.clicks == 2};
                 if (tool == Tool::Rotate && e.clicks >= 2) {
                     nav::adjust(v, r, nav::mid(r), nav::mid(r), 1, -v.rotation);
                     drag.down = false;
@@ -531,8 +534,13 @@ void App::subview_panel(Box b, bool navigator) {
                 }
             } else if (!navigator && e.type == Move)
                 close_deck();
-            if (e.type == Up)
+            if (e.type == Up) {
                 drag.down = false;
+                if (!navigator && !drag.moved && !v.pick_color && !space_modifier() && drag.tool != Tool::Rotate &&
+                    drag.tool != Tool::Zoom)
+                    if (auto item = subview_item(view, which); item && double_open(view, *item, e, drag.twice))
+                        return;
+            }
             if (!navigator && (drag.tool == Tool::Zoom || drag.tool == Tool::Rotate)) {
                 auto pose = drag.pose;
                 const auto dx = e.position.x - drag.start.x, dy = e.position.y - drag.start.y;

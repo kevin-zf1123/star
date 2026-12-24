@@ -17,10 +17,12 @@ ui::MenuItem App::recent_menu() const {
         auto caption = title(recent);
         if (copies.at(caption) > 1)
             caption += "  —  " + utf8(recent.path.parent_path());
+        if (home.missing == recent.path)
+            caption = tr("home.locate") + "  ·  " + caption;
         group.children.push_back({std::move(caption),
                                   "RECENT/" + utf8(recent.path),
                                   {},
-                                  !opening.valid(),
+                                  !opening.valid() && !home.locating.valid(),
                                   recent.path == project.source_path()});
     }
     if (group.children.empty())
@@ -281,9 +283,12 @@ void App::update_menus() {
     auto& append = menu.back().children.emplace_back();
     append.title = tr("dock.add_panel");
     for (auto& p : panel_types())
-        append.children.push_back({p.title(), "ADD/" + std::string(p.key)});
+        if (p.kind != Panel::PressureIR)
+            append.children.push_back({p.title(), "ADD/" + std::string(p.key)});
     divider();
     for (auto& p : panel_types()) {
+        if (p.kind == Panel::PressureIR)
+            continue;
         auto present = panels.target(p.kind);
         add("SHOW/" + std::string(p.key), p.title(), true, present && panels.shown(present));
     }
@@ -298,6 +303,9 @@ void App::update_menus() {
     add("STUDIO_BATCH_LINES", tr("batch.lines"));
     add("STUDIO_REPLACE", tr("reference.replace"), bool(project.active_id()) && ready);
     add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
+    heading("menu.develop");
+    auto monitor = panels.target(Panel::PressureIR);
+    add("SHOW/pressure-ir", tr("ir.title"), true, monitor && panels.shown(monitor));
     if (home.visible) {
         menu.resize(2);
         for (auto& group : menu) {

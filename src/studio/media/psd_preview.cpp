@@ -16,16 +16,16 @@ using Mode = brush::Composite;
 using Record = psd_detail::LayerRecord;
 using Page = psd_detail::Psd;
 
+// The keys are four bytes. Several include a trailing space.
+constexpr std::pair<std::string_view, Mode> keys[] = {
+    {"dark", Mode::Darken},    {"mul ", Mode::Multiply},   {"idiv", Mode::Burn},        {"lbrn", Mode::LinearBurn},
+    {"dkCl", Mode::Darker},    {"lite", Mode::Lighten},    {"scrn", Mode::Screen},      {"div ", Mode::Dodge},
+    {"lddg", Mode::Add},       {"lgCl", Mode::Lighter},    {"over", Mode::Overlay},     {"sLit", Mode::SoftLight},
+    {"hLit", Mode::HardLight}, {"vLit", Mode::VividLight}, {"lLit", Mode::LinearLight}, {"pLit", Mode::PinLight},
+    {"hMix", Mode::HardMix},   {"diff", Mode::Difference}, {"smud", Mode::Exclusion},   {"fsub", Mode::Subtract},
+    {"fdiv", Mode::Divide},    {"hue ", Mode::Hue},        {"sat ", Mode::Saturation},  {"colr", Mode::Color},
+    {"lum ", Mode::Luminosity}};
 Mode blend_mode(std::string_view name) {
-    // The keys are four bytes. Several include a trailing space.
-    constexpr std::pair<std::string_view, Mode> keys[] = {
-        {"dark", Mode::Darken},    {"mul ", Mode::Multiply},   {"idiv", Mode::Burn},        {"lbrn", Mode::LinearBurn},
-        {"dkCl", Mode::Darker},    {"lite", Mode::Lighten},    {"scrn", Mode::Screen},      {"div ", Mode::Dodge},
-        {"lddg", Mode::Add},       {"lgCl", Mode::Lighter},    {"over", Mode::Overlay},     {"sLit", Mode::SoftLight},
-        {"hLit", Mode::HardLight}, {"vLit", Mode::VividLight}, {"lLit", Mode::LinearLight}, {"pLit", Mode::PinLight},
-        {"hMix", Mode::HardMix},   {"diff", Mode::Difference}, {"smud", Mode::Exclusion},   {"fsub", Mode::Subtract},
-        {"fdiv", Mode::Divide},    {"hue ", Mode::Hue},        {"sat ", Mode::Saturation},  {"colr", Mode::Color},
-        {"lum ", Mode::Luminosity}};
     for (const auto& [key, mode] : keys)
         if (name == key)
             return mode;
@@ -174,12 +174,24 @@ struct Group {
 };
 }  // namespace
 
+std::string_view psd_blend_key(std::uint8_t mode) {
+    if (mode == LayerAppearance::pass_through)
+        return "pass";
+    if (mode == std::uint8_t(Mode::Normal))
+        return "norm";
+    for (const auto& [key, value] : keys)
+        if (mode == std::uint8_t(value))
+            return key;
+    throw std::invalid_argument("picture.saveCopy");
+}
+
 Raster psd_reference(std::span<const std::uint8_t> bytes, std::size_t index) {
     auto psd = psd_detail::read(bytes);
     return Group(psd, index).render(index).image;
 }
 DocumentData psd_drawing(std::span<const std::uint8_t> bytes, NativePreferenceEncoding encoding, bool& simplified) {
     const auto page = psd_detail::read(bytes);
+    simplified |= page.gray || page.channels > 4;
     auto data = make_document(page.width, page.height, 32, page.dpi);
     const auto& records = page.layers;
     if (records.empty()) {

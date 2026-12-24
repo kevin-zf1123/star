@@ -27,6 +27,12 @@ CelFolderEntry registered(std::string_view name, std::string_view label, std::in
 std::pair<Bytes, std::size_t> append_records(const Bytes& original, const CelFolderIndex&, NativePreferenceEncoding);
 void publish_native(WrittenDrawing&, const Bytes* original, const Bytes* ink_source);
 void load_ink(Drawing&, NativePreferenceEncoding);
+inline std::string picture_member(const fs::path& file) {
+    auto name = file.generic_u8string();
+    return {name.begin(), name.end()};
+}
+std::shared_ptr<const PictureEdit> picture_snapshot(const PictureEdit&, DocumentData, NativePreferenceEncoding,
+                                                    const ColorProfile&);
 WrittenDrawing native_snapshot(DrawingKey, DocumentData, fs::path, std::optional<NativePreviewOptions>,
                                std::optional<bool>);
 }  // namespace retas::studio::cut_io

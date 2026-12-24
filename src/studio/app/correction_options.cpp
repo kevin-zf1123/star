@@ -30,6 +30,19 @@ void App::save_correction_options() {
 
 void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
     auto& joint = slot ? slot->options.joint : keys.joint;
+    auto& controls = slot ? slot->options.join_controls : options.join_controls;
+    const auto panel = panels.building;
+    auto join_control = [&](Id id) -> std::optional<JoinParameter> {
+        if (tool == Tool::Join) {
+            if (id == 24616 && (joint.correct_join || joint.pair_endpoints))
+                return JoinParameter::Gap;
+            if (id == 24692)
+                return JoinParameter::Distance;
+            if (id == 24696)
+                return JoinParameter::Weight;
+        }
+        return {};
+    };
     auto& smooth = slot ? slot->options.smooth : keys.smooth;
     auto& width = slot ? slot->options.width : options.width;
     auto& push = slot ? slot->options.push : options.push;
@@ -91,7 +104,8 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
         put(std::move(entry));
         if (!unit.empty())
             label(id + 3, PropertyBody, {left + w - unit_width, y, unit_width, 25}, unit, 11, ui::Align::Center);
-        Widget slide{id + 1, PropertyBody, Kind::Slider, {left, y + 25, w, 23}};
+        const auto driver = join_control(id);
+        Widget slide{id + 1, PropertyBody, Kind::Slider, {left, y + 25, w - (driver ? 33.f : 0.f), 23}};
         slide.minimum = low;
         slide.maximum = high;
         slide.value = field;
@@ -108,6 +122,32 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
         };
         put(std::move(slide));
         y += 50;
+        if (driver) {
+            auto& pane = panels.layout.panels.at(panel);
+            const auto key = 1u + unsigned(*driver);
+            const auto open = pane.join_panel == key;
+            const auto current = controls.find(*driver);
+            const auto active = current != controls.end() && current->second.flags;
+            icon(
+                24746 + key, PropertyBody, {left + w - 29, y - 26, 29, 25}, Glyph::Sliders,
+                name + " · " + tr("brush.dynamics"),
+                [this, panel, key] {
+                    auto& selected = panels.layout.panels.at(panel).join_panel;
+                    selected = selected == key ? 0u : key;
+                    rebuild = true;
+                },
+                active || open, enabled, 16);
+            if (open) {
+                auto model = std::make_shared<BrushEditor>();
+                model->id = slot ? slot->id : std::string{};
+                model->join = driver;
+                model->input = pane.join_axis;
+                model->driver = unsigned(brush::Channel::Size);
+                if (current != controls.end())
+                    model->style.control(brush::Channel::Size) = current->second;
+                brush_fields(model, 2, false, w, y);
+            }
+        }
     };
     auto length = [&](Id id, const char* name, ToolSize size, bool enabled = true) {
         if (size.metric)
@@ -278,9 +318,12 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
         }
     }
     button(24660, PropertyBody, {left, y, w, 29}, tr("correction.reset"),
-           [tool, save, slot, &joint, &smooth, &width, &push] {
-               if (tool == Tool::Join)
+           [this, tool, save, slot, panel, &joint, &controls, &smooth, &width, &push] {
+               if (tool == Tool::Join) {
                    joint = {};
+                   controls.clear();
+                   panels.layout.panels.at(panel).join_panel = 0;
+               }
                if (tool == Tool::Smooth)
                    smooth = {};
                if (tool == Tool::Width)

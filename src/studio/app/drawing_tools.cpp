@@ -213,6 +213,19 @@ struct App::RangeStroke {
             }
     }
 };
+bool App::copy_join_brush(StrokeOptions& edit) const {
+    if (!range_stroke || !range_stroke->mask || !range_stroke->brush || helper.empty())
+        return false;
+    auto mask = std::make_shared<BinaryMask>(*range_stroke->mask);
+    // Resolve the last partial stamp exactly as release would, without
+    // consuming the active brush or changing its visible coverage.
+    auto brush = *range_stroke->brush;
+    const auto at = helper.back(), origin = range_stroke->origin;
+    brush.append(*mask, {at.x - origin.x, at.y - origin.y}, helper_pressure.back(), true);
+    edit.range_bounds = mask->extent({0, 0, mask->width(), mask->height()});
+    edit.range = std::move(mask);
+    return edit.range_bounds.width && edit.range_bounds.height;
+}
 void App::select_region(RegionSelection next, const std::string& label) {
     const auto before = project.key(project.active_id());
     if (strokes.select_region(project, std::move(next), label) != Document::SelectionEffect::MaskOnly)
@@ -252,6 +265,7 @@ void App::cancel_helpers() {
         lettering_edit.reset();
     discard_tone();
     correction.reset();
+    end_join();
     mask_preview.reset();
     guide_hit.reset();
     range_stroke.reset();
@@ -373,6 +387,8 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
                                                          paper.w / doc.data.base.width());
         } else if (range_stroke)
             range_stroke->append(at, pressure_value, e.type == ui::Input::Up);
+        if (effective_tool == Tool::Join && range_stroke)
+            join_contact(range_stroke->options, e, p, pressure_value);
     }
     if (follows_trace(effective_tool)) {
         PenAxes axes{e.tilt_x, e.tilt_y, e.rotation, e.time_ns};
@@ -496,6 +512,7 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
             auto edit = range_stroke->options;
             edit.range = mask;
             edit.range_bounds = mask->extent({0, 0, mask->width(), mask->height()});
+            end_join(&edit);
             cancel_helpers();
             if (edit.range_bounds.width && edit.range_bounds.height)
                 queue_filter(std::move(edit), tool_name(effective_tool));
@@ -603,13 +620,15 @@ void App::paint_helpers(ui::Painter& p) {
         }
         ui::Rect r{paper.x + b.x * scale, paper.y + b.y * scale, b.width * scale, b.height * scale};
         if (!r.empty() && selection_mask) {
-            selection_damage = paper_transform.bounds(r).inset(-2).clipped(canvas_view);
+            selection_damage =
+                paper_transform.bounds(r).inset(-2).clipped(canvas_is_root ? scene().viewport() : canvas_input);
             p.mask_outline(r, selection_mask, paper_transform, float(dash_phase));
         }
     } else
         selection_mask.reset();
     if (correction) {
         paint_correction(p);
+        paint_join_feedback(p);
         return;
     }
     if (helper.empty())
@@ -652,6 +671,7 @@ void App::paint_helpers(ui::Painter& p) {
                 p.transformed_image(r, block.image, paper_transform, ui::Color::rgb(0x3978e8, .3f),
                                     ui::Sampling::Nearest);
             }
+            paint_join_feedback(p);
         } else
             for (std::size_t i = 1; i < helper.size(); ++i)
                 p.line(to_screen(helper[i - 1]), to_screen(helper[i]), blue, 1.25f);

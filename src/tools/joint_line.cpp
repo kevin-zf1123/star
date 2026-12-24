@@ -766,7 +766,8 @@ static JointLineResult execute_drawing_joint(Document& document, const JointLine
                                              const std::optional<Rect>& bounds, const BinaryMask* mask,
                                              const std::optional<Rect>& endpoints,
                                              const std::optional<RasterSelection>& projected, bool canvas,
-                                             std::stop_token stop, StylosInputPlatform platform) {
+                                             std::stop_token stop, StylosInputPlatform platform,
+                                             vector_joint_detail::JoinPreview* preview = nullptr) {
     JointLineResult result;
     try {
         if (stop.stop_requested())
@@ -782,6 +783,7 @@ static JointLineResult execute_drawing_joint(Document& document, const JointLine
         auto candidate = document.data;
         vector_joint_detail::ToolHistory history;
         history.input_platform = platform;
+        history.preview = preview;
         if (canvas) {
             const auto carrier = vector_temporary_detail::common(document, owner);
             cleared = vector_temporary_detail::cleared(document, carrier, 1, false);
@@ -797,7 +799,7 @@ static JointLineResult execute_drawing_joint(Document& document, const JointLine
         } else
             result = vector_joint_detail::apply(candidate, settings, metric, bounds, mask, endpoints, stop,
                                                 LineEditCaller::Tool, projected, nullptr, 0, nullptr, 0, &history);
-        if (!result.handled || result.cancelled)
+        if (preview || !result.handled || result.cancelled)
             return result;
         if (!result.storage_changed && !result.performed) {
             if (cleared)
@@ -915,6 +917,11 @@ JointLineResult execute_joint_line(Document& document, const JointLineSettings& 
         }
         return result;
     }
+}
+JointLineResult vector_joint_detail::preview_join(Document& document, const JointLineSettings& settings, bool metric,
+                                                  Rect bounds, const BinaryMask* mask, StylosInputPlatform platform,
+                                                  std::stop_token stop, JoinPreview& preview) {
+    return execute_drawing_joint(document, settings, metric, bounds, mask, {}, {}, true, stop, platform, &preview);
 }
 JointLineResult execute_stylos_joint_line(Document& document, const JointLineSettings& settings, bool metric,
                                           Rect bounds, const BinaryMask* mask, std::stop_token stop,

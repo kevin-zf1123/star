@@ -1,6 +1,8 @@
 #include "retas/studio/project.hpp"
 #include "../media/clip_layout.hpp"
 #include "../media/clip_source.hpp"
+#include "package.hpp"
+#include "cut_io.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include <algorithm>
 #include <memory>
@@ -63,6 +65,19 @@ std::vector<MediaClip> native_media(const std::vector<MediaClip>& inputs) {
 }
 }  // namespace
 
+std::shared_ptr<const PictureEdit> cut_io::picture_snapshot(const PictureEdit& before, DocumentData data,
+                                                            NativePreferenceEncoding code, const ColorProfile& color) {
+    ImportedAnimation book;
+    book.name = utf8(before.file.stem());
+    book.color = color;
+    book.still = std::move(data);
+    auto layout = std::make_shared<media::ClipLayout>();
+    auto bytes = before.bytes && before.layout
+                     ? media::update_clip(*before.bytes, book, code, *before.layout, *layout, false)
+                     : media::encode_clip(book, code, layout.get());
+    return std::make_shared<const PictureEdit>(
+        PictureEdit{before.file, std::make_shared<const Bytes>(std::move(bytes)), std::move(layout)});
+}
 std::optional<Project> Project::open_clip(const fs::path& input, const OpenOptions& options) {
     auto original = std::make_shared<const Bytes>(read_file(input));
     auto book = media::read_clip_document(input, options.encoding);
@@ -134,8 +149,8 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
     }
     return std::async(std::launch::async, [result = std::move(result), before = std::move(before),
                                            book = std::move(book), references = media_, layout = clip_layout_,
-                                           source_file = clip_bytes_, original, replace_current,
-                                           code = encoding()]() mutable {
+                                           source_file = clip_bytes_, member = member_package_, original,
+                                           replace_current, code = encoding()]() mutable {
         std::shared_ptr<const Bytes> output;
         auto instances = separate_cels(book, layout.get());
         if (result.working) {
@@ -167,7 +182,10 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
         }
         if (replace_current)
             (void)media::clip_detail::Chunks{*output};
-        storage_detail::write_matching(result.project_file, *output, before.get());
+        if (member && member->contains(result.project_file))
+            member->put_matching(result.project_file, *output, before.get());
+        else
+            storage_detail::write_matching(result.project_file, *output, before.get());
         result.clip_bytes = std::move(output);
         return std::move(result);
     });
@@ -210,6 +228,9 @@ void Project::finish_clip(CutDelivery result) {
     catalogs_.clear();
     native_root_.reset();
     package_.reset();
+    if (member_package_ && !member_package_->contains(source_))
+        member_package_.reset();
+    psd_bytes_.reset();
     working_cut_ = false;
     metadata_ = std::move(result.metadata);
     stored_light_ = std::move(result.light);

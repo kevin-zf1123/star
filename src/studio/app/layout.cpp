@@ -122,8 +122,7 @@ std::string exposure_marker(const ScoreCell& cell, NativePreferenceEncoding enc)
 void App::put(Widget widget) {
     if (building_properties && collect_property(widget))
         return;
-    if ((wallpaper.image && appearance.opacity) ||
-        (!active_view && !home.visible && !file_view.open && !xview.open && !panels.layout.liquid))
+    if ((wallpaper.image && appearance.opacity) || (!home.visible && !panels.layout.liquid))
         widget.glass_on_background = false;
     const auto view = panels.building;
     const auto local = widget.id;
@@ -676,16 +675,17 @@ void App::document_panel(Box b) {
         b.y += line;
         b.h -= line;
     }
+    canvas_is_root = !document_parent;
+    canvas_input = b;
     if (panels.layout.rulers && !panels.layout.liquid && !hide_panels && b.h > 80 && b.w > 80)
-        position_paper({b.x + 17, b.y + 17, b.w - 17, b.h - 17});
-    else
-        position_paper(b);
+        canvas_input = {b.x + 17, b.y + 17, b.w - 17, b.h - 17};
+    position_paper(canvas_input);
+    // The root has a full-window paint and damage extent. Children and input
+    // use only the uncovered rectangle, so controls retain hit priority.
     Widget canvas{Canvas, 0, Kind::Canvas, b};
-    const bool extend = !document_parent && !active_view && !panels.floating && !panels.layout.liquid && !hide_panels &&
-                        !panels.host.empty();
-    if (extend) {
+    if (canvas_is_root) {
         canvas.z = -3;
-        canvas.paint_extent = panels.host;
+        canvas.paint_extent = scene().viewport();
     }
     canvas.accepts_trackpad = true;
     canvas.local_contact_damage = true;
@@ -696,7 +696,7 @@ void App::document_panel(Box b) {
         visible.y -= b.y;
         canvas.accessible_content = visible;
     }
-    canvas.paint = [this, extend](auto& p, Box r) {
+    canvas.paint = [this, root = canvas_is_root](auto& p, Box r) {
         const bool rulers = panels.layout.rulers && !panels.layout.liquid && !hide_panels && r.h > 80 && r.w > 80;
         auto view = r;
         if (rulers) {
@@ -705,7 +705,7 @@ void App::document_panel(Box b) {
             view.w -= 17;
             view.h -= 17;
         }
-        auto clip = p.clipped(extend ? panels.host : view);
+        auto clip = p.clipped(root ? scene().viewport() : view);
         paint(clip, view);
         if (rulers)
             draw_rulers(p, r);
@@ -887,7 +887,11 @@ void App::layout() {
 #endif
     // Draw the rim all the way to the physical window edge. Popup lists
     // and the menu bar still use their inset layout and do not cover cutouts.
+#ifdef RETAS_MOBILE
     liquid.walls = panels.layout.liquid && !home.visible ? v : area.safe;
+#else
+    liquid.walls = area.safe;
+#endif
     liquid.safe = liquid.walls.inset(12);
     if (!home.visible && panels.layout.liquid && menu_height) {
         liquid.safe.y += menu_height;

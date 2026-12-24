@@ -390,7 +390,8 @@ unsigned pair_ends(Editor& e, std::size_t plane, const Scope& scope, int gap, co
             continue;
         std::optional<JoinFit> fit;
         if (settings.correct_join) {
-            fit = fit_tips(e, a->line, a->start, b->line, b->start, reach, settings.endpoint_weight);
+            fit = fit_tips(e, a->line, a->start, b->line, b->start, reach, settings.endpoint_weight,
+                           history ? history->preview : nullptr);
             if (!fit)
                 continue;
         }
@@ -739,6 +740,8 @@ JointLineResult apply(DocumentData& d, const JointLineSettings& s, bool metric, 
             result.connectors += count;
             result.performed |= count > 0;
         }
+        if (history && history->preview)
+            return result;
         if (s.correct_join && (!history || history->moved.empty())) {
             for (auto p : targets) {
                 use(p);

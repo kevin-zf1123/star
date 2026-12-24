@@ -24,6 +24,22 @@ Json read_settings(const fs::path& path) {
         throw std::invalid_argument("Choose a STAR settings file");
     return settings;
 }
+Json encode_ir(const PressureIRSettings& s) {
+    return {{"seconds", s.knee},
+            {"dBPerSecond", s.slope},
+            {"enabled", s.enabled},
+            {"logTime", s.log_time},
+            {"logAmplitude", s.log_amplitude}};
+}
+PressureIRSettings decode_ir(const Json& row) {
+    PressureIRSettings s;
+    s.knee = std::clamp(row.value("seconds", s.knee), .01, 10.);
+    s.slope = std::clamp(row.value("dBPerSecond", s.slope), 1., 100.);
+    s.enabled = row.value("enabled", s.enabled);
+    s.log_time = row.value("logTime", false);
+    s.log_amplitude = row.value("logAmplitude", false);
+    return s;
+}
 void write_settings(const fs::path& path, const Json& j) {
     if (path.empty())
         throw std::invalid_argument("No application settings directory");
@@ -460,6 +476,10 @@ Preferences config::decode_preferences(const Json& j) {
     prefs.exponential_size = j.value("exponentialBrushSize", false);
     prefs.history.enabled = j.value("undoNonCanvas", false);
     prefs.history.classes = j.value("undoClasses", HistoryOptions::all) & HistoryOptions::all;
+    if (j.contains("pressureIR"))
+        prefs.ir_settings = decode_ir(j.at("pressureIR"));
+    if (j.contains("pressureIRDefault"))
+        prefs.ir_default = decode_ir(j.at("pressureIRDefault"));
     prefs.brush_size_base =
         std::clamp(j.value("brushSizeBase", 1.20), SizeSteps::minimum_base, SizeSteps::maximum_base);
     auto read_curves = [&](const char* key, auto& target) {
@@ -604,6 +624,13 @@ Preferences config::decode_preferences(const Json& j) {
         validate(g);
     }
     return prefs;
+}
+void Preferences::save_ir(const fs::path& path) const {
+    auto settings = read_settings(path);
+    settings["application"] = "STAR";
+    settings["pressureIR"] = encode_ir(ir_settings);
+    settings["pressureIRDefault"] = encode_ir(ir_default);
+    write_settings(path, settings);
 }
 void Preferences::save_colors(const fs::path& path) const {
     auto j = read_settings(path);
@@ -779,6 +806,8 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     j["undoNonCanvas"] = p.history.enabled;
     j["undoClasses"] = p.history.classes;
     j["brushSizeBase"] = p.brush_size_base;
+    j["pressureIR"] = encode_ir(p.ir_settings);
+    j["pressureIRDefault"] = encode_ir(p.ir_default);
     auto save_curves = [&](const char* name, const auto& profiles) {
         auto& response = j[name];
         response = Json::array();
@@ -904,7 +933,7 @@ Json encode_layout(const StudioLayout& layout) {
         floats.push_back(std::move(floating));
     }
     for (const auto& [id, v] : layout.panels) {
-        if (!layout.dock.stack(id) && !layout.orbs.contains(id))
+        if (!layout.dock.stack(id) && !layout.orbs.contains(id) && !layout.in_main(id))
             continue;
         Json e{{"id", id},
                {"type", panel_type(v.kind).key},
@@ -973,6 +1002,8 @@ Json encode_layout(const StudioLayout& layout) {
             {"nodes", std::move(nodes)},
             {"floats", std::move(floats)},
             {"panels", std::move(panels)},
+            {"mainTabs", layout.main_tabs},
+            {"frontDocument", layout.front_document},
             {"rulers", layout.rulers},
             {"tabs", layout.tabs},
             {"touchShortcutsConfigured", true},
@@ -1133,7 +1164,21 @@ StudioLayout decode_layout(const Json& j) {
             check(layout.panels.contains(v) && !layout.orbs.contains(v));
             ++count;
         }
-    check(layout.panels.size() == count + layout.orbs.size());
+    if (auto tabs = j.find("mainTabs"); tabs != j.end()) {
+        check(tabs->is_array() && tabs->size() <= layout.panels.size());
+        std::set<ui::Id> used;
+        for (const auto& [_, n] : state.nodes)
+            used.insert(n.tabs.begin(), n.tabs.end());
+        for (const auto& tab : *tabs) {
+            auto id = number(tab);
+            check(id && layout.panels.contains(id) && layout.panels.at(id).kind == Panel::Document &&
+                  !layout.orbs.contains(id) && used.insert(id).second);
+            layout.main_tabs.push_back(id);
+        }
+        layout.front_document = number(j.at("frontDocument"));
+        check(layout.in_main(layout.front_document));
+    }
+    check(layout.panels.size() == count + layout.orbs.size() + layout.main_tabs.size());
     for (const auto& [id, orb] : layout.orbs)
         if (orb.attached)
             check(orb.pager() && orb.attached != id && layout.orbs.contains(orb.attached) &&
