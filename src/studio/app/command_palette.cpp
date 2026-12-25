@@ -25,6 +25,65 @@ using Box = ui::Rect;
 using State = BarInteraction;
 constexpr auto none = State::none;
 constexpr Id panel = 41122, list = 41124, search = 41125;
+// The palette can mix CJK names, file extensions and Latin tool names.
+// Split on code point boundaries, preferring a space before a format name.
+struct Caption {
+    std::string first, second;
+    float size{11};
+};
+Caption tile_caption(std::string_view text, float width) {
+    auto advance = [](unsigned char c) {
+        if ((c & 0xc0) == 0x80)
+            return 0.f;
+        if (c >= 0x80)
+            return 1.f;
+        if (c == ' ' || c == 'i' || c == 'l' || c == '.')
+            return .34f;
+        if (c == 'm' || c == 'w' || (c >= 'A' && c <= 'Z'))
+            return .8f;
+        return .61f;
+    };
+    float total = 0;
+    for (auto c : text)
+        total += advance(c);
+    if (total * 11 <= width)
+        return {std::string(text)};
+    std::size_t split = 0;
+    float left = 0, score = total + 4, longest = total;
+    for (std::size_t i = 1; i < text.size(); ++i) {
+        left += advance(text[i - 1]);
+        const auto next = static_cast<unsigned char>(text[i]);
+        if (!advance(next) || text[i] == ' ' || text[i] == '.' || text.substr(i).starts_with("…"))
+            continue;
+        const bool space = text[i - 1] == ' ';
+        const bool word = next < 128 && static_cast<unsigned char>(text[i - 1]) < 128;
+        const auto span = std::max(left, total - left);
+        float cost = span + (space ? 0.f : word ? 3.f : .75f);
+        if (cost < score) {
+            score = cost;
+            split = i;
+            longest = span;
+        }
+    }
+    const auto size = std::clamp(width / std::max(1.f, longest), 10.f, 11.f);
+    auto part = [&](std::string_view label) {
+        while (!label.empty() && label.back() == ' ')
+            label.remove_suffix(1);
+        float length = 0;
+        for (auto c : label)
+            length += advance(c);
+        if (length * size <= width)
+            return std::string(label);
+        std::size_t i = 0;
+        float used = 1;
+        while (i < label.size() && (used + advance(label[i])) * size <= width)
+            used += advance(label[i++]);
+        return std::string(label.substr(0, i)) + "…";
+    };
+    if (!split)
+        return {part(text), {}, size};
+    return {part(text.substr(0, split)), part(text.substr(split)), size};
+}
 bool match(std::string_view value, std::string_view query) {
     auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : int(c); };
     return query.empty() || std::search(value.begin(), value.end(), query.begin(), query.end(),
@@ -202,14 +261,20 @@ void App::command_palette(Box safe) {
         Widget button{id, host, Kind::Button, box};
         button.tip = button.accessible_name = title;
         button.radius = compact ? 15 : 10;
-        button.paint = [this, item, title, compact](auto& p, Box b) {
+        const auto lines = compact ? Caption{} : tile_caption(title, box.w - 9);
+        button.paint = [this, item, lines, compact](auto& p, Box b) {
             auto c = ui::palette(scene().theme());
             if (compact) {
                 bar_preview(p, b, item, c.ink, 18);
                 return;
             }
-            bar_preview(p, {b.x, b.y + 3, b.w, 29}, item, c.ink, 20);
-            p.text({b.x + 3, b.y + 32, b.w - 6, 19}, title, c.ink, 11, ui::Align::Center);
+            bar_preview(p, {b.x, b.y + 3, b.w, 26}, item, c.ink, 20);
+            auto text = [&](float top, const std::string& line) {
+                p.text({b.x + 3, b.y + top, b.w - 6, 15}, line, c.ink, lines.size, ui::Align::Center);
+            };
+            text(lines.second.empty() ? 36 : 29, lines.first);
+            if (!lines.second.empty())
+                text(43, lines.second);
         };
         button.on_event = [this, target, item](auto&, Id id, const auto& ev) {
             bar_event(target, {id, none, none}, item, id, ev);
@@ -224,19 +289,19 @@ void App::command_palette(Box safe) {
         y += 26;
         int column = 0;
         for (auto* opt : groups[section]) {
-            tile(dynamic_id++, list, {1 + step * column, y, step - 5, 53}, opt->value, opt->title, false);
+            tile(dynamic_id++, list, {1 + step * column, y, step - 5, 61}, opt->value, opt->title, false);
             if (++column == columns) {
                 column = 0;
-                y += 58;
+                y += 66;
             }
         }
         if (column)
-            y += 58;
+            y += 66;
         y += 4;
     }
     if (sections.empty())
         label(dynamic_id++, list, {0, 12, width, 33}, tr("bar.empty"), 13, ui::Align::Center);
-    scene().set_vertical_scroll(list, y + 3, editor.scroll, 58);
+    scene().set_vertical_scroll(list, y + 3, editor.scroll, 66);
     const auto foot = h - 45;
 #ifdef RETAS_MOBILE
     const auto hint = tr("bar.touchHint");

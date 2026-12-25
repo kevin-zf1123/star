@@ -5308,6 +5308,7 @@ struct Run {
         require(a.fill_dialog->settings.source == FillSource::Selected && a.fill_dialog->settings.omit_text &&
                     a.fill_dialog->settings.omit_balloons && a.fill_dialog->settings.gap == 5,
                 "multiple references not bound");
+        a.advance_switches(Clock::now() + 1s);
         image("advanced-fill");
         click(41331);
         require(!a.fill_dialog && !a.last_fill && !pixel(113, 110).a, "cancel applied a fill or saved the draft");
@@ -5554,6 +5555,12 @@ struct Run {
         click(110);
         require(!a.liquid.menu, "retract lost its fixed position");
         a.set_compact(false, false);
+        s().resize(1500, 960);
+        a.position_panel(view, 1);
+        layout();
+        require(bar(main).cells.size() == bar_defaults(main).size() && bar(main).vertical,
+                "stock vertical commands lost controls");
+        image("vertical-tools");
         a.last_fill.reset();
         a.preferences_.physical_width = a.options.physical_width = saved;
         a.opts.settings = previous_settings;
