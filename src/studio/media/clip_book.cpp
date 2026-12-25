@@ -695,6 +695,8 @@ std::optional<ImportedAnimation> read_book(const fs::path& input, NativePreferen
         }
         std::size_t used = 0;
         const bool media_only = std::ranges::none_of(out.tracks, [](const auto& t) { return !t.films.empty(); });
+        if (media_only && media.empty() && !out.tracks.empty())
+            out.empty_canvas = make_document(int(state.w), int(state.h), 32, state.dpi).base;
         if (media_only && !media.empty()) {
             // Supply an editable, unexposed sheet surface for footage-only
             // documents. The movie poster must never become its first cel.

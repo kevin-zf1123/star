@@ -25,7 +25,11 @@ Set the initial expression to color, gray or monochrome. Choose a blank layer, a
 
 Enter a preset name and choose **Register** to reuse the setup. The arrow pointing into the tray imports a STAR paper preset from JSON. The outward arrow exports a preset. Importing a duplicate name adds a numbered copy. To delete a saved preset, select it and confirm removal.
 
-**New cut** sets the cut name, scene and cut numbers, paper size in pixels, resolution, frame rate, duration, track count and initial exposure spacing. Choose a bank and the initial cel count. By default, the first cel starts on track A at frame 1. Five drawings on twos start at frames 1, 3, 5, 7 and 9. The last holds to the end. Use a blank mark to end its exposure earlier. Choose a project folder, `.zip`, `.star` or `.clip` next to the cut name.
+**New cut** sets the cut name, scene and cut numbers, paper size in pixels, resolution, frame rate, duration, track count and initial exposure spacing. Choose a bank and the number of **Cels to create**. STAR remembers the track count after a successful creation. Choose a project folder, `.zip`, `.star` or `.clip` next to the cut name.
+
+Enter **0** to start with empty animation tracks. The cut keeps the paper size and resolution. In **Sheet edit**, right-click the desired track and frame and choose **New drawing here**. A template's fixed artwork stays exposed.
+
+With a positive count, the first cel starts on track A at frame 1 by default. Five drawings on twos start at frames 1, 3, 5, 7 and 9. The last holds to the end. Use a blank mark to end its exposure earlier.
 
 Choose **Edit tracks** to add folders, cameras and drawing tracks. Select a folder before adding a child. Rename an item, reorder siblings or choose **Move to folder** to change its parent. Removing a folder keeps its tracks. If two folders contain a track named A, use the full path under **Exposure track** to choose where the new cels go.
 
@@ -257,7 +261,11 @@ Click the track selector in the timeline or choose **Show tracks**. Use **Folder
 
 ### Group tracks and animate a camera
 
-Switch to **Sheet edit**. Select track headers with Ctrl or Command, or extend the selection with Shift. Open **Groups and camera > Group selected tracks**. On a touch screen, **Group multiple tracks** lets you choose the rows first. Tap a group header to collapse or expand it. Use **Move to folder** to change membership. **Ungroup** releases the children. These edits use the main undo history, including when optional workspace undo is off.
+Switch to **Sheet edit**. Select track headers with Ctrl or Command, or extend the selection with Shift. Open **Camera and keyframes > Group selected tracks**. On a touch screen, **Group multiple tracks** lets you choose the rows first. Tap a group header to collapse or expand it. Use **Move to folder** to change membership. These edits use the main undo history, including when optional workspace undo is off.
+
+Right-click a group and choose **Ungroup**. Its children move up one level in place. An empty group disappears. **Timing sheet > Ungroup** lists groups by path, including groups hidden by a filter or a collapsed parent.
+
+In a Stylos cut, choose **Timing sheet > Rebuild track groups from project folders** to separate tracks such as `Key Animation/A` and `Inbetween/A`. The command keeps the drawing files and exposure cells in place. In **Preview**, both commands affect only the workspace. Use **Track overlays > Xsheet order** to discard the preview arrangement. In **Sheet edit**, either command makes one undoable change to the saved hierarchy.
 
 Choose **New camera folder** for the selected tracks. To pan over artwork A while keeping the background still, put A inside the camera and leave BG outside. Camera folders can move independently. Each camera translates, rotates and scales uniformly. A camera cannot contain another camera.
 
@@ -275,7 +283,7 @@ In the canvas header, use the check mark for the current drawing. In the filmstr
 
 Open **Show cue lanes** to edit dialogue, camera instructions, direction and sound. Separate dialogue frames with a vertical bar and type `\|` for a literal bar. A cell holds six encoded bytes. Check the affected frames before replacing existing dialogue. Camera cues include notes, motion arrows, fades and dissolves. Changes to the sheet have their own undo history. A sound linked in the source sheet can also be opened as reference audio.
 
-The filmstrip shows a tab for each top-level folder in CLIP and Stylos projects. Open a tab to expand its nested folders. A camera icon identifies a camera folder. **Other** holds ungrouped tracks and loose images at the root of a project folder or ZIP. Browsing or opening these images leaves the Xsheet unchanged.
+In CLIP, the filmstrip follows top-level timeline folders. In a Stylos directory, ZIP or STAR package, each top-level drawing directory has its own tab, even if a timeline group spans multiple directories. The flipper follows the workspace timeline. Open a tab to expand its nested folders. A camera icon identifies a camera folder. **Other** holds ungrouped tracks and loose images at the root of a project folder or ZIP. Browsing or opening these images leaves the Xsheet unchanged.
 
 In **Sheet edit**, drag a cel onto a timeline cell to assign an exposure. Drop a cel on the canvas to add it to the light table. Hold Alt or Option during the drop to open that drawing instead. The size control beside the tabs offers presets and **Fit artwork**.
 

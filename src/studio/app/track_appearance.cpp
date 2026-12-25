@@ -316,6 +316,7 @@ void App::reset_display_order() {
     if (!preview_ordered())
         return;
     auto& display = stage_display[project.current_timeline()];
+    display.preview_folders.clear();
     display.preview_parent.clear();
     display.preview_order.clear();
     if (!track_mix)

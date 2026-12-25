@@ -264,6 +264,8 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
                     !motion && !cut.job.valid()});
     menu.push_back({tr("timeline.enable_timing_edits"), "edit", {}, !motion, timing_edit});
     menu.push_back({tr("timeline.applyWorkspace"), "applyWorkspace", {}, !motion && !board});
+    if (directory_groups_available())
+        menu.push_back({tr("stage.rebuildFolders"), "rebuildFolders", {}, !motion && (!timing_edit || !board)});
     menu.push_back({tr("versions.title"), "bindings", {}, !motion});
     if (!draft)
         menu.push_back({tr("roles.assign"), "trackRole", {}, !motion});
@@ -292,6 +294,8 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
                                  return;
                              if (command == "applyWorkspace")
                                  apply_workspace_stage();
+                             else if (command == "rebuildFolders")
+                                 rebuild_directory_groups();
                              else if (command.starts_with("to:"))
                                  stage_destination(moving, command);
                              else if (command == "stage" || command == "camera") {

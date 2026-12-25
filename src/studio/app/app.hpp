@@ -1292,6 +1292,10 @@ struct App : ProjectSession {
     void stage_panel();
     void stage_editor_close(bool commit);
     void stage_group(std::span<const StageId>, bool camera);
+    bool directory_groups_available() const;
+    void rebuild_directory_groups();
+    void ungroup_stage(StageId);
+    void change_stage_groups(TimelineStage);
     void stage_menu(ui::Id, ui::Point, StageId);
     void stage_control(ui::Id, ui::Rect);
     bool focus_stage(std::size_t, ui::Id, const ui::Event&);

@@ -30,6 +30,8 @@ struct StageDisplay {
     StageId anchor{}, focused{};
     // These preferences live with the open timeline. They are never part
     // of a CLIP export, a session recovery document or a score.
+    // A null entry dissolves an authored folder only in the workspace.
+    std::map<StageId, std::optional<StageNode>> preview_folders;
     std::map<StageId, StageId> preview_parent;
     std::map<StageId, std::vector<StageId>> preview_order;
     std::map<MotionTrack, StageLook> pager_eyes;
@@ -63,6 +65,7 @@ struct StageListing {
     std::set<StageId> paper, shown_paper;
     TrackMix appearances;
     std::vector<MediaClip> ordered_media;
+    TimelineStage in_paint_order(bool front_first) const;
     bool matches(std::uint64_t id, std::uint64_t epoch, std::uint64_t revision, std::uint64_t movies,
                  std::uint64_t preview, std::size_t page, ScoreBank current, bool all) const {
         return project == id && epoch == version && score == revision && media == movies && mix == preview &&

@@ -393,8 +393,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.6.0" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "60" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.6.1" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "61" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

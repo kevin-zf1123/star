@@ -1,3 +1,9 @@
+STAR 0.6.1
+
+- Keep Stylos filmstrip tabs aligned with project directories, including inside ZIP and STAR packages. Same-named tracks from different folders stay separate.
+- Use Timing sheet > Rebuild track groups from project folders to regroup a timeline. Ungroup works on populated and empty folders, including folders hidden by a filter. Preview keeps changes local. Sheet edit records each operation as one undoable change.
+- New cut remembers the track count after a successful creation. Set Cels to create to zero to start with empty tracks and keep the chosen paper size and resolution for the first drawing.
+
 STAR 0.6.0
 
 Drawings and filters

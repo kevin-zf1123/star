@@ -154,6 +154,10 @@ const BaseInfo& canvas(const ImportedAnimation& book) {
     for (const auto& track : book.tracks)
         if (!track.films.empty())
             return track.films.front().drawing.base;
+    if (!book.loose.empty())
+        return book.loose.front().film.drawing.base;
+    if (book.empty_canvas)
+        return *book.empty_canvas;
     throw std::invalid_argument("clip.invalidDocument");
 }
 bool uses_placements(const ImportedAnimation& book) {
@@ -419,6 +423,8 @@ class Publisher {
         }
         if (!active_)
             active_ = fallback_;
+        if (!active_ && !tracks_.empty())
+            active_ = tracks_.at(book_.timelines.at(book_.selected).track);
         require(active_ != 0);
     }
     void document() {

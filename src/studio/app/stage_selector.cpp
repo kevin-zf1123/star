@@ -251,7 +251,17 @@ const StageListing& App::stage_listing(bool edit) const {
     const auto& filter = stage_options();
     const auto& included = filter.filter(edit);
     listing.editing = edit;
-    if (!edit && !filter.preview_parent.empty()) {
+    if (!edit && (!filter.preview_folders.empty() || !filter.preview_parent.empty())) {
+        for (const auto& [id, folder] : filter.preview_folders) {
+            auto* current = tree.find(id);
+            if (folder && !current) {
+                tree.nodes.push_back(*folder);
+                listing.ordered = true;
+            } else if (!folder && current && current->group()) {
+                tree.dissolve(id);
+                listing.ordered = true;
+            }
+        }
         for (auto [child, parent] : filter.preview_parent) {
             auto* node = tree.find(child);
             if (node && (!parent || (tree.find(parent) && tree.find(parent)->group())) && node->parent != parent) {

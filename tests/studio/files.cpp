@@ -26,6 +26,57 @@ Receipt change(Project& p, Change what) {
         ProjectFiles::finish(p, r);
     return r;
 }
+void empty_cuts(const fs::path& root) {
+    CutSpec spec;
+    spec.frames = 72;
+    spec.tracks = 7;
+    spec.drawings = 0;
+    spec.width = 234;
+    spec.height = 290;
+    spec.dpi = 200;
+    spec.hold = 3;
+    auto check = [&](const Project& cut) {
+        require(cut.sheet() && cut.timeline_tracks() == 7 && cut.frame_count() == 72 && !cut.active_id() &&
+                    cut.drawings().empty() && cut.exposure_report().missing.empty(),
+                "a zero-cel cut lost its timeline or acquired artwork");
+        auto* base = cut.drawing_base();
+        require(base && base->width() == 234 && base->height() == 290 && base->dpi == 200,
+                "empty cut lost the requested paper size or resolution");
+        for (auto side : {bank, ScoreBank::Primary})
+            for (const auto& track : layers(cut.sheet()->data(), side))
+                for (const auto& cell : track.cells)
+                    require(!(cell.marker & 1), "an empty track contains a drawing designation");
+    };
+    for (const auto* name : {"empty-cut", "empty.star", "empty.zip", "empty.clip"}) {
+        const auto path = root / name;
+        const bool clip = path.extension() == ".clip";
+        auto cut = Project::create_cut(spec);
+        check(cut);
+        cut.finish_cut((clip ? cut.publish_clip(path, bank, true) : cut.publish_cut(path, bank, true)).get());
+        check(cut);
+        auto opened = Project::open(path);
+        check(opened);
+        const auto id = opened.add_drawing(bank, 6, 12, "7", true);
+        const auto& image = opened.drawing(id).document->data;
+        require(image.dga && image.base.width() == 234 && image.base.height() == 290 && image.base.dpi == 200 &&
+                    opened.resolve(bank, 6, 12) == id && !opened.resolve(bank, 6, 11) && !opened.resolve(bank, 0, 0),
+                "first drawing on an empty track used the wrong paper or timing");
+        if (clip)
+            opened.finish_cut(opened.publish_clip(path, bank, true).get());
+        else if (opened.packed())
+            opened.finish_cut(opened.publish_cut(path, bank, true).get());
+        else {
+            opened.save(id, opened.root() / "Inbetween/G/G7.dga");
+            opened.save_sheet(opened.sheet_path());
+        }
+        auto saved = Project::open(path);
+        require(saved.drawings().size() == 1 && saved.seek(bank, 6, 12) && saved.active().number == "7" &&
+                    !saved.resolve(bank, 6, 11) && !saved.resolve(bank, 0, 0),
+                "first drawing or its exposure did not persist");
+    }
+    spec.drawings = -1;
+    refused([&] { (void)Project::create_cut(spec); }, "accepted a negative drawing count");
+}
 void local_files(const fs::path& root) {
     using Action = ProjectFiles::Action;
     const auto a = root / "left", b = root / "right";
@@ -1043,6 +1094,7 @@ int main() try {
     write_file_atomic(source / "_sheet01.tga", encode_tga(image));
     write_file_atomic(source / "corrupt.dga", ascii("invalid"));
     batch_names();
+    empty_cuts(fs::canonical(tmp.path));
     local_files(fs::canonical(tmp.path) / "local");
     move_linked_media(tmp.path / "movie-links");
     for (auto name : {"native", "working.star", "direct.zip"}) {

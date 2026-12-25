@@ -31,11 +31,11 @@ fs::path local_parent(bool delivery) {
     return {};
 #endif
 }
-int positive(std::string_view text) {
+int count_value(std::string_view text, bool allow_zero = false) {
     int value{};
     auto [p, err] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (err != std::errc{} || p != text.data() + text.size() || value <= 0)
-        throw std::invalid_argument(tr("dialogs.enter_a_positive_integer"));
+    if (err != std::errc{} || p != text.data() + text.size() || value < (allow_zero ? 0 : 1))
+        throw std::invalid_argument(tr(allow_zero ? "xsheet.nonnegative" : "dialogs.enter_a_positive_integer"));
     return value;
 }
 fs::path project_name(std::string_view value) {
@@ -75,7 +75,7 @@ std::string suggested_clip(const fs::path& dir, const std::string& base, bool sp
 }  // namespace
 int CutWindow::duration_frames() const {
     if (!seconds_frames)
-        return positive(fields[7]);
+        return count_value(fields[7]);
     auto component = [](std::string_view text) {
         unsigned value{};
         auto [p, err] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -83,14 +83,14 @@ int CutWindow::duration_frames() const {
             throw std::invalid_argument(tr("cut.range"));
         return value;
     };
-    const auto frames = std::uint64_t(component(fields[11])) * positive(fields[6]) + component(fields[12]);
+    const auto frames = std::uint64_t(component(fields[11])) * count_value(fields[6]) + component(fields[12]);
     if (frames > score_max_frames || !frames)
         throw std::invalid_argument(tr("cut.range"));
     return int(frames);
 }
 std::string CutWindow::duration_summary() const {
     try {
-        const int frames = duration_frames(), fps = positive(fields[6]);
+        const int frames = duration_frames(), fps = count_value(fields[6]);
         if (frames > score_max_frames || fps > UINT16_MAX)
             return "—";
         return seconds_frames ? std::to_string(frames) + " " + tr("cut.frameUnit")
@@ -101,7 +101,7 @@ std::string CutWindow::duration_summary() const {
     }
 }
 CutSpec CutWindow::creation_spec(std::shared_ptr<const CutStructure> layout) const {
-    auto v = [this](int i) { return i == 7 ? duration_frames() : positive(fields[i]); };
+    auto v = [this](int i) { return i == 7 ? duration_frames() : count_value(fields[i], i == 9); };
     const int fps = v(6);
     const auto count =
         layout ? int(std::ranges::count(layout->stage.nodes, StageKind::Artwork, &StageNode::kind)) : v(8);
@@ -293,14 +293,24 @@ void App::cut_page(CutPage page) {
         cut.local = !cut.parent.empty();
         if (!cut.local && project.working_cut())
             cut.parent = project.packed() ? project.source_path().parent_path() : project.root().parent_path();
-        cut.fields = {suggested(cut.parent, "C-001-0001"), "1", "1", "1920", "1080", "144", "24", "24", "1", "1", "2"};
+        cut.fields = {suggested(cut.parent, "C-001-0001"),
+                      "1",
+                      "1",
+                      "1920",
+                      "1080",
+                      "144",
+                      "24",
+                      "24",
+                      std::to_string(CutWindow::last_tracks(opts.settings)),
+                      "1",
+                      "2"};
         cut.bank = ScoreBank::Derived;
     } else if (page == Add) {
         if (!project.sheet()) {
             cut.page = Menu;
             return;
         }
-        if (!project.active_id()) {
+        if (!project.drawing_base()) {
             cut.page = None;
             if (!xview.open)
                 toggle_sheet();
@@ -633,7 +643,8 @@ void App::cut_dialog(Box viewport) {
                 cut.fields[index] = s.get(id).text;
                 if ((index == 6 || index == 7 || index > 10) && s.contains(15954))
                     s.set_text(15954, cut.duration_summary());
-                if (!index && (cut.page == ClipSave || cut.page == ClipExport || cut.page == SpiderSave)) {
+                if (cut.page == Create ||
+                    (!index && (cut.page == ClipSave || cut.page == ClipExport || cut.page == SpiderSave))) {
                     cut.error.clear();
                     if (s.contains(15905))
                         s.set_text(15905, {});
@@ -694,7 +705,7 @@ void App::cut_dialog(Box viewport) {
                      if (bool(n) == cut.seconds_frames)
                          return;
                      try {
-                         const auto count = cut.duration_frames(), fps = positive(cut.fields[6]);
+                         const auto count = cut.duration_frames(), fps = count_value(cut.fields[6]);
                          cut.fields[7] = std::to_string(count);
                          cut.fields[11] = std::to_string(count / fps);
                          cut.fields[12] = std::to_string(count % fps);
@@ -886,7 +897,7 @@ void App::cut_dialog(Box viewport) {
                                             : "timing.firstPage"),
               12);
         confirm(tr((project.clip_file() ? "timing.addClip" : "timing.newPage")), [this, close] {
-            const auto count = cut.duration_frames(), fps = positive(cut.fields[6]);
+            const auto count = cut.duration_frames(), fps = count_value(cut.fields[6]);
             if (fps > UINT16_MAX || count < 4 || count > score_max_frames)
                 throw std::invalid_argument(tr("cut.range"));
             project.remember_timeline(bank, track, frame);
@@ -987,7 +998,7 @@ void App::cut_dialog(Box viewport) {
         field(1, 0, 96, inner, 126, tr("cut.start"));
         label(15910, body, {0, 141, inner, 30}, tr("cut.add_tip"), 12);
         confirm(tr("cut.add"), [this, close] {
-            auto at = positive(cut.fields[1]) - 1;
+            auto at = count_value(cut.fields[1]) - 1;
             auto id = project.add_drawing(bank, track, std::size_t(at), cut.fields[0], cut.vector);
             close();
             frame = std::size_t(at);

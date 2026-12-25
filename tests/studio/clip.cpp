@@ -451,6 +451,16 @@ void cut_templates(const fs::path& root) {
                 restored.format == 3 && restored.spec.structure->drawing == structure->drawing,
             "preset lost its structure");
     require(read_file(file) == original, "reading a template rewrote its source");
+    auto unfilled = restored;
+    unfilled.spec.drawings = 0;
+    auto fixed_only = Project::create_cut(cut_presets::decode(cut_presets::encode(unfilled)).spec);
+    require(fixed_only.drawings().size() == structure->fixed.size(),
+            "zero new cels should retain only the fixed template artwork");
+    for (const auto& node : structure->stage.nodes)
+        if (node.kind == StageKind::Artwork)
+            for (int f = 0; f < spec.frames; ++f)
+                require(fixed_only.resolve(bank, node.row, f).has_value() == structure->fixed.contains(node.id),
+                        "zero initial cels inserted a designation or removed a fixed frame");
     auto next = Project::create_cut(restored.spec);
     auto inspect = [&](const Project& p, std::size_t added) {
         require(p.timeline_count() == 1 && p.timeline_frames(0) == 37 && p.drawings().size() == 6 + added &&
@@ -531,6 +541,16 @@ void cut_templates(const fs::path& root) {
     require(target && reopen.stage().path(target->id) == "Scene / Camera" && reopen.stage().camera() &&
                 reopen.sheet()->data().primary_layers.size() == 2 && reopen.resolve(basic.bank, 0, 0),
             "package failed to retain template camera or authored bank");
+    basic.drawings = 0;
+    auto empty = Project::create_cut(basic);
+    const auto blank_clip = root / "empty-custom.clip";
+    empty.finish_cut(empty.publish_clip(blank_clip, basic.bank, true).get());
+    auto no_cels = Project::open(blank_clip);
+    const auto* first = no_cels.stage().track(ScoreBank::Derived, 0);
+    require(first && no_cels.stage().path(first->id) == "Scene / Camera" && no_cels.drawings().empty() &&
+                no_cels.drawing_base() && no_cels.drawing_base()->width() == 160 &&
+                no_cels.drawing_base()->height() == 100 && no_cels.timeline_tracks() == 2,
+            "CLIP did not retain the empty camera hierarchy and canvas");
 }
 void dropped_cels(const fs::path& root) {
     const auto file = root / "unexposed.clip";

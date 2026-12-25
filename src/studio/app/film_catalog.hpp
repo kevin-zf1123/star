@@ -25,8 +25,12 @@ struct FilmGroup {
     std::vector<FilmBranch> folders;
     std::vector<FilmLane> lanes;
 };
-// Shared file and native layer identities for the filmstrip and flipper.
-// A loose image has a path only. Looking at it never registers a film.
+// Folder projects have two independent hierarchies. The filmstrip uses
+// storage folders, while the flipper follows the workspace composition.
+// CLIP and unsaved drawings use their stage when no folder tree exists.
+enum class FilmGrouping { Storage, Timeline };
 struct StageListing;
-std::vector<FilmGroup> film_groups(const Project&, const StageListing* workspace = nullptr);
+std::vector<FilmGroup> film_groups(const Project&, const StageListing* workspace = nullptr,
+                                   FilmGrouping = FilmGrouping::Storage);
+std::optional<TimelineStage> directory_stage(const Project&, const StageListing&);
 }  // namespace retas::studio

@@ -3859,6 +3859,38 @@ struct Run {
         };
         auto previous = p.stage();
         const auto revision = p.stage_version();
+        // Drive the context menu via the actual row. Both an occupied and
+        // an empty folder must be addressable while the preview is active.
+        auto ungroup_row = [&](StageId id) {
+            layout();
+            ui::Event context{Input::Down, Device::Mouse, 88};
+            context.position = label(id);
+            context.button = 3;
+            s().dispatch(context);
+            auto frame = s().paint();
+            const auto option = std::ranges::find(frame.draws, tr("stage.ungroup"), &ui::Draw::text);
+            require(s().popup() == grid && option != frame.draws.end(), "missing Ungroup on the folder row");
+            press_at(center(option->rect), 0, Device::Touch);
+            require(!s().popup() && !a.display_stage().find(id), "Ungroup was disabled or left the folder behind");
+        };
+        ungroup_row(outer);
+        require(a.display_stage().find(inner)->parent == 0 && a.display_stage().under(one, inner) &&
+                    p.stage() == previous,
+                "preview ungroup detached a nested child or changed CLIP");
+        a.reset_display_order();
+        a.move_stage_rows(a.stage_transfer(inner, false), 0);
+        require(a.display_stage().children(outer).empty(), "preview folder is not empty");
+        ungroup_row(outer);
+        require(p.stage() == previous && p.stage_version() == revision && a.display_stage().find(inner),
+                "empty preview group removed real rows");
+        a.reset_display_order();
+        mode(true);
+        ungroup_row(inner);
+        require(p.stage().find(one)->parent == outer && a.replay_edit(false) && p.stage() == previous,
+                "undo did not restore the inner folder");
+        mode(false);
+        layout();
+        const auto preview_revision = p.stage_version();
         const bool remember = std::exchange(a.preferences_.liquid.single_stage, false);
         auto visible = [&](StageId id, unsigned at = 0) { return a.node_eye(*a.stage_listing().tree.find(id), at); };
         auto eye = [&](StageId id, unsigned flags = 0) {
@@ -3918,7 +3950,7 @@ struct Run {
         a.invalidate_tracks(false);
         a.preferences_.liquid.single_stage = remember;
         layout();
-        require(p.stage() == previous && p.stage_version() == revision && a.preview_ordered() &&
+        require(p.stage() == previous && p.stage_version() == preview_revision && a.preview_ordered() &&
                     a.display_stage().find(four)->parent == camera,
                 "preview reparenting changed the real camera");
         const std::array selected{MotionTrack{animation, 3}};
@@ -7176,6 +7208,118 @@ struct Run {
                 "directory could not be found without a bookmark");
         a.home = std::move(original);
     }
+    void directory_group_commands(const fs::path& path) {
+        stage = "ungroup and regroup mixed Stylos tracks without touching the Xsheet";
+        auto& project = a.project;
+        const auto initial = a.timing_edit;
+        a.set_timeline_edit(false);
+        a.show_banks(animation, true);
+        const auto before = project.stage();
+        const auto score = encode_score(project.sheet()->data());
+        const auto active = project.active_id();
+        const auto frame = a.frame;
+        const auto* primary = before.track(keybank, 0);
+        const auto* derived = before.track(animation, 0);
+        require(primary && derived && primary->parent && primary->parent == derived->parent,
+                "expected two banks under a shared folder");
+        const auto key = primary->id, ink = derived->id, folder = primary->parent;
+        auto split = [&](const TimelineStage& tree) {
+            return tree.path(key) == "Key Animation" && tree.path(ink) == "Inbetween" && !tree.find(folder);
+        };
+        auto exposures = [](const Project& p) {
+            std::vector<std::string> result;
+            for (auto bank : {keybank, animation})
+                for (std::size_t row = 0; row < retas::studio::layers(p.sheet()->data(), bank).size(); ++row)
+                    for (std::size_t f = 0; f < p.frame_count(); ++f) {
+                        auto id = p.resolve(bank, row, f);
+                        result.push_back(id ? p.drawing(*id).name : "");
+                    }
+            return result;
+        };
+        const auto holds = exposures(project);
+        const auto version = project.stage_version();
+        a.menu_action("UNGROUP/" + std::to_string(folder));
+        require(!a.display_stage().find(folder) && !a.display_stage().find(key)->parent &&
+                    !a.display_stage().find(ink)->parent && project.stage() == before,
+                "preview ungroup lost a track or changed the authored group");
+        a.reset_display_order();
+        require(a.display_stage().under(key, folder) && a.display_stage().under(ink, folder),
+                "restoring sheet order did not restore the preview folder");
+        a.menu_action("STUDIO_REBUILD_GROUPS");
+        require(split(a.display_stage()) && project.stage() == before && project.stage_version() == version,
+                "directory preview mixed banks or changed the authored stage");
+        a.set_timeline_edit(true);
+        require(a.display_stage().under(key, folder), "temporary groups leaked into editing");
+        a.set_timeline_edit(false);
+        require(split(a.display_stage()), "mode switch forgot the directory preview");
+        a.apply_workspace_stage();
+        require(split(project.stage()), "applying the preview did not commit its folders");
+        const auto applied = project.stage();
+        a.set_timeline_edit(true);
+        auto applied_folder = applied.find(key)->parent;
+        a.ungroup_stage(applied_folder);
+        require(!project.stage().find(applied_folder) && !a.workspace_listing().tree.find(applied_folder),
+                "a committed preview folder reappeared after ungrouping");
+        require(a.replay_edit(false) && project.stage() == applied && a.replay_edit(false) && project.stage() == before,
+                "apply and ungroup did not undo independently");
+        a.set_timeline_edit(false);
+        a.reset_display_order();
+        a.set_timeline_edit(true);
+        a.ungroup_stage(folder);
+        require(!project.stage().find(folder) && !project.stage().find(key)->parent &&
+                    !project.stage().find(ink)->parent && a.replay_edit(false) && project.stage() == before,
+                "ungrouping a populated folder was not an undoable edit");
+        auto extra = before;
+        auto empty = extra.add({.kind = StageKind::Folder, .title = "Empty"});
+        a.commit_composition(extra);
+        a.set_timeline_edit(false);
+        a.set_stage_filter(std::set{ink});
+        a.menu_action("UNGROUP/" + std::to_string(empty));
+        require(!a.display_stage().find(empty) && project.stage().find(empty),
+                "filtered empty folder was not removed from the preview");
+        a.reset_display_order();
+        a.set_stage_filter({});
+        a.set_timeline_edit(true);
+        a.ungroup_stage(empty);
+        require(!project.stage().find(empty) && project.stage().under(key, folder) && a.replay_edit(false) &&
+                    project.stage() == extra && a.replay_edit(false) && project.stage() == before,
+                "empty folder removal failed or was not separately undoable");
+        auto animated = before;
+        const auto camera = animated.group(std::array{folder}, "Camera", 72, 38);
+        animated.find(camera)->motion[StageAxis::PositionX].set({2, 45});
+        a.commit_composition(animated);
+        a.rebuild_directory_groups();
+        require(project.stage().under(key, camera) && project.stage().under(ink, camera) &&
+                    project.stage().find(key)->parent != project.stage().find(ink)->parent &&
+                    *project.stage().find(camera) == *animated.find(camera) && a.replay_edit(false) &&
+                    project.stage() == animated && a.replay_edit(false) && project.stage() == before,
+                "directory regrouping moved a track across a camera or changed its animation");
+        a.menu_action("STUDIO_REBUILD_GROUPS");
+        const auto rebuilt = project.stage();
+        require(split(rebuilt) && project.active_id() == active && a.frame == frame &&
+                    encode_score(project.sheet()->data()) == score && exposures(project) == holds,
+                "authored regrouping changed the playhead, edit target, score or exposures");
+        const auto revision = project.stage_version();
+        a.rebuild_directory_groups();
+        require(project.stage_version() == revision && a.replay_edit(false) && project.stage() == before &&
+                    a.replay_edit(true) && project.stage() == rebuilt,
+                "directory regrouping was not idempotent or was not one undoable edit");
+        layout();
+        a.save_all();
+        auto until = Clock::now() + 15s;
+        while ((a.writing() || a.cut.job.valid() || !a.save_batch.empty()) && Clock::now() < until) {
+            a.poll_checkpoint();
+            a.finish_saves();
+            a.finish_publish();
+            std::this_thread::yield();
+        }
+        require(!project.modified() && a.save_error.empty(), "failed to save rebuilt track groups");
+        auto saved = Project::open(path, a.opts.open);
+        require(saved.stage() == rebuilt && split(saved.stage()) && encode_score(saved.sheet()->data()) == score &&
+                    exposures(saved) == holds && saved.drawings().size() == project.drawings().size(),
+                "folders, bindings or exposures changed on reopening the regrouped cut");
+        a.set_timeline_edit(initial);
+    }
     void working_strip_import() {
         stage = "drop into empty tracks in folder and ZIP workspaces";
         const auto file = tmp / "Scanned.png";
@@ -7192,6 +7336,14 @@ struct Run {
             spec.tracks = 2;
             spec.vector = false;
             auto p = Project::create_cut(spec);
+            p.add_drawing(keybank, 0, 0, "1", true);
+            p.seek(animation, 0, 0);
+            TimelineStage tree;
+            auto key = tree.add({.bank = keybank, .title = "A"});
+            auto ink = tree.add({.bank = animation, .title = "A"});
+            auto blank = tree.add({.bank = animation, .row = 1, .title = "B"});
+            const auto folder = tree.group(std::array{key, ink, blank}, "Review");
+            p.set_stage(tree);
             auto path = tmp / (zip ? "import-test.zip" : "import-test");
             p.finish_cut(p.publish_cut(path, animation, true).get());
             a.load(Project::open(path, a.opts.open));
@@ -7202,6 +7354,29 @@ struct Run {
             const auto score = encode_score(a.project.sheet()->data());
             const auto count = a.project.drawings().size();
             const auto serial = a.project_serial;
+            const auto before = a.project.stage();
+            require(before.under(key, folder) && before.under(ink, folder) && before.under(blank, folder),
+                    "mixed-bank timeline fixture was not saved");
+            auto check_folders = [&](const Project& stored, const StageListing* listing) {
+                const auto tabs = film_groups(stored, listing);
+                for (auto bank : {animation, keybank}) {
+                    auto title = bank == animation ? "Inbetween" : "Key Animation";
+                    auto tab = std::ranges::find(tabs, title, &FilmGroup::title);
+                    require(tab != tabs.end() && tab->lanes.size() == 2,
+                            "a timeline group swallowed a Stylos folder or its empty lane");
+                    for (const auto& lane : tab->lanes) {
+                        require(lane.column && lane.column->first == bank, "film lane bound to wrong bank");
+                        if (lane.column->second == 0)
+                            require(lane.ids.size() == 1 && lane.ids.front() == stored.resolve(bank, 0, 0),
+                                    "same-name film lanes mixed drawings");
+                    }
+                }
+                require(std::ranges::none_of(tabs, [](auto& t) { return t.title == "Review"; }),
+                        "a timeline-only folder appeared as a film directory");
+            };
+            check_folders(a.project, &a.workspace_listing());
+            require(a.project.stage() == before && encode_score(a.project.sheet()->data()) == score,
+                    "enumerating folders rewrote the stage or exposures");
             Id panel;
             if (zip) {
                 a.set_compact(true);
@@ -7255,6 +7430,8 @@ struct Run {
             if (a.project.modified() || !a.save_error.empty())
                 throw std::runtime_error("save after drop failed " + a.save_error);
             auto q = Project::open(path, a.opts.open);
+            check_folders(q, nullptr);
+            require(q.stage() == before, "film drop changed the authored hierarchy");
             require(q.drawings().size() == count + 2 && !q.resolve(animation, 1, 0) &&
                         !q.resolve(animation, 1, q.frame_count() - 1) &&
                         std::ranges::count_if(q.drawings(),
@@ -7265,9 +7442,69 @@ struct Run {
                                                              Pixel::rgba8(50, 133, 186);
                                               }) == 2,
                     "a separate, editable unexposed cel did not survive save and reopen");
+            directory_group_commands(path);
         }
         a.set_compact(false);
         a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        layout();
+    }
+    void empty_cut() {
+        stage = "create a zero-cel cut and remember the last successful track count";
+        auto previous = std::exchange(a.opts.settings, tmp / "empty-form/settings.json");
+        const auto mode = a.timing_edit;
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(cut());
+        a.new_dialog();
+        a.cut.parent = tmp;
+        a.cut.fields = {"Empty-shot", "1", "1", "2340", "2900", "200", "24", "72", "7", "-1", "3"};
+        a.cut.seconds_frames = true;
+        a.cut.fields[11] = "3";
+        a.cut.fields[12] = "0";
+        layout();
+        click(15904);
+        require(!a.opening.valid() && a.cut.error == tr("xsheet.nonnegative"),
+                "a negative initial cel count was accepted");
+        s().set_text(15949, "0");
+        auto apply = s().get(15949).on_event;
+        apply(s(), 15949, ui::Event{Input::Change});
+        require(a.cut.error.empty() && s().get(15905).text.empty(), "editing cel count left a stale form error");
+        layout();
+        image("cut-empty");
+        click(15904);
+        require(a.opening.valid(), "zero initial cels rejected by the new-cut form");
+        a.opening.wait();
+        a.idle();
+        layout();
+        require(!a.cut.visible() && a.project.drawings().empty() && !a.project.active_id() && a.project.sheet() &&
+                    a.project.frame_count() == 72 && a.project.timeline_tracks() == 7 && a.project.drawing_base(),
+                "new empty cut was not opened with the requested settings");
+        (void)s().paint(1);
+        a.new_dialog();
+        layout();
+        require(a.cut.fields[8] == "7", "new-cut form forgot the track count");
+        a.cut.fields[8] = "9";
+        click(15902);
+        a.new_dialog();
+        layout();
+        require(a.cut.fields[8] == "7", "cancel overwrote the last successful track count");
+        click(15902);
+        if (a.xview.open)
+            a.toggle_sheet();
+        a.set_timeline_edit(true);
+        layout();
+        a.timeline_action("new", 6, 12);
+        layout();
+        require(a.cut.page == CutPage::Add && a.cut.fields[1] == "13", "no first-cel action on a blank timeline");
+        click(15904);
+        require(a.project.editable() && a.project.drawings().size() == 1 && a.project.active_id() &&
+                    a.project.resolve(animation, 6, 12) == a.project.active_id() &&
+                    !a.project.resolve(animation, 0, 0) && a.project.drawing_base()->width() == 2340 &&
+                    a.project.drawing_base()->height() == 2900 && a.project.drawing_base()->dpi == 200,
+                "first cel used the wrong track, frame or dimensions");
+        a.opts.settings = previous;
+        a.set_timeline_edit(mode);
         a.load(cut());
         layout();
     }
@@ -21213,6 +21450,7 @@ struct Run {
         sheet_image_fixture();
         clip_browser_import();
         preset_editor();
+        empty_cut();
         working_strip_import();
         project_files();
         unlink_files_and_cancel_exposures();
@@ -21497,6 +21735,7 @@ int main(int argc, char** argv) {
                     r.root_artwork();
                     r.clip_browser_import();
                     r.preset_editor();
+                    r.empty_cut();
                     r.working_strip_import();
                     r.project_files();
                     r.unlink_files_and_cancel_exposures();

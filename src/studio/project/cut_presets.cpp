@@ -29,7 +29,7 @@ unsigned artwork_count(const TimelineStage& stage) {
 void validate(const CutSpec& spec) {
     check(spec.width > 0 && spec.width <= 20000 && spec.height > 0 && spec.height <= 20000 && spec.dpi > 0 &&
           spec.dpi <= 12000 && spec.frames >= 4 && spec.frames <= score_max_frames && spec.fps && spec.tracks >= 1 &&
-          spec.tracks <= score_max_layers && spec.drawings >= 1 && spec.hold >= 1 &&
+          spec.tracks <= score_max_layers && spec.drawings >= 0 && spec.hold >= 1 &&
           std::int64_t(spec.drawings - 1) * spec.hold < spec.frames &&
           std::uint64_t(spec.tracks) * spec.frames <= 8000000 && spec.structure);
     const auto& structure = *spec.structure;
@@ -200,6 +200,8 @@ ImportedAnimation instantiate(const CutSpec& spec) {
     timeline.fps = spec.fps;
     timeline.stage = structure.stage;
     timeline.columns.resize(spec.tracks, std::vector<std::string>(spec.frames));
+    if (!spec.drawings && structure.fixed.empty())
+        book.empty_canvas = make_document(spec.width, spec.height, 32, spec.dpi).base;
     book.tracks.resize(spec.tracks);
     for (auto& n : timeline.stage.nodes) {
         n.source = 0;
@@ -225,8 +227,9 @@ ImportedAnimation instantiate(const CutSpec& spec) {
                 }
                 track.films.push_back({std::to_string(i + 1), std::move(blank), i == 0});
             }
-            for (int f = 0; f < spec.frames; ++f)
-                exposures[f] = std::to_string(1 + std::min(f / spec.hold, spec.drawings - 1));
+            if (spec.drawings)
+                for (int f = 0; f < spec.frames; ++f)
+                    exposures[f] = std::to_string(1 + std::min(f / spec.hold, spec.drawings - 1));
         }
     }
     return book;

@@ -296,8 +296,11 @@ Project Project::from_animation(ImportedAnimation book, OpenOptions options) {
         }
     }
     loose();
-    if (p.drawings_.empty())
-        throw std::invalid_argument("reference.unsupported");
+    if (p.drawings_.empty()) {
+        if (!book.empty_canvas)
+            throw std::invalid_argument("reference.unsupported");
+        p.empty_canvas_ = std::move(book.empty_canvas);
+    }
     for (std::size_t i = 0; i < scores.size(); ++i) {
         const auto& src = book.timelines[i];
         auto score = std::make_unique<ScoreDocument>(std::move(scores[i]));
@@ -441,7 +444,7 @@ void Project::detach_import(std::shared_ptr<void> lease) {
 }
 Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
     cut_io::component(spec.name);
-    if (spec.drawings < 1 || spec.hold < 1 || std::int64_t(spec.drawings - 1) * spec.hold >= spec.frames ||
+    if (spec.drawings < 0 || spec.hold < 1 || std::int64_t(spec.drawings - 1) * spec.hold >= spec.frames ||
         !std::isfinite(spec.dpi) || spec.dpi <= 0 || spec.width < 1 || spec.height < 1)
         throw std::invalid_argument("Check paper size and fit all drawing starts inside the cut");
     if (spec.structure) {
@@ -488,6 +491,10 @@ Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
             throw std::invalid_argument("animationPaper.invalid");
         out.frames_on_paper_ = paper;
     }
+    if (!spec.drawings) {
+        out.empty_canvas_ = make_document(spec.width, spec.height, 32, spec.dpi).base;
+        out.blank_ = true;
+    }
     for (int i = 0; i < spec.drawings; ++i) {
         auto data = make_document(spec.width, spec.height, 32, spec.dpi);
         if (spec.vector) {
@@ -512,7 +519,7 @@ Project Project::create_cut(const CutSpec& spec, OpenOptions options) {
     return out;
 }
 std::vector<DrawingId> Project::add_unexposed(FilmTrack destination, std::vector<ImportedFilm> items, StageId parent) {
-    if (!active_id() || items.empty() || items.size() > 4096)
+    if (!drawing_base() || items.empty() || items.size() > 4096)
         throw std::invalid_argument("film.invalidDrop");
     const bool loose = !destination.bank;
     const auto column = loose ? std::nullopt : film_column(destination);
@@ -538,7 +545,7 @@ std::vector<DrawingId> Project::add_unexposed(FilmTrack destination, std::vector
             throw std::invalid_argument("film.invalidDrop");
         sheet()->require_unlocked(column->first, column->second);
     }
-    const auto& canvas = active().document->data.base;
+    const auto& canvas = *drawing_base();
     std::set<std::string> used, names;
     int position{};
     std::string display_track;
@@ -582,6 +589,7 @@ std::vector<DrawingId> Project::add_unexposed(FilmTrack destination, std::vector
     std::vector<DrawingId> added;
     added.reserve(items.size());
     const auto size = drawings_.size();
+    const auto previous = active_;
     unsigned next = 1;
     try {
         for (auto& item : items) {
@@ -619,12 +627,13 @@ std::vector<DrawingId> Project::add_unexposed(FilmTrack destination, std::vector
         }
     } catch (...) {
         drawings_.resize(size);
+        active_ = previous;
         throw;
     }
     return added;
 }
 DrawingId Project::add_drawing(ScoreBank bank, std::size_t track, std::size_t frame, std::string number, bool vector) {
-    if (!sheet() || !active_)
+    if (!sheet() || !drawing_base())
         throw std::logic_error("A cut with a paper size is required");
     sheet()->require_unlocked(bank, track);
     const auto& layer = layers(sheet()->data(), bank).at(track);
@@ -645,7 +654,7 @@ DrawingId Project::add_drawing(ScoreBank bank, std::size_t track, std::size_t fr
     }
     if (last == INT32_MAX)
         throw std::overflow_error("CF06 drawing position overflow");
-    const auto& base = active().document->data.base;
+    const auto& base = *drawing_base();
     auto data = make_document(base.width(), base.height(), 32, base.dpi);
     data.base = base;
     if (vector) {
@@ -713,8 +722,8 @@ std::future<NewDrawings> Project::prepare_drawings(DrawingRange area, const CutS
         labels.emplace(key, d.number);
     }
     std::optional<BaseInfo> base;
-    if (active_id())
-        base = active().document->data.base;
+    if (auto* paper = drawing_base())
+        base = *paper;
     NewDrawings batch{sheet()->content_revision(), mapping_generation_, drawings_.size(), {}};
     return std::async(std::launch::async, [targets = std::move(targets), last = std::move(last),
                                            files = std::move(files), labels = std::move(labels),
@@ -771,7 +780,7 @@ std::size_t Project::attach_drawings(NewDrawings next) {
         // Starting from timing alone creates a new working project on first
         // save. Leave the imported sheet at its original location.
         active_ = next.drawings.front().id;
-        if (!sheet()->sound_binding() && sheet()->data().sound_reference.empty()) {
+        if (!working_cut_ && !clip_file() && !sheet()->sound_binding() && sheet()->data().sound_reference.empty()) {
             root_.clear();
             sheet_path_.clear();
             original_sheet_.clear();

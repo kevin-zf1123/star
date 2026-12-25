@@ -140,7 +140,7 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
     std::map<DrawingId, fs::path> files;
     std::vector<Entry> entries;
     std::set<std::string> unique;
-    std::optional<BaseInfo> paper;
+    auto paper = empty_canvas_;
     FilmSelection unmatched;
     if (selected)
         unmatched = *selected;

@@ -220,6 +220,25 @@ void App::update_menus([[maybe_unused]] ui::Rect safe) {
     add("STUDIO_DRAWINGS", tr("xsheet.make"), sheet);
     add("STUDIO_COMPLETE", tr("work.toggle"), sheet && !busy() && !motion && bank == ScoreBank::Derived);
     add("STUDIO_TRANSFER", tr("xsheet.transfer"), sheet);
+    if (sheet) {
+        const bool can_group = !motion && !stage_editor && (!timing_edit || !project.sheet_locked());
+        const auto& tree = stage_listing().tree;
+        ui::MenuItem ungroup{tr("stage.ungroup")};
+        for (const auto& n : tree.nodes)
+            if (n.group()) {
+                const auto parent = tree.path(n.id);
+                ungroup.children.push_back({(parent.empty() ? "" : parent + " / ") + n.title,
+                                            "UNGROUP/" + std::to_string(n.id),
+                                            {},
+                                            can_group});
+            }
+        if (!ungroup.children.empty() || directory_groups_available())
+            divider();
+        if (!ungroup.children.empty())
+            menu.back().children.push_back(std::move(ungroup));
+        if (directory_groups_available())
+            add("STUDIO_REBUILD_GROUPS", tr("stage.rebuildFolders"), can_group);
+    }
     divider();
     add("STUDIO_SHEET_UNDO", tr("inspector.undo_sheet"), sheet && sheet->can_undo());
     add("STUDIO_SHEET_REDO", tr("inspector.redo_sheet"), sheet && sheet->can_redo());
@@ -422,6 +441,18 @@ void App::menu_action(std::string_view name) {
         if (scene().popup())
             scene().dismiss();
         open_recent(path_of(std::string(name.substr(7))));
+        return;
+    }
+    if (name == "STUDIO_REBUILD_GROUPS") {
+        rebuild_directory_groups();
+        return;
+    }
+    if (name.starts_with("UNGROUP/")) {
+        for (const auto& node : stage_listing().tree.nodes)
+            if (node.group() && name == "UNGROUP/" + std::to_string(node.id)) {
+                ungroup_stage(node.id);
+                break;
+            }
         return;
     }
     if (name.starts_with("TIMELINE/")) {

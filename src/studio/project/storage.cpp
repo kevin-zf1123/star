@@ -2,6 +2,7 @@
 #include "retas/studio/project.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "retas/cel_folder.hpp"
+#include "retas/mn6_archive.hpp"
 #include "retas/png.hpp"
 #include "retas/retas_resources.hpp"
 #include "retas/raster_stroke_session.hpp"
@@ -18,6 +19,7 @@
 #include "package.hpp"
 #include "cut_io.hpp"
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <set>
 #include <thread>
@@ -689,6 +691,25 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
         auto root_file = out.root_ / path_of(out.cut_name_ + ".mn6");
         if (!out.native_root_ && !fs::is_symlink(root_file) && fs::is_regular_file(root_file))
             out.native_root_ = std::make_shared<const Bytes>(read_file(root_file));
+    }
+    if (out.sheet() && out.drawings_.empty() && out.native_root_) {
+        // Empty native cuts still carry their page size in the MN6 root.
+        // Read only the size and dpi needed to create the first drawing.
+        try {
+            const auto& paper = decode_mn6_archive(*out.native_root_, stop).info.base;
+            BaseInfo size;
+            size.dpi = std::bit_cast<double>(paper.dpi_bits);
+            for (int i = 0; i < 2; ++i) {
+                const auto& dim = paper.lengths[i];
+                size.lengths[i] = {std::bit_cast<double>(dim.value_bits), std::int32_t(dim.unit),
+                                   std::bit_cast<double>(dim.dpi_bits)};
+            }
+            out.empty_canvas_ = make_document(size.width(), size.height(), 32, size.dpi).base;
+            out.blank_ = true;
+        } catch (const std::exception&) {
+            // A sheet with unreadable paper metadata still opens as timing only.
+            poll(stop);
+        }
     }
     out.restore_mappings();
     out.load_light();

@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "film_catalog.hpp"
 #include <algorithm>
 #include <cmath>
 #include <charconv>
@@ -28,6 +29,24 @@ std::vector<StageId> outer_selection(const TimelineStage& tree, const std::set<S
 void App::apply_composition(TimelineStage stage) {
     project.set_stage(std::move(stage));
     auto& state = stage_display[project.current_timeline()];
+    // Retire workspace folders once the authored tree owns the same
+    // change. A later Ungroup must not recreate one on returning to Preview.
+    if (!state.preview_folders.empty()) {
+        const auto& saved = project.stage();
+        std::erase_if(state.preview_folders, [&](const auto& change) {
+            return change.second.has_value() == (saved.find(change.first) != nullptr);
+        });
+        std::erase_if(state.preview_parent, [&](const auto& change) {
+            auto* node = saved.find(change.first);
+            return node && node->parent == change.second;
+        });
+        std::erase_if(state.preview_order, [&](const auto& change) {
+            auto ids = saved.children(change.first);
+            if (project.clip_file())
+                std::ranges::reverse(ids);
+            return ids == change.second;
+        });
+    }
     state.selection.clear();
     state.focused = state.anchor = 0;
     invalidate_stage();
@@ -46,37 +65,40 @@ void App::commit_composition(TimelineStage stage) {
     if (project.active_id())
         edits.observe(project_serial, project.active(), true);
 }
+TimelineStage StageListing::in_paint_order(bool front_first) const {
+    TimelineStage result;
+    result.nodes.reserve(tree.nodes.size());
+    // Sibling lists include hidden and folded rows. CLIP presents each list
+    // front first, whereas the compositor keeps the bottom row first.
+    auto append = [&](auto&& self, StageId parent) -> void {
+        const auto& children = siblings.at(parent);
+        auto add = [&](StageId id) {
+            if (result.nodes.emplace_back(*tree.find(id)).group())
+                self(self, id);
+        };
+        if (front_first)
+            std::for_each(children.rbegin(), children.rend(), add);
+        else
+            std::ranges::for_each(children, add);
+    };
+    append(append, 0);
+    return result;
+}
 void App::apply_workspace_stage() {
     if (!project.sheet() || motion || gesture || dragging || helper_drag || stage_editor || project.sheet_locked())
         return;
     try {
         const auto& layout = workspace_listing();
-        TimelineStage next;
-        next.nodes.reserve(layout.tree.nodes.size());
-        // The displayed children include filtered and folded rows. Write
-        // their complete sibling order, never the subset on the screen.
-        auto append = [&](auto&& self, StageId parent) -> void {
-            const auto& children = layout.siblings.at(parent);
-            auto add = [&](StageId id) {
-                auto node = *layout.tree.find(id);
-                if (!node.group() && stage_options().included) {
-                    const auto& state = stage_options();
-                    const bool on = state.included->contains(id) || layout.shown_paper.contains(id);
-                    if (node.kind == StageKind::Artwork && !state.pager_eyes.contains({node.bank, node.row}))
-                        node.look.visible = on && node.look.visible.value_or(true);
-                    else if (node.kind == StageKind::Video)
-                        node.look.visible = on && node.look.visible.value_or(true);
-                }
-                next.nodes.push_back(std::move(node));
-                if (next.nodes.back().group())
-                    self(self, id);
-            };
-            if (project.clip_file())
-                std::for_each(children.rbegin(), children.rend(), add);
-            else
-                std::ranges::for_each(children, add);
-        };
-        append(append, 0);
+        auto next = layout.in_paint_order(project.clip_file());
+        const auto& state = stage_options();
+        if (state.included)
+            for (auto& node : next.nodes) {
+                if (node.group() ||
+                    (node.kind == StageKind::Artwork && state.pager_eyes.contains({node.bank, node.row})))
+                    continue;
+                const bool on = state.included->contains(node.id) || layout.shown_paper.contains(node.id);
+                node.look.visible = on && node.look.visible.value_or(true);
+            }
         commit_composition(std::move(next));
         message(tr("timeline.applied"));
     } catch (const std::exception& e) {
@@ -87,6 +109,93 @@ void App::apply_workspace_button(Id parent, Rect box) {
     icon(
         TimelineApply, parent, box, Glyph::Transfer, tr("timeline.applyWorkspace"), [this] { apply_workspace_stage(); },
         false, !motion && !gesture && !project.sheet_locked(), 16);
+}
+bool App::directory_groups_available() const {
+    return project.sheet() && !project.clip_file() && !project.root().empty();
+}
+void App::rebuild_directory_groups() {
+    if (!directory_groups_available() || motion || gesture || dragging || helper_drag || stage_editor)
+        return;
+    try {
+        const auto& layout = stage_listing();
+        auto next = directory_stage(project, layout);
+        if (!next || *next == layout.tree) {
+            message(tr(next ? "stage.groupsMatch" : "stage.noFolders"));
+            return;
+        }
+        change_stage_groups(std::move(*next));
+    } catch (const std::exception& e) {
+        message(tr(e.what()));
+    }
+}
+void App::ungroup_stage(StageId target) {
+    if (!project.sheet() || motion || gesture || dragging || helper_drag || stage_editor)
+        return;
+    try {
+        const auto& layout = stage_listing();
+        const auto* node = layout.tree.find(target);
+        if (!node || !node->group())
+            return;
+        // A workspace can have a different order even under a folded row.
+        // Splice the complete list at the folder's gap, never its visible subset.
+        auto next = layout.in_paint_order(project.clip_file());
+        next.dissolve(target);
+        change_stage_groups(std::move(next));
+    } catch (const std::exception& e) {
+        message(tr(e.what()));
+    }
+}
+void App::change_stage_groups(TimelineStage next) {
+    next.validate();
+    if (timing_edit) {
+        if (project.sheet_locked()) {
+            message(tr("timing.lockedSheet"));
+            return;
+        }
+        const auto& layout = stage_listing();
+        for (const auto& node : layout.tree.nodes) {
+            auto* changed = next.find(node.id);
+            if (node.group() && !changed && stage_transfer(node.id, false).locked) {
+                message(tr("timing.lockedTrack"));
+                return;
+            }
+            if (node.kind == StageKind::Artwork && changed && changed->parent != node.parent &&
+                project.track_locked(node.bank, node.row)) {
+                message(tr("timing.lockedTrack"));
+                return;
+            }
+        }
+        commit_composition(std::move(next));
+        return;
+    }
+
+    // Store only structural overrides. Reusing a whole preview tree here
+    // would freeze exposure edits, keyframes, and appearance changes.
+    const auto& base = stage_listing(true).tree;
+    auto& state = stage_display[project.current_timeline()];
+    state.preview_folders.clear();
+    state.preview_parent.clear();
+    state.preview_order.clear();
+    for (const auto& node : base.nodes)
+        if (node.group() && !next.find(node.id))
+            state.preview_folders[node.id] = std::nullopt;
+    for (const auto& node : next.nodes) {
+        auto* original = base.find(node.id);
+        if (!original && node.group()) {
+            auto& added = state.preview_folders[node.id].emplace(node);
+            added.parent = 0;
+        }
+        if (node.parent != (original ? original->parent : 0))
+            state.preview_parent[node.id] = node.parent;
+        state.preview_order[node.parent].push_back(node.id);
+    }
+    if (project.clip_file())
+        for (auto& [_, ids] : state.preview_order)
+            std::ranges::reverse(ids);
+    state.selection.clear();
+    state.anchor = state.focused = 0;
+    invalidate_stage();
+    message(tr("stage.previewGroups"));
 }
 void App::stage_group(std::span<const StageId> selection, bool camera) {
     if (!project.sheet() || !timing_edit || motion || selection.empty())
@@ -248,7 +357,9 @@ void App::stage_menu(Id control, Point anchor, StageId target) {
     actions.push_back({tr("stage.createCamera"), "camera", {}, timing_edit && camera_ok});
     actions.push_back({tr("stage.selectGroup"), "pick", {}, timing_edit});
     if (item->group())
-        actions.push_back({tr("stage.ungroup"), "ungroup", {}, timing_edit});
+        actions.push_back({tr("stage.ungroup"), "ungroup", {}, !timing_edit || !project.sheet_locked()});
+    if (directory_groups_available())
+        actions.push_back({tr("stage.rebuildFolders"), "rebuildFolders", {}, !timing_edit || !project.sheet_locked()});
     auto move = stage_destinations(transfer);
     if (move.children.size() > 1 || item->parent)
         actions.push_back(std::move(move));
@@ -263,7 +374,7 @@ void App::stage_menu(Id control, Point anchor, StageId target) {
                                  return;
                              const auto& list = transfer.items;
                              try {
-                                 auto tree = stage_listing().tree;
+                                 const auto& tree = stage_listing().tree;
                                  const auto* node = tree.find(target);
                                  if (!node)
                                      return;
@@ -282,10 +393,11 @@ void App::stage_menu(Id control, Point anchor, StageId target) {
                                      }
                                  } else if (cmd == "group" || cmd == "camera")
                                      stage_group(list, cmd == "camera");
-                                 else if (cmd == "ungroup" && timing_edit) {
-                                     tree.dissolve(target);
-                                     commit_composition(std::move(tree));
-                                 } else if (cmd == "show" || cmd == "pick") {
+                                 else if (cmd == "ungroup")
+                                     ungroup_stage(target);
+                                 else if (cmd == "rebuildFolders")
+                                     rebuild_directory_groups();
+                                 else if (cmd == "show" || cmd == "pick") {
                                      select_stage(control, anchor);
                                      if (stage_selector && cmd == "pick") {
                                          stage_selector->grouping = true;

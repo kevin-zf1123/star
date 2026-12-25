@@ -216,7 +216,7 @@ bool App::browsing_clip() const {
 
 void App::import_cel(std::uint64_t serial, CelDestination to, fs::path file, std::shared_ptr<void> lease) {
     auto* state = session(serial);
-    if (!state || !state->project.active_id() || !media::image_extension(file)) {
+    if (!state || !state->project.drawing_base() || !media::image_extension(file)) {
         message(tr("film.invalidDrop"));
         return;
     }
@@ -234,9 +234,15 @@ void App::poll_cel_imports() {
         const auto& req = queue.front();
         auto& target = state.project;
         if (!job.valid()) {
-            job = std::async(std::launch::async,
-                             [from = req.source, scope = req.access, page = target.active().document->data.base,
-                              code = target.encoding()] { return read_cel_image(from, page, code); });
+            auto* base = target.drawing_base();
+            if (!base) {
+                queue.pop_front();
+                state.file_view.status = tr("film.invalidDrop");
+                return;
+            }
+            job =
+                std::async(std::launch::async, [from = req.source, scope = req.access, page = *base,
+                                                code = target.encoding()] { return read_cel_image(from, page, code); });
             return;
         }
         if (job.wait_for(0s) != std::future_status::ready || state.group_saving || state.work_job.valid())

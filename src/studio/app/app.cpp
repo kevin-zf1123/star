@@ -950,6 +950,8 @@ void App::idle() {
                     home.relocate(*old, file);
             }
             const auto simplified = incoming.simplified_picture();
+            const auto tracks =
+                creating == CutPage::Create && incoming.sheet() ? incoming.sheet()->data().general.layer_count : 0;
             if (auto state = std::exchange(autosave.restoring, {})) {
                 load(std::move(incoming));
                 restore_view(std::move(*state));
@@ -963,6 +965,13 @@ void App::idle() {
                 open_project(std::move(incoming));
                 if (first && target == CanvasTarget::Floating)
                     new_document();
+            }
+            if (tracks) {
+                try {
+                    CutWindow::remember_tracks(opts.settings, tracks);
+                } catch (const std::exception& e) {
+                    message(tr(e.what()));
+                }
             }
             if (simplified)
                 message(tr("picture.effects"));

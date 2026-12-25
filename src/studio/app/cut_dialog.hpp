@@ -107,6 +107,8 @@ struct CutWindow {
     ScoreBank bank{ScoreBank::Derived};
     std::array<std::string, 13> fields;
     bool seconds_frames{};
+    static int last_tracks(const std::filesystem::path&);
+    static void remember_tracks(const std::filesystem::path&, int);
     int duration_frames() const;
     std::string duration_summary() const;
     bool correction_paper{true};

@@ -235,7 +235,7 @@ void App::apply_fill() {
             throw std::logic_error(tr("cut.writing"));
         auto area = drawing_area(x, s.data());
         CutSpec spec;
-        if (!project.active_id()) {
+        if (!project.drawing_base()) {
             auto w = number(0), h = number(1);
             if (w > INT32_MAX || h > INT32_MAX)
                 throw std::invalid_argument(tr("xsheet.outside"));
@@ -533,12 +533,12 @@ void App::sheet_fill_dialog(Box screen) {
                  {tr("dialogs.stylos_vector_dga"), tr("dialogs.paintman_raster_cel")}, !x.vector,
                  [this](auto n) { xview.vector = n == 0; });
         label(15314, body, {0, 115, full, 33}, tr("xsheet.will_create") + std::to_string(x.missing), 14);
-        if (!project.active_id()) {
+        if (!project.drawing_base()) {
             item(0, 2, 0, "dialogs.width_px");
             item(1, 2, 1, "dialogs.height_px");
             item(2, 3, 0, "dialogs.resolution_dpi");
         } else {
-            auto& base = project.active().document->data.base;
+            const auto& base = *project.drawing_base();
             label(15315, body, {0, 156, full, 29},
                   std::to_string(base.width()) + " × " + std::to_string(base.height()) + " px   " +
                       std::to_string(int(base.dpi)) + " dpi",

@@ -6,7 +6,7 @@
 #include <cmath>
 
 namespace retas::studio {
-std::vector<FilmGroup> film_groups(const Project& project, const StageListing* workspace) {
+std::vector<FilmGroup> film_groups(const Project& project, const StageListing* workspace, FilmGrouping grouping) {
     std::vector<FilmGroup> result;
     std::map<std::string, std::size_t> slots;
     auto group = [&](std::string key, std::string name, bool camera = false) -> FilmGroup& {
@@ -17,6 +17,7 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
     };
     auto other = [&]() -> FilmGroup& { return group("other", tr("film.other")); };
     const auto& tree = workspace ? workspace->tree : project.stage();
+    const bool storage = grouping == FilmGrouping::Storage && !project.clip_file() && !project.root().empty();
     std::map<FilmTrack, std::vector<const Drawing*>> physical;
     std::set<fs::path> assigned;
     std::set<DrawingId> placed;
@@ -92,11 +93,8 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
         if (n.kind != StageKind::Artwork || !project.sheet())
             return;
         const auto count = layers(project.sheet()->data(), n.bank).size();
-        if (!tab && !project.clip_file() && n.row < count) {
-            // A Stylos cut can carry physical folders without a stage node.
-            // Only an explicit group overrides that folder.
-            return;
-        }
+        if (!tab && !project.clip_file() && n.row < count)
+            return;  // Ungrouped Stylos columns fall back to their physical folders.
         FilmLane row{"track/" + std::to_string(id), n.title, path};
         row.ancestors = std::move(parents);
         row.column = MotionTrack{n.bank, n.row};
@@ -115,8 +113,11 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
         }
         (tab ? *tab : other()).lanes.push_back(std::move(row));
     };
-    for (auto id : layers_in_order(0))
-        visit(visit, id, nullptr, {}, {});
+    // Visiting a stage group claims its films. In a directory or ZIP the
+    // same timeline group may legitimately span several physical folders.
+    if (!storage)
+        for (auto id : layers_in_order(0))
+            visit(visit, id, nullptr, {}, {});
 
     // Keep the actual directory spelling even for nonstandard names. Track
     // names and role assignments never determine the file's top-level tab.
@@ -171,7 +172,7 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
                 if (physical.contains(key))
                     continue;
                 auto* node = tree.track(bank, i);
-                if (node && node->parent)
+                if (!storage && node && node->parent)
                     continue;
                 auto folder = project.catalog_folder(key);
                 if (!folder)
@@ -194,6 +195,113 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
     }
     if (auto it = std::ranges::find(result, "other", &FilmGroup::key); it != result.end())
         std::rotate(it, std::next(it), result.end());
+    return result;
+}
+
+std::optional<TimelineStage> directory_stage(const Project& project, const StageListing& layout) {
+    if (!project.sheet() || project.root().empty() || project.clip_file())
+        return {};
+    // Resolve storage through the same bank + column identities used by
+    // the filmstrip. An ambiguous mapping cannot be resolved by a title.
+    std::map<StageId, std::string> paths;
+    std::map<DrawingId, std::string> files;
+    auto assign = [&](StageId id, const std::string& title) {
+        auto [p, inserted] = paths.try_emplace(id, title);
+        if (!inserted && p->second != title)
+            p->second.clear();
+    };
+    for (const auto& tab : film_groups(project, &layout)) {
+        if (!tab.key.starts_with("directory/"))
+            continue;
+        for (const auto& lane : tab.lanes) {
+            if (lane.column && lane.node)
+                assign(lane.node, tab.title);
+            for (auto id : lane.ids)
+                files.emplace(id, tab.title);
+        }
+    }
+    const auto& tree = layout.tree;
+    const auto base = project.sheet()->data().derived_layers.size();
+    for (std::size_t i = 0; i < project.draft_tracks().size(); ++i) {
+        auto* lane = tree.track(ScoreBank::Derived, base + i);
+        if (!lane)
+            continue;
+        for (auto [frame, film] : project.draft_tracks()[i].keys) {
+            if (!film)
+                continue;
+            auto at = files.find(film);
+            assign(lane->id, at == files.end() ? std::string{} : at->second);
+        }
+    }
+    std::erase_if(paths, [](const auto& pair) { return pair.second.empty(); });
+    if (paths.empty())
+        return {};
+
+    // Only plain folders made entirely of mapped artwork can disappear.
+    // Rebuild each camera or transformed subtree independently. Keep media,
+    // unrelated folders, the tracks themselves and their motion intact.
+    std::vector<const StageNode*> order(tree.nodes.size());
+    for (const auto& node : tree.nodes)
+        order.at(layout.rank.at(node.id)) = &node;
+    std::set<StageId> replace;
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const auto& n = **it;
+        if (n.kind != StageKind::Folder || n.source || !n.enabled || n.look != StageLook{} ||
+            n.motion != MotionCurves{})
+            continue;
+        const auto& children = layout.siblings.at(n.id);
+        if (!children.empty() &&
+            std::ranges::all_of(children, [&](auto id) { return paths.contains(id) || replace.contains(id); }))
+            replace.insert(n.id);
+    }
+    using Folder = std::pair<StageId, std::string>;
+    std::map<Folder, StageId> reuse, made;
+    for (auto* n : order)
+        if (replace.contains(n->id) && !replace.contains(n->parent))
+            reuse.try_emplace({n->parent, n->title}, n->id);
+
+    TimelineStage result;
+    StageId fresh = 1;
+    bool changed = false;
+    for (auto* n : order) {
+        if (replace.contains(n->id))
+            continue;
+        auto at = paths.find(n->id);
+        if (at == paths.end()) {
+            result.nodes.push_back(*n);
+            // A retained folder can already represent its own directory.
+            if (n->kind == StageKind::Folder)
+                made.emplace(Folder{n->id, n->title}, n->id);
+            continue;
+        }
+        auto parent = n->parent;
+        while (replace.contains(parent))
+            parent = tree.find(parent)->parent;
+        const Folder key{parent, at->second};
+        auto [it, first] = made.try_emplace(key, 0);
+        if (first) {
+            StageNode folder;
+            if (auto existing = reuse.find(key); existing != reuse.end())
+                folder = *tree.find(existing->second);
+            else {
+                while (tree.find(fresh) || project.stage().find(fresh))
+                    ++fresh;
+                folder.id = fresh++;
+                folder.parent = parent;
+                folder.kind = StageKind::Folder;
+                folder.title = at->second;
+                folder.role = stage_role(folder.title);
+            }
+            it->second = folder.id;
+            result.nodes.push_back(std::move(folder));
+        }
+        auto& member = result.nodes.emplace_back(*n);
+        member.parent = it->second;
+        changed |= member.parent != n->parent;
+    }
+    if (!changed)
+        return tree;
+    result.validate();
     return result;
 }
 

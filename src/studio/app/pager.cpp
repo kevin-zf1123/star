@@ -252,7 +252,7 @@ ExposedTracks at_playhead(const App& app, std::size_t frame) {
     if (!p.sheet() || frame >= std::size_t(p.frame_count()))
         return result;
     const auto& view = app.workspace_listing();
-    auto tabs = film_groups(p, &view);
+    auto tabs = film_groups(p, &view, FilmGrouping::Timeline);
     if (!p.clip_file() && std::ranges::none_of(tabs, [](const auto& tab) { return tab.key != "other"; }))
         return result;
     std::set<MotionTrack> seen;

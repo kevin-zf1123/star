@@ -958,7 +958,7 @@ void App::time_grid(Box b) {
     if (!rows || !total)
         return;
     v.track_label = project.clip_file() || !project.media().tracks().empty() ||
-                            std::ranges::any_of(project.stage().nodes, [](const auto& n) { return n.group(); })
+                            std::ranges::any_of(stage_listing().tree.nodes, [](const auto& n) { return n.group(); })
                         ? 130.f
                         : 60.f;
     auto grid = Grid({0, 0, b.w, b.h}, v, total, solo_track ? 1 : rows, appearance.timeline_size);

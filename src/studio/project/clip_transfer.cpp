@@ -40,6 +40,7 @@ DocumentData snapshot(const Drawing& drawing) {
 ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
     ImportedAnimation book;
     book.name = cut_name_;
+    book.empty_canvas = empty_canvas_;
     book.color = metadata_.color();
     book.paper = clip_paper_;
     book.work_time_ms = work_time_ms_;

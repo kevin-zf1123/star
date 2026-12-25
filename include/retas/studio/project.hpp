@@ -347,6 +347,8 @@ struct ImportedAnimation {
     bool light_changed{};
     std::optional<AnimationPaper> frames_on_paper;
     std::int64_t work_time_ms{};
+    // An animation can have a canvas and a timeline before its first cel.
+    std::optional<BaseInfo> empty_canvas;
 };
 // A document owns one set of drawings. Each timeline has its own exposure
 // sheet, origin, editing cursor and undo history.
@@ -462,6 +464,7 @@ class Project {
     std::shared_ptr<const Bytes> clip_bytes_;
     std::shared_ptr<const media::ClipLayout> clip_layout_;
     std::optional<ClipPaper> clip_paper_{ClipPaper{}};
+    std::optional<BaseInfo> empty_canvas_;
     std::int64_t work_time_ms_{};
     std::optional<AnimationPaper> frames_on_paper_;
     ExpressionColor expression_{};
@@ -662,6 +665,12 @@ public:
     const Drawing& drawing(DrawingId) const;
     const Drawing& active() const { return drawing(active_); }
     DrawingId active_id() const { return active_; }
+    // Loose timing sheets may have neither a drawing nor a declared canvas.
+    const BaseInfo* drawing_base() const {
+        if (active_)
+            return &active().document->data.base;
+        return empty_canvas_ ? &*empty_canvas_ : nullptr;
+    }
     bool editable() const { return active_ && !blank_ && !active().reference_only; }
     bool blank() const { return blank_; }
     void select_plane(std::size_t layer, std::size_t plane, bool reveal = true);

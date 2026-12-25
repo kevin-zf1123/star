@@ -635,6 +635,25 @@ Preferences config::decode_preferences(const Json& j) {
     }
     return prefs;
 }
+int CutWindow::last_tracks(const fs::path& path) {
+    try {
+        const auto settings = read_settings(path);
+        const auto count = settings.value("cutTracks", 1);
+        if (count >= 1 && count <= score_max_layers)
+            return count;
+    } catch (const std::exception&) {
+        // An unreadable preference must not prevent creating a cut.
+    }
+    return 1;
+}
+void CutWindow::remember_tracks(const fs::path& path, int count) {
+    if (path.empty() || count < 1 || count > score_max_layers)
+        return;
+    auto settings = read_settings(path);
+    settings["application"] = "STAR";
+    settings["cutTracks"] = count;
+    write_settings(path, settings);
+}
 void Preferences::save_ir(const fs::path& path) const {
     auto settings = read_settings(path);
     settings["application"] = "STAR";
