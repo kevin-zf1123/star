@@ -59,7 +59,11 @@ void focus(Ring& r, float index, bool apply) {
     }
 }
 }  // namespace
+float picker_lift(float gap) {
+    return 1.f - smooth(std::abs(gap) / 1.65f);
+}
 void Ring::center_focus() {
+    pointer.reset();
     if (!visible)
         return;
     first = std::size_t(std::clamp(std::lround(focus) - long(visible / 2), 0l, long(items.size() - visible)));
@@ -72,24 +76,44 @@ std::vector<Bubble> Ring::bubbles(float open, bool decorate) const {
         return out;
     const bool secondary = kind == RingKind::Subtool;
     const float middle = (visible - 1) * .5f;
-    const auto active = hovered.value_or(std::size_t(std::round(focus)));
     const float size = std::clamp(pitch * (secondary ? .399f : .418f), 16.f, 28.f);
-    for (std::size_t i = first; i < first + visible; ++i) {
-        const float slot = float(i - first);
-        const float weight = 1 - smooth(std::abs(float(i) - float(active)));
-        const float lift = decorate && hovered && !child ? 1 - smooth(std::abs(float(i) - float(active)) / 1.65f) : 0;
+    const float start = secondary ? first_offset : pitch;
+    const float last = float(visible - 1);
+    const auto depth = [&](float slot) {
         const float drift = visible > 1 ? std::sin(std::numbers::pi_v<float> * (slot + .5f) / visible) : .4f;
-        const float progress = std::clamp((open - .035f * float(i - first)) / (1 - .035f * (visible - 1)), 0.f, 1.f);
+        return secondary ? 1.24f + .28f * drift : .18f + .42f * drift;
+    };
+    // The chosen command is discrete, but the lens follows a continuous
+    // coordinate on the fixed row. Do not feed lifted centers back into hit testing.
+    float cursor = focus - float(first);
+    float strength = 0;
+    if (decorate && pointer && pitch > 0) {
+        const float dx = pointer->x - center.x, dy = pointer->y - center.y;
+        const float along = (dx * axis.x + dy * axis.y - start) / pitch;
+        cursor = std::clamp(along, 0.f, last);
+        const float cross = (dx * inward.x + dy * inward.y) / pitch - depth(cursor);
+        const float outside = pressed ? 0.f : along - cursor;
+        strength = 1.f - smooth((std::hypot(cross, outside) - .28f) / .82f);
+    } else if (decorate && hovered) {
+        cursor = float(*hovered) - float(first);
+        strength = 1.f;
+    }
+    const float shift = decorate ? slide : 0;
+    const auto begin = first - (shift > 0 && first && !child);
+    const auto end = std::min(items.size(), first + visible + (shift < 0 && !child));
+    for (std::size_t i = begin; i < end; ++i) {
+        const float slot = float(i) - float(first) + shift;
+        const float weight = std::lerp(1.f - smooth(std::abs(float(i) - focus)),
+                                       1.f - smooth(std::abs(slot - cursor)), strength);
+        const float lift = strength * picker_lift(slot - cursor) * (child ? 1 - smooth(child->expansion) : 1.f);
+        const float progress = std::clamp((open - .035f * std::clamp(slot, 0.f, last)) / (1 - .035f * last), 0.f, 1.f);
         const float travel = smooth(progress);
         // A new tip starts at its own parent centre. Spreading the centres
         // before inflating the tips creates a narrow neck, then a clean break.
-        const float along = secondary ? first_offset + slot * pitch : (slot + 1) * pitch;
-        const float across = secondary ? (1.24f + .28f * drift) * pitch : (.18f + .42f * drift) * pitch;
-        const float shift = decorate ? slide * pitch : 0;
-        auto at =
-            toward(toward(center, axis, (along + shift) * travel), inward, (across + lift * size * .53f) * travel);
+        const float along = start + slot * pitch;
+        auto at = toward(toward(center, axis, along * travel), inward, (depth(slot) * pitch + lift * size * .53f) * travel);
         const auto fall = visible < 4 ? 0.f : smooth(std::abs(slot - middle) / std::max(middle, .5f));
-        const float fade = 1 - smooth((std::abs(slot - middle) - middle) * 2);
+        const float fade = 1 - smooth(std::abs(slot - middle) - middle);
         const float alpha = std::max(weight, 1 - .49f * fall) * fade;
         const float radius = size * (1 - .105f * fall + .11f * weight + .26f * lift);
         out.push_back({i, at, radius * (.22f + .78f * travel), alpha * smooth(progress * 3)});
@@ -195,7 +219,7 @@ void App::animate_picker(Clock::time_point now) {
             active.step_due = now + 175ms;
             active.shifted = active.hover_since = now;
             active.last_step = step;
-            active.slide = immediate ? 0 : step * .62f;
+            active.slide = immediate ? 0.f : float(step);
             if (step > 0 ? active.first == end : !active.first)
                 step = 0;
             r.slid = moved = true;
@@ -211,7 +235,7 @@ void App::animate_picker(Clock::time_point now) {
         if (!row.slide)
             return;
         const float t = std::chrono::duration<float>(now - row.shifted).count() / .12f;
-        row.slide = immediate ? 0 : row.last_step * .62f * (1 - smooth(t));
+        row.slide = immediate ? 0 : row.last_step * (1 - smooth(t));
         moved = true;
     };
     settle(r);
@@ -296,9 +320,11 @@ void App::bubble_input(const ui::Event& e, bool captured) {
     if (captured && distance(at, main.origin) < 12) {
         main.edge = 0;
         main.hovered.reset();
+        main.pointer.reset();
         if (main.child) {
             main.child->edge = 0;
             main.child->hovered.reset();
+            main.child->pointer.reset();
         }
         if (e.type == Up) {
             main.pressed = false;
@@ -330,12 +356,16 @@ void App::bubble_input(const ui::Event& e, bool captured) {
         }
         return;
     }
+    if (sub)
+        sub->pointer = at;
     if (branch)
         main.edge = 0;
     else if (sub) {
         sub->edge = 0;
         sub->hovered.reset();
     }
+    if (!branch)
+        main.pointer = at;
     if (r.hovered != target || e.type == Down) {
         r.hover_since = now;
         r.hovered = target;

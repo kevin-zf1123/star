@@ -6,6 +6,7 @@ target_sources(retas_core PRIVATE
   color_replace_transaction.cpp
   color_state.cpp
   document.cpp
+  history_snapshot.cpp
   document_geometry.cpp
   layer_groups.cpp
   mask_relocation.cpp

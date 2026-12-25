@@ -40,6 +40,7 @@
 #include "../canvas/raster/native_storage.hpp"
 #include "modal_document_guard.hpp"
 #include "raster_history.hpp"
+#include "history_snapshot.hpp"
 #include "../vector/vector_indication.hpp"
 #include "vector_paint_history.hpp"
 #include "selection/floating_capture.hpp"
@@ -2116,8 +2117,15 @@ void Document::commit(DocumentData&& before, const std::string& label, HistorySe
     require_selection_layout(before, data, selection);
     raster_history_detail::Budget budget;
     auto manager = prepare_paint_manager(paint_history_manager_, data, true, budget);
-    undo_.push_back({DocumentData{}, label, revision_, selection, {}, frame_content_changed(before, data)});
-    std::swap(undo_.back().data, before);
+    snapshot_detail::Storage storage;
+    if (selection == HistorySelection::PreserveCurrent && history_limit_ && !collecting_history_ &&
+        !building_clipboard_group_)
+        storage = snapshot_detail::capture(before, undo_.empty() ? nullptr : undo_.back().storage);
+    undo_.push_back({DocumentData{}, label, revision_, selection, {}, frame_content_changed(before, data),
+                     std::move(storage)});
+    auto& recorded = undo_.back();
+    std::swap(recorded.data, before);
+    snapshot_detail::detach(recorded.data, recorded.storage);
     paint_history_manager_ = std::move(manager);
     trim_history();
     redo_.clear();
@@ -7187,9 +7195,18 @@ void Document::replay(std::vector<Revision>& source, std::vector<Revision>& dest
         }
         set_region_selection(std::move(candidate));
     } else {
-        require_selection_layout(data, source.back().data, selection);
+        // Materialize the requested step and prepare its inverse before
+        // touching either stack. The inverse shares pages with this step.
+        std::optional<DocumentData> materialized;
+        snapshot_detail::Storage storage;
+        if (auto& saved = source.back(); saved.storage) {
+            materialized = snapshot_detail::restore(saved.data, *saved.storage);
+            storage = snapshot_detail::capture(data, saved.storage);
+        }
+        auto& next_data = materialized ? *materialized : source.back().data;
+        require_selection_layout(data, next_data, selection);
         auto vector_properties = selection == HistorySelection::PreserveCurrent
-                                     ? prepare_vector_properties(data, source.back().data)
+                                     ? prepare_vector_properties(data, next_data)
                                      : PreservedVectorColors{};
         const auto* attached = std::get_if<AttachedLayerMoveEdit>(&runtime);
         RuntimeHistory opposite;
@@ -7198,10 +7215,10 @@ void Document::replay(std::vector<Revision>& source, std::vector<Revision>& dest
         if (attached)
             opposite = AttachedLayerMoveEdit{attached_temporary_layers_, attached->refresh_indications,
                                              attached->restore_attached};
-        destination.push_back(
-            {DocumentData{}, source.back().label, revision_, selection, std::move(opposite), frame_content});
+        destination.push_back({DocumentData{}, source.back().label, revision_, selection, std::move(opposite),
+                               frame_content, std::move(storage)});
         std::swap(destination.back().data, data);
-        std::swap(data, source.back().data);
+        std::swap(data, next_data);
         data.original = destination.back().data.original;
         data.original_content = destination.back().data.original_content;
         publish_vector_properties(data, vector_properties);
@@ -7302,6 +7319,7 @@ void Document::replay(std::vector<Revision>& source, std::vector<Revision>& dest
             budget.work, budget.stop);
     }
 
+    snapshot_detail::detach(destination.back().data, destination.back().storage);
     revision_ = source.back().id;
     source.pop_back();
     ++state_generation_;

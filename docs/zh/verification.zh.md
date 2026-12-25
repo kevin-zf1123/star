@@ -20,6 +20,7 @@ build/studio/retas_cut_check build/studio/retas_render_worker brush "$CUT" 932 -
 | 行为 | 程序和测试代码 |
 | --- | --- |
 | 导入 SUT 当前预设、笔压曲线、双笔刷和内嵌的单色、灰度、RGB 素材 | [retas_studio_sut](../../tests/studio/sut.cpp) |
+| 画稿历史占用、逐字节重放及撤销后分支编辑 | [retas_studio_drawing_history](../../tests/studio/drawing_history.cpp) |
 | 建卡、压缩图块传输与并发读取、切张、撤销和重开 | [retas_studio_project](../../tests/studio/project.cpp) |
 | 可编辑笔迹、笔压、材质效果和 DGA 附属数据 | [retas_studio_ink](../../tests/studio/ink.cpp) |
 | 平面存储、采样坐标、最近点权重与穷举对照、取消计算 | [retas_studio_pixels](../../tests/studio/pixels.cpp) |

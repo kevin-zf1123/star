@@ -134,7 +134,8 @@ void App::seek(std::size_t f) {
         if (!playing && !suppress_mapping)
             offer_mapping();
     } else {
-        message(tr("commands.frame") + std::to_string(frame + 1) + "  ·  " + project.active().name);
+        message(tr("commands.frame") + std::to_string(frame + 1) + "  ·  " + project.active().name,
+                !panels.layout.liquid || !project.production() || motion);
         resolve_tool();
     }
     refresh();

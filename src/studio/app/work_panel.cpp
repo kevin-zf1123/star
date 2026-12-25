@@ -129,9 +129,14 @@ void App::canvas_completion(Id parent, Rect r) {
            : project.blank() && !unbound && !held_label(project.sheet()->data(), bank, track, frame, project.encoding())
                ? "work.blank"
                : "work.unlinked");
+    const bool compact = !parent && panels.layout.liquid;
+    const bool expanded = compact && liquid.completion.expanded;
     std::string name;
+    if (compact && current && !project.blank() && !unbound)
+        name = tr("commands.frame") + std::to_string(frame + 1) + " · " + project.active().name;
     if (task) {
-        name = project.active().track + task->label;
+        if (name.empty())
+            name = project.active().track + task->label;
         if (task->assignee) {
             const auto people = project.production()->people();
             const auto it = std::ranges::find(people, *task->assignee, &Person::id);
@@ -139,30 +144,71 @@ void App::canvas_completion(Id parent, Rect r) {
                 name += " · " + it->name;
         }
     }
+    const auto detail = name.empty() ? status : compact ? name + " · " + status : status + " · " + name;
+    if (expanded) {
+        float width = 47;
+        for (unsigned char c : detail)
+            if ((c & 0xc0) != 0x80)
+                width += c == ' ' ? 4.f : c < 128 ? 7.4f : 12.5f;
+        width = std::min(r.w, width);
+        r.x += (r.w - width) / 2;
+        r.w = width;
+    }
     ui::Widget box{CanvasCompletion, parent, Kind::Button, r, 1};
     box.radius = r.h / 2;
-    box.enabled = task && !work_job.valid();
+    const bool editable = task && !work_job.valid();
+    box.enabled = compact || editable;
     box.selected = task && task->complete;
     box.accessible_name = name.empty() ? status : name + " · " + status;
-    box.tip = box.accessible_name + "  " +
-              tr(!task ? (bank == ScoreBank::Primary ? "work.animation_only" : "work.stale") : "work.canvas_tip");
-    box.paint = [this, done = box.selected, enabled = box.enabled, status, name](ui::Painter& p, Rect b) {
+    if (!compact)
+        box.tip = box.accessible_name + "  " +
+                  tr(!task ? (bank == ScoreBank::Primary ? "work.animation_only" : "work.stale") : "work.canvas_tip");
+    box.paint = [this, done = box.selected, enabled = editable, status, detail, compact, expanded](ui::Painter& p, Rect b) {
         const auto c = ui::palette(scene().theme());
         const bool dark = scene().theme() == ui::Theme::Dark;
-        auto ink = enabled ? c.ink : c.secondary;
+        auto ink = compact ? ui::caption_ink(scene().theme(), enabled ? 1.f : .65f) : enabled ? c.ink : c.secondary;
         auto accent = dark ? ui::Color::rgb(0x65e1ad) : ui::Color::rgb(0x087c56);
-        p.box(b, c.elevated, b.h * .5f, done ? accent : c.edge, 1);
+        if (compact)
+            p.capsule(b, c.panel);
+        else
+            p.box(b, c.elevated, b.h * .5f, done ? accent : c.edge, 1);
         auto side = std::min(18.f, b.h - 9);
         Rect mark{b.x + 9, b.y + (b.h - side) * .5f, side, side};
         p.box(mark, done ? accent : c.background, 4, done ? accent : ink, 1.4f);
         if (done)
             glyph(p, mark, Glyph::Check, dark ? ui::Color::rgb(0x18232f) : ui::Color::rgb(0xffffff), 13);
-        const auto label = b.w > 140 && !name.empty() ? status + " · " + name : status;
-        p.text({mark.x + side + 6, b.y, b.w - side - 21, b.h}, label, done ? accent : ink, 12, ui::Align::Left);
+        if (compact && (!expanded || b.w < 65))
+            return;
+        const auto& label = b.w > 140 || compact ? detail : status;
+        p.text({mark.x + side + 6, b.y, b.w - side - 21, b.h}, label, done && !compact ? accent : ink, 12, ui::Align::Left);
     };
-    box.on_event = [this, current, serial = project_serial, expected = task ? task->id : std::string{}](auto&, Id,
-                                                                                                        const auto& e) {
-        if (e.type != ui::Input::Action || project_serial != serial || current != project.active_id())
+    box.on_event = [this, current, serial = project_serial, expected = task ? task->id : std::string{},
+                    compact, expanded](auto& scene, Id id, const auto& e) {
+        if (project_serial != serial || current != project.active_id())
+            return;
+        if (compact) {
+            auto& badge = liquid.completion;
+            if (e.type == ui::Input::Leave || e.type == ui::Input::Cancel || e.type == ui::Input::WindowBlur) {
+                badge.hovered = false;
+                return;
+            }
+            const bool hover = (e.type == ui::Input::Enter || e.type == ui::Input::Move) &&
+                               e.device != ui::Device::Touch && !e.pressed && !e.buttons;
+            if (hover || e.type == ui::Input::Action) {
+                badge.hovered = hover;
+                badge.until = Clock::now() + std::chrono::milliseconds(1450);
+                if (!badge.expanded) {
+                    badge.expanded = true;
+                    rebuild = true;
+                }
+            }
+            // A tap on the closed badge only discloses the task. Keep the
+            // larger text area safe from accidental completion edits.
+            if (e.type != ui::Input::Action || !expanded ||
+                (e.device != ui::Device::Keyboard && e.position.x > scene.bounds(id).x + 37))
+                return;
+        }
+        if (e.type != ui::Input::Action)
             return;
         const auto* task = completion_at(track, frame);
         if (!task || task->id != expected || project.resolve(bank, track, frame) != current || project.blank() ||
@@ -243,7 +289,7 @@ void App::write_work(Id view, WorkEdits edits, fs::path copy) {
         work_job = project.save_production_async(std::move(edits), std::move(copy));
         work_view = view;
         work_notice.clear();
-        message(tr("work.writing"));
+        message(tr("work.writing"), view || !panels.layout.liquid);
     } catch (const std::exception& ex) {
         work_notice = tr(ex.what());
         message(work_notice);
@@ -279,7 +325,7 @@ void App::finish_work() {
                     select_person(filter);
             }
         }
-        message(tr("work.saved") + utf8(project.production_path().filename()));
+        message(tr("work.saved") + utf8(project.production_path().filename()), work_view || !panels.layout.liquid);
     } catch (const std::exception& ex) {
         work_notice = tr(ex.what());
         message(work_notice);

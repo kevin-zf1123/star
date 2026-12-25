@@ -365,6 +365,15 @@ void App::update_hands(Clock::time_point now) {
         liquid.layout_due.reset();
         remember_layout();
     }
+    auto& badge = liquid.completion;
+    if (badge.expanded && now >= badge.until && scene().captured() != CanvasCompletion) {
+        const bool over = badge.hovered && view_pointer && !pointer_surface && scene().contains(CanvasCompletion) &&
+                          scene().bounds(CanvasCompletion).contains(*view_pointer);
+        if (!over) {
+            badge.expanded = badge.hovered = false;
+            rebuild = true;
+        }
+    }
     if (liquid.toast_until && now >= *liquid.toast_until) {
         liquid.toast_until.reset();
         if (scene().contains(LiquidToast))

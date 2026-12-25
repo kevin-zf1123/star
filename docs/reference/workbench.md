@@ -53,10 +53,10 @@ Choose a [workbench case](../../tests/studio/workbench.cpp) for the interaction 
 | Case | Coverage |
 | --- | --- |
 | `--controls` | Size locks, input focus, flippers, drawing through references and timeline panning |
-| `--orbs` | Compact shortcuts, swipes, edge positioning and expanded controls |
+| `--orbs` | Compact shortcuts, swipes, edge positioning and continuous picker magnification |
 | `--paths` | Plane and layer menus, brush paths and reference alignment |
 | `--files` | Root images, file operations, CLIP and archive editing |
-| `--stage-ui` | Camera and track projection, pen coordinates, workspace order and preview |
-| `--desk` | Docked panels, light-table placement, repeated film drops and gallery navigation |
+| `--stage-ui` | Camera and track projection, pen coordinates, workspace order and flipper focus |
+| `--desk` | Docked panels, light-table placement, repeated film drops, gallery navigation and compact completion |
 
 See [Verification](../verification.md) for device and rendering checks.

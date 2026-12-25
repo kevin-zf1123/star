@@ -4111,6 +4111,92 @@ struct Run {
         a.load(cut());
         layout();
     }
+    void flipper_eye_focus() {
+        stage = "change workspace eyes without changing the flipper target";
+        const auto remember = a.preferences_.liquid.single_stage;
+        const auto editing = a.timing_edit;
+        for (bool compact : {false, true}) {
+            CutSpec spec;
+            spec.width = 176;
+            spec.height = 96;
+            spec.frames = 9;
+            spec.tracks = 3;
+            spec.drawings = 3;
+            spec.hold = 3;
+            auto cut = Project::create_cut(spec);
+            cut.add_drawing(animation, 1, 0, "6", true);
+            cut.add_drawing(animation, 2, 0, "7", true);
+            const auto path = tmp / (compact ? "compact-eyes.clip" : "desktop-eyes.clip");
+            (void)cut.publish_clip(path, animation, false).get();
+            a.set_compact(false);
+            a.choose_layout(StudioLayout::standard());
+            a.load(Project::open(path));
+            auto& project = a.project;
+            a.show_banks(animation, false);
+            a.set_timeline_edit(false);
+            a.seek_timeline(0, 1);
+            auto tree = a.stage_listing().tree;
+            const auto first = tree.track(animation, 0)->id;
+            const auto sibling = tree.track(animation, 1)->id;
+            const auto other = tree.track(animation, 2)->id;
+            tree.group(std::array{first, sibling}, "First group");
+            tree.group(std::array{other}, "Other group");
+            project.set_stage(tree);
+            a.invalidate_stage();
+            const auto active = project.active_id();
+            a.set_compact(compact);
+            layout();
+            wait_for_drawings();
+            auto& pager = a.liquid.pages;
+            Id view{};
+            if (compact)
+                view = a.finish_timing_drag(ball(Panel::Timing),
+                                            {a.liquid.safe.w * .5f, a.liquid.safe.h * .29f}, false);
+            else {
+                a.menu_action("SHOW/pager");
+                view = a.panels.layout.standard_pager;
+            }
+            auto check = [&](std::size_t selected) {
+                layout();
+                s().paint();
+                const auto id = pager.handles.at(view);
+                const auto middle = center(s().bounds(id));
+                require(s().hit(middle) == id, "eye test flipper was covered");
+                const auto device = compact ? Device::Touch : Device::Mouse;
+                pointer(Input::Down, device, middle, 48);
+                require(pager.drag && pager.drag->lanes &&
+                            pager.drag->lanes->at(pager.drag->row).column == MotionTrack{animation, selected} &&
+                            pager.drag->lanes->at(pager.drag->row).frames.at(pager.drag->index).id == project.active_id(),
+                        "last eye stole flipper focus from the selected track");
+                pointer(Input::Up, device, middle, 48);
+                layout();
+            };
+            check(0);
+            for (bool per_cel : {false, true}) {
+                a.preferences_.liquid.single_stage = per_cel;
+                for (auto node : {other, sibling}) {
+                    a.timeline_eye(node, ui::Alt);
+                    require(a.track == 0 && a.frame == 1 && project.active_id() == active,
+                            "eye targeted another drawing");
+                    check(0);
+                    a.timeline_eye(node, ui::Command);
+                    check(0);
+                }
+            }
+            a.seek_timeline(1, 1);
+            a.timeline_eye(first, ui::Alt);
+            check(1);
+            a.seek_timeline(2, 1);
+            a.timeline_eye(sibling, ui::Command);
+            check(2);
+            require(project.stage() == tree, "workspace eye wrote the exposure timeline");
+            a.set_compact(false);
+            a.choose_layout(StudioLayout::standard());
+        }
+        a.preferences_.liquid.single_stage = remember;
+        a.set_timeline_edit(editing);
+        layout();
+    }
     void camera_drawing() {
         stage = "draw through a moving camera on the fixed workspace paper";
         using enum StageAxis;
@@ -4152,6 +4238,23 @@ struct Run {
         const auto begin = a.projected_canvas->view.paper;
         const auto source = a.projected_canvas->active.placement().map({110, 80});
         require(std::hypot(source.x - 160, source.y - 90) < .001, "first camera center did not reach the gate");
+        const auto filter = a.stage_options().filter(a.timing_edit);
+        const auto active = a.project.active_id();
+        a.timeline_selection = {{0, 0}};
+        for (bool enabled : {false, true}) {
+            a.select_stage(Canvas, center(s().bounds(Canvas)));
+            layout();
+            click(StageApplyCamera, Device::Mouse);
+            click(StageAccept, Device::Mouse);
+            layout();
+            s().paint();
+            require(bool(a.projected_canvas) == enabled && a.stage_options().project_canvas == enabled,
+                    "camera preview did not follow the track popover");
+            require(a.stage_options().filter(a.timing_edit) == filter && a.project.active_id() == active &&
+                        a.timeline_selection == std::set<App::TimelineCell>{{0, 0}},
+                    "camera preview changed the track filter, drawing or selected cell");
+        }
+        a.timeline_selection.clear();
         a.seek(5);
         layout();
         wait_for_drawings();
@@ -5371,7 +5474,22 @@ struct Run {
             const auto first = slots.front().index;
             auto at = slots[1].center;
             pointer(Input::Down, Device::Pen, at);
-            pointer(Input::Move, Device::Pen, slots[2].center);
+            auto previous = row.bubbles();
+            const auto start_size = previous[2].radius;
+            for (int step = 1; step <= 32; ++step) {
+                const auto t = step / 32.f;
+                pointer(Input::Move, Device::Pen, {std::lerp(at.x, slots[2].center.x, t),
+                                                    std::lerp(at.y, slots[2].center.y, t)});
+                auto next = row.bubbles();
+                for (int j : {1, 2})
+                    require(std::abs(previous[j].radius - next[j].radius) < 1.2f &&
+                                distance_to(previous[j].center, next[j].center) < 1.2f,
+                            "picker magnification jumped between fixed targets");
+                if (step == 12)
+                    require(next[2].radius > start_size + .5f && row.hovered == slots[1].index,
+                            "adjacent picker waited for a discrete selection");
+                previous = std::move(next);
+            }
             auto lifted = row.bubbles()[2];
             require(row.hovered == slots[2].index && lifted.radius > slots[2].radius &&
                         distance_to(lifted.center, slots[2].center) > 5 && row.first == first,
@@ -14561,9 +14679,43 @@ struct Run {
                 "canvas completion did not isolate the active drawing");
         a.set_compact(true);
         layout();
-        click(CanvasCompletion);
+        a.seek(2);
+        a.seek(1);
+        layout();
+        auto badge = [&] { return s().bounds(CanvasCompletion); };
+        const auto shown = badge();
+        auto glass_badge = [&] {
+            const auto paint = s().paint();
+            return std::ranges::any_of(paint.draws, [&](auto& d) {
+                return d.kind == ui::Primitive::Glass && d.rect == badge() && d.radius == badge().h / 2;
+            });
+        };
+        require(!s().contains(LiquidToast) && shown.w > 140 && glass_badge() &&
+                    s().get(CanvasCompletion).accessible_name.find(p.active().name) != std::string::npos,
+                "exposure and completion should share one glass capsule");
+        image("completion-open");
+        auto expire = [&] {
+            a.update_hands(Clock::now() + 3s);
+            layout();
+        };
+        expire();
+        require(badge().w == badge().h && glass_badge(), "idle completion did not fold to one glass check");
+        image("completion-folded");
+        click(CanvasCompletion, Device::Touch);
+        layout();
+        require(badge().w == shown.w && !a.work_job.valid() && !a.completion_at(0, 0)->complete,
+                "first touch changed completion");
+        expire();
+        pointer(Input::Move, Device::Mouse, center(badge()), 74);
+        layout();
+        require(badge().w == shown.w && !a.work_job.valid(), "hover did not disclose completion");
+        const auto mark = P{badge().x + 18, badge().y + 17};
+        pointer(Input::Down, Device::Pen, mark, 75);
+        pointer(Input::Up, Device::Pen, mark, 75);
         finish();
-        require(a.completion_at(0, 0)->complete && s().get(CanvasCompletion).selected, "compact completion");
+        require(a.completion_at(0, 0)->complete && s().get(CanvasCompletion).selected,
+                "compact check did not update the selected task");
+        require(!s().contains(LiquidToast), "compact completion displayed two notifications");
         a.set_compact(false);
         a.timeline_selection.clear();
         layout();
@@ -19280,7 +19432,34 @@ struct Run {
         auto begin = a.keys.current(a.options.tool);
         pointer(Input::Down, Device::Pen, at, 30);
         auto next = center(s().bounds(slots.at(2)));
-        pointer(Input::Move, Device::Pen, next, 30);
+        auto circle_at = [&](P near) {
+            ui::Frame frame;
+            ui::Painter painter(frame, s().viewport());
+            s().get(wheel.overlay).paint(painter, s().bounds(wheel.overlay));
+            float best = 1e5f, width = 0.f;
+            for (const auto& d : frame.draws)
+                if ((d.kind == ui::Primitive::Glass || d.kind == ui::Primitive::Box) && d.rect.w > b.w * .94f &&
+                    d.rect.h == d.rect.w && d.radius > b.w * .35f) {
+                    const auto distance = distance_to(center(d.rect), near);
+                    if (distance < best) {
+                        best = distance;
+                        width = d.rect.w;
+                    }
+                }
+            require(width > 0, "missing magnified tool circle");
+            return width;
+        };
+        const auto start_width = circle_at(next);
+        float prior = start_width;
+        for (int i = 1; i <= 32; ++i) {
+            const float t = i / 32.f;
+            pointer(Input::Move, Device::Pen, {std::lerp(at.x, next.x, t), std::lerp(at.y, next.y, t)}, 30);
+            const auto size = circle_at(next);
+            require(size + .03f >= prior && size - prior < 1.3f, "satellite jumped at the slot boundary");
+            if (i == 11)
+                require(size > start_width + .5f && wheel.slot == 1, "neighbor did not enlarge before crossing");
+            prior = size;
+        }
         require(wheel.moving() && wheel.shift == original && wheel.slot == 2 && a.keys.current(a.options.tool) == begin,
                 "motion under the nib scrolled the ring or selected before release");
         const auto forward = std::size_t(original) + slots.size() < choices.size();
@@ -22307,6 +22486,7 @@ int main(int argc, char** argv) {
                     for (int i = 4; i < argc; ++i)
                         r.group_document(fs::absolute(path_of(argv[i])));
                     r.stage_drag();
+                    r.flipper_eye_focus();
                     r.camera_drawing();
                     r.camera_controls();
                     r.browse_layered_reference();
@@ -22358,6 +22538,7 @@ int main(int argc, char** argv) {
                     r.film_drop();
                     r.flipper_targets();
                     r.light_stack_controls();
+                    r.assignments();
                 } else if (on_workspace) {
                     r.welcome();
                     r.physical_width();

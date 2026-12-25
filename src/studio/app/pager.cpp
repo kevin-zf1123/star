@@ -75,23 +75,26 @@ std::size_t nearest(const std::vector<PagerPage>& pages, DrawingId active, std::
     }
     return selected;
 }
+std::optional<MotionTrack> selected_column(const App& app, bool light) {
+    if (light || app.unbound || !app.project.sheet())
+        return {};
+    return MotionTrack{app.bank, app.timeline_row()};
+}
 std::pair<std::size_t, std::size_t> position(const std::vector<PagerLane>& rows, DrawingId id, std::size_t frame,
                                              const FilmDisplay* selected, const PagerPage* alternate,
-                                             std::optional<MotionTrack> preferred = {}, std::uint32_t registration = 0) {
+                                             std::optional<MotionTrack> column, std::uint32_t registration) {
     if (registration)
         for (std::size_t i = 0; i < rows.size(); ++i)
             for (std::size_t j = 0; j < rows[i].frames.size(); ++j)
                 if (rows[i].frames[j].id == id && rows[i].frames[j].registration == registration)
                     return {i, j};
-    if (preferred)
+    // Painting and the first drag packet must agree on the selected hold,
+    // even when its eye is off or another column exposes the same drawing.
+    if (column)
         for (std::size_t i = 0; i < rows.size(); ++i)
-            if (rows[i].column == preferred ||
-                (!rows[i].frames.empty() && rows[i].column && rows[i].frames.front().folders &&
-                 rows[i].frames.front().folders->contains(*preferred) &&
-                 rows[i].frames.front().folders->contains(*rows[i].column) &&
-                 rows[i].frames.front().folders->at(*rows[i].column) == rows[i].frames.front().folders->at(*preferred)))
+            if (rows[i].column == column)
                 for (auto j = rows[i].frames.size(); j-- > 0;)
-                    if (rows[i].frames[j].place && rows[i].frames[j].place->frame <= frame)
+                    if (auto& page = rows[i].frames[j]; page.place && page.place->frame <= frame && page.id == id)
                         return {i, j};
     // The same image can be both an original and a substitution on one or
     // several inbetween holds. Locate by the timeline interval first.
@@ -501,7 +504,7 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
                  name,
                  preferences_.liquid.suffixes,
                  column,
-                 current.bank,
+                 unbound ? current.bank : std::optional{bank},
                  project.current_timeline(),
                  project.stage_version(),
                  stage_epoch,
@@ -656,11 +659,14 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
         // A cross-axis step visits a folder once even when several of its
         // tracks expose artwork. The header still lists every eligible track.
         std::map<std::string, std::size_t> representative;
-        const auto preferred = stage_options().last_opened;
+        // A workspace eye can suggest a landing in another folder. It
+        // cannot replace the current folder's selected column.
+        const auto selected = selected_column(*this, false);
         const auto* focused = workspace_listing().tree.track(bank, timeline_row());
         auto priority = [&](const ExposedTrack& item) {
-            return std::tuple{item.column == preferred, item.column == MotionTrack{bank, timeline_row()},
-                              focused && item.title == focused->title, item.drawing == current_id};
+            return std::tuple{selected ? item.column == *selected : item.drawing == current_id,
+                              item.column == stage_options().last_opened, focused && item.title == focused->title,
+                              item.drawing == current_id};
         };
         std::vector<const ExposedTrack*> choices;
         for (const auto& item : direct.tracks) {
@@ -984,7 +990,7 @@ void App::pager_input(Id view, const ui::Event& e) {
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         const auto [row, index] = position(*drag.lanes, project.active_id(), frame, shown,
                                            !light && state.alternate ? &*state.alternate : nullptr,
-                                           light ? std::nullopt : stage_options().last_opened, light ? light_registration() : 0);
+                                           selected_column(*this, light), light ? light_registration() : 0);
         drag.row = drag.start_row = row;
         drag.index = drag.start_index = index;
         const auto& lane = drag.lanes->at(row);
@@ -1347,7 +1353,7 @@ void App::pager_control(Id view, int& z) {
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         auto [row, index] =
             position(rows, project.active_id(), frame, shown, !light && state.alternate ? &*state.alternate : nullptr,
-                     light ? std::nullopt : stage_options().last_opened, light ? light_registration() : 0);
+                     selected_column(*this, light), light ? light_registration() : 0);
         if (held && held->lanes) {
             row = held->row;
             index = held->index;

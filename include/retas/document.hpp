@@ -17,6 +17,9 @@
 
 namespace retas {
 class StylosPenHistoryGroup;
+namespace snapshot_detail {
+struct Payload;
+}
 namespace adjust_render_detail {
 struct TableCache;
 }
@@ -602,6 +605,7 @@ class Document {
         HistorySelection selection;
         RuntimeHistory runtime;
         bool frame_content{};  // snapshot transaction owns specialized parameter fields it changed
+        std::shared_ptr<const snapshot_detail::Payload> storage{};
     };
     struct CompoundEdit {
         std::vector<Revision> past, future;

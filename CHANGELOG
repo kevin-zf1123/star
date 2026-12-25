@@ -1,3 +1,11 @@
+STAR 0.6.4
+
+- Share unchanged vector data and raster tile indexes across undo and redo steps. Keep every stroke editable. Release SDL worker storage after GPU jobs.
+- Keep the flipper on the selected timeline track when a workspace eye changes. Toggle camera preview without resetting the current filter or selection.
+- In compact mode, show the frame, filename, assignee and completion in one glass capsule. It folds down to the check. Hover or tap to expand, then tap the check to update the current drawing.
+- Enlarge nearby tool orbs continuously as the pointer moves across both picker levels and the brush arc. Edge dwell still advances the list.
+- Use the native macOS window contour while keeping the full canvas and the custom title controls.
+
 STAR 0.6.3
 
 - Lock the base size of a subtool beside its slider or compact arc. Pressure and tilt remain active.

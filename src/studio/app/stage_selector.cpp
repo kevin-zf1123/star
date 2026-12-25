@@ -832,10 +832,21 @@ void App::stage_select_panel() {
             std::vector<StageId> ids(value.selection.begin(), value.selection.end());
             stage_group(ids, camera);
         } else {
-            stage_display[project.current_timeline()].project_canvas = value.apply_camera;
+            auto& state = stage_display[project.current_timeline()];
+            const bool camera_only = state.project_canvas != value.apply_camera &&
+                                     value.selection == state.filter(timing_edit).value_or(value.defaults);
+            state.project_canvas = value.apply_camera;
+            if (camera_only) {
+                // Reproject the same workspace without replacing the eyes,
+                // current selection or timeline scroll position.
+                position_paper(canvas_view);
+                composition.clear();
+                refresh();
+                return;
+            }
             set_stage_filter(std::move(value.selection));
             if (value.last_opened)
-                stage_display[project.current_timeline()].last_opened = value.last_opened;
+                state.last_opened = value.last_opened;
         }
     };
     if (pop.grouping) {

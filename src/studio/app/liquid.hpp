@@ -57,7 +57,8 @@ struct Bubble {
 struct Ring {
     RingKind kind{};
     ui::Id view{};
-    ui::Point center{}, pointer{}, origin{}, axis{}, inward{}, down{};
+    ui::Point center{}, origin{}, axis{}, inward{}, down{};
+    std::optional<ui::Point> pointer;
     float pitch{}, focus{}, progress{}, extent{}, nub_radius{};
     bool closing{}, pressed{}, slid{}, opened_on_hold{};
     Clock::time_point started{}, hover_since{}, step_due{}, shifted{};
@@ -121,15 +122,17 @@ struct SwitchView {
     ui::Switch control;
     ui::Id widget{};
 };
+float picker_lift(float gap);
 struct SatelliteMotion {
-    float shift{}, from{}, target{};
+    ui::Point pointer{};
+    float shift{}, from{}, target{}, influence{};
     ui::Id capture{}, overlay{};
     std::string group;
-    Clock::time_point released{}, advance{};
+    Clock::time_point released{}, advance{}, withdrawing{};
     std::size_t count{};
     std::optional<std::size_t> slot;
     int edge{};
-    bool moving() const { return capture || released != Clock::time_point{}; }
+    bool moving() const { return capture || released != Clock::time_point{} || influence > 0; }
 };
 struct ModifierPad {
     struct Key {
@@ -229,6 +232,12 @@ struct LiquidUI {
         Clock::time_point since{};
     } swipe;
     std::optional<Clock::time_point> toast_until, layout_due;
+    struct Completion {
+        std::uint64_t serial{}, drawing{};
+        std::size_t frame{}, track{};
+        Clock::time_point until{};
+        bool expanded{}, hovered{};
+    } completion;
     bool suppress_touch_tap{};
     ui::Id active{}, long_press{};
     std::size_t choice{}, item{};

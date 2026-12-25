@@ -1557,10 +1557,16 @@ void App::liquid_workspace(Box screen) {
         return true;
     });
     if (project.production() && project.sheet() && !motion && !liquid.ring) {
-        const float width = std::min(196.f, free.w - 16);
+        auto& badge = liquid.completion;
+        if (badge.serial != project_serial || badge.drawing != project.active_id() ||
+            badge.frame != frame || badge.track != track) {
+            badge = {project_serial, project.active_id(), frame, track, now + 1450ms, true, false};
+        }
+        const float width = std::min(badge.expanded ? 324.f : 37.f, std::max(1.f, free.w - 16));
         Box tag{free.x + (free.w - width) * .5f, free.y + (liquid.menu ? 69.f : 0.f), width, 37};
         canvas_completion(0, tag);
-    }
+    } else
+        liquid.completion = {};
     if (!motion || motion_timeline)
         for (auto id : order) {
             auto& o = desk.orbs.at(id);
@@ -1802,6 +1808,11 @@ void App::advance_satellites(Clock::time_point now) {
             m.advance = now + 175ms;
             m.released = now;
         }
+        if (!m.capture && m.influence > 0) {
+            const float t = std::chrono::duration<float>(now - m.withdrawing).count() / .12f;
+            m.influence = preferences_.liquid.reduce_motion ? 0.f : 1.f - ease(t);
+            scene().invalidate(m.overlay);
+        }
         if (m.released == Clock::time_point{})
             return false;
         const auto t = std::clamp(std::chrono::duration<float>(now - m.released).count() / (m.capture ? .12f : .185f), 0.f, 1.f);
@@ -1902,6 +1913,8 @@ void App::orbit_satellites(Id view, int& z) {
             if (e.type != Down && e.type != Move && e.type != Up && e.type != Cancel && e.type != Blur)
                 return;
             const auto& satellites = liquid.satellites.at(view);
+            m.pointer = e.position;
+            m.influence = 1.f;
             if (e.type == Move || e.type == Up) {
                 float best = s.bounds(id).w * 1.15f;
                 m.slot.reset();
@@ -1931,6 +1944,7 @@ void App::orbit_satellites(Id view, int& z) {
             if (e.type != Up && e.type != Cancel && e.type != Blur)
                 return;
             auto slot = std::exchange(m.slot, {});
+            m.withdrawing = Clock::now();
             m.capture = 0;
             m.edge = 0;
             if (e.type == Up && slot && std::size_t(m.target) + *slot < choices->size())
@@ -1969,8 +1983,8 @@ void App::orbit_satellites(Id view, int& z) {
             auto angle = [origin](P a) { return std::atan2(a.y - origin.y, a.x - origin.x); };
             const auto phase = angle(left) + std::remainder(angle(right) - angle(left), tau) * (index - k);
             const float radius = std::lerp(distance(left, origin), distance(right, origin), index - k);
-            const auto slot = it->second.slot;
-            const auto lift = slot ? ease(1 - std::abs(index - float(*slot)) / 1.65f) : 0.f;
+            const auto base = offset(origin, radius, phase);
+            const auto lift = it->second.influence * picker_lift(distance(it->second.pointer, base) / (r.w + 4.f));
             const auto extent = r.w * .5f * (.65f + .35f * fade + .23f * lift);
             auto box =
                 circle(keep_inside(offset(origin, radius + r.w * .22f * lift, phase), liquid.safe, extent), extent);
@@ -1982,22 +1996,16 @@ void App::orbit_satellites(Id view, int& z) {
 void App::status_toast(Box free, bool sheet) {
     if (liquid.toast_until && !status.empty() && !liquid.ring) {
         auto width = std::min({std::max(148.f, float(status.size() * 7 + 38)), 624.f, free.w});
-        Widget toast{
-            LiquidToast,
-            0,
-            Kind::Group,
-            {free.x + (free.w - width) / 2, free.y + (sheet ? free.h - 76 : liquid.menu ? 73.f : 7.f), width, 33},
-            16,
-            status};
+        const float y = sheet ? free.y + free.h - 76 : scene().contains(CanvasCompletion)
+                            ? scene().bounds(CanvasCompletion).y + scene().bounds(CanvasCompletion).h + 5
+                            : free.y + (liquid.menu ? 73.f : 7.f);
+        Widget toast{LiquidToast, 0, Kind::Group, {free.x + (free.w - width) / 2, y, width, 33}, 16, status};
         toast.font_size = 13;
         toast.align = ui::Align::Center;
         toast.hit_test = [](auto, auto) { return false; };
         toast.paint = [this](auto& p, Box b) {
-            auto colors = ui::palette(scene().theme());
-            auto tint = colors.panel;
-            tint.a = .9f;
-            p.box(b, tint, b.h / 2, colors.edge, 1);
-            p.text(b.inset(5), status, colors.ink, 12.5f, ui::Align::Center);
+            p.capsule(b, ui::palette(scene().theme()).panel);
+            p.text(b.inset(5), status, ui::caption_ink(scene().theme()), 12.5f, ui::Align::Center);
         };
         put(std::move(toast));
     }

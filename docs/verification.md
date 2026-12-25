@@ -21,6 +21,7 @@ The brush case compares ordered curve data, effective widths and the rendered pi
 | --- | --- |
 | Create a cut, transfer compressed tiles, compare concurrent reads, switch drawings, undo and reopen | [retas_studio_project](../tests/studio/project.cpp) |
 | Import an active SUT variant, pressure curve, dual subtool and embedded monochrome, gray and RGB materials | [retas_studio_sut](../tests/studio/sut.cpp) |
+| Retained drawing history, exact replay and undo branching | [retas_studio_drawing_history](../tests/studio/drawing_history.cpp) |
 | Editable brush ink, pressure, material effects and DGA attachments | [retas_studio_ink](../tests/studio/ink.cpp) |
 | Planar storage, sampling coordinates, nearest-site weights against exhaustive search and cancellation | [retas_studio_pixels](../tests/studio/pixels.cpp) |
 | Exact rotated tip coverage, curve composition, cache refresh and reload | [retas_studio_brush_cache](../tests/studio/brush_cache.cpp) |

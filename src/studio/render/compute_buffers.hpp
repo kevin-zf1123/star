@@ -20,7 +20,19 @@ template <class T> T check(T value) {
         throw std::runtime_error(SDL_GetError());
     return value;
 }
+// Metal device setup can allocate SDL's per-thread error buffer even on
+// success. Our workers use std::thread and std::async, outside SDL's wrapper.
+inline void register_worker_cleanup() {
+    if (SDL_IsMainThread())
+        return;
+    struct Cleanup {
+        ~Cleanup() { SDL_CleanupTLS(); }
+    };
+    static thread_local Cleanup cleanup;
+    (void)cleanup;
+}
 inline Device create_device() {
+    register_worker_cleanup();
     struct Properties {
         SDL_PropertiesID id = check(SDL_CreateProperties());
         ~Properties() { SDL_DestroyProperties(id); }
@@ -42,7 +54,10 @@ inline Device create_device() {
 struct Command {
     SDL_GPUDevice* device;
     SDL_GPUCommandBuffer* cmd;
-    explicit Command(SDL_GPUDevice* d) : device(d), cmd(check(SDL_AcquireGPUCommandBuffer(d))) {}
+    explicit Command(SDL_GPUDevice* d) : device(d) {
+        register_worker_cleanup();
+        cmd = check(SDL_AcquireGPUCommandBuffer(d));
+    }
     ~Command() {
         if (cmd)
             SDL_CancelGPUCommandBuffer(cmd);
