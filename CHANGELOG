@@ -1,3 +1,7 @@
+STAR 0.6.2
+
+- In compact mode, an open panel stays visible while its orb docks or slides toward the edge. Once the orb retracts, the panel frees its space. Hover to bring the orb and panel back, then move into the panel to keep it open.
+
 STAR 0.6.1
 
 - Keep Stylos filmstrip tabs aligned with project directories, including inside ZIP and STAR packages. Same-named tracks from different folders stay separate.

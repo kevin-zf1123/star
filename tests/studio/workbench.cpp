@@ -4551,16 +4551,106 @@ struct Run {
         auto showing_timeline = [&] {
             return std::ranges::any_of(a.liquid.strips, [=](const auto& strip) { return strip.id == timing; });
         };
-        require(a.liquid.panel_homes.contains(layer_orb) && showing_timeline(),
-                "missing open edge panel before folding");
+        auto showing_layers = [&] {
+            return a.liquid.panel_homes.contains(layer_orb) && a.liquid.panel_frames.contains(layer_orb) &&
+                   a.panels.control(layer_orb, 27201).has_value();
+        };
+        auto tick = [&](Clock::time_point now) {
+            a.update_liquid(now);
+            if (a.rebuild)
+                layout();
+        };
+        auto& layer_pose = a.liquid.poses.at(layer_orb);
+        const auto reduce = std::exchange(a.preferences_.liquid.reduce_motion, false);
+        pointer(Input::Move, Device::Mouse, centre);
+        tick(Clock::now() + 1s);
+        require(showing_layers() && showing_timeline(), "missing open edge panel before folding");
+        // An idle interval before the key press is not part of the fold.
+        layer_pose.last = a.liquid.poses.at(timing).last = Clock::now() - 1s;
         key(Key::Tab);
-        require(a.liquid.fold_edges && !a.liquid.menu && !a.liquid.panel_homes.contains(layer_orb) &&
-                    !showing_timeline() && !a.panels.control(layer_orb, 27201) &&
-                    a.panels.layout.orbs.at(layer_orb).open,
+        require(a.liquid.fold_edges && !a.liquid.menu && showing_layers() && showing_timeline(),
+                "connecting to the edge prematurely closed the panel");
+        const auto start = layer_pose.last;
+        tick(start + 55ms);
+        require(layer_pose.submerged > .25f && layer_pose.submerged < .9f && showing_layers() && showing_timeline(),
+                "partially submerged orbs dropped their panels");
+        tick(start + 500ms);
+        require(layer_pose.submerged > .98f && !a.liquid.panel_homes.contains(layer_orb) && !showing_timeline() &&
+                    !a.panels.control(layer_orb, 27201) && a.panels.layout.orbs.at(layer_orb).open,
                 "tucked panel retained its controls, pressure box or lost its saved state");
+        const P rim{a.liquid.walls.x + a.liquid.walls.w - 2, layer_pose.anchor.y};
+        pointer(Input::Move, Device::Mouse, rim);
+        tick(layer_pose.last + 40ms);
+        require(layer_pose.submerged > .25f && !showing_layers(), "panel returned before the orb emerged");
+        tick(start + 1s);
+        require(layer_pose.submerged < .1f && showing_layers() && !showing_timeline(),
+                "hover did not restore the expanded panel of just the revealed orb");
+        const auto frame = a.liquid.panel_frames.at(layer_orb);
+        pointer(Input::Move, Device::Mouse, center(s().bounds(frame)));
+        tick(start + 2s);
+        require(showing_layers() && layer_pose.submerged < .1f, "pointer inside an open panel let its orb sink");
+        pointer(Input::Move, Device::Mouse, centre);
+        tick(start + 2250ms);
+        tick(start + 2305ms);
+        require(showing_layers() && layer_pose.submerged > .25f, "panel disappeared at the start of a second fold");
+        pointer(Input::Move, Device::Mouse, rim);
+        tick(start + 2450ms);
+        require(showing_layers() && layer_pose.submerged < .1f, "a reversed fold left the panel hidden");
+        pointer(Input::Move, Device::Mouse, centre);
+        tick(start + 3s);
+        require(!showing_layers() && !showing_timeline(), "leaving the panel failed to retract it");
+        for (auto device : {Device::Touch, Device::Pen}) {
+            pointer(Input::Down, device, rim);
+            pointer(Input::Up, device, rim);
+            tick(start + (device == Device::Touch ? 4s : 7s));
+            require(a.liquid.recalled == layer_orb && showing_layers() && !a.gesture,
+                    "direct recall did not restore the folded panel");
+            pointer(Input::Down, device, centre);
+            pointer(Input::Cancel, device, centre);
+            tick(start + (device == Device::Touch ? 5s : 8s));
+            require(!a.liquid.recalled && !showing_layers(), "outside press did not release a recalled panel");
+        }
         key(Key::Tab);
-        require(a.liquid.panel_homes.contains(layer_orb) && showing_timeline() && a.panels.control(layer_orb, 27201),
-                "edge panel did not return with its owner");
+        tick(start + 9s);
+        require(showing_layers() && showing_timeline(), "edge panel did not return with its owner");
+        a.preferences_.liquid.reduce_motion = true;
+        a.liquid.displaced[layer_orb] = {-90, 0};
+        key(Key::Tab);
+        require(!showing_layers() && !showing_timeline(), "reduced-motion fold waited for a nonexistent animation");
+        key(Key::Tab);
+        require(showing_layers() && showing_timeline(), "reduced-motion unfold left panels hidden");
+        a.preferences_.liquid.reduce_motion = false;
+        const auto pager = a.add_quick_orb(OrbRole::TrackPager, centre, timing);
+        auto& layer_anchor = a.panels.layout.orbs.at(layer_orb);
+        layer_anchor.relative = {.67f, .25f};
+        layout();
+        require(a.liquid.pages.handles.contains(pager), "missing attached flipper before folding");
+        key(Key::Tab);
+        const auto begin = layer_pose.last;
+        tick(begin + 55ms);
+        require(a.liquid.pages.handles.contains(pager), "attached flipper disappeared before its owner folded");
+        tick(begin + 1s);
+        require(!a.liquid.pages.handles.contains(pager) && showing_layers(),
+                "edge fold hid an interior panel or left its attached flipper open");
+        const auto grip = center(s().bounds(a.liquid.handles.at(layer_orb)));
+        const P wall{a.liquid.walls.x + a.liquid.walls.w - 2, grip.y};
+        pointer(Input::Down, Device::Mouse, grip);
+        require(a.liquid.contact && a.liquid.contact->view == layer_orb, "failed to grab the open layer orb");
+        pointer(Input::Move, Device::Mouse, wall);
+        pointer(Input::Up, Device::Mouse, wall);
+        layout();
+        tick(begin + 2s);
+        require(layer_anchor.relative.x == 1 && showing_layers() && layer_pose.submerged < .1f,
+                "dragging an open orb onto a previously folded edge lost the panel under the pointer");
+        const auto& host = a.liquid.poses.at(timing);
+        pointer(Input::Move, Device::Mouse, {wall.x, host.anchor.y});
+        tick(begin + 3s);
+        require(a.liquid.pages.handles.contains(pager), "hover did not restore the attached flipper");
+        pointer(Input::Move, Device::Mouse, center(s().bounds(a.liquid.pages.handles.at(pager))));
+        tick(begin + 4s);
+        require(a.liquid.pages.handles.contains(pager), "moving into the attached flipper hid it");
+        key(Key::Tab);
+        a.preferences_.liquid.reduce_motion = reduce;
         a.set_compact(false);
         layout();
     }

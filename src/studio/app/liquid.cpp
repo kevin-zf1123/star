@@ -175,6 +175,17 @@ float edge_fold(App& a, Id view, DropPose& pose, const OrbPlacement& orb, Clock:
     auto n = wall_normal(l.free, at, r);
     if (n == P{})
         return 0;
+    // Keep the owner out while crossing the gap, working in its panel, or
+    // dragging a captured control beyond the bounds of the panel.
+    if (auto it = l.panel_frames.find(view); it != l.panel_frames.end() && a.scene().contains(it->second)) {
+        const auto frame = it->second;
+        for (auto id = a.scene().captured(); id && a.scene().contains(id); id = a.scene().get(id).parent)
+            if (id == frame)
+                return 0;
+        if (a.view_pointer && !a.pointer_surface && !a.scene().modal() && !a.gesture && !a.helper_drag &&
+            a.scene().bounds(frame).contains(*a.view_pointer))
+            pose.stay_out = now + 260ms;
+    }
     if (now < pose.stay_out && !a.view_pointer)
         return 0;
     if (a.view_pointer && !a.pointer_surface && !a.scene().modal() && !a.gesture && !a.helper_drag) {
@@ -322,6 +333,12 @@ bool DropPose::advance(Clock::time_point now, Box safe, Box walls, const OrbPlac
         spring(adhesion.x, velocity.x, next.x, dt, 21, 20);
         spring(adhesion.y, velocity.y, next.y, dt, 21, 20);
     }
+    // At 98% travel the eased cap is within a fraction of a point of the
+    // rim. Keep the last panel state between the two ends of the stroke.
+    if (normal == P{} || submerged <= .10f)
+        panel_tucked = false;
+    else if (submerged >= .98f && fold >= .98f)
+        panel_tucked = true;
     if (!first && prior_fold == submerged && prev.x == adhesion.x && prev.y == adhesion.y && old == direction &&
         at.x == anchor.x && at.y == anchor.y && r == radius && outer == walls)
         return false;
@@ -480,8 +497,13 @@ void App::toggle_top_menu() {
     liquid.recalled = 0;
     liquid.reveal_contact.reset();
     liquid.fold_edges = !liquid.menu;
-    for (auto& [_, pose] : liquid.poses)
+    const auto now = Clock::now();
+    for (auto& [_, pose] : liquid.poses) {
         pose.stay_out = {};
+        // Start at the toggle, even after a long interval between UI frames.
+        if (pose.last != Clock::time_point{})
+            pose.last = now;
+    }
     refresh_modifier_pad(true);
     rebuild = true;
 }
@@ -815,7 +837,15 @@ void App::update_liquid(Clock::time_point now) {
             }
             auto o = displayed_orb(view);
             auto fold = edge_fold(*this, view, pose, o, now);
-            if (!pose.advance(now, liquid.free, liquid.walls, o, preferences_.liquid.reduce_motion, fold))
+            const auto tucked = pose.panel_tucked;
+            const auto changed =
+                pose.advance(now, liquid.free, liquid.walls, o, preferences_.liquid.reduce_motion, fold);
+            if (tucked != pose.panel_tucked &&
+                (o.open || std::ranges::any_of(panels.layout.orbs, [view](const auto& item) {
+                     return item.second.open && item.second.attached == view;
+                 })))
+                rebuild = true;
+            if (!changed)
                 continue;
             scene().set_bounds(widget, pose.contour.bounds());
             scene().invalidate(widget);
@@ -1487,14 +1517,25 @@ void App::liquid_workspace(Box screen) {
     const auto now = Clock::now();
     const bool show_arcs = has_pen_arcs();
     auto& strips = liquid.strips;
-    // Keep the saved open state. Omit the panel itself, its hit targets
-    // and its reservation until the owning edge control returns.
+    // Sample the animated pose before reserving space. The same decision
+    // governs the strip, its controls and the floating layout obstacles.
+    for (auto id : order) {
+        const auto& home = desk.orbs.at(id);
+        if (home.pager())
+            continue;
+        auto& pose = liquid.poses[id];
+        // With motion disabled pressure releases the displacement in this
+        // same layout. Sample the saved edge position before placing panels.
+        const bool instant_edge = preferences_.liquid.reduce_motion && liquid.fold_edges &&
+                                  wall_normal(free, orb_point(free, home), radius(free, home.radius)) != P{};
+        auto o = instant_edge ? home : displayed_orb(id);
+        pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion, edge_fold(*this, id, pose, o, now));
+    }
     auto tucked = [&](Id id) {
-        auto& orb = desk.orbs.at(id);
-        auto owner = orb.attached && desk.orbs.contains(orb.attached) ? orb.attached : id;
-        const auto& anchor = desk.orbs.at(owner);
-        return liquid.fold_edges && liquid.recalled != owner && !liquid.flights.contains(owner) &&
-               wall_normal(free, orb_point(free, anchor), radius(free, anchor.radius)) != P{};
+        const auto& orb = desk.orbs.at(id);
+        const auto owner = orb.pager() ? orb.attached : id;
+        auto pose = liquid.poses.find(owner);
+        return pose != liquid.poses.end() && pose->second.panel_tucked;
     };
     std::erase_if(liquid.displaced, [&](const auto& pair) {
         if (desk.orbs.contains(pair.first))
@@ -1541,20 +1582,23 @@ void App::liquid_workspace(Box screen) {
         liquid.window_tick = now;
     for (auto id : order) {
         const auto kind = desk.panels.at(id).kind;
-        auto& pose = liquid.poses[id];
         auto o = displayed_orb(id);
-        pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion, edge_fold(*this, id, pose, o, now));
         if (o.pager()) {
-            if (!o.open || tucked(id) || (o.attached && desk.orbs.at(o.attached).open))
-                continue;
-            if (o.open) {
-                if (!motion)
-                    pager_control(id, z);
-                continue;
+            if (liquid.panel_homes.contains(id)) {
+                pager_control(id, z);
+                if (o.attached)
+                    liquid.panel_frames[o.attached] = liquid.pages.handles.at(id);
             }
+            continue;
         }
+        auto& pose = liquid.poses.at(id);
+        // Compact pressure can move a handle immediately on first layout
+        // or with reduced motion. Keep its hit contour at the new position.
+        if (orb_point(free, o) != pose.anchor)
+            pose.advance(now, free, liquid.walls, o, preferences_.liquid.reduce_motion,
+                         edge_fold(*this, id, pose, o, now));
         const auto r = pose.contour.bounds();
-        if (o.open && !tucked(id) && kind != Panel::Timing && kind != Panel::Tools && kind != Panel::Commands) {
+        if (liquid.panel_homes.contains(id)) {
             auto b = liquid.panel_homes.at(id);
             const auto offset = liquid.windows.displacement(id);
             b.x += offset.x;

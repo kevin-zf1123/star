@@ -96,6 +96,7 @@ struct DropPose {
     ui::Point anchor{}, adhesion{}, velocity{};
     float direction{}, turn{}, radius{};
     float submerged{}, sink_speed{};
+    bool panel_tucked{};  // Hysteresis belongs to the animated pose, not the saved open flag.
     Clock::time_point stay_out{};
     ui::Contour contour;
     ui::Rect outer{};
