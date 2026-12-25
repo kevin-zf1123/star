@@ -267,6 +267,8 @@ void App::ring_overlay() {
     overlay.paint = [this](auto& p, auto r) { ring_paint(p, r); };
     overlay.on_event = [this](auto&, auto, const auto& e) { ring_input(e); };
     put(std::move(overlay));
+    if (liquid.ring && liquid.ring->kind == RingKind::Add)
+        paper_loop.controls.push_back(LiquidRing);
 }
 namespace {
 Box favorite_button(const Ring& r, bool next) {
@@ -395,17 +397,31 @@ void App::ring_paint(ui::Painter& p, Box) {
 }
 void App::top_menu() {
     auto area = liquid.safe;
-    const bool large = area.w >= 800, medium = area.w >= 626;
-    const int count = large ? 17 : medium ? 14 : 12;
-    const float pitch = std::min(65.f, (area.w - 18) / count);
-    const float width = pitch * count + 18;
+    const bool custom =
+        panels.layout.bars.main.has_value() || (command_ui.editor && command_ui.editor->bar == BarTarget::Main);
+    constexpr int count = 17;
+    const float pitch = std::clamp((area.w - 18) / count, 46.f, 65.f);
+    const float width = std::min(area.w, pitch * count + 18);
     Widget pane{TopMenu, 0, Kind::Panel, {area.x + (area.w - width) / 2, area.y, width, 62}, 18};
     pane.translucent = preferences_.placement != GlassPlacement::Off;
     pane.radius = 27;
     put(pane);
+    // The exit and retract controls stay reachable even at phone widths.
+    // All other actions keep their touch targets and can scroll under them.
     int n = 0;
+    Id track = TopMenu;
+    const float length = std::max(1.f, width - 18 - 2 * pitch);
+    if (!custom) {
+        BarInteraction::Rail rail;
+        rail.fixed = true;
+        rail.step = pitch;
+        track = bar_scroller(rail, TopMenu, {9, 4, length, 54}, pitch * (count - 2));
+        command_ui.rails.push_back(std::move(rail));
+    }
     auto tool = [&](Id id, Glyph image, std::string caption, auto cmd, bool enabled = true, bool selected = false) {
-        Widget w{id, TopMenu, Kind::Button, {9 + pitch * n++, 4, pitch - 2, 54}};
+        const bool pinned = id == LiquidExit || id == 110;
+        float x = pinned ? width - 9 - (id == 110 ? 1 : 2) * pitch : (custom ? 9.f : 0.f) + pitch * n++;
+        Widget w{id, pinned ? TopMenu : track, Kind::Button, {x, (pinned || custom) ? 4.f : 0.f, pitch - 2, 54}};
         w.accessible_name = w.tip = caption;
         w.plain = true;
         w.radius = 20;
@@ -424,69 +440,75 @@ void App::top_menu() {
             auto ink = selected ? c.on_accent : c.ink;
             if (!enabled)
                 ink.a = .35f;
-            glyph(p, {b.x, b.y + 1, b.w, 30}, image, ink, 21);
+            const Box icon{b.x, b.y + 1, b.w, 30};
+            if (image == Glyph::Play)
+                playback_icon(p, icon, ink, 21);
+            else
+                glyph(p, icon, image, ink, 21);
             p.text({b.x + 1, b.y + 30, b.w - 2, 19}, caption, ink, 11, ui::Align::Center);
         };
         put(std::move(w));
+        if (image == Glyph::Play)
+            paper_loop.controls.push_back(id);
     };
     const auto* d = !file_view.open && project.editable() ? project.active().document.get() : nullptr;
     auto* sheet = project.sheet();
     bool writing = cut.job.valid() || opening.valid() || this->writing();
     const bool editing = xview.open && !motion;
     tool(HomeButton, Glyph::Home, tr("home.title"), [this] { show_home(); }, !opening.valid());
-    tool(
-        23718, Glyph::File, tr("files.tab"), [this] { show_files(!file_view.open); }, file_mode_available(),
-        file_view.open);
-    tool(ProjectMenu, Glyph::Folder, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
-    tool(104, Glyph::Save, tr("top.save"), [this] { save_all(); }, !writing);
-    if (large) {
-        auto menu = export_menu(!writing);
+    if (custom) {
+        command_strip(BarTarget::Main, TopMenu, {9 + pitch, 4, std::max(1.f, length - pitch), 54});
+    } else {
         tool(
-            CompactExport, Glyph::ExportOut, tr("top.export"),
-            [this, items = std::move(menu.children)] { command_menu(CompactExport, items); }, menu.enabled);
-    }
-    tool(
-        105, Glyph::Undo, tr("top.undo"),
-        [this, editing] {
-            if (editing)
-                sheet_history(false);
-            else
-                command(RETAS_UNDO);
-        },
-        !motion && (editing ? sheet && sheet->can_undo() : can_replay(false)));
-    tool(
-        106, Glyph::Redo, tr("top.redo"),
-        [this, editing] {
-            if (editing)
-                sheet_history(true);
-            else
-                command(RETAS_REDO);
-        },
-        !motion && (editing ? sheet && sheet->can_redo() : can_replay(true)));
-    if (medium) {
-        tool(14811, Glyph::Back, tr("top.previous"), [this] { step(-1); }, sheet);
-        tool(14812, Glyph::Forward, tr("top.next"), [this] { step(1); }, sheet);
-    }
-    tool(
-        14813, Glyph::Sheet, tr(editing ? "xsheet.to_paper" : "xsheet.title"), [this] { toggle_sheet(); },
-        project.has_sheet_view(), editing);
-    if (large)
+            23718, Glyph::File, tr("files.tab"), [this] { show_files(!file_view.open); }, file_mode_available(),
+            file_view.open);
+        tool(ProjectMenu, Glyph::Folder, tr("cut.project"), [this] { cut_page(CutPage::Menu); });
+        tool(104, Glyph::Save, tr("top.save"), [this] { save_all(); }, !writing);
+        {
+            auto menu = export_menu(!writing);
+            tool(
+                CompactExport, Glyph::ExportOut, tr("top.export"),
+                [this, items = std::move(menu.children)] { command_menu(CompactExport, items); }, menu.enabled);
+        }
+        tool(
+            105, Glyph::Undo, tr("top.undo"),
+            [this, editing] {
+                if (editing)
+                    sheet_history(false);
+                else
+                    command(RETAS_UNDO);
+            },
+            !motion && (editing ? sheet && sheet->can_undo() : can_replay(false)));
+        tool(
+            106, Glyph::Redo, tr("top.redo"),
+            [this, editing] {
+                if (editing)
+                    sheet_history(true);
+                else
+                    command(RETAS_REDO);
+            },
+            !motion && (editing ? sheet && sheet->can_redo() : can_replay(true)));
+        {
+            tool(14811, Glyph::Back, tr("top.previous"), [this] { step(-1); }, sheet);
+            tool(14812, Glyph::Forward, tr("top.next"), [this] { step(1); }, sheet);
+        }
+        tool(
+            14813, Glyph::Sheet, tr(editing ? "xsheet.to_paper" : "xsheet.title"), [this] { toggle_sheet(); },
+            project.has_sheet_view(), editing);
         tool(
             14814, Glyph::Timeline, tr("dialogs.timeline"), [this] { show_panel(Panel::Timing, true); },
             sheet && !editing);
-    tool(
-        14815, playing ? Glyph::Pause : Glyph::Play, tr(playing ? "top.pause" : "top.play"),
-        [this] { motion_toggle(); }, sheet, motion);
-    tool(
-        108, Glyph::Add, tr("top.add"),
-        [this] {
-            auto s = liquid.safe;
-            show_ring(0, {s.x + s.w * .5f, s.y + 76}, RingKind::Add);
-        },
-        !editing);
-    if (large)
+        tool(14815, Glyph::Play, tr(playing ? "top.pause" : "top.play"), [this] { motion_toggle(); }, sheet, motion);
+        tool(
+            108, Glyph::Add, tr("top.add"),
+            [this] {
+                auto s = liquid.safe;
+                show_ring(0, {s.x + s.w * .5f, s.y + 76}, RingKind::Add);
+            },
+            !editing);
         tool(25808, Glyph::Brush, tr("toolIO.short"), [this] { open_tool_manager(); }, !motion);
-    tool(109, Glyph::Settings, tr("top.settings"), [this] { modal_settings = true; });
+        tool(109, Glyph::Settings, tr("top.settings"), [this] { modal_settings = true; });
+    }
     tool(LiquidExit, Glyph::Layout, tr("top.workspace"), [this] { set_compact(false); });
     tool(110, Glyph::Close, tr("liquid.retract"), [this] {
         liquid.menu = false;

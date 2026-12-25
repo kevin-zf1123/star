@@ -1,4 +1,5 @@
 #include "retas/capacity.hpp"
+#include "../../canvas/selection_mix.hpp"
 #include "retas/raster_stroke_session.hpp"
 #include "retas/numeric.hpp"
 #include "retas/eraser_pixels.hpp"
@@ -92,6 +93,22 @@ RasterStrokeSession::RasterStrokeSession(Raster source, RasterStrokeRuntime runt
         (void)raster_stroke_mix_pixel({}, color_, source_.depth == 64 ? 64 : 32, runtime_.terminal, 0);
     } else
         throw std::invalid_argument("Unsupported raster stroke sink");
+}
+
+// Keep the unmasked accumulation for the next packet. Both preview and
+// commit see the same interpolation, including a retracting sampled tail.
+bool RasterStrokeSession::publish_stroke(Raster&& raw, const RasterStrokeSessionResult& result) {
+    bool changed = changed_;
+    if (result.changed && selection_ && selection_->fractional() && source_.can_edit()) {
+        Raster preview = selected_result_ ? *selected_result_ : source_;
+        canvas::resolve_selection(preview, source_, raw, result.dirty,
+                                  [&](int x, int y) { return selection_->coverage(x, y); });
+        changed = stroke_differs(source_, preview, result.dirty);
+        selected_result_ = std::move(preview);
+    } else if (result.changed)
+        changed = stroke_differs(source_, raw, result.dirty);
+    scratch_ = std::move(raw);
+    return changed;
 }
 
 RasterStrokePixelResult RasterStrokeSession::composite(Raster& target, const Raster& coverage, Rect coverage_dirty,
@@ -354,9 +371,8 @@ RasterStrokeSessionResult RasterStrokeSession::advance(Point point, double press
             result.changed = copied.changed;
             result.dirty = copied.dirty;
         }
-        const bool net_changed = result.changed ? stroke_differs(source_, staged, result.dirty) : changed_;
         static_assert(std::is_nothrow_move_assignable_v<Raster>);
-        scratch_ = std::move(staged);
+        const bool net_changed = publish_stroke(std::move(staged), result);
         coverage_ = std::move(coverage);
         coverage_dirty_ = coverage_dirty;
         progress_ = candidate;

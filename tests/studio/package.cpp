@@ -398,10 +398,14 @@ void zip_autosave(const fs::path& tmp, const fs::path& source, const Bytes& shee
     auto p = Project::open(file);
     require(p.packed() && p.source_path() == fs::canonical(file) && read_file(file) == original,
             "opening a ZIP should attach to the original without changing it");
+    require(!p.work_time_ms(), "old ZIP should start at zero");
+    p.add_work_time(4'367'145);
     require(set_exposure(*p.sheet(), bank, 0, 4, {Mark::Blank, {}}, p.encoding()), "change exposure in ZIP");
     auto save = SessionArchive::save(p, {}, session, true).get();
     require(save.published && save.package && save.error.empty() && SessionArchive::finish(p, save), "ZIP autosave");
     auto restored = SessionArchive::read(session);
+    require(Project::open(file).work_time_ms() == 4'367'145 && restored.project.work_time_ms() == 4'367'145,
+            "ZIP time was lost or counted twice on recovery");
     require(!restored.external_change && restored.project.source_path() == fs::canonical(file) &&
                 encode_score(restored.project.sheet()->data()) == encode_score(p.sheet()->data()) &&
                 read_file(restored.project.root() / "notes.txt") == keep && !fs::exists(tmp / "received.star"),
@@ -442,8 +446,10 @@ void round_trip(const fs::path& tmp, const fs::path& source, const Bytes& sheet)
     require(p.seek(bank, 0, 0), "unresolved original drawing");
     const std::array<VectorBrushStrokeSample, 3> samples{{{{4, 5}, .3}, {{13, 15}, 1}, {{38, 17}, .7}}};
     require(p.stroke(p.key(p.active_id()), {}, 0xffff000000000000ull, samples), "draw in imported project");
+    p.add_work_time(1'237);
     p.save(p.active_id(), p.active().document->path);
     auto saved = Project::open(path);
+    require(saved.work_time_ms() == 1'237, "nested ZIP member save lost time");
     validate(saved);
     require(saved.seek(bank, 0, 0) &&
                 vector_line_plane_references(*saved.active().document->data.active_plane()).size() == 1,
@@ -487,6 +493,14 @@ int main(int argc, char** argv) {
         const auto source = tmp.path / "source";
         p.finish_cut(p.publish_cut(source, bank, true).get());
         auto sheet = read_file(p.sheet_path());
+        p.add_work_time(10'800'999);
+        const auto star = tmp.path / "clock.star";
+        p.publish_cut(star, bank).get();
+        auto packed = Project::open(star);
+        require(packed.work_time_ms() == 10'800'999, "working time did not travel with the STAR delivery");
+        packed.add_work_time(17);
+        packed.finish_cut(packed.publish_cut(star, bank, true).get());
+        require(Project::open(star).work_time_ms() == 10'801'016, "STAR overwrite lost time");
         name_rules(tmp.path, sheet);
         dot_artwork(tmp.path, sheet);
         legacy_zip(tmp.path, source, sheet);

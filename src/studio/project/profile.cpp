@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -76,6 +77,9 @@ ProjectMetadata ProjectMetadata::read(const fs::path& file) {
         require(!bytes.empty());
         meta.original_.assign(bytes.begin(), bytes.end());
         auto root = load_map(meta.original_);
+        if (auto it = root.find("workTimeMs"); it != root.end() && it->is_number_integer() &&
+                                               (!it->is_number_unsigned() || it->get<std::uint64_t>() <= INT64_MAX))
+            meta.work_time_ms_ = std::max<std::int64_t>(0, it->get<std::int64_t>());
         if (root.contains("timelines"))
             meta.timelines_ = root.at("timelines").get_binary();
         if (auto edits = root.find("pictureEdits"); edits != root.end())
@@ -210,6 +214,38 @@ bool ProjectMetadata::remap_files(const std::map<std::string, std::string>& file
         original_ = Json::to_msgpack(root);
     return changed;
 }
+// Single drawing and sheet saves can finish out of order. Only advance the
+// clock. Keep every other field from the last published cut, including
+// unknown keys, and reject a conflicting edit by a different writer.
+void ProjectMetadata::write_time(const fs::path& output) {
+    static std::mutex writers[32];
+    const std::lock_guard lock(writers[fs::hash_value(path_) % std::size(writers)]);
+    auto disk = read(path_);
+    if (!error_.empty() || !disk.error_.empty() || (!original_.empty() && disk.original_.empty()))
+        throw std::runtime_error("timing.fileConflict");
+    auto map = load_map(disk.original_);
+    if (disk.original_ != original_) {
+        auto expected = load_map(original_);
+        expected["application"] = "RETAS Studio Rebuild";
+        expected.erase("workTimeMs");
+        map.erase("workTimeMs");
+        if (map != expected)
+            throw std::runtime_error("timing.fileConflict");
+    }
+    if (disk.work_time_ms_ >= work_time_ms_) {
+        *this = std::move(disk);
+        return;
+    }
+    map["application"] = "RETAS Studio Rebuild";
+    map["workTimeMs"] = work_time_ms_;
+    auto next = Json::to_msgpack(map);
+    Bytes before;
+    if (output == path_)
+        before.assign(disk.original_.begin(), disk.original_.end());
+    storage_detail::write_matching(output, next, before.empty() ? nullptr : &before);
+    original_ = std::move(next);
+}
+
 void ProjectMetadata::write(const fs::path& file, const ColorProfile& profile) {
     write(file, profile, bindings_);
 }
@@ -223,6 +259,8 @@ void ProjectMetadata::write(const fs::path& file, const ColorProfile& profile, s
         throw std::invalid_argument("Choose a regular metadata file");
     auto root = load_map(error_.empty() ? original_ : ICC{});
     root["application"] = "RETAS Studio Rebuild";
+    if (work_time_ms_ > 0)
+        root["workTimeMs"] = work_time_ms_;
     if (picture_edits_.empty())
         root.erase("pictureEdits");
     else

@@ -44,7 +44,11 @@ final class RSUITests: XCTestCase {
         case layerBlend = 25602, layerReference = 25604, layerDraft = 25605
         case addMask = 25613, editMask = 25616, dropMask = 25620
         case timeline = 14814, playbackOptions = 214
-        case timelinePreview = 27901, timelineEdit = 27902, applyWorkspace = 27903
+        case timelineMode = 27901, applyWorkspace = 27903
+        case customizeBar = 41120, customizeSelection = 41121
+        case closeCommandBar = 41126, commandDivider = 41131, commandColor = 41132
+        case commandRemove = 41138, restoreCommands = 41139
+        case keyboardSettings = 117
         case paperEye = 23761, paperOpacity = 23762, paperPercent = 23763
         case zoom = 20740, span = 20741, playView = 20742
         case first = 853, last = 854, startPlay = 863, playScope = 21733, hint = 861
@@ -675,7 +679,7 @@ final class RSUITests: XCTestCase {
                 .withOffset(CGVector(dx: 0, dy: y)).tap()
         }
         ready(.undo, enabled: false)
-        edit(313) // Select all
+        edit(373) // Select all
         ready(.undo)
         edit(135) // Copy
         ready(.undo).tap()
@@ -692,6 +696,67 @@ final class RSUITests: XCTestCase {
         }
     }
 
+    func testHoldAndScrollCommandBar() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        ready(.compactExit).tap()
+        let save = ready(.save)
+        let target = ready(.paper).coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.62))
+        save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.74, thenDragTo: target)
+        XCTAssertTrue(item(.save).waitForNonExistence(timeout: 4))
+        ready(.customizeBar).tap()
+        ready(.restoreCommands).tap()
+        for _ in 0..<8 {
+            ready(.commandColor).tap()
+        }
+        ready(.closeCommandBar).tap()
+
+        let next = app.buttons["Next commands"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 4))
+        let previous = app.buttons["Previous commands"].firstMatch
+        XCTAssertFalse(previous.isEnabled)
+        let start = ready(.customizeBar).coordinate(withNormalizedOffset: CGVector(dx: -3, dy: 0.5))
+        start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: -104, dy: 0)))
+        XCTAssertTrue(previous.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        ready(.customizeBar).tap()
+        ready(.restoreCommands).tap()
+        ready(.closeCommandBar).tap()
+        XCTAssertTrue(ready(.save).isHittable)
+    }
+
+    func testCommandAndSelectionBars() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        ready(.compactExit).tap()
+        ready(.customizeBar).tap()
+        ready(.commandDivider).tap()
+        ready(.commandColor).tap()
+        ready(.commandRemove).tap()
+        ready(.restoreCommands).tap()
+        ready(.closeCommandBar).tap()
+        let edit = app.buttons["Edit"].firstMatch
+        edit.tap()
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            .withOffset(CGVector(dx: 0, dy: 373)).tap()
+        ready(.customizeSelection).tap()
+        ready(.commandColor).tap()
+        ready(.commandRemove)
+        let record = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        record.name = "Selection command palette"
+        record.lifetime = .keepAlways
+        add(record)
+        ready(.restoreCommands).tap()
+        ready(.closeCommandBar).tap()
+        ready(.customizeSelection)
+        ready(.undo).tap()
+        XCTAssertTrue(item(.customizeSelection).waitForNonExistence(timeout: 4))
+    }
+
     func testHardwareKeysInEditors() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -703,8 +768,12 @@ final class RSUITests: XCTestCase {
                 ready(.layerProperties).tap()
                 ready(.layerName).tap()
             } else {
-                let button = app.buttons["Shortcuts & modifiers"].firstMatch
-                (button.exists ? button : app.buttons["Shortcuts"].firstMatch).tap()
+                let button = item(.keyboardSettings)
+                if !button.exists || !button.isHittable {
+                    ready(.customizeBar).coordinate(withNormalizedOffset: CGVector(dx: -2.4, dy: 0.5))
+                        .press(forDuration: 0.05, thenDragTo: ready(.customizeBar).coordinate(withNormalizedOffset: CGVector(dx: -7, dy: 0.5)))
+                }
+                ready(.keyboardSettings).tap()
                 ready(.commandSearch).tap()
             }
             let edit = ready(rename ? .layerName : .commandQuery)
@@ -826,12 +895,18 @@ final class RSUITests: XCTestCase {
         app.launch()
         menu()
         ready(.timeline).tap()
-        let preview = ready(.timelinePreview)
-        XCTAssertTrue(preview.isSelected)
-        ready(.timelineEdit).tap()
-        XCTAssertTrue(ready(.timelineEdit).isSelected)
-        ready(.timelinePreview).tap()
-        XCTAssertTrue(ready(.timelinePreview).isSelected)
+        let mode = ready(.timelineMode)
+        let bounds = mode.frame
+        XCTAssertEqual(mode.label, "Preview")
+        XCTAssertFalse(mode.isSelected)
+        mode.tap()
+        XCTAssertTrue(mode.wait(for: \.isSelected, toEqual: true, timeout: 3))
+        XCTAssertEqual(mode.label, "Sheet edit")
+        XCTAssertEqual(mode.frame, bounds)
+        mode.tap()
+        XCTAssertTrue(mode.wait(for: \.isSelected, toEqual: false, timeout: 3))
+        XCTAssertEqual(mode.label, "Preview")
+        XCTAssertEqual(mode.frame, bounds)
         XCTAssertTrue(ready(.applyWorkspace).isHittable)
         let eye = ready(.paperEye)
         let original = eye.label

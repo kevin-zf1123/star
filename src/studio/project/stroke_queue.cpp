@@ -1,5 +1,6 @@
 #include "retas/studio/stroke_queue.hpp"
 #include "../../tools/vector/drawing_index.hpp"
+#include "../../vector/edit/vector_clear_menu_driver.hpp"
 #include "../render/warp_gpu.hpp"
 #include "stroke_surface.hpp"
 #include <algorithm>
@@ -213,6 +214,39 @@ struct StrokeQueue::Stream {
             fail();
         }
     }
+    bool clear_lines() {
+        auto& doc = *shadow.active().document;
+        if (doc.region_selection.state != SelectionLayerState::FullPlane || !doc.data.dga)
+            throw std::invalid_argument("brush.target");
+        // The queue already holds a private snapshot and the UI owns the
+        // single undo transaction. A whole plane needs neither a spatial
+        // extraction nor the native clipboard's per-line history packet.
+        std::uint64_t storage{}, work{};
+        bool changed = false;
+        for (const auto& [i, planes] : *style.targets) {
+            auto& layer = doc.data.layers.at(i);
+            if ((layer.family != 0x22100000 && layer.family != 0x24400000) || layer.opaque ||
+                !layer.common.runtime_operable || layer.common.flags[0] || !layer.common.flags[1] ||
+                !layer.appearance.visible() || layer.appearance.group_locked || layer.appearance.lock_alpha)
+                throw std::invalid_argument("brush.target");
+            for (const auto index : planes) {
+                const auto& plane = layer.planes.at(index);
+                if (plane.opaque || plane.raster || plane.common.flags[0] || !plane.common.flags[1] ||
+                    (plane.family != 0x21210001 && plane.family != 0x21220001))
+                    throw std::invalid_argument("brush.target");
+            }
+            vector_clear_detail::admit_clear_driver_owner(layer, work, style.cancellation);
+            const auto result = vector_clear_detail::clear_driver_owner(
+                doc.data, i, {style.clear_flags, true}, doc.region_selection, false, storage, work, style.cancellation);
+            if (!result.handled || result.cancelled || !result.error.empty())
+                throw std::runtime_error(result.error.empty() ? "brush.target" : result.error);
+            if (result.storage_changed)
+                for (auto index : planes)
+                    doc.data.layers.at(i).planes.at(index).ink.reset();
+            changed |= result.storage_changed;
+        }
+        return changed;
+    }
     template <class Submit> void consume(std::deque<Packet>& input, Submit&& submit) noexcept {
         Update next;
         const auto start = Clock::now();
@@ -220,7 +254,12 @@ struct StrokeQueue::Stream {
             for (const auto& p : input) {
                 if (cancelled.load())
                     return;
-                if (!gesture) {
+                if (style.clear_selection && style.implicit_full && style.targets) {
+                    if (p.release) {
+                        next.changed = clear_lines();
+                        next.complete = true;
+                    }
+                } else if (!gesture) {
                     gesture = std::make_unique<Gesture>(shadow, style, p.sample, p.axes, surface);
                     if (!p.sample.shift)
                         before_drag = p.sample.client;
@@ -232,7 +271,7 @@ struct StrokeQueue::Stream {
                     drag(p);
                 ++received;
             }
-            if (!next.complete && !cancelled.load())
+            if (gesture && !next.complete && !cancelled.load())
                 next.patch = gesture->preview();
             next.inserted = inserted;
             queue_max =
@@ -625,17 +664,24 @@ std::unique_ptr<StrokeQueue::Contact> StrokeQueue::begin(Project& project, const
     handle->mask_ = mask_generation(*original);
     auto s = std::make_shared<Stream>();
     handle->stream_ = s;
-    prime(project, style.live_antialias);
-    s->source = worker_->target;
-    s->prepared = worker_->next_surface;
     s->surface = std::make_shared<StrokeSurface>();
-    // Snapshot the layer-specific future on the UI thread. The stamp worker
-    // reads only the shared scene after its preparation has completed.
     s->surface->defer_display = true;
-    if (style.input_path && (style.tool == Tool::FillRegion || style.tool == Tool::SelectRegion) &&
-        style.process.all_layers && !style.process.centerline)
-        s->surface->reference = s->prepared->reference;
-    s->surface->index = s->prepared->index;
+    if (style.clear_selection && style.implicit_full && style.targets) {
+        // A full vector clear has no stroke preview and consumes no drawing
+        // index. Do not queue a render of the old lines ahead of their removal.
+        discard_prepared();
+        s->source = origin(project, style.live_antialias);
+    } else {
+        prime(project, style.live_antialias);
+        s->source = worker_->target;
+        s->prepared = worker_->next_surface;
+        // Snapshot the layer-specific future on the UI thread. The stamp worker
+        // reads only the shared scene after its preparation has completed.
+        if (style.input_path && (style.tool == Tool::FillRegion || style.tool == Tool::SelectRegion) &&
+            style.process.all_layers && !style.process.centerline)
+            s->surface->reference = s->prepared->reference;
+        s->surface->index = s->prepared->index;
+    }
     s->style = style;
     s->style.cancellation = s->stop_prepare.get_token();
     s->wake = std::move(wake);
@@ -649,7 +695,10 @@ std::unique_ptr<StrokeQueue::Contact> StrokeQueue::begin(Project& project, const
                                 : original->region_selection;
     if (style.clear_selection && style.implicit_full && copy.data.active_plane()) {
         auto i = std::size_t(copy.data.current_layer);
-        mark_art(copy.data, {{i, {std::size_t(copy.data.layers[i].current_plane)}}});
+        if (style.targets)
+            mark_art(copy.data, *style.targets);
+        else
+            mark_art(copy.data, {{i, {std::size_t(copy.data.layers[i].current_plane)}}});
     }
     if (copy.region_selection.mask)
         copy.region_selection.mask = std::make_shared<BinaryMask>(*copy.region_selection.mask);

@@ -70,7 +70,7 @@ void selection_detail::copy_mask_rectangle(BinaryMask& destination, const Binary
             for (int y = top; y < b; ++y) {
                 poll();
                 for (int x = left; x < r; ++x)
-                    destination.set(x, y, source.test(x, y));
+                    destination.set_coverage(x, y, source.coverage(x, y));
             }
             // Same-coordinate Copy1's partial-width row path calls NextCursorY
             // after its final row, even for a missing source. The256-wide raw
@@ -125,6 +125,21 @@ bool RegionSelection::contains_document(int x, int y) const {
         local_y < std::numeric_limits<int>::min() || local_y > std::numeric_limits<int>::max())
         return false;
     return contains_local(int(local_x), int(local_y));
+}
+std::uint8_t RegionSelection::coverage_local(int x, int y) const noexcept {
+    if (state == SelectionLayerState::FullPlane)
+        return 255;
+    if (!active() || !bounds.contains(x, y))
+        return 0;
+    return state == SelectionLayerState::Rectangle ? 255 : mask ? mask->coverage(x, y) : 0;
+}
+std::uint8_t RegionSelection::coverage_document(int x, int y) const noexcept {
+    if (state == SelectionLayerState::FullPlane)
+        return 255;
+    const auto local_x = std::int64_t(x) - origin[0], local_y = std::int64_t(y) - origin[1];
+    if (local_x < INT32_MIN || local_x > INT32_MAX || local_y < INT32_MIN || local_y > INT32_MAX)
+        return 0;
+    return coverage_local(int(local_x), int(local_y));
 }
 Rect RegionSelection::document_bounds() const noexcept {
     const auto x = std::int64_t(bounds.x) + origin[0], y = std::int64_t(bounds.y) + origin[1];
@@ -222,7 +237,7 @@ RegionSelection move_selection(const RegionSelection& current, int page_width, i
                 if (current.mask ? current.mask->test(x, y)
                                  : current.state == SelectionLayerState::Rectangle ||
                                        current.state == SelectionLayerState::FullPlane)
-                    mask->set(x + xpad, y + ypad);
+                    mask->set_coverage(x + xpad, y + ypad, current.mask ? current.mask->coverage(x, y) : 255);
         if (current.mask)
             for (int ty = 0; ty < (size[1] + 255) / 256; ++ty)
                 for (int tx = 0; tx < (size[0] + 255) / 256; ++tx)
@@ -288,7 +303,7 @@ RegionSelection invert_selection(const RegionSelection& current, int page_width,
     const auto scan = clip(page, size[0], size[1]);
     for (int y = scan.y; y < scan.y + scan.height; ++y)
         for (int x = scan.x; x < scan.x + scan.width; ++x)
-            mask->set(x, y, !mask->test(x, y));
+            mask->set_coverage(x, y, 255 - mask->coverage(x, y));
     mask->optimize_blocks(page);
     // Optimization precedes ClrRect. Partial strip clears retain empty blocks.
     if (bl < pl)
@@ -317,6 +332,19 @@ bool RasterSelection::contains(int x, int y) const noexcept {
         return true;
     const auto mx = std::int64_t(x) + mask_offset_[0], my = std::int64_t(y) + mask_offset_[1];
     return mask_ && mx >= 0 && my >= 0 && mx < mask_->width() && my < mask_->height() && mask_->test(int(mx), int(my));
+}
+bool RasterSelection::fractional() const noexcept {
+    return masked_ && mask_ && mask_->fractional();
+}
+std::uint8_t RasterSelection::coverage(int x, int y) const noexcept {
+    if (!bounds_.contains(x, y))
+        return 0;
+    if (!masked_)
+        return 255;
+    const auto mx = std::int64_t(x) + mask_offset_[0], my = std::int64_t(y) + mask_offset_[1];
+    return mask_ && mx >= 0 && my >= 0 && mx < mask_->width() && my < mask_->height()
+               ? mask_->coverage(int(mx), int(my))
+               : 0;
 }
 bool RasterSelection::has_materialized_mask() const noexcept {
     return !masked_ || bool(mask_);
@@ -459,12 +487,12 @@ RegionSelection selection_detail::combine_mask_source(const RegionSelection& cur
                 }
             for (int y = scan.y; y < scan.y + scan.height; ++y)
                 for (int x = scan.x; x < scan.x + scan.width; ++x) {
-                    const bool incoming_bit = source.test(x, y);
-                    if (mode == SelectionCombine::Add) {
-                        if (incoming_bit)
-                            output->set(x, y);
-                    } else if (mode == SelectionCombine::Subtract ? incoming_bit : !incoming_bit)
-                        output->set(x, y, false);
+                    const auto a = output->coverage(x, y), b = source.coverage(x, y);
+                    const auto value = mode == SelectionCombine::Add         ? std::max(a, b)
+                                       : mode == SelectionCombine::Intersect ? std::min(a, b)
+                                                                             : std::max(0, int(a) - b);
+                    if (value != a)
+                        output->set_coverage(x, y, std::uint8_t(value));
                 }
             if (mode != SelectionCombine::Add)
                 output->optimize_blocks(scan);

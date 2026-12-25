@@ -75,9 +75,10 @@ struct Island {
     std::stop_token stop;
     std::vector<std::uint8_t> inside, alpha;
     Field boundary, barriers;
+    std::vector<std::uint16_t> density;
     Island(const ProcessSettings& s, Rect b, Rect doc, std::stop_token t)
         : spec(s), bounds(b), page(doc), w(b.width), h(b.height), size(std::size_t(w) * h), stop(t), inside(size),
-          alpha(size), boundary(size), barriers(size) {}
+          alpha(size), boundary(size), barriers(size), density(s.corners == 2 && s.grow > 0 ? size : 0) {}
     bool in(int x, int y) const { return unsigned(x) < unsigned(w) && unsigned(y) < unsigned(h); }
     std::size_t index(int x, int y) const { return std::size_t(y) * w + x; }
     template <class Fn> void each(Fn fn) const {
@@ -123,7 +124,7 @@ struct Island {
         return false;
     }
     void classify(const std::function<bool(int, int)>& entered, const std::function<Pixel(int, int)>& ref) {
-        const auto tolerance = std::min(254u, spec.tolerance) * 257u, high = 65535 - tolerance;
+        const auto tolerance = std::min(65534u, fill_tolerance(spec)), high = 65535 - tolerance;
         independent(
             [&](int x, int y, std::size_t i) {
                 const int u = x + bounds.x, v = y + bounds.y;
@@ -132,6 +133,8 @@ struct Island {
                 inside[i] = 1;
                 auto p = ref(u, v);
                 alpha[i] = std::uint8_t(p.a / 257);
+                if (!density.empty())
+                    density[i] = std::uint16_t(fill_density(p));
                 const bool z = p.a <= tolerance;
                 const bool white = p.a >= high && std::min({p.r, p.g, p.b}) >= high;
                 const bool black = p.a >= high && std::max({p.r, p.g, p.b}) <= tolerance;
@@ -173,7 +176,7 @@ struct Island {
         Field result(size);
         std::vector<std::uint8_t> visited(size);
         std::vector<std::size_t> queue;
-        const auto t = std::min(254u, spec.tolerance) * 257;
+        const auto t = std::min(65534u, fill_tolerance(spec));
         each([&](int x, int y, std::size_t i) {
             if (!inside[i] || visited[i])
                 return;
@@ -203,9 +206,36 @@ struct Island {
                     queue.push_back(j);
                 }
             }
-            if (!outside)
+            if (!outside) {
                 for (auto n : queue)
                     result[n] = 1;
+            } else if (spec.gap && queue.size() > 1) {
+                // A doorway may connect only one colour to the exterior.
+                // Test its own component so a second open colour touching
+                // the same boundary cannot provide a way around the wall.
+                int l = w, t0 = h, r = 0, b = 0;
+                for (auto n : queue) {
+                    const int u = int(n % w), v = int(n / w);
+                    l = std::min(l, u);
+                    t0 = std::min(t0, v);
+                    r = std::max(r, u + 1);
+                    b = std::max(b, v + 1);
+                }
+                if (queue.size() == std::size_t(r - l) * (b - t0))
+                    return;
+                Island part(spec, {bounds.x + l, bounds.y + t0, r - l, b - t0}, page, stop);
+                std::ranges::fill(part.barriers, 1);
+                auto local = [&](std::size_t n) { return part.index(int(n % w) - l, int(n / w) - t0); };
+                for (auto n : queue) {
+                    auto j = local(n);
+                    part.barriers[j] = 0;
+                    part.inside[j] = 1;
+                    part.boundary[j] = boundary[n];
+                }
+                auto selected = part.enclosed(part.barriers, false, true);
+                for (auto n : queue)
+                    result[n] = selected[local(n)];
+            }
         });
         return result;
     }
@@ -461,7 +491,7 @@ struct Island {
                     seeds[i] = 0;
             canvas::flood_binary(seeds, walls, out, w, h, spec.diagonal, stop);
         };
-        if (!bridge || !spec.gap || spec.closed == Soft)
+        if (!bridge || !spec.gap)
             visit(input, outside);
         else {
             if (spec.gap > 64 || size > UINT32_MAX)
@@ -502,7 +532,7 @@ struct Island {
                         if (!in(u, v))
                             continue;
                         auto j = index(u, v);
-                        if (shape[j] && alpha[i] >= alpha[j]) {
+                        if (shape[j] && density[i] >= density[j]) {
                             next[i] = 1;
                             moved = true;
                             break;
@@ -523,9 +553,19 @@ struct Island {
         }
     }
     ClosedArea run(const std::function<Pixel(int, int)>& ref) const {
+        const bool closed = spec.area == AreaRule::Enclosed;
         const bool silhouette = spec.closed == Silhouette || spec.closed == EnclosedSolids;
-        auto accepted = spec.closed == Colors ? color_components(ref) : enclosed(barriers, silhouette, true);
-        if (spec.closed == EnclosedSolids) {
+        Field accepted;
+        if (!closed) {
+            // The three "surrounded by" choices become complements in
+            // direct mode. Their barrier predicates are already inverted.
+            accepted = inside;
+            if (!silhouette && spec.closed != Colors && spec.closed != Soft)
+                for (std::size_t i = 0; i < size; ++i)
+                    accepted[i] &= !barriers[i];
+        } else
+            accepted = spec.closed == Colors ? color_components(ref) : enclosed(barriers, silhouette, true);
+        if (closed && spec.closed == EnclosedSolids) {
             auto reverse = barriers;
             for (std::size_t i = 0; i < size; ++i)
                 reverse[i] = inside[i] && !barriers[i];
@@ -552,7 +592,9 @@ struct Island {
             for (int d = 0; d < 4; ++d) {
                 const auto u = x + dx[d], v = y + dy[d];
                 if (in(u, v) && accepted[index(u, v)]) {
-                    output.coverage[i] = silhouette ? alpha[i] : 255 - alpha[i];
+                    const bool positive = silhouette || spec.closed == Black || spec.closed == SurroundedByClear ||
+                                          spec.closed == SurroundedByClearOrWhite;
+                    output.coverage[i] = positive ? alpha[i] : 255 - alpha[i];
                     break;
                 }
             }
@@ -561,9 +603,9 @@ struct Island {
     }
 };
 }  // namespace
-ClosedArea solve_closed_area(Rect bounds, Rect page, const ProcessSettings& s,
-                             const std::function<bool(int, int)>& entered,
-                             const std::function<Pixel(int, int)>& reference, std::stop_token stop) {
+ClosedArea solve_color_area(Rect bounds, Rect page, const ProcessSettings& s,
+                            const std::function<bool(int, int)>& entered,
+                            const std::function<Pixel(int, int)>& reference, std::stop_token stop) {
     if (bounds.width <= 0 || bounds.height <= 0)
         return {};
     poll(stop);

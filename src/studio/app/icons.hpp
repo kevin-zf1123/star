@@ -162,10 +162,16 @@ enum class Glyph {
     PressureResponse,
     AlignCels,
     LoopPlayback,
-    LockOpen
+    LockOpen,
+    CurrentLayer,
+    StandCamera,
+    SelectPage,
+    InvertArea,
+    Deselect
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);
 void glyph(spiderui::Painter&, spiderui::Rect, Glyph, spiderui::Color, float size = 18);
+void playback_glyph(spiderui::Painter&, spiderui::Rect, spiderui::Color, float size, unsigned frame);
 void light_table_badge(spiderui::Painter&, spiderui::Rect);
 }  // namespace retas::studio

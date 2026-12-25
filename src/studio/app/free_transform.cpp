@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "../render/lettering.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/numeric.hpp"
@@ -334,6 +335,49 @@ bool App::transform_current() const {
     } catch (const std::invalid_argument&) {
         return false;
     }
+}
+bool App::nudge_art(int x, int y) {
+    if (!project.active_id() || !scene().contains(Canvas))
+        return false;
+    if (!free_transform) {
+        if (keys.target(options.tool) != Tool::Transform || !has_edit_area() || !artwork_visible())
+            return false;
+        auto& doc = *project.active().document;
+        if (keys.transform_mode == 3) {
+            if (!doc.region_selection.active())
+                return false;
+            select_region(move_selection(doc.region_selection, doc.data.base.width(), doc.data.base.height(), x, y),
+                          tr("selection.move_only"));
+        } else {
+            auto targets = selected_art(doc.data, checked_art(), ArtUse::Transform);
+            if (targets.empty())
+                return true;
+            auto moved =
+                transform_checked_art(doc.data, transform_area(), doc.region_selection, Homography::translate(x, y),
+                                      targets, whole_transform || !doc.region_selection.active());
+            publish_transform(doc, std::move(moved), tool_name(Tool::Transform));
+        }
+        refresh();
+        return true;
+    }
+    auto& session = *free_transform;
+    if (session.drag || session.two_finger || session.committing || session.preparing || !transform_current())
+        return true;
+    if (session.lighting() && !session.frame_only) {
+        const auto c = reference_values(session).center;
+        change_reference(x ? ReferenceChange::PositionX : ReferenceChange::PositionY,
+                         movement::step(x ? c.x : c.y, x ? x : y), true);
+        return true;
+    }
+    const auto pitch = movement::pitch(project.active().document->data, session.targets);
+    const auto origin = session.box.corners[0];
+    const Point at{movement::step(origin.x, x, pitch), movement::step(origin.y, y, pitch)};
+    if (auto next = session.box.drag(Handle::Translate, origin, at, session.preview.hull, DragMode::Scale,
+                                     session.frame_only)) {
+        set_transform_box(*next);
+        scene().invalidate(Canvas);
+    }
+    return true;
 }
 void App::set_transform_box(const TransformBox& next) {
     auto& session = *free_transform;
@@ -781,6 +825,14 @@ void App::transform_input(const ui::Event& e, Screen doc) {
         at.y = drag.press.y;
     if (drag.translation == Form::Vertical)
         at.x = drag.press.x;
+    if (drag.handle == Handle::Translate && !active.lighting()) {
+        const auto pitch = movement::pitch(project.active().document->data, active.targets);
+        const auto origin = drag.start.corners[0];
+        auto align = [pitch](double at, double press, double pos) {
+            return at == press ? press : press + movement::snap(pos + at - press, pitch) - pos;
+        };
+        at = {align(at.x, drag.press.x, origin.x), align(at.y, drag.press.y, origin.y)};
+    }
     if (auto next = drag.start.drag(drag.handle, drag.press, at, active.preview.hull, drag.mode, drag.frame_only))
         set_transform_box(*next);
     if (e.type == ui::Input::Up) {
@@ -881,7 +933,10 @@ void App::paint_transform(ui::Painter& p) {
             // The live numerical pose already includes the current gesture.
             const auto matrix = view * row.matrix() * source;
             clip.projected_image(slot.prepared, matrix.m, table.multiply ? opacity * .01f : 1.f,
-                                 table.quality ? ui::Sampling::Linear : ui::Sampling::Nearest, table.multiply);
+                                 table.quality || row.pose != ReferencePose{} || row.warp != Homography{}
+                                     ? ui::Sampling::Linear
+                                     : ui::Sampling::Nearest,
+                                 table.multiply);
         }
     } else if (preview.source) {
         const auto target = source_area(preview.bounds);

@@ -220,7 +220,7 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return false;
     // Losing an edited mask on undo must not turn the next dab into paint
     // on the owner's original drawing.
-    if (plane && mask_effect && mask_target == d.layers.at(d.current_layer).common.runtime_identity &&
+    if (plane && mask_target && mask_target == d.layers.at(d.current_layer).common.runtime_identity &&
         !painting_mask(tool))
         return false;
     if (plane && d.layers.at(d.current_layer).appearance.effects.adjustment && !painting_mask(tool))
@@ -247,6 +247,12 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
          ((!plane->raster || !plane->raster->can_edit()) || tool == Tool::Eraser || tool == Tool::Bucket ||
           tool == Tool::Transform || tool == Tool::Move)))
         return false;
+    if (tool == Tool::FillRegion && (painting_mask(tool) || line_bitmap_scale(owner, *plane))) {
+        if (!painting_mask(tool) && owner.appearance.lock_alpha)
+            return false;
+        return !source ||
+               (source->options.process.area != AreaRule::Particles && !contours(source->options.process.output));
+    }
     if (painting_mask(tool))
         return true;
     if (tool == Tool::Ink && source && source->options.ink_style && owner.appearance.lock_alpha) {

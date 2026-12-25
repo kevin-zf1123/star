@@ -1,5 +1,5 @@
 if(RETAS_BUILD_STUDIO OR STAR_PLATFORM_TEXT)
-  find_package(spiderUI 0.7.0 CONFIG REQUIRED)
+  find_package(spiderUI 0.8.0 CONFIG REQUIRED)
 endif()
 if(STAR_PLATFORM_TEXT)
   target_link_libraries(retas_core PRIVATE spiderUI::spiderUI)

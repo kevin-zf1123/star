@@ -1,6 +1,7 @@
 #include "../../tools/vector/drawing_index.hpp"
 #include "../../tools/process_geometry.hpp"
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "retas/clipboard.hpp"
 #include "../../document/selection/clipboard_stack.hpp"
 #include "retas/light_table.hpp"
@@ -368,6 +369,15 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
     }
     if (!helper_drag)
         return;
+    if (drag_selection || (effective_tool == Tool::Move && view_config.output == Output::LayerMove)) {
+        if (helper.empty())
+            helper_move_pitch = move_pitch(p, drag_selection);
+        else {
+            const auto start = helper.front();
+            p.x = float(start.x + movement::snap(p.x - start.x, helper_move_pitch));
+            p.y = float(start.y + movement::snap(p.y - start.y, helper_move_pitch));
+        }
+    }
     if (!helper_owner || project.active_id() != helper_owner->id || !project.current(*helper_owner)) {
         cancel();
         message(tr("drawing_tools.the_drawing_changed_operation_canceled"));
@@ -616,11 +626,11 @@ void App::paint_helpers(ui::Painter& p) {
             } else
                 selection_mask = coverage({0, 0, 1, 1}, [](int, int) { return true; });
         }
-        if (drag_selection && helper.size() > 1) {
-            b.x += checked(std::round(helper.back().x - helper.front().x));
-            b.y += checked(std::round(helper.back().y - helper.front().y));
-        }
         ui::Rect r{paper.x + b.x * scale, paper.y + b.y * scale, b.width * scale, b.height * scale};
+        if (drag_selection && helper.size() > 1) {
+            r.x += (helper.back().x - helper.front().x) * scale;
+            r.y += (helper.back().y - helper.front().y) * scale;
+        }
         if (!r.empty() && selection_mask) {
             selection_damage =
                 paper_transform.bounds(r).inset(-2).clipped(canvas_is_root ? scene().viewport() : canvas_input);
@@ -747,6 +757,10 @@ bool App::edit_command(std::string_view command) {
         return false;
     auto& doc = *project.active().document;
     auto& data = doc.data;
+    if (command == "EDIT_FILL_AREA" || command == "EDIT_ADVANCED_FILL") {
+        fill_area(command == "EDIT_ADVANCED_FILL");
+        return true;
+    }
     if ((command == "EDIT_CLEAR" || command == "EDIT_CUT" || command == "EDIT_SELECTPASTE" ||
          command == "EDIT_JOINTLINE" || command == "FILTER_DUST") &&
         !artwork_visible()) {
@@ -763,7 +777,8 @@ bool App::edit_command(std::string_view command) {
         (data.active_plane()->family == 0x21210001u || data.active_plane()->family == 0x21220001u);
     const bool line_clipboard = drawing_plane && (command == "EDIT_COPY" || command == "EDIT_CUT");
     const bool whole_lines = drawing_plane && !(preferences_.line_selection & 1u);
-    if ((implicit || mixed || line_clipboard || whole_lines) &&
+    if ((implicit || mixed || line_clipboard || whole_lines ||
+         (drawing_plane && doc.region_selection.state == SelectionLayerState::FullPlane)) &&
         (command == "EDIT_CLEAR" || command == "EDIT_COPY" || command == "EDIT_CUT") &&
         (implicit || doc.region_selection.active()) && !doc.has_floating_selection()) {
         const bool copying = command != "EDIT_CLEAR", remove = command != "EDIT_COPY";
@@ -783,14 +798,23 @@ bool App::edit_command(std::string_view command) {
                                ? preferences_.line_selection
                                : 0x321u;
         area.vector_flags = flags;
-        if (implicit && !mixed && !copying && data.dga && data.active_plane() && !data.active_plane()->raster &&
-            (data.active_plane()->family == 0x21210001 || data.active_plane()->family == 0x21220001)) {
+        if (!copying && data.dga && area.state == SelectionLayerState::FullPlane && !doc.vector_indication_active &&
+            std::ranges::all_of(targets, [&](const auto& row) {
+                const auto& owner = data.layers.at(row.first);
+                if ((owner.family != 0x22100000 && owner.family != 0x24400000) || !owner.common.runtime_operable)
+                    return false;
+                return std::ranges::all_of(row.second, [&](auto index) {
+                    const auto& plane = owner.planes.at(index);
+                    return !plane.raster && (plane.family == 0x21210001 || plane.family == 0x21220001) &&
+                           plane.common.opacity_mode != 4;
+                });
+            })) {
             auto edit = options;
             edit.tool = Tool::Rectangle;
             edit.clear_selection = edit.implicit_full = true;
+            edit.targets = std::make_shared<const ArtTargets>(std::move(targets));
             edit.clear_flags = flags;
-            const auto& owner = data.layers.at(data.current_layer);
-            edit.range_bounds = {0, 0, owner.common.width, owner.common.height};
+            edit.range_bounds = {0, 0, data.base.width(), data.base.height()};
             queue_filter(std::move(edit), tr("key_manager.clear_selected_area"));
             return true;
         }

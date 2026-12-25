@@ -810,7 +810,7 @@ void App::versions_panel(Box area) {
                 });
             });
             icon(
-                27825, pane, {w - 66, y, 31, 30}, Glyph::Pencil, tr("versions.person"),
+                27825, pane, {w - 66, y, 31, 30}, Glyph::RenameItem, tr("versions.person"),
                 [this, view, item] {
                     auto& v = revisions.views[view];
                     v.editing = true;

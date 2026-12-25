@@ -19,7 +19,7 @@ The drawing paste commands use STAR's stored packet. Copying an image in another
 
 ## Move or transform artwork
 
-The transform tool offers **Inside selection** and **Entire canvas**. Choose Move selected pixels, Scale or Rotate and drag on the canvas. For a simple drag, translation rounds to whole document pixels, scaling changes the width and height around the center, and rotation uses whole degrees around that center. The two flip buttons reflect the selection horizontally or vertically. To reposition the mask alone, choose **Move selection outline**.
+Choose **Inside selection** or **Entire canvas**, then Move selected pixels, Scale or Rotate. While moving a layer or a selection, the preview snaps to whole canvas pixels. If every target is an 8× drawing plane, it snaps to eighths. Mixed targets use whole pixels. Release keeps the preview position. An arrow key first snaps the affected axis in the direction of travel, then moves one canvas pixel per press. Scaling and rotation use the center. The flip buttons reflect horizontally or vertically. Choose **Move selection outline** to move only the boundary.
 
 Use **Edit > Free Transform** to adjust a preview before committing.
 

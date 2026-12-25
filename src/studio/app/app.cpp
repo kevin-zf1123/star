@@ -166,7 +166,10 @@ App::App(Options o)
         } catch (const std::exception&) {
             panels.saved.damaged = true;
         }
+    edits.select_workspace(panels.saved.selected);
     panels.layout = panels.saved.session ? *panels.saved.session : StudioLayout::standard(vertical);
+    if (panels.saved.read_options.units && panels.layout.metric)
+        options.physical_width = preferences_.physical_width = *panels.layout.metric;
 #ifdef RETAS_MOBILE
     if (!panels.saved.session)
         panels.layout.liquid = true;
@@ -234,6 +237,8 @@ void App::initialize_window(ui::Window& win) {
     scene().prefer_pen(true);
     touch_policy(preferences_.liquid.touch);
     scene().on_input([this](const ui::Event& event) {
+        if (command_input(event))
+            return true;
         using Input = ui::Input;
         // A tablet gesture can end as a mouse release followed by a hover.
         // Retire only the orphaned view drag, before Scene rejects the next
@@ -284,6 +289,7 @@ void App::initialize_window(ui::Window& win) {
             event.type == Input::Rotate || event.type == Input::SmartMagnify)
             space_playback.reset();
         if (event.type == ui::Input::WindowBlur) {
+            layer_read.input.clear();
             clear_cursor();
             home.version.hover(false);
         }
@@ -308,6 +314,11 @@ void App::initialize_window(ui::Window& win) {
         // when no editor control has focus after a layout change.
         if (shortcuts_open && key_capture(event))
             return true;
+        // The platform gives modals directly to Scene, bypassing the canvas
+        // shortcut callback. Only route an unclaimed stage adjustment here.
+        if (stage_editor && scene().modal() == StageTool && event.type == Input::KeyDown &&
+            event.key >= ui::Key::Left && event.key <= ui::Key::Down && keyboard(event))
+            return true;
         if (event.type == Input::WindowBlur || event.type == Input::WindowFocus) {
             // The scene owns focus and pointer capture. Do not put a focus change
             // behind deferred drawing work or give a modal picker a chance to eat it.
@@ -326,6 +337,8 @@ void App::initialize_window(ui::Window& win) {
             commit_alignment();
             return true;
         }
+        if (defer_layer_input(event, false))
+            return true;
         if (!releasing() && !(shadow_waits_for_input() &&
                               (!deferred.empty() || (event.type == ui::Input::Down &&
                                                      scene().hit(event.position, event.surface) == Canvas)))) {
@@ -533,6 +546,8 @@ void App::load(Project incoming, bool recent_position) {
     film_multiple = false;
     shortcuts_open = false;
     key_editor.reset();
+    fill_dialog.reset();
+    command_ui = {};
     modal_settings = modal_plugins = modal_controls = modal_report = modal_assignment = modal_mapping = false;
     candidate.reset();
     trust_request.reset();
@@ -759,7 +774,7 @@ std::string App::caption() const {
             title += "  ·  " + tr("icc.preview");
         }
     }
-    if (project.clip_file() || project.spider_file())
+    if (project.clip_file() || project.spider_file() || project.folder_project() || project.sheet())
         title += "  ·  " + tr("display.workTime") + " " + work_duration();
     return title + "   —   " + tr("studio.product") + " " RETAS_STUDIO_VERSION;
 }
@@ -1061,11 +1076,16 @@ void App::idle() {
     update_liquid();
     scroll_playhead(Clock::now());
     motion_tick();
+    advance_playback_icons(Clock::now());
+    update_bar_controls(Clock::now());
     with_panel_document([&] {
         poll_sheet_images();
         poll_gallery();
         poll_picture_browser();
         poll_layer_tiles();
+        poll_layer_region();
+        if (sweep_layer_checks && !sweep_layer_checks(Clock::now()))
+            sweep_layer_checks = {};
     });
     update_deck();
     poll_replace();

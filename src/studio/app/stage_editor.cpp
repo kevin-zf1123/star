@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "retas/capacity.hpp"
 #include <algorithm>
 #include <cmath>
@@ -36,12 +37,29 @@ void snapshot(StageEditor& edit) {
     edit.history.push_back(edit.draft);
     edit.redo.clear();
 }
-std::pair<int, int> paper_size(const Project& p) {
-    if (p.active_id()) {
-        auto& page = p.active().document->data.base;
-        return {page.width(), page.height()};
-    }
-    return {1920, 1080};
+struct StageSource {
+    int width{}, height{}, x{}, y{};
+};
+StageSource stage_source(const Project& p, const StageEditor& edit, const StageNode& node) {
+    const auto& paper = edit.paper;
+    if (node.kind == StageKind::Camera || node.movie_pixels())
+        return {node.width, node.height};
+    if (node.kind == StageKind::Artwork && node.row < p.timeline_tracks())
+        if (auto drawing = p.displayed(node.bank, node.row, edit.cursor)) {
+            const auto& base = p.drawing(*drawing).document->data.base;
+            const auto offset = paper_offset(paper.anchor, paper.width, paper.height, base.width(), base.height());
+            return {base.width(), base.height(), offset[0], offset[1]};
+        }
+    return {paper.width, paper.height};
+}
+Homography stage_parent(const StageEditor& edit, const StageNode& node) {
+    // Position is expressed in the parent folder. A camera encloses the
+    // shot and does not change the editing grid of the layers inside it.
+    return node.parent
+               ? edit.draft
+                     .sample(edit.draft.find(node.parent), edit.cursor, edit.paper.width, edit.paper.height, false)
+                     .placement()
+               : Homography{};
 }
 }  // namespace
 void App::edit_stage(StageId id) {
@@ -67,10 +85,11 @@ void App::edit_stage(StageId id) {
     edit.page = project.current_timeline();
     edit.target = id;
     edit.draft = tree;
+    edit.paper = ExposurePaper::resolve(project, tree);
     edit.cursor = std::min(frame, std::size_t(std::max(0, project.frame_count() - 1)));
     auto& target = *edit.draft.find(id);
     if (target.kind == StageKind::Video) {
-        auto [w, h] = paper_size(project);
+        const auto [w, h] = std::pair{edit.paper.width, edit.paper.height};
         try {
             target.key_movie(*project.media().find(target.media), w, h);
         } catch (const std::exception& e) {
@@ -80,7 +99,7 @@ void App::edit_stage(StageId id) {
         }
     } else if (target.kind != StageKind::Camera && target.motion.identity() && !target.motion[Axis::PivotX].base &&
                !target.motion[Axis::PivotY].base) {
-        auto [w, h] = paper_size(project);
+        const auto [w, h] = std::pair{edit.paper.width, edit.paper.height};
         target.motion[Axis::PositionX].base = target.motion[Axis::PivotX].base = w * .5;
         target.motion[Axis::PositionY].base = target.motion[Axis::PivotY].base = h * .5;
     }
@@ -127,10 +146,10 @@ struct Gate {
     std::array<Point, 4> corners;
     Point center, grip, top;
     double scale{};
-    Gate(const StageEditor& edit, Rect r, int width, int height) {
+    Gate(const Project& project, const StageEditor& edit, Rect r, int width, int height) {
         const auto& target = *edit.draft.find(edit.target);
-        const int w = target.kind == StageKind::Camera || target.movie_pixels() ? target.width : width;
-        const int h = target.kind == StageKind::Camera || target.movie_pixels() ? target.height : height;
+        const auto src = stage_source(project, edit, target);
+        const int w = src.width, h = src.height;
         const auto output = edit.preview ? edit.draft.size(width, height) : std::array{width, height};
         auto margin = std::min({r.w * .18f, r.h * .18f, edit.preview ? 10.f : 35.f});
         paper = retas::studio::fit(r.inset(margin), output[0], output[1]);
@@ -142,11 +161,12 @@ struct Gate {
         }
         scale = paper.w / output[0];
         fit = Homography::translate(paper.x, paper.y) * Homography::scale(scale, scale);
-        auto pose = fit * target.transform(edit.cursor);
+        const auto local = fit * stage_parent(edit, target) * target.transform(edit.cursor);
+        auto pose = local * Homography::translate(src.x, src.y);
         corners = {point(pose.map({})), point(pose.map({double(w), 0})), point(pose.map({double(w), double(h)})),
                    point(pose.map({0, double(h)}))};
-        center =
-            point(pose.map({target.motion[Axis::PivotX].at(edit.cursor), target.motion[Axis::PivotY].at(edit.cursor)}));
+        center = point(
+            local.map({target.motion[Axis::PivotX].at(edit.cursor), target.motion[Axis::PivotY].at(edit.cursor)}));
         top = {(corners[0].x + corners[1].x) * .5f, (corners[0].y + corners[1].y) * .5f};
         double angle = direction(corners[0], corners[1]) - std::numbers::pi * .5;
         grip = {top.x + float(std::cos(angle)) * 21, top.y + float(std::sin(angle)) * 21};
@@ -212,6 +232,7 @@ void update_editor(App& app, bool final = false) {
     auto& edit = *app.stage_editor;
     auto& s = app.scene();
     edit.fields.clear();
+    edit.aligned_to.reset();
     edit.error.clear();
     auto& n = *edit.draft.find(edit.target);
     for (unsigned a = 0; a < unsigned(Axis::Count); ++a) {
@@ -231,6 +252,49 @@ void update_editor(App& app, bool final = false) {
         app.rebuild = true;
         app.visible_previews_dirty = true;
     }
+}
+void align_stage(App& app, PaperAnchor anchor) {
+    if (!app.stage_editor)
+        return;
+    auto& edit = *app.stage_editor;
+    if (edit.drag || !edit.error.empty() || edit.serial != app.project_serial ||
+        edit.page != app.project.current_timeline())
+        return;
+    auto& node = *edit.draft.find(edit.target);
+    if (node.kind == StageKind::Video) {
+        const auto* clip = app.project.media().find(node.media);
+        if (!clip || clip->locked)
+            return;
+    }
+    const auto src = stage_source(app.project, edit, node);
+    const auto& paper = edit.paper;
+    const auto pos = paper_offset(anchor, paper.width, paper.height, src.width, src.height);
+    const auto parent = stage_parent(edit, node);
+    const double x = unsigned(anchor) % 3 * .5 * src.width;
+    const double y = unsigned(anchor) / 3 * .5 * src.height;
+    const auto where = parent.inverse().map({x + pos[0], y + pos[1]});
+    const auto px = where.x - x - src.x + node.motion[Axis::PivotX].at(edit.cursor);
+    const auto py = where.y - y - src.y + node.motion[Axis::PivotY].at(edit.cursor);
+    if (!std::isfinite(px) || !std::isfinite(py) || std::max(std::abs(px), std::abs(py)) > 1.e7)
+        throw std::invalid_argument("stage.valueError");
+    // Build all channels first. This is a single local undo step and
+    // remains a draft until the editor's Apply action.
+    auto next = node;
+    auto set = [&](Axis axis, double value) { next.value(axis, edit.cursor, value, edit.recording, edit.mode); };
+    set(Axis::PositionX, px);
+    set(Axis::PositionY, py);
+    set(Axis::Scale, 100);
+    if (!node.motion.uniform && node.kind != StageKind::Camera)
+        set(Axis::ScaleY, 100);
+    set(Axis::Angle, 0);
+    if (next != node) {
+        snapshot(edit);
+        node = std::move(next);
+        choose_key(edit);
+        update_editor(app, true);
+    }
+    edit.aligned_to = anchor;
+    app.rebuild = true;
 }
 void collect_art(App& app, StageEditor& edit) {
     edit.sources.clear();
@@ -267,8 +331,8 @@ void gate_paint(App& app, ui::Painter& p, Rect r) {
     if (!app.stage_editor)
         return;
     auto& edit = *app.stage_editor;
-    auto [w, h] = paper_size(app.project);
-    Gate gate(edit, r, w, h);
+    const auto [w, h] = std::pair{edit.paper.width, edit.paper.height};
+    Gate gate(app.project, edit, r, w, h);
     auto colors = ui::palette(app.scene().theme());
     auto view = p.clipped(r);
     view.box(r, colors.background, 8);
@@ -340,7 +404,10 @@ void gate_paint(App& app, ui::Painter& p, Rect r) {
                         continue;
                     image = {raw.key, transparent_art(raw.pixels, int(raw.picture->width), int(raw.picture->height))};
                 }
-                map = map * Homography::scale(image.second->width, image.second->height);
+                const auto offset =
+                    paper_offset(edit.paper.anchor, w, h, int(image.second->width), int(image.second->height));
+                map = map * Homography::translate(offset[0], offset[1]) *
+                      Homography::scale(image.second->width, image.second->height);
                 pass.projected_image(image.second, map.m, float(opacity), ui::Sampling::Linear,
                                      n.bank == ScoreBank::Primary);
             }
@@ -368,10 +435,10 @@ void gate_input(App& app, ui::Scene& scene, Id id, const ui::Event& e) {
     if (edit.preview)
         return;
     auto& node = *edit.draft.find(edit.target);
-    auto [w, h] = paper_size(app.project);
+    const auto [w, h] = std::pair{edit.paper.width, edit.paper.height};
     auto r = scene.bounds(id);
     auto at = e.position;
-    Gate geometry(edit, r, w, h);
+    Gate geometry(app.project, edit, r, w, h);
     if (e.type == Input::Wheel || e.type == Input::Magnify || e.type == Input::SmartMagnify) {
         if (e.type == Input::SmartMagnify) {
             edit.view_zoom = 1;
@@ -439,8 +506,11 @@ void gate_input(App& app, ui::Scene& scene, Id id, const ui::Event& e) {
         d.height = 1;
     }
     if (d.kind == Handle::Move) {
-        node.value(Axis::PositionX, edit.cursor, d.point.x + (at.x - d.start.x) / d.width, edit.recording, edit.mode);
-        node.value(Axis::PositionY, edit.cursor, d.point.y + (at.y - d.start.y) / d.width, edit.recording, edit.mode);
+        const auto inv = stage_parent(edit, node).inverse();
+        const auto delta = inv.map({(at.x - d.start.x) / d.width, (at.y - d.start.y) / d.width});
+        const auto zero = inv.map({});
+        node.value(Axis::PositionX, edit.cursor, d.point.x + delta.x - zero.x, edit.recording, edit.mode);
+        node.value(Axis::PositionY, edit.cursor, d.point.y + delta.y - zero.y, edit.recording, edit.mode);
     } else if (d.kind == Handle::Scale) {
         auto value = std::clamp(d.scale * distance(point(d.center), at) / d.distance, .1, 10000.);
         node.value(Axis::Scale, edit.cursor, value, edit.recording, edit.mode);
@@ -699,6 +769,29 @@ void key_button(App& app, Id id, Id parent, Rect box, Axis axis) {
     app.put(std::move(key));
 }
 }  // namespace
+void App::nudge_stage(int x, int y) {
+    auto& edit = *stage_editor;
+    if (edit.serial != project_serial || edit.page != project.current_timeline() || edit.drag || !edit.error.empty())
+        return;
+    auto* node = edit.draft.find(edit.target);
+    if (!node)
+        return;
+    if (node->kind == StageKind::Video) {
+        const auto* media = project.media().find(node->media);
+        if (!media || media->locked)
+            return;
+    }
+    const auto axis = x ? StageAxis::PositionX : StageAxis::PositionY;
+    const auto current = node->motion[axis].at(edit.cursor);
+    const auto next = movement::step(current, x ? x : y);
+    if (!std::isfinite(next) || std::abs(next) > capacity::extent)
+        return;
+    snapshot(edit);
+    node->value(axis, edit.cursor, next, edit.recording, edit.mode);
+    edit.channel = axis;
+    choose_key(edit);
+    update_editor(*this, true);
+}
 void App::stage_panel() {
     auto& edit = *stage_editor;
     if (!project.sheet() || project_serial != edit.serial || project.current_timeline() != edit.page ||
@@ -745,7 +838,7 @@ void App::stage_panel() {
             return;
         auto& n = *edit.draft.find(ids[i]);
         if (n.kind == StageKind::Video) {
-            auto [w, h] = paper_size(project);
+            const auto [w, h] = std::pair{edit.paper.width, edit.paper.height};
             auto t = project.media().find(n.media);
             if (!t || t->locked)
                 return;
@@ -823,6 +916,7 @@ void App::stage_panel() {
                 first = false;
             }
             auto& item = *edit.draft.find(edit.target);
+            edit.aligned_to.reset();
             auto& raw = edit.fields[code] = s.get(id).text;
             bool valid = false;
             if (name) {
@@ -935,6 +1029,18 @@ void App::stage_panel() {
         },
         target.enabled);
     line += row;
+    const auto side_grid = std::min(width, 96.f);
+    const bool narrow = width < 177;
+    label(StageValue + 81, StagePose,
+          {0, line + (narrow ? 0.f : side_grid * .5f - 22), narrow ? width : width - side_grid - 4, 23},
+          tr("placement.quickAlign"), 12);
+    if (!narrow)
+        label(StageValue + 82, StagePose, {0, line + side_grid * .5f, width - side_grid - 4, 22}, "100% · 0°", 11);
+    else
+        line += 24;
+    anchor_grid(StageValue + 64, StagePose, {(width - side_grid) * (narrow ? .5f : 1.f), line, side_grid, side_grid},
+                edit.aligned_to, tr("placement.alignHint"), [this](auto anchor) { align_stage(*this, anchor); });
+    line += side_grid + 5;
     scene().set_vertical_scroll(StagePose, line, edit.scroll, row);
     auto& curve = target.motion[edit.channel];
     auto move = [this](int direction) {

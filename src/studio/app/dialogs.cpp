@@ -721,6 +721,7 @@ void App::preferences(Box v) {
         caption(350, 5, "pen.unit");
         dropdown(3651, body, box(5), {tr("pen.pixels"), tr("pen.metric")}, options.physical_width, [this](auto i) {
             options.physical_width = preferences_.physical_width = bool(i);
+            panels.changed = true;
             rebuild = true;
         });
         caption(37935, 46, "pen.size_steps");

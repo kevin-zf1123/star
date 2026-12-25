@@ -15,7 +15,9 @@ Choose **Selection area** and a sub tool on the drawing canvas. Set **Selection 
 | Move the image and selection together | Enable **Interlock selection and image** on a non-brush Selection area tool. In New selection mode, start the drag inside the existing selection. |
 | Move only the boundary | Choose **Move selection outline** in the transform tool. The image stays in place. |
 
-**Edit > Select all** covers the page. **Deselect** removes the constraint. **Clear selected area** erases artwork and keeps the area selected. The shortcut editor lists **Invert selection** (`EDIT_SELECTINVERT`), which requires an active selection. For copying and pasting, see [Clipboard and floating selections](floating-selection.md).
+**Edit > Select all** covers the page. **Deselect** removes the constraint. **Clear selected area** erases artwork and keeps the area selected. **Invert selection** (`EDIT_SELECTINVERT`) reverses the current coverage. For copying and pasting, see [Clipboard and floating selections](floating-selection.md).
+
+Command-click a layer thumbnail on Mac or Ctrl-click on other desktops to select the layer's raw alpha. Click the mask thumbnail with the same modifier to read its grayscale coverage. The selection bar follows the transformed area. Its bucket calls [Fill with current color](fill-and-gradients.md#fill-the-selection-without-a-seed). The bar's settings are independent of the main command bar.
 
 In Settings, **Without a selection** defaults to **Leave unselected**. Choose **Entire canvas** to let Copy, Cut, Clear and artwork transforms use the page when no area is active. A real selection takes precedence over this fallback. The setting is stored as `useCanvasWithoutSelection`. STAR applies the fallback privately so there is no extra Select all step to undo.
 
@@ -40,7 +42,7 @@ Copy, Cut, Clear and transforms use this choice on drawing lines. STAR can queue
 | `Cleared = 0` | No active selection. |
 | `FullPlane = 1` | Entire plane for operations such as Clear. The stored bounds still matter for history. |
 | `Rectangle = 2` | Rectangular bounds. A bitmap may already exist. |
-| `Mask = 3` | Immutable one-bit bitmap. The bounds may include clear pixels. |
+| `Mask = 3` | Immutable mask with a bit for nonzero coverage and optional 8-bit values. Its bounds may include unselected pixels. |
 | `VectorIndicated = 4` | Bitmap plus a separate vector cache and `vector_cache_origin`. Raster operations read the bitmap. |
 
 `carrier_size` stores the physical width and height. The size resolver uses the page for `{0,0}` and requires any supplied mask to match. When the incoming selection omits both dimensions and mask, `select_region` first inherits the live dimensions. A zero `carrier_dpi` resolves from the document. An explicit DPI must be finite and positive. `project_selection` translates onto a target with the same pixel grid. Check the DPI before using it.
@@ -48,6 +50,8 @@ Copy, Cut, Clear and transforms use this choice on drawing lines. STAR can queue
 `set_region_selection` assigns runtime state. Use `select_region` to record an edit and settle pending floating content in the same undo step. Selection-only history leaves the ordinary artwork dirty flag alone, although refreshing vector indications can update marks. On replay, state 4 becomes Mask and drops the vector cache. The document uses the current vector settings. It keeps the live DPI for a same-size bitmap and restores the saved DPI when rebuilding a differently sized one. Replaying Cleared retains the live size and DPI. Paired artwork edits through `commit_raster_selection` retain the exact selection, cache and DPI.
 
 ## Change coverage through the document API
+
+Read `coverage_document(x, y)` for a value from 0 to 255 in document coordinates. `contains_document` answers the geometric membership question. Add takes the larger coverage, Intersect the smaller, Subtract clamps the difference at zero and Invert uses `255 - coverage`. Raster painting and erasing scale their effect by coverage. Deleting an entire vector stroke or cutting it at intersections uses the geometric rule.
 
 These [document operations](../../include/retas/document.hpp) are useful to callers that already have a selection. The radius-based operation, color commands and selection-layer conversions below are library entry points. The lasso tools above have their own input and reference settings.
 

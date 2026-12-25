@@ -768,12 +768,12 @@ VectorClearMenuResult admitted_apply(DocumentData& d, const VectorClearMenuOptio
         for (const auto& p : layer.planes)
             wire += p.specific.size();
         if (full) {
-            for (auto plane : planes) {
-                Editor e(a, nullptr, layer, plane, wire, r.nodes, r.refs, r.storage, r.work, stop);
-                const auto reset = vector_clear_detail::reset_full_plane(e, plane);
-                result.performed |= reset.performed;
-                result.erased_lines += reset.erased_lines;
-                unite(result.context_dirty, reset.context);
+            if (!planes.empty()) {
+                Editor e(a, nullptr, layer, planes.front(), wire, r.nodes, r.refs, r.storage, r.work, stop);
+                const auto reset = vector_clear_detail::reset_full_planes(e, planes);
+                result.performed = reset.performed;
+                result.erased_lines = reset.erased_lines;
+                result.context_dirty = reset.context;
             }
         } else {
             const auto cleared = vector_clear_detail::clear_ordinary_vert_lines(

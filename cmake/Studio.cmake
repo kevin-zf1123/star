@@ -63,6 +63,7 @@ add_library(retas_studio STATIC
   src/tools/vector/point_edit.cpp
   src/tools/vector/warp_curve.cpp
   src/tools/layer_actions.cpp
+  src/tools/layer_selection.cpp
   src/tools/layer_merge.cpp
   src/tools/layer_eraser.cpp
   src/tools/warp_stroke.cpp
@@ -144,6 +145,7 @@ add_library(retas_studio STATIC
   src/studio/process/memory.cpp
   src/studio/project/artwork.cpp
   src/studio/project/canvas_size.cpp
+  src/studio/project/movement.cpp
   src/studio/project/transform_art.cpp
   src/studio/project/transform_lines.cpp
   src/studio/project/transform_box.cpp
@@ -304,12 +306,16 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/workspace.cpp
   src/studio/app/docking.cpp
   src/studio/app/panel_menu.cpp
+  src/studio/app/command_bar.cpp
+  src/studio/app/command_palette.cpp
+  src/studio/app/area_fill.cpp
   src/studio/app/hover_picker.cpp
   src/studio/app/palettes.cpp
   src/studio/app/shadow_sync.cpp
   src/studio/app/mask_picker.cpp
   src/studio/app/layer_controls.cpp
   src/studio/app/layers.cpp
+  src/studio/app/layer_picking.cpp
   src/studio/app/filter_editor.cpp
   src/studio/app/filter_panel.cpp
   src/studio/app/filter_icons.cpp
@@ -394,8 +400,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.6.5" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "65" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.6.6" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "66" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

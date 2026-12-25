@@ -1,5 +1,6 @@
 #include "icons.hpp"
 #include "symbol_ink.hpp"
+#include "peg_paper.hpp"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -28,6 +29,38 @@ Glyph symbol(Panel t) {
 }
 namespace {
 using ui::Point;
+// The glyph uses the same drawing at rest on the mode switch and playback
+// buttons. Rasterize only the finite set of loop phases at each active size.
+struct PaperIcon : symbols::Ink {
+    using symbols::Ink::Ink;
+    ui::Picture make(std::pair<unsigned, bool> key) {
+        using namespace peg_paper;
+        const auto heights_now = heights(float(key.first) / frames);
+        const float stroke = side < 21 ? 1.68f : 1.44f;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i < 2 && heights_now[i] == heights_now[i + 1])
+                continue;
+            const auto profile = fold(heights_now[i]);
+            const auto vertex = [](Vertex v) { return Point{v.x(), v.y()}; };
+            const auto opacity = std::array{.55f, .77f, 1.f}[i];
+            // The three sheets can share the punched edge. Take the brightest
+            // coverage at overlaps to keep the outline weight steady.
+            symbols::Ink sheet(side);
+            auto a = vertex(profile.back());
+            for (auto v : profile) {
+                const auto b = vertex(v);
+                sheet.edge(a, b, stroke);
+                a = b;
+            }
+            for (std::size_t j = 3; j < image->rgba.size(); j += 4)
+                image->rgba[j] = std::max(image->rgba[j], std::uint8_t(std::lround(opacity * sheet.image->rgba[j])));
+        }
+        edge({center - 6, hole_y}, {center - 3.6f, hole_y}, 1.58f);
+        dot(center, hole_y, 1.96f);
+        edge({center + 3.6f, hole_y}, {center + 6, hole_y}, 1.58f);
+        return image;
+    }
+};
 struct Icon : symbols::Ink {
     using symbols::Ink::Ink;
     ui::Picture make(Glyph g) {
@@ -63,6 +96,28 @@ struct Icon : symbols::Ink {
                 edge({12, 16.5f}, {15, 16.5f});
             }
             break;
+        case SelectPage:
+        case InvertArea:
+        case Deselect: {
+            // A perforated marquee distinguishes changing the selection
+            // from clearing or deleting the artwork under it.
+            for (float side : {3.f, 21.f}) {
+                for (float at : {3.f, 10.5f, 18.f}) {
+                    if (g == Deselect && ((at == 3 && side == 3) || (at == 18 && side == 21)))
+                        continue;
+                    edge({side, at}, {side, at + 3}, 1.75f);
+                    edge({at, side}, {at + 3, side}, 1.75f);
+                }
+            }
+            if (g == Deselect)
+                edge({2.7f, 2.7f}, {21.3f, 21.3f}, 2.15f);
+            else if (g == InvertArea) {
+                for (int y = 7; y <= 17; ++y)
+                    edge({float(24 - y), float(y)}, {17.f, float(y)}, 1.35f);
+                edge({6.2f, 16.9f}, {16.9f, 6.2f}, 1.25f);
+            }
+            break;
+        }
         case CommandBar:
             rect(2, 6, 20, 12, 3);
             for (float x : {6.5f, 12.f, 17.5f})
@@ -319,11 +374,14 @@ struct Icon : symbols::Ink {
             edge({18, 17}, {22, 21}, 2.1f);
             break;
         case RenameItem:
-            line({{8, 7}, {3, 7}, {3, 17}, {8, 17}});
-            line({{16, 7}, {21, 7}, {21, 17}, {16, 17}});
-            edge({12, 3}, {12, 21}, 2);
-            edge({9, 3}, {15, 3}, 2);
-            edge({9, 21}, {15, 21}, 2);
+        case CurrentLayer:
+            line({{4, 17}, {5, 12}, {15, 2}, {17, 2}, {19, 4}, {19, 6}, {9, 16}, {4, 17}});
+            edge({12, 5}, {16, 9});
+            edge({5, 12}, {9, 16});
+            if (g == RenameItem)
+                edge({3, 21}, {21, 21}, 2);
+            else
+                line({{3, 21}, {7, 20}, {10, 21}, {13, 22}, {17, 20}, {21, 19}}, 2);
             break;
         case CommandCopy:
             rect(9, 7, 12, 14);
@@ -786,9 +844,17 @@ struct Icon : symbols::Ink {
             line({{14, 4}, {19, 4}, {19, 10}, {16, 7}});
             edge({19, 10}, {22, 7});
             break;
-        case Play:
-            line({{6, 3}, {20, 12}, {6, 21}, {6, 3}});
+        case StandCamera:
+            // Front view of a rostrum camera. Flat magazine, square body
+            // and stepped lens barrel remain distinct at switch size.
+            rect(2, 5, 20, 16.5f, 2);
+            edge({7, 2}, {17, 2}, 2.5f);
+            arc(12, 13.25f, 5.9f, 0, 360, 1.8f);
+            arc(12, 13.25f, 3.1f, 0, 360, 1.55f);
+            dot(10.6f, 11.8f, 1.8f);
             break;
+        case Play:
+            return PaperIcon(side).make({0, false});
         case Pause:
             edge({8, 4}, {8, 20}, 3);
             edge({16, 4}, {16, 20}, 3);
@@ -968,6 +1034,10 @@ void light_table_badge(ui::Painter& p, ui::Rect b) {
         p.line({x - side * .11f, y + side * .4f}, apex, orange, rim * .82f);
         p.line(apex, {x + side * .11f, y + side * .4f}, orange, rim * .82f);
     }
+}
+void playback_glyph(ui::Painter& p, ui::Rect b, ui::Color c, float size, unsigned frame) {
+    // Keep separate live sizes for the toolbar and the larger playback orb.
+    symbols::symbol_image<PaperIcon>(p, b, std::pair{frame % peg_paper::frames, size > 24.f}, c, size);
 }
 void glyph(ui::Painter& p, ui::Rect b, Glyph g, ui::Color c, float size) {
     symbols::symbol_image<Icon>(p, b, g, c, size);

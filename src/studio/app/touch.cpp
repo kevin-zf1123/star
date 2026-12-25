@@ -358,7 +358,7 @@ void App::update_hands(Clock::time_point now) {
     }
     if (panels.changed) {
         panels.changed = false;
-        liquid.layout_due = now + 750ms;
+        liquid.layout_due = now + 250ms;
     }
     if (liquid.layout_due && now >= *liquid.layout_due && !scene().captured() && !scene().modal() && !gesture &&
         !popup_view) {

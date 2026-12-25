@@ -156,8 +156,7 @@ void App::area_adjustments(const Subtool& item, float w, float& y) {
     };
     if (flood)
         control(25550, "studioTools.contiguous", cfg.contiguous, true, [](auto& p) { p.contiguous = !p.contiguous; });
-    if ((flood && cfg.contiguous) ||
-        (!flood && cfg.closed != ClosedTarget::Soft && cfg.closed != ClosedTarget::Colors)) {
+    if (!flood || cfg.contiguous) {
         control(25551, "studioTools.hole", cfg.closes(), true, [](auto& p) { p.close_gaps(!p.closes()); });
         --y;
         value(25552, "studioTools.hole", 0, 64, 1, cfg.dormant_gap.value_or(cfg.gap), cfg.closes(),

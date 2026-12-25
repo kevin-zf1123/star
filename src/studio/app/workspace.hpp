@@ -1,5 +1,6 @@
 #pragma once
 #include "retas/studio/color.hpp"
+#include "command_bar.hpp"
 #include <spiderui/dock.hpp>
 #include <array>
 #include <map>
@@ -90,6 +91,7 @@ struct PanelView {
     unsigned join_panel{}, join_axis{};
     std::optional<std::size_t> curve_node;
     std::uint64_t editing_group{}, group_document{};
+    std::array<std::uint64_t, 3> check_anchor{};
     std::string group_name;
     float layer_tools_scroll{};
     std::set<std::uint64_t> folded_layers, folded_groups;
@@ -156,6 +158,8 @@ struct StudioLayout {
     bool in_main(ui::Id view) const;
     void remove_main_tab(ui::Id view);
     bool rulers{true}, tabs{true}, liquid{};
+    CommandBars bars;
+    std::optional<bool> metric;
     std::map<ui::Id, OrbPlacement> orbs;
     ui::Id standard_pager{};
     static constexpr ui::Point default_pager_size{274, 200};
@@ -180,10 +184,15 @@ struct StudioLayout {
     ui::Point minimum(ui::Id) const;
 };
 struct Layouts {
-    std::optional<StudioLayout> session;
+    std::optional<StudioLayout> session, base;
     std::map<std::string, StudioLayout> named;
     std::string selected;
     bool damaged{};
+    bool automatic{true};
+    WorkspaceRead read_options;
+    std::optional<CommandBars> inherited_bars;
+    std::optional<bool> inherited_unit;
+    void capture(StudioLayout, bool force = false);
     static Layouts read(const std::filesystem::path&);
     void save(const std::filesystem::path&) const;
 };

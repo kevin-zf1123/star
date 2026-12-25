@@ -30,7 +30,7 @@ ui::MenuItem App::recent_menu() const {
         group.children.push_back({tr("home.none"), {}, {}, false});
     return group;
 }
-void App::update_menus([[maybe_unused]] ui::Rect safe) {
+std::vector<ui::MenuItem> App::menu_contents() {
     if (!temporary_color &&
         std::ranges::none_of(parked, [](auto& row) { return row.second.temporary_color.has_value(); }))
         temporary_settings.erase(SettingsArea::Color);
@@ -146,7 +146,12 @@ void App::update_menus([[maybe_unused]] ui::Rect safe) {
     add("FILTER_DUST", tr("key_manager.remove_dust"), drawing && !grid && supports(Tool::Dust));
     add("EDIT_CLEAR", tr("key_manager.clear_selected_area"),
         grid || (drawing && (drawing->region_selection.active() || preferences_.implicit_canvas)));
+    const bool fill = ready && !grid && drawing && can_fill_area();
+    add("EDIT_FILL_AREA", tr("fillArea.simple"), fill);
+    add("EDIT_ADVANCED_FILL", tr("fillArea.advanced"), fill);
     add("EDIT_SELECTALL", tr("drawing_tools.select_all"), grid || drawing);
+    add("EDIT_SELECTINVERT", tr("drawing_tools.invert_selection"),
+        !grid && drawing && !motion && drawing->region_selection.active());
     add("STUDIO_FREE_TRANSFORM", tr("transform.free"), drawing && !motion && !grid && has_edit_area());
     const bool sizing = drawing && !motion && !grid && !free_transform && !canvas_size && !gesture;
     const bool shared_paper = project.clip_file() && project.drawings().size() > 1;
@@ -295,7 +300,11 @@ void App::update_menus([[maybe_unused]] ui::Rect safe) {
     add("STUDIO_TOP_MENU", tr("liquid.top"), panels.layout.liquid, liquid.menu);
     add("STUDIO_FOCUS", tr("key_manager.focus_canvas"), !panels.layout.liquid, hide_panels);
     heading("menu.palettes");
+    menu.back().children.push_back(workspace_menu());
     add("STUDIO_LAYOUT", tr("panel_menu.workspace_layouts"));
+    add("STUDIO_COMMAND_BAR", tr("bar.edit"));
+    add("STUDIO_SELECTION_BAR", tr("bar.show"), true, panels.layout.bars.show_selection);
+    add("STUDIO_SELECTION_SETTINGS", tr("bar.editSelection"));
     add("STUDIO_RECALL_WINDOWS", tr("dock.recall"), !panels.detached.empty());
     // Keep Add panel and the visibility menu in the same order. A local
     // item avoids retaining a reference into the growing menu vector.
@@ -363,6 +372,12 @@ void App::update_menus([[maybe_unused]] ui::Rect safe) {
             }
         }
     }
+    return menu;
+}
+void App::update_menus([[maybe_unused]] ui::Rect safe) {
+    if (command_ui.menus.empty())
+        command_ui.menus = menu_contents();
+    auto& menu = command_ui.menus;
 #if defined(__APPLE__) && !defined(RETAS_IPAD)
     window->set_menus(std::move(menu));
 #else
@@ -469,6 +484,12 @@ void App::menu_action(std::string_view name) {
                 focus_project(serial);
                 return;
             }
+        return;
+    }
+    if (name.starts_with("WORKSPACE/")) {
+        if (scene().popup())
+            scene().dismiss();
+        workspace_action(name.substr(10));
         return;
     }
     if (name == "STUDIO_RECALL_WINDOWS") {

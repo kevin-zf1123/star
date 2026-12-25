@@ -906,8 +906,14 @@ void Project::restore_mappings() {
     }
 }
 void Project::save_mappings() {
-    if (saved_mappings_ == mapping_generation_ && !light_modified())
+    if (saved_mappings_ == mapping_generation_ && !light_modified()) {
+        if (!package_)
+            if (auto clock = member_time(metadata_.path())) {
+                clock->write_time(clock->path());
+                accept_time(std::move(clock));
+            }
         return;
+    }
     if (package_)
         throw std::logic_error("Save the packaged project to update its metadata");
     if (sheet_path_.empty() && saved_mappings_ != mapping_generation_)
@@ -921,7 +927,9 @@ void Project::save_mappings() {
         return;
     const auto files = light_paths();
     const auto view = capture_light(files);
-    metadata_.write(path, metadata_.color(), saved_bindings(files), &view);
+    auto next = timed_metadata();
+    next.write(path, metadata_.color(), saved_bindings(files), &view);
+    metadata_ = std::move(next);
     stored_light_ = view.version;
     saved_mappings_ = mapping_generation_;
 }

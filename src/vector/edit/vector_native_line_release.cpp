@@ -163,7 +163,8 @@ void release_model(Editor& e, int id) {
     }
 }
 }  // namespace
-void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companions) {
+void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companions,
+               std::span<const std::size_t> resetting) {
     if ((e.layer.family == 0x21200000u || e.layer.family == 0x20800000u) && (!companions || &companions->base != &e.a))
         throw std::invalid_argument("Paint/Select Vert release requires its actual companion graph");
     e.budget.charge();
@@ -191,6 +192,20 @@ void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companion
     // first owning allocation. The caller separately admits wire prefixes.
     reserve(e, 128 * (records + refs + e.layer.planes.size() + 1));
     check_editor(e, plane);
+    std::vector<bool> selected(e.layer.planes.size());
+    selected[plane] = true;
+    for (auto index : resetting) {
+        if (index >= selected.size())
+            throw std::invalid_argument("Native Vert reset plane out of range");
+        selected[index] = true;
+        if (index != plane) {
+            auto first = std::move(e.owner);
+            e.owner = OwnerLists(e.layer.planes[index], nullptr);
+            check_editor(e, index);
+            e.owner = std::move(first);
+        }
+    }
+    const auto included = [&](std::size_t i) { return i < selected.size() && selected[i]; };
     pool(e, e.a.vertices, 0);
     pool(e, e.a.scales, 1);
     pool(e, e.a.subcurves, 2);
@@ -243,8 +258,7 @@ void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companion
     for (const auto& r : e.a.subcurves) {
         e.budget.charge(32);
         const auto& s = r.value;
-        if (s.model < 0 || !present(e.a.models, s.model) ||
-            std::ranges::count(e.model(s.model).subcurves, r.index) != 1)
+        if (s.model < 0 || !present(e.a.models, s.model))
             throw std::invalid_argument("Native Vert deletion has an unowned SC");
         for (int id : s.scales)
             if (!present(e.a.scales, id) || !scales.insert(id).second)
@@ -257,7 +271,6 @@ void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companion
             if (endpoint >= 0)
                 ++endpoint_uses[endpoint];
     }
-    const Membership membership{vertices, plane, endpoint_uses};
     for (const auto& r : e.a.models) {
         e.budget.charge(32);
         const auto& m = r.value;
@@ -270,28 +283,37 @@ void preflight(Editor& e, std::size_t plane, const VectorPaintArchive* companion
                     e.line(m.line).members.end())
                 throw std::invalid_argument("Native Vert deletion lacks reciprocal LC membership");
         }
-        if (models.contains(r.index) && models.at(r.index) == plane) {
+        if (auto owner = models.find(r.index); owner != models.end() && included(owner->second)) {
+            const Membership membership{vertices, owner->second, endpoint_uses};
             model_closure(e, r.index, &membership);
-            if (m.line >= 0 && (!lines.contains(m.line) || lines.at(m.line) != plane))
+            if (m.line >= 0 && (!lines.contains(m.line) || lines.at(m.line) != owner->second))
                 throw std::invalid_argument("Native Vert deletion MC belongs to a different LC plane");
         }
     }
+    // Each model above claimed each subcurve at most once and verified its
+    // backlink. A missing claim is the only remaining orphan case.
+    if (subs.size() != e.a.subcurves.size())
+        throw std::invalid_argument("Native Vert deletion has an unowned SC");
     for (const auto& r : e.a.lines)
         for (auto member : r.value.members) {
             e.budget.charge(32);
             if (!present(e.a.models, member.model) || e.model(member.model).line != r.index)
                 throw std::invalid_argument("Native Vert deletion has a stale LC backlink");
-            if (lines.contains(r.index) && lines.at(r.index) == plane &&
-                (!models.contains(member.model) || models.at(member.model) != plane))
+            if (auto owner = lines.find(r.index);
+                owner != lines.end() && included(owner->second) &&
+                (!models.contains(member.model) || models.at(member.model) != owner->second))
                 throw std::invalid_argument("Native Vert deletion LC crosses topology owners");
         }
-    for (int id : e.owner.vertices)
+    for (const auto& [id, owner] : vertices) {
+        if (!included(owner))
+            continue;
         for (int sc : e.vertex(id).subcurves) {
             e.budget.charge(32);
             if (sc < 0 || !present(e.a.subcurves, sc) || !models.contains(e.sub(sc).model) ||
-                models.at(e.sub(sc).model) != plane)
+                models.at(e.sub(sc).model) != owner)
                 throw std::invalid_argument("Native Vert reset has an externally attached owned Vertex");
         }
+    }
     e.budget.charge();
 }
 void erase_line(Editor& e, int id) {
@@ -314,20 +336,67 @@ void erase_line(Editor& e, int id) {
 void reset_plane(Editor& e) {
     e.budget.charge();
     reserve(e, 4 * (e.owner.models.size() + e.owner.vertices.size() + e.owner.lines.size()));
-    const auto models = e.owner.models;
-    for (int id : models)
-        release_model(e, id);
-    const auto vertices = e.owner.vertices;
-    for (int id : vertices) {
-        e.budget.charge();
-        Editor::remove(e.owner.vertices, id);
-        e.erase(e.a.vertices, 0, id);
+    // Preflight proved that every interior vertex, width node and crossing
+    // belongs exclusively to this owner. Release slots in native order (H is
+    // order dependent), then compact each touched pool just once. The records
+    // stay addressable until their final dependent has been visited.
+    auto retire = [&](auto& pool, unsigned kind, int id) {
+        e.budget.charge(1 + std::bit_width(pool.size()));
+        auto& slots = e.allocator(pool, kind);
+        if (!slots.live.contains(id) || !e.nodes)
+            throw std::invalid_argument("Native Vert reset has a dead slot");
+        slots.release(id);
+        --e.nodes;
+        e.topology_changed = true;
+    };
+    auto release_tip = [&](int vertex, int sub) {
+        auto& adjacent = e.vertex(vertex).subcurves;
+        Editor::remove(adjacent, sub);
+        if (adjacent.empty())
+            retire(e.a.vertices, 0, vertex);
+    };
+    for (int id : e.owner.models) {
+        const auto& model = e.model(id);
+        retire(e.a.models, 3, id);
+        for (int cp : model.crosspoints)
+            if (cp >= 0)
+                retire(e.a.crosspoints, 4, cp);
+        const auto& chain = model.subcurves;
+        if (chain.empty())
+            continue;
+        release_tip(e.sub(chain.front()).vertex_a, chain.front());
+        release_tip(e.sub(chain.back()).vertex_b, chain.back());
+        for (std::size_t i = 1; i < chain.size(); ++i)
+            retire(e.a.vertices, 0, e.sub(chain[i - 1]).vertex_b);
+        for (int sc : chain) {
+            retire(e.a.subcurves, 2, sc);
+            for (int scale : e.sub(sc).scales)
+                retire(e.a.scales, 1, scale);
+        }
     }
-    const auto lines = e.owner.lines;
-    for (int id : lines) {
-        e.budget.charge();
-        Editor::remove(e.owner.lines, id);
-        e.erase(e.a.lines, 5, id);
-    }
+    for (int id : e.owner.vertices)
+        if (!e.slots[0] || e.slots[0]->live.contains(id))
+            retire(e.a.vertices, 0, id);
+    for (int id : e.owner.lines)
+        retire(e.a.lines, 5, id);
+    auto compact = [&](auto& pool, unsigned kind) {
+        if (!e.slots[kind] || e.slots[kind]->live.size() == pool.size())
+            return;
+        std::erase_if(pool, [&](const auto& record) {
+            e.budget.charge(1 + std::bit_width(e.slots[kind]->live.size()));
+            return !e.slots[kind]->live.contains(record.index);
+        });
+        e.physical_positions.erase(&pool);
+        e.publish(pool, kind);
+    };
+    compact(e.a.vertices, 0);
+    compact(e.a.scales, 1);
+    compact(e.a.subcurves, 2);
+    compact(e.a.models, 3);
+    compact(e.a.crosspoints, 4);
+    compact(e.a.lines, 5);
+    e.owner.vertices.clear();
+    e.owner.models.clear();
+    e.owner.lines.clear();
 }
 }  // namespace retas::vector_native_line_detail

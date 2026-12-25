@@ -194,8 +194,8 @@ void catalog(App& app, const Handle& m, float w, float h) {
     app.button(
         Export, Panel, rect(2), tr("backup.export"), [&app, m] { location(app, m, false, false); }, false,
         item && item->error.empty());
-    app.button(Rename, Panel, rect(3), tr("backup.rename"), command(app, m, [](auto& v) { v.rename_selected(); }),
-               false, native, tr("backup.rename_hint"));
+    app.icon(Rename, Panel, rect(3), Glyph::RenameItem, tr("backup.rename") + " · " + tr("backup.rename_hint"),
+             command(app, m, [](auto& v) { v.rename_selected(); }), false, native);
     app.button(Remove, Panel, rect(4), tr("backup.delete"), command(app, m, [](auto& v) { v.deleting = true; }), false,
                native);
 }

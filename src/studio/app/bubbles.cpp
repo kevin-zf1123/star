@@ -62,8 +62,57 @@ void focus(Ring& r, float index, bool apply) {
 float picker_lift(float gap) {
     return 1.f - smooth(std::abs(gap) / 1.65f);
 }
+void PickerLens::track(P at, bool in_bounds, Clock::time_point now, bool immediate) {
+    if (!used) {
+        if (!in_bounds)
+            return;
+        used = inside = true;
+        point = target = at;
+        gain = 1;
+        return;
+    }
+    if (inside != in_bounds) {
+        advance(now, immediate);
+        inside = in_bounds;
+        from = point;
+        initial = gain;
+        initial_speed = speed;
+        started = now;
+        moving = true;
+    }
+    if (inside)
+        target = at;
+    if (moving)
+        advance(now, immediate);
+    else if (inside)
+        point = target;
+}
+bool PickerLens::advance(Clock::time_point now, bool immediate) {
+    if (!moving)
+        return false;
+    const float duration = inside ? .5f : .20f;
+    const float t =
+        immediate ? 1 : std::clamp(std::chrono::duration<float>(now - started).count() / duration, 0.f, 1.f);
+    const float goal = inside ? 1.f : 0.f;
+    // Preserve the outgoing rate on reversal. The higher order on return
+    // gives the lens a quick upward acceleration and zero residual at 500 ms.
+    const float u = 1 - t, u2 = u * u, u4 = u2 * u2;
+    const float power = inside ? u4 * u4 : u2;
+    const float n = inside ? 9.f : 3.f;
+    const float residual = power * u * (1 + n * t);
+    gain = std::clamp(goal + (initial - goal) * residual + initial_speed * duration * t * power * u, 0.f, 1.f);
+    speed = power * ((goal - initial) * n * (n + 1) * t / duration + initial_speed * (1 - (n + 1) * t));
+    if ((gain == 0 && speed < 0) || (gain == 1 && speed > 0))
+        speed = 0;
+    if (inside) {
+        point.x = std::lerp(target.x, from.x, residual);
+        point.y = std::lerp(target.y, from.y, residual);
+    }
+    moving = t < 1;
+    return true;
+}
 void Ring::center_focus() {
-    pointer.reset();
+    lens = {};
     if (!visible)
         return;
     first = std::size_t(std::clamp(std::lround(focus) - long(visible / 2), 0l, long(items.size() - visible)));
@@ -87,13 +136,12 @@ std::vector<Bubble> Ring::bubbles(float open, bool decorate) const {
     // coordinate on the fixed row. Do not feed lifted centers back into hit testing.
     float cursor = focus - float(first);
     float strength = 0;
-    if (decorate && pointer && pitch > 0) {
-        const float dx = pointer->x - center.x, dy = pointer->y - center.y;
+    if (decorate && lens.used && pitch > 0) {
+        const float dx = lens.point.x - center.x, dy = lens.point.y - center.y;
         const float along = (dx * axis.x + dy * axis.y - start) / pitch;
         cursor = std::clamp(along, 0.f, last);
         const float cross = (dx * inward.x + dy * inward.y) / pitch - depth(cursor);
-        const float outside = pressed ? 0.f : along - cursor;
-        strength = 1.f - smooth((std::hypot(cross, outside) - .28f) / .82f);
+        strength = lens.gain * (1.f - smooth((std::hypot(cross, along - cursor) - .28f) / .82f));
     } else if (decorate && hovered) {
         cursor = float(*hovered) - float(first);
         strength = 1.f;
@@ -232,6 +280,7 @@ void App::animate_picker(Clock::time_point now) {
         }
     }
     auto settle = [&](Ring& row) {
+        moved |= row.lens.advance(now, immediate);
         if (!row.slide)
             return;
         const float t = std::chrono::duration<float>(now - row.shifted).count() / .12f;
@@ -320,11 +369,11 @@ void App::bubble_input(const ui::Event& e, bool captured) {
     if (captured && distance(at, main.origin) < 12) {
         main.edge = 0;
         main.hovered.reset();
-        main.pointer.reset();
+        main.lens.track(at, false, now, preferences_.liquid.reduce_motion);
         if (main.child) {
             main.child->edge = 0;
             main.child->hovered.reset();
-            main.child->pointer.reset();
+            main.child->lens.track(at, false, now, preferences_.liquid.reduce_motion);
         }
         if (e.type == Up) {
             main.pressed = false;
@@ -356,16 +405,18 @@ void App::bubble_input(const ui::Event& e, bool captured) {
         }
         return;
     }
+    // An extended hit keeps feeding the next choice at the end of a row.
+    // Its visual lens still retracts when the tip leaves the actual slot.
+    const bool immediate = preferences_.liquid.reduce_motion;
+    main.lens.track(at, !branch && (reach ? bool(main.hit(at)) : bool(target)), now, immediate);
     if (sub)
-        sub->pointer = at;
+        sub->lens.track(at, branch && (!reach || sub->hit(at).has_value()), now, immediate);
     if (branch)
         main.edge = 0;
     else if (sub) {
         sub->edge = 0;
         sub->hovered.reset();
     }
-    if (!branch)
-        main.pointer = at;
     if (r.hovered != target || e.type == Down) {
         r.hover_since = now;
         r.hovered = target;
@@ -467,8 +518,12 @@ void App::bubble_paint(ui::Painter& p) {
                 p.box(circle(b.center, b.radius - 2), tint, b.radius);
             else if (b.index == focus)
                 p.box(circle(b.center, b.radius - 1), Color::rgb(0, 0), b.radius, tint, 1.8f);
-            if (ink.a > .02f)
-                tool_mark(p, circle(b.center, b.radius), {{}, item.background}, item.glyph, ink, b.radius * .93f);
+            if (ink.a > .02f) {
+                if (item.glyph == Glyph::Play)
+                    playback_icon(p, circle(b.center, b.radius), ink, b.radius * .93f, false);
+                else
+                    tool_mark(p, circle(b.center, b.radius), {{}, item.background}, item.glyph, ink, b.radius * .93f);
+            }
             if (!item.slot.empty() && ink.a > .2f)
                 p.text({b.center.x + 4, b.center.y + 3, 14, 16}, std::to_string(b.index + 1), ink, 10,
                        ui::Align::Center);

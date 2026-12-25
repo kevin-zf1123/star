@@ -1,6 +1,7 @@
 #include "../drawing_planes.hpp"
 #include "../../document/layer_groups.hpp"
 #include "panel_rows.hpp"
+#include "layer_rows.hpp"
 #include "filter_icons.hpp"
 #include "../../tools/layer_actions.hpp"
 #include "app.hpp"
@@ -137,6 +138,72 @@ void draw_mask(ui::Painter& p, const ui::Picture& image, Box b, bool enabled, Co
         p.line({u.x, u.y}, {u.x + u.w, u.y + u.h}, red, 2);
         p.line({u.x + u.w, u.y}, {u.x, u.y + u.h}, red, 2);
     }
+}
+struct RowPreviews {
+    Box art{}, mask{};
+    float text{};
+    RowPreviews(Box r, bool folder, bool has_mask) {
+        text = r.x + (folder ? 7 : 8);
+        if (folder) {
+            art = {text, r.y, 23, r.h};
+            text += 24;
+            if (has_mask && r.w >= 80) {
+                mask = {text, r.y + 3, 24, 24};
+                text += 27;
+            }
+            return;
+        }
+        const float tile = std::min(r.h - 4, r.w * .25f);
+        if (tile < 16)
+            return;
+        art = {text, r.y + (r.h - tile) / 2, tile, tile};
+        text += tile + 5;
+        if (has_mask && r.w >= 76) {
+            mask = {text, art.y, tile, tile};
+            text += tile + 5;
+        }
+    }
+};
+
+// Use the press point and modifiers, even when the pen drifts slightly
+// before release. The row drag handler suppresses Action after a reorder.
+void bind_previews(Widget& row, App& app, Id view, std::size_t layer, std::uint64_t folder, bool has_mask,
+                   std::function<bool()> ready) {
+    struct Press {
+        ui::Point at{};
+        unsigned mods{};
+        bool active{};
+    };
+    auto press = std::make_shared<Press>();
+    row.on_event = [&app, view, layer, folder, has_mask, ready = std::move(ready), press,
+                    previous = std::move(row.on_event)](ui::Scene& scene, Id id, const ui::Event& event) {
+        using enum ui::Input;
+        if (event.type == Down)
+            *press = {event.position, event.modifiers | app.liquid.modifiers.held, true};
+        if (event.type == Cancel || event.type == Blur)
+            *press = {};
+        if (event.type == Action && event.device != ui::Device::Keyboard) {
+            auto recorded = std::exchange(*press, {});
+            const auto at = recorded.active ? recorded.at : event.position;
+            auto action = event;
+            action.modifiers |= recorded.mods | app.liquid.modifiers.held;
+            const RowPreviews hit(scene.bounds(id), bool(folder), has_mask);
+            const bool mask = !hit.mask.empty() && hit.mask.contains(at);
+            if ((action.modifiers & (ui::Command | ui::Control)) &&
+                (mask || (!hit.art.empty() && hit.art.contains(at)))) {
+                if (ready())
+                    app.read_layer_region(layer, folder, mask);
+                return;
+            }
+            if (mask) {
+                if (ready())
+                    app.pick_mask(view, layer, folder, action.modifiers & ui::Shift);
+                return;
+            }
+            previous(scene, id, action);
+        } else
+            previous(scene, id, event);
+    };
 }
 std::string folder_title(const LayerGroup& group) {
     return group.name.empty() ? tr("layers.folder_name") + " " + std::to_string(group.id) : group.name;
@@ -314,6 +381,14 @@ void App::select_art_plane(std::size_t layer, std::size_t plane) {
     // when that subject came from the media strip or another exposure.
     if (free_transform && free_transform->material_frame)
         cancel_transform();
+    art_checks.erase(project.active_id());
+    mask_target = 0;
+    mask_effect = {};
+    for (auto& [_, panel] : panels.layout.panels)
+        if (panel.kind == Panel::Layers && panel.group_document == project.active_id()) {
+            panel.editing_group = 0;
+            panel.check_anchor = {};
+        }
     project.select_plane(layer, plane, false);
     media_selection = 0;
     resolve_tool();
@@ -618,10 +693,13 @@ void App::layer_group_bar(Box b, Id view, float& y) {
             rename();
     };
     put(std::move(title));
-    icon(27242, 27200, {w - 64, y, 31, 31}, Glyph::Check, tr("layers.rename_group"), rename, false, editable);
+    icon(27242, 27200, {w - 64, y, 31, 31}, Glyph::RenameItem, tr("layers.rename_group"), rename, false, editable);
     icon(27243, 27200, {w - 30, y, 31, 31}, Glyph::Close, tr("layers.return_layer"), [this, view] {
         panels.layout.panels.at(view).editing_group = 0;
-        rebuild = true;
+        mask_target = 0;
+        mask_effect = {};
+        reset_art_checks();
+        resolve_tool();
     });
     y += 35;
     std::vector<unsigned> modes{255, 0,  1,  2,  3,  4,  5,  7, 8,  9,  10, 11, 12, 14, 15,
@@ -745,6 +823,7 @@ void App::layer_panel(Box b) {
     const bool edit = project.editable() && !motion;
     if (state.group_document != project.active_id()) {
         state.group_document = project.active_id();
+        state.check_anchor = {};
         state.editing_group = 0;
         state.folded_layers.clear();
         state.folded_groups.clear();
@@ -853,14 +932,6 @@ void App::layer_panel(Box b) {
                 std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
             16);
         y += 33;
-    }
-    if (!checked_art().empty()) {
-        auto& checks = checked_art();
-        auto count = checks.groups.size() + checks.layers.size() + checks.planes.size();
-        button(
-            27209, 27200, {4, y, width - 4, 28}, tr("area.reset") + "  (" + std::to_string(count) + ")",
-            [this] { reset_art_checks(); }, false, edit);
-        y += 32;
     }
     const auto toolHeight = std::min(y + 3, std::max(49.f, b.h - 88));
     auto header = panels.control(view, 27200).value();
@@ -974,6 +1045,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
     auto duplicate = [this](unsigned mods) {
         return keys.clone_mask && (surface_modifiers(mods) & keys.clone_mask) == keys.clone_mask;
     };
+    auto checks = std::make_shared<LayerRows>(*this, view, port, ready);
     stack->port = port;
     stack->drop = [this, view, ready, duplicate](folders::Item from, StackDrag::Target to, unsigned mods) {
         if (!ready())
@@ -1073,14 +1145,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         rebuild = true;
                     },
                     false, true, 14);
-                const auto marked = checked_art().groups.contains(id);
-                icon(
-                    dynamic_id++, 27201, {check_x, y, mark, 30}, marked ? Glyph::Check : Glyph::Rectangle, tr("area.group"),
-                    [this, id, ready] {
-                        if (ready())
-                            toggle_group(id);
-                    },
-                    marked, edit, 14);
+                const auto choice = checks->add({check_x, y, mark, 30}, edit, 0, 0, id, state.editing_group == id);
                 auto name = folder_title(group);
                 Widget effect{dynamic_id++, 27201, Kind::Button, {fold_x - 26, y, 25, 30}, 0, "ƒx"};
                 effect.plain = true;
@@ -1096,32 +1161,32 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 Widget folder{dynamic_id++, 27201, Kind::Button, {left, y, std::max(1.f, fold_x - left - 27), 30}};
                 folder.selected = state.editing_group == id;
                 folder.accessible_name = name;
-                folder.tip = tr("layers.drag_group");
+                folder.tip = tr("layers.drag_group") + " · " + tr(group.mask ? "layers.maskKeys" : "layers.alphaKeys");
                 folder.paint = [this, name, opacity = group.opacity, on = folder.selected, tag = group.label,
                                 mask = mask_thumbnail(group.mask, group.mask_inverted), enabled = group.mask_enabled,
+                                painting = mask_target && !mask_effect && mask_effect.group == id,
                                 locked = group.locked](auto& p, Box r) {
                     const auto c = ui::palette(scene().theme());
                     auto ink = on ? c.on_accent : c.ink;
                     if (tag)
                         p.box({r.x + 1, r.y + 1, 5, r.h - 2}, Color::rgb(*tag), 2);
-                    float x = r.x + 7;
-                    glyph(p, {x, r.y, 23, r.h}, locked ? Glyph::LayerLock : Glyph::Folder, ink, 16);
-                    x += 24;
-                    if (mask && r.w > 98) {
-                        draw_mask(p, mask, {x, r.y + 3, 24, 24}, enabled, c.edge);
-                        x += 27;
-                    }
+                    const RowPreviews previews(r, true, bool(mask));
+                    const auto x = previews.text;
+                    glyph(p, previews.art, locked ? Glyph::LayerLock : Glyph::Folder, ink, 16);
+                    if (!previews.mask.empty())
+                        draw_mask(p, mask, previews.mask, enabled, painting ? c.ink : c.edge);
                     const auto text = name + (opacity == 100 ? std::string{} : "  " + std::to_string(opacity) + "%");
                     p.text({x, r.y, std::max(1.f, r.x + r.w - x - 24), r.h}, text, ink, 13);
                     glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, on ? ink : c.secondary, 14);
                 };
-                folder.on_event = [this, id, view, name](auto&, Id, const ui::Event& e) {
-                    if (e.type != ui::Input::Action)
+                folder.on_event = [this, id, view, name, checks, choice](auto&, Id, const ui::Event& e) {
+                    if (e.type != ui::Input::Action || checks->select(choice, e.modifiers))
                         return;
-                    if (surface_modifiers(e.modifiers) & keys.select_mask) {
-                        toggle_group(id);
-                        return;
-                    }
+                    reset_art_checks();
+                    mask_target = 0;
+                    mask_effect = {};
+                    art_checks[project.active_id()].groups.insert(id);
+                    panels.layout.panels.at(view).check_anchor = {};
                     auto& v = panels.layout.panels.at(view);
                     v.editing_group = id;
                     v.group_name = name;
@@ -1130,8 +1195,10 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         scene().set_vertical_scroll(*header, 0, 0);
                     rebuild = true;
                 };
-                if (edit)
+                if (edit) {
+                    bind_previews(folder, *this, view, 0, id, bool(group.mask), ready);
                     stack->attach(folder, entry);
+                }
                 put(std::move(folder));
                 y += 32;
                 if (!closed)
@@ -1160,15 +1227,8 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     },
                     false, true, 13);
             }
-            const bool checked = checked_art().layers.contains(uid);
-            icon(
-                dynamic_id++, 27201, {check_x, y, mark, row_height}, checked ? Glyph::Check : Glyph::Rectangle,
-                tr("area.layer"),
-                [this, i, ready] {
-                    if (ready())
-                        toggle_art(i, {});
-                },
-                checked, edit && !l.opaque, 14);
+            const bool primary = !state.editing_group && int(i) == data.current_layer;
+            const auto choice = checks->add({check_x, y, mark, row_height}, edit && !l.opaque, uid, 0, 0, primary);
             auto line = decoded(l.common.name, project.encoding());
             const auto kind = symbols::describe(l);
             if (line.empty())
@@ -1221,36 +1281,35 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                          {left, y, std::max(1.f, right - left - (rename ? 27 : 0)), row_height}};
             owner.plain = true;
             owner.accessible_name = title + (l.common.flags[0] ? tr("palettes.locked") : "");
-            owner.tip = title + "  ·  " + tr("layers.drag_owner");
-            owner.selected = !state.editing_group && int(i) == data.current_layer;
+            owner.tip = title + " · " + tr(l.appearance.mask ? "layers.maskKeys" : "layers.alphaKeys") + "  ·  " +
+                        tr("layers.drag_owner");
+            owner.selected = primary;
             owner.paint = [this, i, line, kind, edit, tag = l.appearance.label, reference = l.appearance.reference,
                            draft = l.appearance.draft, active = owner.selected, plain,
+                           painting = mask_target == uid && !mask_effect && !mask_effect.group,
                            mask = mask_thumbnail(l.appearance.mask, l.appearance.mask_inverted),
                            enabled = l.appearance.mask_enabled, clipped = l.appearance.clipped,
                            locked = l.common.flags[0] || l.appearance.group_locked](auto& p, Box r) {
                 auto c = ui::palette(scene().theme());
                 if (tag)
                     p.box({r.x + 1, r.y + 1, 5, r.h - 2}, Color::rgb(*tag), 2);
-                float x = r.x + 8;
+                const RowPreviews previews(r, false, bool(mask));
+                float x = previews.text;
                 auto ink = active ? c.on_accent : c.ink;
                 auto mark = [&](Glyph icon) {
                     glyph(p, {x, r.y, 16, r.h}, icon, ink, 14);
                     x += 17;
                 };
-                const auto tile = std::min(r.h - 4, r.w * .25f);
-                if (tile >= 16) {
-                    const Box preview{x, r.y + (r.h - tile) / 2, tile, tile};
+                if (!previews.art.empty()) {
+                    const auto preview = previews.art;
                     p.box(preview, c.background, 3, c.edge, 1);
                     if (auto image = layer_tile(i))
                         p.image(fit(preview.inset(1), image->width, image->height), image);
                     else if (plain)
                         glyph(p, preview, Glyph::Grid, ink, 12);
-                    x += tile + 5;
                 }
-                if (mask && tile >= 16 && r.w > 100) {
-                    draw_mask(p, mask, {x, r.y + (r.h - tile) / 2, tile, tile}, enabled, c.edge);
-                    x += tile + 5;
-                }
+                if (!previews.mask.empty())
+                    draw_mask(p, mask, previews.mask, enabled, painting ? c.ink : c.edge);
                 symbols::draw(p, {x, r.y, 19, r.h}, kind, ink);
                 x += 23;
                 if (locked)
@@ -1272,7 +1331,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, active ? ink : c.secondary, 14);
             };
             owner.context_menu = edit && !l.opaque && l.current_plane >= 0 && !l.planes.empty();
-            owner.on_event = [this, i, ready, edit_layer](auto& s, Id row, const ui::Event& e) {
+            owner.on_event = [this, i, ready, edit_layer, checks, choice](auto& s, Id row, const ui::Event& e) {
                 if (e.type == ui::Input::Context && ready()) {
                     cancel();
                     edit_layer(false);
@@ -1291,13 +1350,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 }
                 if (e.type != ui::Input::Action)
                     return;
-                if (surface_modifiers(e.modifiers) & keys.select_mask)
-                    toggle_art(i, {});
-                else
+                if (!checks->select(choice, e.modifiers))
                     edit_layer(e.clicks >= 2);
             };
-            if (edit)
+            if (edit) {
+                bind_previews(owner, *this, view, i, 0, bool(l.appearance.mask), ready);
                 stack->attach(owner, entry);
+            }
             put(std::move(owner));
             y += row_height + 1;
             if (folded || !foldable) {
@@ -1312,15 +1371,9 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 std::string name = plane_title(i, j);
                 float height = std::max(22.f, (compact ? 28.f : 35.f) * appearance.layer_size / 100);
                 visibility(i, j, bool(plane.common.flags[1]), height);
-                const bool marked = checked || checked_art().planes.contains({uid, plane.common.runtime_identity});
-                icon(
-                    dynamic_id++, 27201, {check_x, y, mark, height}, marked ? Glyph::Check : Glyph::Rectangle,
-                    tr("area.plane"),
-                    [this, i, j, ready] {
-                        if (ready())
-                            toggle_art(i, j);
-                    },
-                    marked, edit && !l.opaque && !plane.opaque, 14);
+                const auto plane_choice =
+                    checks->add({check_x, y, mark, height}, edit && !l.opaque && !plane.opaque, uid,
+                                plane.common.runtime_identity, 0, false, primary && int(j) == l.current_plane);
                 Widget w{dynamic_id++,
                          27201,
                          Kind::Button,
@@ -1353,7 +1406,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, fg, 14);
                 };
                 w.context_menu = edit && !l.opaque && !plane.opaque;
-                w.on_event = [this, i, j, view, ready](auto& s, Id row, const auto& e) {
+                w.on_event = [this, i, j, view, ready, checks, plane_choice](auto& s, Id row, const auto& e) {
                     if (e.type == ui::Input::Context && ready()) {
                         cancel();
                         mask_target = 0;
@@ -1383,10 +1436,8 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                         return;
                     }
                     if (e.type == ui::Input::Action) {
-                        if (surface_modifiers(e.modifiers) & keys.select_mask) {
-                            toggle_art(i, j);
+                        if (checks->select(plane_choice, e.modifiers | liquid.modifiers.held))
                             return;
-                        }
                         cancel();
                         mask_target = 0;
                         panels.layout.panels.at(view).editing_group = 0;
@@ -1423,6 +1474,8 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             [this] { layer_command("CEL_PLANE_DELETE"); }, false, edit && delete_available(document, true));
         y += 37;
     }
+    if (edit)
+        checks->finish_column(y + 6, check_x, mark);
     scroll_panel(27201, y + 6);
 }
 void App::layer_dialog(Box v) {

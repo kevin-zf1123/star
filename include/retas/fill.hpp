@@ -153,6 +153,9 @@ class BinaryMask {
     // blocks containing only zero bits. Keep that ownership separate from
     // dense logical storage; set/clear-bit remain allocation-free.
     std::vector<std::uint8_t> blocks_;
+    // Selection coverage is optional. Only blocks with intermediate alpha
+    // need bytes. Native binary tools keep their exact bit and block layout.
+    std::vector<std::vector<std::uint8_t>> levels_;
     std::uint64_t mutation_generation_{};
 
 public:
@@ -170,6 +173,9 @@ public:
     int height() const { return height_; }
     bool contains(int x, int y) const;
     bool test(int x, int y) const;
+    bool fractional() const noexcept { return !levels_.empty(); }
+    std::uint8_t coverage(int x, int y) const noexcept;
+    void set_coverage(int x, int y, std::uint8_t value);
     // Tight selected-bit extent inside a half-open region. Scans bounded
     // words without allocating a second bitmap or iterating every pixel.
     Rect extent(Rect region) const noexcept;

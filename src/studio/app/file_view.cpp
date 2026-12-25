@@ -1267,14 +1267,9 @@ void App::file_workspace(Rect b) {
         [this] { confirm_file_item(ProjectFiles::Action::Trash); }, false,
         !v.current().selected.empty() && v.pending.empty());
     const bool canRename = !v.current().selected.empty() && v.pending.empty();
-    if (w >= 635)
-        button(
-            FileRename, FileArea, {edge - add - 202, toolbar, 90, 32}, tr("files.rename"), [this] { rename_files(); },
-            false, canRename);
-    else
-        icon(
-            FileRename, FileArea, {edge - add - 144, toolbar, 32, 32}, Glyph::RenameItem, tr("files.rename"),
-            [this] { rename_files(); }, false, canRename);
+    icon(
+        FileRename, FileArea, {edge - add - 144, toolbar, 32, 32}, Glyph::RenameItem, tr("files.rename"),
+        [this] { rename_files(); }, false, canRename);
     if (v.split) {
         Widget divider{dynamic_id++, FileArea, Kind::Group, {grid.width + 2, grid.top, 1, grid.height}};
         divider.paint = [this](auto& p, auto r) { p.box(r, palette(scene().theme()).edge); };

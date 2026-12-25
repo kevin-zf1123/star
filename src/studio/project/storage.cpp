@@ -436,6 +436,7 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     if (!directory || !out.sheet_path_.empty())
         metadata += ".retas.msgpack";
     out.metadata_ = ProjectMetadata::read(metadata);
+    out.work_time_ms_ = out.metadata_.work_time_ms_;
     // Only associate files already admitted by this cut's discovery walk.
     // A relative path in metadata must never grant access outside the cut.
     std::map<fs::path, fs::path> edits;
@@ -884,13 +885,36 @@ std::future<CutDelivery> Project::publish_psd() const {
         return result;
     });
 }
+ProjectMetadata Project::timed_metadata() const {
+    auto copy = metadata_;
+    copy.work_time_ms_ = work_time_ms_;
+    return copy;
+}
+std::shared_ptr<ProjectMetadata> Project::member_time(const fs::path& target) const {
+    if (work_time_ms_ <= metadata_.work_time_ms_ || metadata_.path_.empty() || root_.empty() ||
+        (!folder_project() && sheet_path_.empty()) || clip_file() || spider_file())
+        return {};
+    const auto relative = target.lexically_relative(root_);
+    if (relative.empty() || relative.has_root_path() || *relative.begin() == "..")
+        return {};
+    return std::make_shared<ProjectMetadata>(timed_metadata());
+}
+void Project::accept_time(std::shared_ptr<ProjectMetadata> saved) {
+    if (saved && saved->path_ == metadata_.path_ && saved->work_time_ms_ > metadata_.work_time_ms_) {
+        metadata_.original_ = std::move(saved->original_);
+        metadata_.work_time_ms_ = saved->work_time_ms_;
+        work_time_ms_ = std::max(work_time_ms_, saved->work_time_ms_);
+    }
+}
 void Project::save_profile(const fs::path& file, const ColorProfile& settings) {
     if (ext(file) != ".msgpack")
         throw std::invalid_argument("Choose a .msgpack project metadata file");
+    auto next = timed_metadata();
     if (package_ && package_->contains(file))
-        package_->write_profile(file, metadata_, settings);
+        package_->write_profile(file, next, settings);
     else
-        metadata_.write(file, settings);
+        next.write(file, settings);
+    metadata_ = std::move(next);
 }
 WrittenDrawing cut_io::native_snapshot(DrawingKey key, DocumentData data, fs::path path,
                                        std::optional<NativePreviewOptions> cached,
@@ -937,10 +961,10 @@ std::future<WrittenDrawing> Project::save_async(DrawingId id, const fs::path& fi
         doc.has_floating_transform() || doc.has_text_preview())
         throw std::logic_error("Finish the active tool before saving");
     auto dest = fs::absolute(file).lexically_normal();
-    return std::async(std::launch::async, [key = key(id), path = std::move(dest), prior = doc.path, data = doc.data,
-                                           package = package_, old_ink = drawing(id).ink_source,
-                                           cached = drawing(id).saved_preview, minimum_line_width,
-                                           replace_current]() mutable {
+    return std::async(std::launch::async, [key = key(id), clock = member_time(dest), path = std::move(dest),
+                                           prior = doc.path, data = doc.data, package = package_,
+                                           old_ink = drawing(id).ink_source, cached = drawing(id).saved_preview,
+                                           minimum_line_width, replace_current]() mutable {
         auto expected = data.original;
         const bool replacing = !prior.empty() && path == fs::absolute(prior).lexically_normal();
         if (replace_current) {
@@ -950,15 +974,19 @@ std::future<WrittenDrawing> Project::save_async(DrawingId id, const fs::path& fi
         } else
             check_target(path, prior, expected.get());
         auto result = cut_io::native_snapshot(key, std::move(data), path, cached, minimum_line_width);
+        result.clock_metadata = std::move(clock);
         if (package && package->contains(path)) {
             package->write_drawing(result, replacing ? old_ink.get() : nullptr);
             return result;
         }
+        if (result.clock_metadata)
+            result.clock_metadata->write_time(result.clock_metadata->path());
         cut_io::publish_native(result, replacing ? expected.get() : nullptr, replacing ? old_ink.get() : nullptr);
         return result;
     });
 }
 bool Project::finish_save(WrittenDrawing result) {
+    accept_time(std::move(result.clock_metadata));
     auto it = std::ranges::find(drawings_, result.key.id, &Drawing::id);
     if (it == drawings_.end())
         return false;
@@ -1015,9 +1043,9 @@ std::future<WrittenSheet> Project::save_sheet_async(const fs::path& path, bool r
         throw std::invalid_argument("Select an SXF path");
     auto target = fs::absolute(path).lexically_normal();
     return std::async(std::launch::async,
-                      [target = std::move(target), package = package_, production = production_, encoding = encoding(),
-                       prior = sheet_path_, expected = original_sheet_, replace_current,
-                       doc = std::make_unique<ScoreDocument>(sheet()->snapshot_for_save())]() mutable {
+                      [clock = member_time(target), target = std::move(target), package = package_,
+                       production = production_, encoding = encoding(), prior = sheet_path_, expected = original_sheet_,
+                       replace_current, doc = std::make_unique<ScoreDocument>(sheet()->snapshot_for_save())]() mutable {
                           if (replace_current) {
                               if (target != prior || package || !fs::is_regular_file(fs::symlink_status(target)))
                                   throw std::invalid_argument("save.invalidTarget");
@@ -1027,16 +1055,20 @@ std::future<WrittenSheet> Project::save_sheet_async(const fs::path& path, bool r
                           if (package && package->contains(target)) {
                               auto bytes = encode_score(doc->data());
                               doc->accept_saved_copy(doc->content_revision(), target);
-                              package->put(target, bytes);
-                              return WrittenSheet{std::move(target), std::move(doc), std::move(bytes)};
+                              package->put(target, bytes, clock.get());
+                              return WrittenSheet{std::move(target), std::move(doc), std::move(bytes),
+                                                  std::move(clock)};
                           }
                           if (production)
                               production->check_native_write(doc->data(), encoding);
+                          if (clock)
+                              clock->write_time(clock->path());
                           auto bytes = doc->save_matching(target, target == prior ? &expected : nullptr);
-                          return WrittenSheet{std::move(target), std::move(doc), std::move(bytes)};
+                          return WrittenSheet{std::move(target), std::move(doc), std::move(bytes), std::move(clock)};
                       });
 }
 bool Project::finish_sheet(WrittenSheet result) {
+    accept_time(std::move(result.clock_metadata));
     if (!sheet() || !result.snapshot)
         throw std::logic_error("No matching sheet");
     if (clip_file() || (timeline_count() > 1 && result.path != sheet_path_) ||

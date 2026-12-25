@@ -44,7 +44,7 @@ unsigned sample(const ui::Picture& picture, int x, int y) {
     if (!picture || x < 0 || y < 0 || unsigned(x) >= picture->width || unsigned(y) >= picture->height)
         return UINT32_MAX;
     const auto* p = picture->rgba.data() + 4 * (std::size_t(y) * picture->width + x);
-    return (unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | p[2];
+    return p[3] ? (unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | p[2] : UINT32_MAX;
 }
 }  // namespace picker
 

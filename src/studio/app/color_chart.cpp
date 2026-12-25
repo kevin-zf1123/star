@@ -244,8 +244,8 @@ void App::chart_panel(ui::Rect area) {
     put(std::move(name));
     label(21911, PanelScroll, {w - 69, y, 77, 29}, text, 12, ui::Align::Center);
     y += 34;
-    button(21912, PanelScroll, {8, y, w * .52f - 2, 28}, tr("chart.register"), [this] { chart_register(); });
-    button(21913, PanelScroll, {10 + w * .52f, y, w * .48f - 2, 28}, tr("chart.rename"), [this] {
+    button(21912, PanelScroll, {8, y, w - 36, 28}, tr("chart.register"), [this] { chart_register(); });
+    icon(21913, PanelScroll, {8 + w - 32, y, 32, 28}, Glyph::RenameItem, tr("chart.rename"), [this] {
         charts.current().rename(charts.index, encode_color_chart_name(charts.name), tr("chart.name"));
         chart_save_drafts();
         rebuild = true;

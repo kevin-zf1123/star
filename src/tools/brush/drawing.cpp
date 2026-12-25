@@ -40,7 +40,7 @@ void capture_selection(Stroke& line, const RegionSelection& region, const Raster
     mask->pixels.resize(std::size_t(bounds.width) * bounds.height);
     for (int v = 0; v < bounds.height; ++v)
         for (int u = 0; u < bounds.width; ++u)
-            mask->pixels[std::size_t(v) * bounds.width + u] = projected->contains(bounds.x + u, bounds.y + v) ? 255 : 0;
+            mask->pixels[std::size_t(v) * bounds.width + u] = projected->coverage(bounds.x + u, bounds.y + v);
     line.stencil = std::move(mask);
 }
 void publish(Plane& p, std::shared_ptr<const InkLayer> ink) {

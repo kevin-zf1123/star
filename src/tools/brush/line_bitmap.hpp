@@ -1,5 +1,6 @@
 #pragma once
 #include "reference.hpp"
+#include "../../canvas/selection_mix.hpp"
 #include "../../document/selection/selection_raster.hpp"
 #include <algorithm>
 #include <array>
@@ -73,7 +74,8 @@ class LineBitmap {
                             if (row.count < 8)
                                 throw std::invalid_argument("Truncated 8x brush row");
                         }
-                        if (selected_ && !selected_->contains(x / 8, y / 8))
+                        const unsigned weight = selected_ ? selected_->coverage(x / 8, y / 8) : 255;
+                        if (!weight)
                             continue;
                         const auto i = (y - top) * (side / 8) + (x - left) / 8;
                         const unsigned prior = current ? current[i] : 0;
@@ -82,7 +84,7 @@ class LineBitmap {
                         if (row.a) {
                             const auto* a = row.a + (x - origin) * row.stride;
                             for (unsigned bit = 0; bit != 8; ++bit)
-                                bits = (bits << 1) | unsigned(a[bit * row.stride] > ranks[bit]);
+                                bits = (bits << 1) | unsigned((a[bit * row.stride] * weight + 127) / 255 > ranks[bit]);
                         }
                         const unsigned keep = (255u >> std::max(0, from - x)) & (255u << std::max(0, x + 8 - to));
                         const auto value = erasing_ ? base & ~bits : base | bits;
@@ -110,12 +112,7 @@ class LineBitmap {
 
 public:
     const int pitch;
-    static constexpr unsigned threshold(int x, int y, int pitch) {
-        unsigned rank{};
-        for (int bit = 1; bit < pitch; bit *= 2)
-            rank = 4 * rank + 2 * (((x ^ y) & bit) != 0) + ((y & bit) != 0);
-        return (2 * rank + 1) * 255 / (2 * pitch * pitch);
-    }
+    static constexpr unsigned threshold(int x, int y, int pitch) { return canvas::selection_rank(x, y, pitch); }
     LineBitmap(const Layer& owner, const Raster& target, const RegionSelection& selection, int scale, Stroke& line)
         : before_(target), pitch(scale) {
         if (selection.active() && selection.state != SelectionLayerState::FullPlane) {
@@ -210,9 +207,11 @@ public:
                 bool cleared = false;
                 for (int i = 0; i < length; ++i) {
                     const int x = left + i;
-                    if (selected_ && !selected_->contains(x / pitch, y / pitch))
+                    const unsigned weight = selected_ ? selected_->coverage(x / pitch, y / pitch) : 255;
+                    if (!weight)
                         continue;
-                    const bool covered = row.a && row.a[i * row.stride] > ranks_[(y % pitch) * pitch + x % pitch];
+                    const bool covered =
+                        row.a && (row.a[i * row.stride] * weight + 127) / 255 > ranks_[(y % pitch) * pitch + x % pitch];
                     const auto value = covered ? !erasing_ : selection_detail::raw_pixel(before_, x, y);
                     if (selection_detail::raw_pixel(raster, x, y) != value) {
                         selection_detail::store_raw_pixel(raster, x, y, value);

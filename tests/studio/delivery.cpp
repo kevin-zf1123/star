@@ -60,7 +60,9 @@ void create_to_delivery(const fs::path& tmp) {
     p.map_exposure(back, 1, 9, id);
     s->set_cursor(0, 0);
     const auto working = tmp / fs::path(u8"卡 15");
+    p.add_work_time(106'425'123);
     auto job = p.publish_cut(working, back, true);
+    p.add_work_time(156);
     p.seek(back, 0, 1);
     ink(p, 31);
     set_exposure(*s, back, 1, 19, {Mark::Blank, {}}, p.encoding());
@@ -72,12 +74,16 @@ void create_to_delivery(const fs::path& tmp) {
             "attach canonical drawing path");
     {
         auto saved = Project::open(working);
+        require(saved.work_time_ms() == 106'425'123 && p.work_time_ms() == 106'425'279, "work time snapshot");
         require(saved.seek(back, 0, 1) && strokes(saved) == expected, "working snapshot");
         require(saved.manual_mapping(back, 1, 12) == saved.resolve(back, 1, 4), "persist mapping by file");
         require(saved.sheet()->data().derived_layers[1].cells[19].marker == 0, "captured newer timing");
     }
     p.save(a, p.drawing_destination(a));
+    require(Project::open(working).work_time_ms() == 106'425'279, "member save lost the project clock");
+    p.add_work_time(11);
     p.save_sheet(p.sheet_path());
+    require(Project::open(working).work_time_ms() == 106'425'290, "sheet save lost work time");
     require(!p.modified() && s->can_undo() && p.drawing(a).document->can_undo(), "saved histories lost");
     auto extra = p.add_drawing(back, 1, 22, "11", true);
     p.save(extra, p.drawing_destination(extra));
@@ -95,6 +101,7 @@ void create_to_delivery(const fs::path& tmp) {
     require(p.modified() && read_file(p.drawing(a).document->path) == original, "delivery changed working drawing");
     require(complete.drawing_count == 6 && !complete.missing_labels, "incomplete delivery");
     auto native = Project::open(target / "delivery.mn6");
+    require(native.work_time_ms() == p.work_time_ms(), "work time lost on folder delivery");
     require(native.drawings().size() == 6 && native.seek(back, 0, 1) && strokes(native) == expected,
             "native drawing reopen after delivery");
     require(native.resolve(back, 1, 9) == native.resolve(back, 1, 4) && native.manual_mapping(back, 1, 9).has_value(),

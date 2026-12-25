@@ -620,7 +620,7 @@ void StarPackage::write_drawing(WrittenDrawing& result, const Bytes* prior_ink) 
     write_file_atomic(dest, *result.baseline->original);
     if (result.ink)
         write_file_atomic(brush::ink_path(dest), *result.ink);
-    publish(temp.folder);
+    publish_member(temp.folder, result.clock_metadata.get());
 }
 void StarPackage::write_profile(const fs::path& file, ProjectMetadata& metadata, const ColorProfile& settings,
                                 std::optional<std::vector<ExposureBinding>> bindings) {
@@ -649,12 +649,22 @@ void StarPackage::put_matching(const fs::path& path, std::span<const std::uint8_
     require(before ? fs::is_regular_file(type) && read_file(path) == *before : !fs::exists(type), "star.changed");
     publish_locked(temp.folder, {}, false);
 }
-void StarPackage::put(const fs::path& path, std::span<const std::uint8_t> contents) {
+void StarPackage::publish_member(const fs::path& overlay, ProjectMetadata* clock) {
+    std::lock_guard guard(writer_);
+    if (clock) {
+        require(contains(clock->path()), "star.name");
+        const auto dest = overlay / clock->path().lexically_relative(root_);
+        fs::create_directories(dest.parent_path());
+        clock->write_time(dest);
+    }
+    publish_locked(overlay, {}, false);
+}
+void StarPackage::put(const fs::path& path, std::span<const std::uint8_t> contents, ProjectMetadata* clock) {
     require(contains(path), "star.name");
     Stage temp(scratch_);
     auto dest = temp.folder / path.lexically_relative(root_);
     fs::create_directories(dest.parent_path());
     write_file_atomic(dest, contents);
-    publish(temp.folder);
+    publish_member(temp.folder, clock);
 }
 }  // namespace retas::studio

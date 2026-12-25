@@ -250,11 +250,12 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
         std::launch::async,
         [result = std::move(result), updating, media = media_, assignments = production_,
          assignment_path = production_path_, pages = std::move(pages), source_package = package_,
-         entries = std::move(entries), snapshot = std::move(snapshot), settings = std::move(settings), meta = metadata_,
-         timelines = selected ? std::vector<std::uint8_t>{} : timeline_archive(), selected_only = selected != nullptr,
-         light = capture_light(files, selected != nullptr), bindings = saved_bindings(files, selected != nullptr),
-         paper = std::move(*paper), native = native_root_, source = std::move(source), sound = std::move(sound),
-         enc = encoding(), bank, name, minimum, replace_current]() mutable {
+         entries = std::move(entries), snapshot = std::move(snapshot), settings = std::move(settings),
+         meta = timed_metadata(), timelines = selected ? std::vector<std::uint8_t>{} : timeline_archive(),
+         selected_only = selected != nullptr, light = capture_light(files, selected != nullptr),
+         bindings = saved_bindings(files, selected != nullptr), paper = std::move(*paper), native = native_root_,
+         source = std::move(source), sound = std::move(sound), enc = encoding(), bank, name, minimum,
+         replace_current]() mutable {
             cut_io::DirectoryStage stage(result.directory.parent_path());
             const auto root = stage.root();
             if (assignments && !result.package)

@@ -286,6 +286,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
     std::optional<LightSnapshot> session_light;
     std::optional<LightSnapshot> file_light;
     std::optional<ProjectMetadata> metadata;
+    std::shared_ptr<ProjectMetadata> clock;
     if (!discard) {
         std::map<DrawingId, fs::path> keys;
         for (auto& d : p.drawings_)
@@ -295,12 +296,18 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
         // The recovery index tracks an untitled drawing by its local id.
         // Only the cut sidecar can be exchanged, so it uses relative names.
         if (write_named && !p.package_ && !p.edited_pictures() && p.timeline_count() <= 1 && !p.pending_relocations() &&
-            p.light_modified() && !p.metadata_.path().empty()) {
-            auto files = p.light_paths();
-            if (files.size() == keys.size()) {
-                file_light = p.capture_light(files);
-                metadata = p.metadata_;
+            !embedded && !p.first_sheet_pending() && !p.changed_timeline_settings() && !p.metadata_.path().empty()) {
+            if (p.light_modified()) {
+                auto files = p.light_paths();
+                if (files.size() == keys.size()) {
+                    file_light = p.capture_light(files);
+                    metadata = p.timed_metadata();
+                }
             }
+            // A clock-only checkpoint need not serialize pinned drawings or
+            // depend on every unsaved drawing already having a file name.
+            if (!file_light)
+                clock = p.member_time(p.metadata_.path());
         }
     }
     auto& entries = j["art"] = Json::array();
@@ -419,15 +426,24 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
     return std::async(std::launch::async, [file, media = std::move(media), packed = std::move(packed),
                                            package = p.package_, clip = p.clip_bytes_, spider = p.spider_,
                                            session_light = std::move(session_light), file_light = std::move(file_light),
-                                           metadata = std::move(metadata), wire = std::move(j), art = std::move(items),
-                                           write_named, minimum, sheet = std::move(score),
-                                           expected = std::move(expected), production = p.production_,
-                                           encoding = p.encoding(), sheet_file = p.sheet_path_]() mutable {
+                                           metadata = std::move(metadata), clock = std::move(clock),
+                                           wire = std::move(j), art = std::move(items), write_named, minimum,
+                                           sheet = std::move(score), expected = std::move(expected),
+                                           production = p.production_, encoding = p.encoding(),
+                                           sheet_file = p.sheet_path_]() mutable {
         Checkpoint result;
         result.drawings.reserve(art.size());
         try {
             if (session_light)
                 light_archive::put(wire, *session_light);
+            if (clock) {
+                try {
+                    clock->write_time(clock->path());
+                    result.clock_metadata = std::move(clock);
+                } catch (const std::exception& e) {
+                    report(result, e);
+                }
+            }
             if (metadata && file_light) {
                 try {
                     auto path = metadata->path();
@@ -584,6 +600,7 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
 }
 bool SessionArchive::finish(Project& p, Checkpoint& result) {
     bool current = true;
+    p.accept_time(std::move(result.clock_metadata));
     if (result.light) {
         p.metadata_ = std::move(result.light->metadata);
         p.stored_light_ = std::move(result.light->version);

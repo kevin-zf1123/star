@@ -15,7 +15,7 @@ struct OrbContact {
     OrbPlacement original;
     Clock::time_point since;
     bool resize{}, moved{};
-    ui::GlassCircle initial_cap{};
+    float initial_depth{};
     std::uint64_t sample_ns{};
     ui::Point release_velocity{};
     void sample(const ui::Event&);
@@ -54,11 +54,20 @@ struct Bubble {
     ui::Point center{};
     float radius{}, opacity{};
 };
+// Visual state only. Input and auto-scroll continue to use the fixed slots.
+struct PickerLens {
+    ui::Point point{}, from{}, target{};
+    float gain{}, speed{}, initial{}, initial_speed{};
+    Clock::time_point started{};
+    bool used{}, inside{}, moving{};
+    void track(ui::Point, bool in_bounds, Clock::time_point, bool immediate);
+    bool advance(Clock::time_point, bool immediate);
+};
 struct Ring {
     RingKind kind{};
     ui::Id view{};
     ui::Point center{}, origin{}, axis{}, inward{}, down{};
-    std::optional<ui::Point> pointer;
+    PickerLens lens;
     float pitch{}, focus{}, progress{}, extent{}, nub_radius{};
     bool closing{}, pressed{}, slid{}, opened_on_hold{};
     Clock::time_point started{}, hover_since{}, step_due{}, shifted{};
@@ -95,14 +104,20 @@ struct ContactView {
 struct DropPose {
     Clock::time_point last{};
     ui::Point anchor{}, adhesion{}, velocity{};
+    ui::Point pressure{}, squeeze{}, recoil{};
     float direction{}, turn{}, radius{};
     float submerged{}, sink_speed{};
     bool panel_tucked{};  // Hysteresis belongs to the animated pose, not the saved open flag.
     Clock::time_point stay_out{};
     ui::Contour contour;
     ui::Rect outer{};
+    ui::Rect core() const {
+        const auto cap = contour.circles.front();
+        const auto d = cap.radius;
+        return ui::Rect{cap.center.x - d, cap.center.y - d, 2 * d, 2 * d}.clipped(outer);
+    }
     bool size_handle(ui::Point at) const {
-        auto box = contour.bounds();
+        auto box = core();
         return submerged < .25f && contour.contains(at) && contour.depth(at) <= std::min(box.w, box.h) * .135f;
     }
     bool advance(Clock::time_point, ui::Rect safe, ui::Rect walls, const OrbPlacement&, bool immediate, float fold = 0);
@@ -124,15 +139,15 @@ struct SwitchView {
 };
 float picker_lift(float gap);
 struct SatelliteMotion {
-    ui::Point pointer{};
-    float shift{}, from{}, target{}, influence{};
+    PickerLens lens;
+    float shift{}, from{}, target{};
     ui::Id capture{}, overlay{};
     std::string group;
-    Clock::time_point released{}, advance{}, withdrawing{};
+    Clock::time_point released{}, advance{};
     std::size_t count{};
     std::optional<std::size_t> slot;
     int edge{};
-    bool moving() const { return capture || released != Clock::time_point{} || influence > 0; }
+    bool moving() const { return capture || released != Clock::time_point{} || lens.moving || lens.gain > 0; }
 };
 struct ModifierPad {
     struct Key {

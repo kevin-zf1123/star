@@ -122,7 +122,7 @@ int App::run() {
     cb.idle = [this](auto&) { idle(); };
     cb.next_tick = [this] {
         return motion && playing && visible_motion_frame && *visible_motion_frame == motion_frame
-                   ? playback_due
+                   ? std::min(playback_due, paper_loop.next)
                    : Clock::time_point::max();
     };
     cb.key = [this](auto&, const auto& e) {

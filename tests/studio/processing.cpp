@@ -451,7 +451,7 @@ void oblique_openings() {
                    (y == 25 + shift && x <= 177 && x > 92 + width) || (y == 80 && x >= 80 && x <= 120) ||
                    (x == 92 && y >= 66 && y <= 98);
         };
-        return solve_closed_area(
+        return solve_color_area(
             {0, 0, n, n}, {-20, -20, n + 40, n + 40}, s,
             [](int x, int y) { return x >= 5 && y >= 5 && x < 196 && y < 196; },
             [&](int x, int y) { return contour(x, y) ? Pixel::rgba8(0, 0, 0) : Pixel{}; }, {});
@@ -475,19 +475,19 @@ void oblique_openings() {
     auto all = [](int, int) { return true; };
     Rect box{0, 0, 300, 137}, paper{-10, -10, 352, 180};
     auto ink = Pixel::rgba8(0, 0, 0);
-    auto mark = solve_closed_area(box, paper, s, all,
-                                  [&](int x, int y) {
-                                      if ((x == 69 || x == 75) && y >= 32 && y <= 88)
-                                          return ink;
-                                      if ((x == 130 && y == 40) || (x == 133 && y == 42))
-                                          return ink;
-                                      if (x >= 205 && x <= 215 && (y == 74 || y == 83))
-                                          return ink;
-                                      if (y >= 74 && y <= 83 && (x == 205 || x == 215))
-                                          return ink;
-                                      return Pixel{};
-                                  },
-                                  {});
+    auto mark = solve_color_area(box, paper, s, all,
+                                 [&](int x, int y) {
+                                     if ((x == 69 || x == 75) && y >= 32 && y <= 88)
+                                         return ink;
+                                     if ((x == 130 && y == 40) || (x == 133 && y == 42))
+                                         return ink;
+                                     if (x >= 205 && x <= 215 && (y == 74 || y == 83))
+                                         return ink;
+                                     if (y >= 74 && y <= 83 && (x == 205 || x == 215))
+                                         return ink;
+                                     return Pixel{};
+                                 },
+                                 {});
     require(mark.at(69, 51) && !mark.at(72, 51) && !mark.at(132, 41),
             "a short open slit or two dust pixels became a filled patch");
     require(mark.at(211, 79) == 255, "isolated closed detail below the residual area threshold was removed");
@@ -503,14 +503,14 @@ void oblique_openings() {
             auto lasso = [&](int x, int y) { return y >= 2 && y < area.height - 3 && x > 0 && x < area.width - 1; };
             s.gap = gap;
             s.parallel = false;
-            auto simple = solve_closed_area(area, area, s, lasso, pattern, {});
+            auto simple = solve_color_area(area, area, s, lasso, pattern, {});
             s.parallel = true;
-            require(simple.coverage == solve_closed_area(area, area, s, lasso, pattern, {}).coverage,
+            require(simple.coverage == solve_color_area(area, area, s, lasso, pattern, {}).coverage,
                     "vectorized enclosure changed the fringe or channel selection");
         }
     std::stop_source cancellation;
     cancellation.request_stop();
-    refused([&] { solve_closed_area(box, paper, s, all, [](int, int) { return Pixel{}; }, cancellation.get_token()); },
+    refused([&] { solve_color_area(box, paper, s, all, [](int, int) { return Pixel{}; }, cancellation.get_token()); },
             "cancelled enclosure continued");
 }
 void profile_silhouette(int n) {
@@ -532,7 +532,7 @@ void profile_silhouette(int n) {
         std::vector<std::uint8_t> expected;
         for (int k = 0; k < n; ++k) {
             auto start = Clock::now();
-            auto out = solve_closed_area(
+            auto out = solve_color_area(
                 bounds, {-8, -8, width + 16, height + 16}, cfg,
                 [&](int x, int y) { return x >= 4 && y >= 4 && x < width - 4 && y < height - 4; },
                 [&](int x, int y) { return reference[std::size_t(y) * width + x]; }, {});
@@ -656,6 +656,201 @@ void closed_areas() {
                 !doc.region_selection.contains_document(189, 77),
             "shrink to enclosed region");
 }
+void target_colors() {
+    auto cfg = options("studio/fillRegion/lasso").process;
+    const Rect bounds{0, 0, 8, 5};
+    const auto blank = Pixel{}, black = Pixel::rgba8(0, 0, 0), white = Pixel::rgba8(255, 255, 255);
+    auto draw = [&](int x, int) {
+        if (x == 0 || x == 7)
+            return blank;
+        if (x == 1)
+            return black;
+        if (x == 2)
+            return white;
+        if (x == 3)
+            return Pixel{6553, 6553, 6553, 65535};
+        if (x == 4)
+            return Pixel{6555, 6555, 6555, 65535};
+        if (x == 5)
+            return Pixel::rgba8(121, 121, 121);
+        return Pixel::rgba8(0, 0, 0, 128);
+    };
+    auto all = [](int, int) { return true; };
+    cfg.color_margin = 10;
+    cfg.tolerance = 26;
+    cfg.anti_alias = false;
+    std::array<std::string_view, 7> expected{"11111111", "10000001", "01111110", "01010000",
+                                             "10101111", "10100001", "01011110"};
+    for (unsigned k = 0; k < expected.size(); ++k) {
+        cfg.closed = ClosedTarget(k);
+        auto field = solve_color_area(bounds, bounds, cfg, all, draw, {});
+        for (int x = 0; x < 8; ++x)
+            require(field.at(x, 2) == (expected[k][x] == '1' ? 255u : 0u), "direct target or high precision tolerance");
+    }
+    cfg.closed = ClosedTarget::Transparent;
+    cfg.anti_alias = true;
+    auto edge = solve_color_area(bounds, bounds, cfg, all, draw, {});
+    require(edge.at(6, 2) == 127 && !edge.at(5, 2), "fill antialias lost edge opacity");
+    cfg.anti_alias = false;
+    cfg.grow = -1;
+    cfg.corners = 0;
+    cfg.closed = ClosedTarget::Colors;
+    auto smaller = solve_color_area(bounds, bounds, cfg, all, draw, {});
+    require(!smaller.at(0, 0) && smaller.at(1, 1) && !smaller.at(7, 2), "rectangular selection failed to contract");
+    cfg.grow = 0;
+    cfg.area = AreaRule::Enclosed;
+    cfg.closed = ClosedTarget::Transparent;
+    auto empty = [](int, int) { return Pixel{}; };
+    cfg.image_border = false;
+    auto open = solve_color_area(bounds, bounds, cfg, all, empty, {});
+    cfg.image_border = true;
+    auto closed = solve_color_area(bounds, bounds, cfg, all, empty, {});
+    require(!open.at(3, 2) && closed.at(3, 2), "image boundary had no effect on an open page");
+    auto p = Project::create(16, 12, 144, 1, false);
+    auto& doc = *p.active().document;
+    auto select = options("studio/selectRegion/ellipse");
+    select.process.input = Form::Box;
+    select.process.antialias_level = 3;
+    select.process.anti_alias = true;
+    require(edit(p, select, {{2.75, 3}, {10.5, 9}}).changed, "antialiased selection was empty");
+    const auto& s = doc.region_selection;
+    require(s.coverage_document(2, 6) == 64 && s.coverage_document(3, 6) == 255 && s.coverage_document(10, 6) == 128,
+            "fractional selection edge became binary");
+}
+void selection_fills() {
+    auto p = Project::create(84, 53, 144, 1, false);
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    const int owner = d.current_layer;
+    d.layers[owner].common.x = 7;
+    d.layers[owner].common.y = -3;
+    auto dst = [&]() -> Raster& { return *d.active_plane()->raster; };
+    auto mask = std::make_shared<BinaryMask>(84, 53);
+    mask->set_coverage(12, 9, 64);
+    mask->set_coverage(13, 9, 128);
+    mask->set(14, 9);
+    mask->set(12, 10);
+    doc.region_selection = rectangle_selection({12, 9, 3, 2}, {4, 2}, {84, 53});
+    doc.region_selection.mask = mask;
+    doc.region_selection.state = SelectionLayerState::Mask;
+    const auto original = doc.region_selection;
+    auto op = options("studio/fillRegion/lasso");
+    op.selection_fill = true;
+    op.process.closed = ClosedTarget::Colors;
+    auto paint = [&](const StrokeOptions& what) { return edit(p, what, {{16, 11}}).changed; };
+    const auto red = Pixel::rgba8(255, 0, 0), black = Pixel::rgba8(0, 0, 0), white = Pixel::rgba8(255, 255, 255);
+    auto alpha = [&](int x) { return (dst().pixel(x, 14).a + 128) / 257; };
+    const auto clear = dst();
+    require(paint(op) && alpha(9) == 64 && alpha(10) == 128 && dst().pixel(11, 14) == red && !dst().pixel(10, 15).a &&
+                doc.region_selection == original,
+            "direct fill squared selection weight, shifted its origin, or filled a hole");
+    doc.undo();
+    require(!doc.can_undo() && dst().same_pixels(clear) && doc.region_selection == original, "selection fill undo");
+    op.process.opacity = 50;
+    require(paint(op) && alpha(9) == 32 && alpha(10) == 64 && alpha(11) == 128, "command opacity lost gray weights");
+    doc.undo();
+    auto flood = options("studio/fillRegion/active");
+    require(paint(flood) && alpha(9) == 64 && alpha(10) == 128 && !dst().pixel(10, 15).a, "flood ignored partial mask");
+    doc.undo();
+    auto ramp = options("studio/gradient/linear");
+    require(edit(p, ramp, {{16, 11}, {24, 11}}).changed && alpha(9) == 64 && alpha(10) == 128 && alpha(11) == 255,
+            "gradient discarded soft selection");
+    doc.undo();
+    dst().set_pixel(9, 14, black);
+    dst().set_pixel(10, 14, white);
+    dst().set_pixel(11, 14, black);
+    op.process.opacity = 100;
+    op.process.erase = true;
+    require(paint(op) && alpha(9) == 191 && alpha(10) == 127 && !alpha(11),
+            "transparent fill lost inverse gray weights");
+    doc.undo();
+    op.process.erase = false;
+    op.process.closed = ClosedTarget::Black;
+    require(paint(op) && dst().pixel(9, 14) == Pixel::rgba8(64, 0, 0) && dst().pixel(10, 14) == white &&
+                dst().pixel(11, 14) == red && !dst().pixel(9, 15).a,
+            "black-only command targeted white or transparent pixels");
+    doc.undo();
+    op.process.closed = ClosedTarget::SurroundedByBlack;
+    require(paint(op) && dst().pixel(9, 14) == black && dst().pixel(10, 14) == Pixel::rgba8(255, 127, 127) &&
+                dst().pixel(11, 14) == black && dst().pixel(9, 15) == red,
+            "non-black complement was not restricted to selection");
+    doc.undo();
+    doc.region_selection = {};
+    op.process.closed = ClosedTarget::Colors;
+    op.process.blend = 1;
+    require(paint(op) && dst().pixel(9, 14) == black && dst().pixel(10, 14) == red && dst().pixel(0, 3) == red &&
+                !dst().pixel(77, 10).a && !dst().pixel(4, 2).a && !doc.region_selection.active(),
+            "no-selection command changed a hidden margin, created a selection or ignored multiply");
+    doc.undo();
+    op.process.blend = 0;
+    d.layers[owner].common.x = d.layers[owner].common.y = 0;
+    dst() = clear;
+    doc.region_selection = rectangle_selection({5, 5, 72, 42});
+    auto line = make_layer(d.base, {});
+    auto& src = *line.planes[line.current_plane].raster;
+    for (int y = 12; y <= 36; ++y)
+        for (int x = 18; x <= 66; ++x)
+            if (x == 18 || x == 66 || y == 36 || (y == 12 && x != 42))
+                src.set_pixel(x, y, black);
+    line.appearance.reference = true;
+    d.layers.push_back(std::move(line));
+    op.process.area = AreaRule::Enclosed;
+    op.process.all_layers = true;
+    op.process.source = FillSource::References;
+    op.process.omit_self = true;
+    op.process.image_border = false;
+    op.process.anti_alias = false;
+    op.process.closed = ClosedTarget::Transparent;
+    require(!paint(op), "an open ring counted as a closed region without gap closing");
+    op.process.gap = 1;
+    for (auto target : {ClosedTarget::Transparent, ClosedTarget::Colors, ClosedTarget::Soft}) {
+        op.process.closed = target;
+        require(paint(op) && dst().pixel(34, 24) == red && !dst().pixel(34, 7).a,
+                "gap did not close in command target");
+        doc.undo();
+    }
+    op.process.closed = ClosedTarget::Transparent;
+    op.process.grow = -2;
+    require(paint(op) && !dst().pixel(20, 22).a && dst().pixel(21, 22) == red,
+            "negative expansion did not contract the fill");
+    doc.undo();
+    op.process.grow = 2;
+    op.process.corners = 1;
+    require(paint(op) && dst().pixel(17, 22) == red && !dst().pixel(16, 22).a, "round expansion radius");
+    doc.undo();
+    op.process.area = AreaRule::Direct;
+    op.process.grow = 0;
+    op.process.gap = 0;
+    op.process.closed = ClosedTarget::SurroundedByClearOrWhite;
+    require(paint(op) && dst().pixel(18, 18) == red && !dst().pixel(34, 18).a, "white and transparent complement");
+    doc.undo();
+    op.process.closed = ClosedTarget::SurroundedByClear;
+    auto& ref = d.layers.back();
+    ref.appearance.group = 32;
+    d.layers[owner].appearance.group = 31;
+    d.groups = {{31, 0, 0, "main"}, {32, 31, 0, "nested"}};
+    op.process.source = FillSource::Group;
+    require(paint(op) && dst().pixel(18, 18) == red && !dst().pixel(34, 18).a,
+            "nested reference in active folder missing");
+    doc.undo();
+    d.layers.back().appearance.group_locked = true;
+    op.process.omit_locked = true;
+    refused([&] { paint(op); }, "locked folder supplied a reference despite exclusion");
+    d.layers.back().appearance.group_locked = false;
+    d.layers.back().appearance.group = 0;
+    d.layers[owner].appearance.group = 0;
+    d.groups.clear();
+    doc.region_selection = {};
+    for (int y = 0; y < 53; ++y)
+        for (int x = 0; x < 84; ++x) {
+            const auto v = x == 41 ? 0 : (x == 40 || x == 42) ? 95 : 255;
+            dst().set_pixel(x, y, Pixel::rgba8(v, v, v));
+        }
+    flood.process.corners = 2;
+    flood.process.grow = 6;
+    require(paint(flood) && dst().pixel(41, 16) == red && dst().pixel(42, 16) != red && dst().pixel(43, 16) == white,
+            "darkest expansion overran an opaque line on a white page");
+}
 void rulers() {
     SnapGuide ruler{Output::GuideLine, {{0, 0}, {20, 20}}};
     auto q = ruler.project({25, 35, .25}, {});
@@ -704,6 +899,145 @@ void rulers() {
     hit = ellipse.project({60, 100}, {5, 5});
     require(std::abs(hit.x - 60) < 1e-6 && std::abs(hit.y - 80) < 1.e-6,
             "rotated elliptical ruler lost its orientation");
+}
+void mask_fills() {
+    auto p = Project::create(86, 49, 144, 1, false);
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    auto& original = d.layers.at(d.current_layer);
+    original.common.x = 4;
+    original.common.y = -2;
+    d.active_plane()->raster->set_pixel(10, 13, Pixel::rgba8(219, 36, 112, 217));
+    auto art = *d.active_plane()->raster;
+    require(edit_layer(doc, LayerAction::AddMask), "mask setup");
+    auto style = [&]() -> const LayerAppearance& { return d.layers.at(d.current_layer).appearance; };
+    auto selection = cleared_selection({}, {86, 49});
+    auto levels = std::make_shared<BinaryMask>(86, 49);
+    levels->set_coverage(14, 11, 128);
+    levels->set(15, 11);
+    selection.mask = levels;
+    selection.state = SelectionLayerState::Mask;
+    selection.bounds = {14, 11, 2, 1};
+    doc.set_region_selection(selection);
+    auto fill = options("studio/fillRegion/lasso");
+    fill.selection_fill = fill.paint_mask = true;
+    fill.process.closed = ClosedTarget::Colors;
+    fill.process.erase = true;
+    require(edit(p, fill, {{14, 11}}).changed && style().coverage(10, 13) == 127 && !style().coverage(11, 13) &&
+                style().coverage(12, 13) == 255 && art.same_pixels(*d.active_plane()->raster) &&
+                doc.region_selection == selection,
+            "mask fill ignored alpha, changed the art or missed the layer origin");
+    doc.undo();
+    require(style().coverage(10, 13) == 255 && style().coverage(11, 13) == 255, "undo mask fill");
+    auto matte = std::make_shared<Raster>(86, 49, 8, 144);
+    d.groups.push_back({1, 0, 0, "folder"});
+    d.groups[0].mask = matte;
+    d.layers.at(d.current_layer).appearance.group = 1;
+    fill.mask_effect.group = 1;
+    fill.process.erase = false;
+    fill.process.opacity = 50;
+    require(edit(p, fill, {{14, 11}}).changed && d.groups.front().mask->pixel(14, 11).a == 64 * 257 &&
+                d.groups.front().mask->pixel(15, 11).a == 128 * 257 && !d.groups.front().mask->pixel(10, 13).a &&
+                style().coverage(10, 13) == 255 && art.same_pixels(*d.active_plane()->raster),
+            "folder mask used layer coordinates");
+    doc.undo();
+    require(d.groups.front().mask->same_pixels(*matte), "folder mask fill undo");
+    d.groups.front().locked = true;
+    refused([&] { edit(p, fill, {{14, 11}}); }, "filled a locked folder mask");
+}
+void gray_line_coverage() {
+    for (auto type : {0x12000200u, 0x14002000u}) {
+        auto p = Project::create(68, 52, 144, 1, true);
+        auto& doc = *p.active().document;
+        auto layer = make_layer(doc.data.base, {});
+        layer.family = type;
+        layer.common.depth = 1;
+        layer.common.x = 2;
+        layer.planes = {make_plane(layer, 0x11210001)};
+        layer.planes[0].common.flags[2] = 1;
+        doc.data.layers = {std::move(layer)};
+        doc.data.current_layer = 0;
+        auto levels = std::make_shared<BinaryMask>(68, 52);
+        for (int x = 5; x <= 58; ++x)
+            for (int y = 16; y <= 24; ++y)
+                levels->set_coverage(x, y, x < 20 ? 64 : x < 36 ? 128 : 255);
+        auto area = cleared_selection({}, {68, 52});
+        area.state = SelectionLayerState::Mask;
+        area.mask = levels;
+        area.bounds = levels->extent({0, 0, 68, 52});
+        doc.set_region_selection(area);
+        auto count = [&](int x) {
+            const auto& image = *doc.data.active_plane()->raster;
+            unsigned result{};
+            for (int j = 0; j < 8; ++j)
+                for (int k = 0; k < 8; ++k)
+                    result += selection_detail::raw_pixel(image, (x - 2) * 8 + k, 20 * 8 + j);
+            return result;
+        };
+        auto apply = options("studio/fillRegion/lasso");
+        apply.selection_fill = true;
+        apply.process.closed = ClosedTarget::Colors;
+        require(edit(p, apply, {{10, 20}}).changed && count(14) == 16 && count(29) == 32 && count(46) == 64 &&
+                    !count(64) && count(33) == 32 && count(34) == 32,
+                "8x command filled the wrong sample cells");
+        require(!edit(p, apply, {{10, 20}}).changed, "repeating a fixed-ink fill produced an empty undo step");
+        const auto packed = encode_cel(doc.data, SavePolicy::LegacyCanonical, false);
+        auto round = decode_cel(packed);
+        require(round.active_plane()->raster->same_pixels(*doc.data.active_plane()->raster) &&
+                    round.active_plane()->raster->depth == 1,
+                "binary fill changed sample pitch or pixels on save");
+        apply.process.erase = true;
+        require(edit(p, apply, {{10, 20}}).changed && !count(14) && !count(29) && !count(46), "8x command erase");
+        doc.undo();
+        require(count(46) == 64, "8x command undo lost fine-grid ink");
+        doc.undo();
+        require(!count(46), "8x command undo did not restore blank plane");
+        auto bucket = options("studio/fillRegion/active");
+        require(edit(p, bucket, {{9, 20}}).changed && count(14) == 16 && count(29) == 32 && count(46) == 64,
+                "binary flood used packed coordinates as document coordinates");
+        doc.undo();
+        auto draw = [&](StrokeOptions o) {
+            Gesture stroke(p, o, {{7, 20}, 1});
+            stroke.feed({{49, 20}, 1});
+            stroke.preview();
+            stroke.feed({{8, 20}, 1});
+            require(stroke.finish({{50, 20}, 1}), "8x stroke did not publish");
+        };
+        for (auto tool : {Tool::Pen, Tool::Ink}) {
+            StrokeOptions o;
+            o.tool = tool;
+            o.pen.width_px = 8;
+            o.pen.pressure = false;
+            o.pen.direct_draw = true;
+            o.pen.sampling = false;
+            o.physical_width = false;
+            auto ink = std::make_shared<brush::Style>();
+            ink->size = 8;
+            ink->hardness = 1;
+            o.ink_style = ink;
+            o.ink_title = "opaque";
+            o.color = 0xffff000000000000ull;
+            draw(o);
+            require(count(14) == 16 && count(29) == 32 && count(46) == 64,
+                    "gray 8x drawing did not retain subpixel coverage");
+            doc.undo();
+            require(!count(29), "8x selection undo");
+        }
+        doc.set_region_selection(cleared_selection());
+        StrokeOptions fill;
+        fill.tool = Tool::Pen;
+        fill.pen.width_px = 8;
+        fill.pen.pressure = false;
+        fill.pen.direct_draw = true;
+        fill.physical_width = false;
+        draw(fill);
+        doc.set_region_selection(area);
+        fill.tool = Tool::Eraser;
+        fill.eraser.width_px = 8;
+        fill.eraser.pressure_on = false;
+        draw(fill);
+        require(count(14) == 48 && count(29) == 32 && !count(46), "8x eraser discarded the mask's gray levels");
+    }
 }
 void warp_lines() {
     for (auto family : {0x14002000u, 0x12000200u}) {
@@ -2287,6 +2621,23 @@ void brush_references() {
     require(edit(vec, pen, {{118, 55}, {118, 68}}, false).changed, "centre-line brush contact");
     auto& out = *data.active_plane()->raster;
     require(out.pixel(126, 60).a && !out.pixel(129, 60).a, "vector centreline was sampled as full-width or not at all");
+    auto& owner = *vec.active().document;
+    owner.undo();
+    owner.region_selection = rectangle_selection({104, 40, 53, 40});
+    auto fill = options("studio/fillRegion/all");
+    fill.selection_fill = true;
+    fill.process.input = Form::Lasso;
+    fill.process.omit_self = true;
+    fill.process.source = FillSource::References;
+    fill.process.closed = ClosedTarget::Transparent;
+    fill.process.anti_alias = false;
+    auto filled = [&](int x) { return data.active_plane()->raster->pixel(x, 60).a != 0; };
+    require(edit(vec, fill, {{104, 40}}).changed && filled(110) && !filled(126) && !filled(128) && filled(151),
+            "advanced fill ignored visible width of the reference stroke");
+    owner.undo();
+    fill.process.centerline = true;
+    require(edit(vec, fill, {{104, 40}}).changed && filled(126) && !filled(128) && filled(130) && !filled(159),
+            "centerline mode did not change the advance up to a thick vector reference");
 }
 void wet() {
     auto p = Project::create(147, 63, 200, 1, false);
@@ -2325,10 +2676,14 @@ int main(int argc, char** argv) try {
     separate_boundaries();
     oblique_openings();
     closed_areas();
+    selection_fills();
+    target_colors();
     wet();
     brush_references();
     eraser_layers();
     material_eraser_range();
+    gray_line_coverage();
+    mask_fills();
     warp_lines();
     displace();
     controlled_geometry();

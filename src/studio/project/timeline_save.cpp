@@ -265,8 +265,8 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                               : held(Bytes(metadata_.original_.begin(), metadata_.original_.end()));
     return std::async(
         std::launch::async,
-        [out = std::move(out), films = std::move(list), meta = metadata_, minimum, light = capture_light(files), create,
-         expected = create ? Blob{} : held(original_sheet_), prior_metadata, bindings = saved_bindings(files),
+        [out = std::move(out), films = std::move(list), meta = timed_metadata(), minimum, light = capture_light(files),
+         create, expected = create ? Blob{} : held(original_sheet_), prior_metadata, bindings = saved_bindings(files),
          timelines = timeline_archive(), settings = colors.value_or(metadata_.color()),
          snapshot = sheet() ? std::optional{sheet()->data()} : std::nullopt, enc = encoding(), ats = production_,
          media = media_, replace_current]() mutable {

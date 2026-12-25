@@ -55,6 +55,10 @@ struct StrokeOptions {
     bool replace_material{};
     std::shared_ptr<const brush::PressureCurve> pressure_response;
     bool clear_selection{}, paint_mask{}, implicit_full{};
+    // Fill the selection's actual carrier (or the page), without synthesizing
+    // a rectangular stroke or replacing the user's selection.
+    bool selection_fill{};
+    // A group with ordinal zero addresses its own page-space mask.
     fx::Target mask_effect;
     std::shared_ptr<const ArtTargets> targets;
 

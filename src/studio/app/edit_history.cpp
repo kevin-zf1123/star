@@ -35,11 +35,32 @@ void EditHistory::leave(std::uint64_t serial) {
     future_.erase(mine);
     std::erase_if(cursor_, [](const auto& e) { return e.second.owner.expired(); });
 }
+void EditHistory::select_workspace(const std::string& name, bool rename, bool remove) {
+    if (rename || remove) {
+        if (remove) {
+            const auto departing = [&](const Route& r) { return r.workspace && r.workspace == workspace_; };
+            past_.erase(departing);
+            future_.erase(departing);
+        }
+        std::erase_if(workspaces_, [&](const auto& item) { return item.second == workspace_; });
+        if (rename && workspace_) {
+            workspaces_[name] = workspace_;
+            return;
+        }
+    }
+    auto& id = workspaces_[name];
+    if (!id)
+        id = ++last_workspace_;
+    workspace_ = id;
+}
 void EditHistory::push(EditKind kind, EditScope scope, Apply action) {
-    Route entry{++next_, kind, scope};
+    const bool local = kind == EditKind::Panels || kind == EditKind::Orbs;
+    Route entry{++next_, kind, scope, local ? workspace_ : 0};
     // Global controls are shared, but a new stroke on a different drawing
     // cannot invalidate an independent cel's redo history.
     future_.erase([&](const Route& r) {
+        if (r.workspace && r.workspace != workspace_)
+            return false;
         if (scope.page && r.scope.page && scope.page != r.scope.page)
             return false;
         if (r.kind == EditKind::Drawing && kind != EditKind::Drawing && kind != EditKind::Canvas)
@@ -74,6 +95,8 @@ const EditHistory::Route* EditHistory::top(bool redo, EditScope current, bool dr
         return nullptr;
     const auto& order = (redo ? future_ : past_).order;
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        if (it->workspace && it->workspace != workspace_)
+            continue;
         if (it->scope.project && it->scope.project != current.project)
             continue;
         if (it->scope.page && it->scope.page != current.page)

@@ -778,7 +778,7 @@ void App::subtool_panel(Box bounds) {
         !rows.empty() && !input_error);
     action(
         2, ImportIn, "shelf.import", [this, box = tab->box] { import_brushes(box); }, brush_book.ready && !input_error);
-    action(3, Pencil, "shelf.rename", [edit] { edit(false); }, !rows.empty() && !input_error);
+    action(3, RenameItem, "shelf.rename", [edit] { edit(false); }, !rows.empty() && !input_error);
     action(
         4, Wrench, "shelf.details",
         [this, item] {

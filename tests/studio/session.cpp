@@ -66,6 +66,34 @@ void recovery(const fs::path& file) {
     q.finish_cut(q.publish_cut(file.parent_path() / "recovered", bank, true).get());
     require(!q.modified() && count(Project::open(q.root()).drawings()[0]) == 1, "recovered cut cannot be saved");
 }
+void project_clock(const fs::path& dir) {
+    auto p = create();
+    const auto file = dir / "timer.msgpack", root = dir / "timed";
+    p.finish_cut(p.publish_cut(root, bank, true).get());
+    const auto sheet = read_file(p.sheet_path());
+    p.add_work_time(1015);
+    auto local = SessionArchive::save(p, {}, file, false).get();
+    require(local.published && local.error.empty() && SessionArchive::finish(p, local) &&
+                Project::open(root).work_time_ms() == 0 && SessionArchive::read(file).project.work_time_ms() == 1015,
+            "local clock recovery altered the working cut");
+    auto first = SessionArchive::save(p, {}, file, true).get();
+    require(first.error.empty() && !first.light && first.clock_metadata && SessionArchive::finish(p, first) &&
+                Project::open(root).work_time_ms() == 1015 && read_file(p.sheet_path()) == sheet,
+            "clock-only checkpoint changed the sheet");
+    p.add_work_time(400);
+    auto older = p.save_async(p.active_id(), p.active().document->path);
+    p.add_work_time(800);
+    auto newer = p.save_sheet_async(p.sheet_path());
+    auto latest = newer.get();
+    auto previous = older.get();
+    p.finish_sheet(std::move(latest));
+    p.finish_save(std::move(previous));
+    require(p.work_time_ms() == 2215 && Project::open(root).work_time_ms() == 2215,
+            "finishing a late drawing save rolled back the clock");
+    p.add_work_time(5);
+    p.save_mappings();
+    require(Project::open(root).work_time_ms() == 2220, "clock did not advance after overlapping saves");
+}
 void edits(const fs::path& file, const fs::path& root) {
     auto p = create();
     p.finish_cut(p.publish_cut(root, bank, true).get());
@@ -371,6 +399,7 @@ int main() {
         Temporary tmp;
         const auto file = tmp.path / "last.msgpack", root = tmp.path / "named";
         mount_policy(tmp.path);
+        project_clock(tmp.path);
         project_paper(tmp.path);
         project_lights(tmp.path);
         packaged(file, tmp.path);

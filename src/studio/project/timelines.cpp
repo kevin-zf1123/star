@@ -454,6 +454,7 @@ void Project::add_timeline(std::string name, int frames, int fps, bool copy_expo
 ProjectMetadata Project::delivery_metadata() const {
     ProjectMetadata out;
     out.timelines_ = timeline_archive(false, true);
+    out.work_time_ms_ = work_time_ms_;
     out.color_ = metadata_.color();
     return out;
 }

@@ -1,4 +1,5 @@
 #include "../../canvas/layer_composite.hpp"
+#include "../../canvas/selection_mix.hpp"
 #include "retas/brush/engine.hpp"
 #include "retas/brush/csp_path.hpp"
 #include "effects.hpp"
@@ -11,6 +12,7 @@
 #include "revision.hpp"
 #include "ribbon.hpp"
 #include <algorithm>
+#include <utility>
 #include <bit>
 #include <cmath>
 #include <deque>
@@ -262,6 +264,8 @@ struct DryPrefix {
 struct Engine::State : Cursor {
     Raster base;
     std::optional<Raster> protected_ink;
+    bool weighted_stencil{};
+    std::optional<Raster> selected_ink;
     Stroke source;
     const Style& style;
     Response response;
@@ -294,13 +298,24 @@ struct Engine::State : Cursor {
     std::optional<Cursor> tip;
     // Cursor snapshots can be rolled back. Publication damage must survive
     // that rollback so each new head also repaints the superseded pixels.
-    Rect pending_damage{}, provisional{}, displaced{};
+    Rect pending_damage{}, provisional{}, displaced{}, display_damage{}, stencil_damage{};
     bool previewing{};
     void mark(int x, int y, int right, int bottom) {
         extend(area, x, y, right, bottom);
         extend(pending_damage, x, y, right, bottom);
         if (previewing)
             extend(provisional, x, y, right, bottom);
+    }
+    // Publication and selection sampling can consume damage in either
+    // order. Keep independent bounds so taking one cannot drop the other.
+    void collect_damage() {
+        auto r = effects ? effects->take_damage() : pending_damage;
+        pending_damage = {};
+        extend(r, displaced.x, displaced.y, displaced.x + displaced.width, displaced.y + displaced.height);
+        displaced = {};
+        extend(display_damage, r.x, r.y, r.x + r.width, r.y + r.height);
+        if (weighted_stencil)
+            extend(stencil_damage, r.x, r.y, r.x + r.width, r.y + r.height);
     }
     void discard_tip() {
         tip.reset();
@@ -333,6 +348,8 @@ struct Engine::State : Cursor {
             check(source.stencil->width == source.clip.width && source.stencil->height == source.clip.height &&
                   source.clip.width > 0 && source.clip.height > 0 &&
                   source.stencil->pixels.size() == std::size_t(source.clip.width) * source.clip.height);
+        weighted_stencil =
+            source.stencil && std::ranges::any_of(source.stencil->pixels, [](auto v) { return v != 0 && v != 255; });
         if (source.tracks_input() && !source.path) {
             filter.emplace(style, source.device, source.input_zoom);
             flick = input::flick_points(source);
@@ -1258,7 +1275,7 @@ struct Engine::State : Cursor {
     }
 };
 bool DryCoverage::accepts(const Stroke& s) {
-    if (!s.path || !s.style || !s.fixed_ink || s.keep_alpha || effective_sampler(s) == Sampler::Legacy)
+    if (!s.path || !s.style || !s.fixed_ink || s.keep_alpha || s.stencil || effective_sampler(s) == Sampler::Legacy)
         return false;
     const auto& style = *s.style;
     return style.blend == Composite::Normal && !style.dual_enabled && !style.mix && !style.edge && !style.vary_color &&
@@ -1359,20 +1376,30 @@ Rect Engine::dirty() const {
 }
 Rect Engine::take_damage() {
     state_->result();
-    auto r = state_->effects ? state_->effects->take_damage() : state_->pending_damage;
-    state_->pending_damage = {};
-    const auto& old = state_->displaced;
-    extend(r, old.x, old.y, old.x + old.width, old.y + old.height);
-    state_->displaced = {};
-    return r;
+    state_->collect_damage();
+    return std::exchange(state_->display_damage, {});
 }
 const Raster& Engine::result() const {
-    auto& visible = state_->result();
-    if (!state_->source.keep_alpha)
+    auto& s = *state_;
+    const auto& raw = s.result();
+    if (s.source.keep_alpha) {
+        s.protected_ink = raw;
+        canvas::keep_alpha(*s.protected_ink, s.base);
+    }
+    const auto& visible = s.protected_ink ? *s.protected_ink : raw;
+    if (!s.weighted_stencil)
         return visible;
-    state_->protected_ink = visible;
-    canvas::keep_alpha(*state_->protected_ink, state_->base);
-    return *state_->protected_ink;
+    // The stroke's coverage can accumulate over many dabs. Apply its saved
+    // stencil once per output sample, after mixing and before publication.
+    if (!s.selected_ink)
+        s.selected_ink = s.base;
+    s.collect_damage();
+    const auto box = s.source.clip;
+    canvas::resolve_selection(*s.selected_ink, s.base, visible, s.stencil_damage, [&](int x, int y) {
+        return box.contains(x, y) ? s.source.stencil->pixels[std::size_t(y - box.y) * box.width + x - box.x] : 0;
+    });
+    s.stencil_damage = {};
+    return *s.selected_ink;
 }
 Raster replay(const Raster& base, std::span<const std::shared_ptr<const Stroke>> strokes) {
     auto output = base;

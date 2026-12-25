@@ -301,42 +301,54 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
             const auto sample = [&](int x, int y) {
                 return x < 0 || x >= ref.width || y < 0 || y >= ref.height ? PreviewPixel{} : source_pixel(x, y);
             };
+            // A gesture patch must sample a given paper pixel identically to
+            // a full-frame draw. Evaluate absolute texel centres in double
+            // precision rather than restarting an increment at each strip.
+            auto source_at = [&](double x, double y) -> std::optional<ContinuousViewPoint> {
+                const ContinuousViewPoint p{x - ref.offset_x, y - ref.offset_y};
+                return warped ? projection.project(p) : std::optional{inverse.map(p)};
+            };
+            auto bilinear = [&](double x, double y) -> PreviewPixel {
+                const auto point = source_at(x, y);
+                if (!point)
+                    return {};
+                const double u = point->x - .5, v = point->y - .5;
+                if (!(u > -1 && v > -1 && u < ref.width && v < ref.height))
+                    return {};
+                const int x0 = int(std::floor(u)), y0 = int(std::floor(v));
+                const auto tl = sample(x0, y0);
+                if (u == x0 && v == y0)
+                    return tl;
+                const auto tr = sample(x0 + 1, y0), bl = sample(x0, y0 + 1), br = sample(x0 + 1, y0 + 1);
+                if (!(tl.a | tr.a | bl.a | br.a))
+                    return {};
+                // Cache channels are already weighted by coverage against white.
+                auto channel = [&](auto member) {
+                    const auto a = std::lerp(double(tl.*member), double(tr.*member), u - x0);
+                    const auto b = std::lerp(double(bl.*member), double(br.*member), u - x0);
+                    return std::uint8_t(std::lround(std::lerp(a, b, v - y0)));
+                };
+                return {channel(&PreviewPixel::r), channel(&PreviewPixel::g), channel(&PreviewPixel::b),
+                        channel(&PreviewPixel::a)};
+            };
+            const bool reduce = ref.high_quality && std::hypot(inverse.a, inverse.b) > 1.01;
             for (int y = 0; y < region.height; ++y) {
-                const auto row =
-                    inverse.map({double(region.x) + .5 - ref.offset_x, double(region.y) + .5 + y - ref.offset_y});
                 for (int x = 0; x < region.width; ++x) {
                     auto& pixel = pixels[std::size_t(y) * region.width + x];
                     if (pixel.a == 255 && ref.blend != ReferenceBlend::Multiply && ref.blend != ReferenceBlend::Over)
                         continue;
-                    double u = row.x + x * inverse.a - .5, v = row.y + x * inverse.b - .5;
-                    if (warped) {
-                        const auto point = projection.project(
-                            {double(region.x) + x + .5 - ref.offset_x, double(region.y) + y + .5 - ref.offset_y});
-                        if (!point)
-                            continue;
-                        u = point->x - .5;
-                        v = point->y - .5;
-                    }
-                    if (!(u > -1 && v > -1 && u < ref.width && v < ref.height))
-                        continue;
-                    if (!ref.high_quality) {
-                        auto incoming = sample(int(std::floor(u + .5)), int(std::floor(v + .5)));
-                        if (incoming.a)
-                            pixel = compose_reference(pixel, incoming, ref);
-                        continue;
-                    }
-                    const int x0 = int(std::floor(u)), y0 = int(std::floor(v));
-                    auto tl = sample(x0, y0), tr = sample(x0 + 1, y0), bl = sample(x0, y0 + 1),
-                         br = sample(x0 + 1, y0 + 1);
-                    if (!(tl.a | tr.a | bl.a | br.a))
-                        continue;
-                    const auto channel = [&](auto member) {
-                        auto a = std::lerp(double(tl.*member), double(tr.*member), u - x0);
-                        auto b = std::lerp(double(bl.*member), double(br.*member), u - x0);
-                        return std::uint8_t(std::lround(std::lerp(a, b, v - y0)));
-                    };
-                    const PreviewPixel incoming{channel(&PreviewPixel::r), channel(&PreviewPixel::g),
-                                                channel(&PreviewPixel::b), channel(&PreviewPixel::a)};
+                    const double px = double(region.x) + x + .5, py = double(region.y) + y + .5;
+                    PreviewPixel incoming;
+                    if (reduce) {
+                        const auto a = bilinear(px - .25, py - .25), b = bilinear(px + .25, py - .25);
+                        const auto c = bilinear(px - .25, py + .25), d = bilinear(px + .25, py + .25);
+                        auto mean = [&](auto channel) {
+                            return std::uint8_t((a.*channel + b.*channel + c.*channel + d.*channel + 2) / 4);
+                        };
+                        incoming = {mean(&PreviewPixel::r), mean(&PreviewPixel::g), mean(&PreviewPixel::b),
+                                    mean(&PreviewPixel::a)};
+                    } else
+                        incoming = bilinear(px, py);
                     if (incoming.a)
                         pixel = compose_reference(pixel, incoming, ref);
                 }

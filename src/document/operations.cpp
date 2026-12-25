@@ -1,4 +1,5 @@
 #include "retas/operations.hpp"
+#include "../canvas/selection_mix.hpp"
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -43,6 +44,7 @@ bool paint_segment(Raster& image, Point from, Point to, const PaintOptions& o,
     if (!std::isfinite(o.radius) || o.radius <= 0 || !std::isfinite(o.hardness) || o.hardness < 0 || o.hardness > 1)
         throw std::invalid_argument("Invalid brush radius or hardness");
     bool changed = false;
+    const auto original = selection && selection->fractional() ? std::optional{image} : std::nullopt;
     const double dx = to.x - from.x, dy = to.y - from.y, dist = std::hypot(dx, dy);
     const double count = std::ceil(dist / std::max(0.5, o.radius * 0.25));
     if (!std::isfinite(count) || count > std::numeric_limits<int>::max())
@@ -89,6 +91,17 @@ bool paint_segment(Raster& image, Point from, Point to, const PaintOptions& o,
                 changed = true;
             }
     }
+    if (changed && original) {
+        auto result = *original;
+        const int l = int(std::clamp(std::floor(std::min(from.x, to.x) - o.radius), 0., double(image.width)));
+        const int t = int(std::clamp(std::floor(std::min(from.y, to.y) - o.radius), 0., double(image.height)));
+        const int r = int(std::clamp(std::ceil(std::max(from.x, to.x) + o.radius), 0., double(image.width)));
+        const int b = int(std::clamp(std::ceil(std::max(from.y, to.y) + o.radius), 0., double(image.height)));
+        canvas::resolve_selection(result, *original, image, {l, t, r - l, b - t},
+                                  [&](int x, int y) { return selection->coverage(x, y); });
+        image = std::move(result);
+        return !image.same_pixels(*original);
+    }
     return changed;
 }
 void fill_region(Raster& image, int sx, int sy, Pixel color, int tolerance,
@@ -128,7 +141,10 @@ void fill_region(Raster& image, int sx, int sy, Pixel color, int tolerance,
         bool up = false, down = false;
         for (int px = left; px <= right; ++px) {
             visited[std::size_t(y) * image.width + px] = 1;
-            image.set_pixel(px, y, color);
+            image.set_pixel(px, y,
+                            selection && selection->fractional()
+                                ? canvas::selected_pixel(source.pixel(px, y), color, selection->coverage(px, y))
+                                : color);
             bool next = match(px, y - 1);
             if (next && !up)
                 seeds.emplace_back(px, y - 1);
@@ -153,7 +169,10 @@ void fill_rectangle(Raster& image, Rect rect, Pixel color, const std::optional<R
     for (int y = work.y; y < work.y + work.height; ++y)
         for (int x = work.x; x < work.x + work.width; ++x)
             if (!selection || selection->contains(x, y))
-                image.set_pixel(x, y, color);
+                image.set_pixel(x, y,
+                                selection && selection->fractional()
+                                    ? canvas::selected_pixel(image.pixel(x, y), color, selection->coverage(x, y))
+                                    : color);
 }
 Raster transform_raster(const Raster& source, int turns, bool mx, bool my) {
     turns = ((turns % 4) + 4) % 4;
@@ -190,7 +209,11 @@ void map_pixels(Raster& image, const std::function<Pixel(Pixel)>& mapper,
             for (int x = pos.x * 256; x < std::min(image.width, (pos.x + 1) * 256); ++x) {
                 if (selection && !selection->contains(x, y))
                     continue;
-                image.set_pixel(x, y, mapper(source.pixel(x, y)));
+                const auto before = source.pixel(x, y);
+                auto next = mapper(before);
+                if (selection && selection->fractional())
+                    next = canvas::selected_pixel(before, next, selection->coverage(x, y));
+                image.set_pixel(x, y, next);
             }
 }
 }  // namespace retas

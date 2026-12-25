@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "peg_paper.hpp"
 #include "../diagnostics.hpp"
 #include <cstdio>
 #include "retas/native_preference_host.hpp"
@@ -332,41 +333,52 @@ void App::motion_panel(Box screen) {
         23631, Dlg, {20, h - 53, std::min(w - 268, 173.f), 33}, tr("movie.title"), [this] { open_movie(false, true); },
         false, !playback_tracks(motion_draft).empty());
     button(862, Dlg, {w - 240, h - 53, 94, 33}, tr("dialogs.back"), [this] { exit_playback(); });
-    button(
-        863, Dlg, {w - 138, h - 53, 118, 33}, tr("key_manager.start_playback"),
-        [this, close] {
-            try {
-                const auto [first, last] = motion_draft_range();
-                if (playback_tracks(motion_draft).empty())
-                    throw std::invalid_argument(tr("motion.select_at_least_one_track"));
-                if (preferences_.motion_shadow != draft_shadow || preferences_.motion_playhead != draft_playhead) {
-                    auto prefs = preferences_;
-                    prefs.motion_shadow = draft_shadow;
-                    prefs.motion_playhead = draft_playhead;
-                    if (!opts.settings.empty() && !settings_error)
-                        prefs.save(opts.settings);
-                    preferences_.motion_shadow = draft_shadow;
-                    preferences_.motion_playhead = draft_playhead;
-                }
-                motion_selection = motion_draft;
-                loop_motion = draft_loop;
-                if (!draft_visible) {
-                    manual_range();
-                    range_begin = first;
-                    range_end = last;
-                } else if (auto view = playback_timeline()) {
-                    panels.layout.panels.at(view).play_visible = true;
-                    panels.changed = true;
-                }
-                motion_start();
-                close();
-            } catch (const std::exception& e) {
-                motion_options = true;
-                rebuild = false;
-                scene().set_text(861, tr(e.what()));
+    Widget start{863, Dlg, Kind::Button, {w - 138, h - 53, 118, 33}};
+    start.selected = true;
+    start.tip = start.accessible_name = tr("key_manager.start_playback");
+    start.paint = [this, title = start.tip](auto& p, Box b) {
+        auto ink = ui::palette(scene().theme()).on_accent;
+        if (!scene().get(863).enabled)
+            ink.a = .45f;
+        playback_icon(p, {b.x + 4, b.y, 23, b.h}, ink, 21, false);
+        p.text({b.x + 28, b.y, b.w - 32, b.h}, title, ink, 11, ui::Align::Center);
+    };
+    start.on_event = [this, close](auto&, Id, const auto& e) {
+        if (e.type != ui::Input::Action)
+            return;
+        try {
+            const auto [first, last] = motion_draft_range();
+            if (playback_tracks(motion_draft).empty())
+                throw std::invalid_argument(tr("motion.select_at_least_one_track"));
+            if (preferences_.motion_shadow != draft_shadow || preferences_.motion_playhead != draft_playhead) {
+                auto prefs = preferences_;
+                prefs.motion_shadow = draft_shadow;
+                prefs.motion_playhead = draft_playhead;
+                if (!opts.settings.empty() && !settings_error)
+                    prefs.save(opts.settings);
+                preferences_.motion_shadow = draft_shadow;
+                preferences_.motion_playhead = draft_playhead;
             }
-        },
-        true);
+            motion_selection = motion_draft;
+            loop_motion = draft_loop;
+            if (!draft_visible) {
+                manual_range();
+                range_begin = first;
+                range_end = last;
+            } else if (auto view = playback_timeline()) {
+                panels.layout.panels.at(view).play_visible = true;
+                panels.changed = true;
+            }
+            motion_start();
+            close();
+        } catch (const std::exception& e) {
+            motion_options = true;
+            rebuild = false;
+            scene().set_text(861, tr(e.what()));
+        }
+    };
+    paper_loop.controls.push_back(start.id);
+    put(std::move(start));
     select_motion_tracks(motion_draft.mode);
 }
 void App::store_motion() {
@@ -518,6 +530,7 @@ void App::motion_toggle() {
 void App::start_clock() {
     motion_autoplay = false;
     playing = true;
+    paper_loop.frame = 0;
     start_time = std::chrono::steady_clock::now();
     play_start = motion_frame;
     rebuild = true;
@@ -683,6 +696,31 @@ void App::check_playback() {
     probe.active = false;
     diagnostic_complete = true;
     window->close();
+}
+void App::playback_icon(ui::Painter& p, ui::Rect box, ui::Color ink, float size, bool action) const {
+    if (playing && action && preferences_.liquid.reduce_motion)
+        glyph(p, box, Glyph::Pause, ink, size);
+    else
+        playback_glyph(p, box, ink, size, playing && !preferences_.liquid.reduce_motion ? paper_loop.frame : 0);
+}
+
+void App::advance_playback_icons(Clock::time_point now) {
+    // Sample once for every surface. Opening another panel joins the current
+    // phase and never restarts a local clock. Exposure rate is independent.
+    using Tick = std::chrono::duration<std::int64_t, std::ratio<1, peg_paper::rate>>;
+    paper_loop.next = Clock::time_point::max();
+    const bool spin = playing && visible_motion_frame && !preferences_.liquid.reduce_motion;
+    const auto elapsed = spin && now > start_time ? now - start_time : Clock::duration::zero();
+    const auto tick = std::chrono::duration_cast<Tick>(elapsed);
+    const unsigned phase = unsigned(tick.count() % peg_paper::frames);
+    if (spin && !paper_loop.controls.empty())
+        paper_loop.next = start_time + std::chrono::ceil<Clock::duration>(tick + Tick{1});
+    if (paper_loop.frame == phase)
+        return;
+    paper_loop.frame = phase;
+    for (auto id : paper_loop.controls)
+        if (scene().contains(id))
+            scene().invalidate(id);
 }
 void App::motion_tick() {
     using namespace std::chrono;

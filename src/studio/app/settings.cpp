@@ -166,6 +166,9 @@ void Preferences::adopt_previous(const fs::path& path) {
                     dst["session"] = src.at("session");
                 if (src.contains("selected"))
                     dst["selected"] = src.at("selected");
+                for (auto key : {"base", "autoWrite", "readCommands", "readUnits", "confirmLoad"})
+                    if (src.contains(key))
+                        dst[key] = src.at(key);
                 if (!dst.contains("named"))
                     dst["named"] = Json::object();
                 for (auto& [key, value] : src.at("named").items())
@@ -958,6 +961,56 @@ float coordinate(const Json& j) {
     check(std::isfinite(n));
     return n;
 }
+Json write_bar(const BarItems& entries) {
+    auto items = Json::array();
+    for (const auto& e : entries) {
+        switch (e.kind) {
+        case BarKind::Action:
+            items.push_back({{"command", e.action}});
+            break;
+        case BarKind::Tool:
+            items.push_back({{"tool", e.action}, {"subtool", e.subtool}});
+            break;
+        case BarKind::Colors:
+            items.push_back({{"colors", e.colors}, {"active", e.active}});
+            break;
+        case BarKind::Divider:
+            items.push_back({{"divider", true}});
+            break;
+        }
+    }
+    return items;
+}
+BarItems read_bar(const Json& entries) {
+    check(entries.is_array());
+    BarItems items;
+    for (auto& source : entries) {
+        check(source.is_object());
+        BarItem entry;
+        if (source.contains("colors")) {
+            entry.kind = BarKind::Colors;
+            auto& colors = source.at("colors");
+            check(colors.is_array() && !colors.empty());
+            for (auto& i : colors) {
+                check(i.is_number_unsigned() && i.get<std::uint64_t>() <= 0xffffffu);
+                entry.colors.push_back(i.get<unsigned>());
+            }
+            entry.active = source.value("active", std::size_t{});
+            check(entry.active < entry.colors.size());
+        } else if (source.value("divider", false))
+            entry.kind = BarKind::Divider;
+        else {
+            const bool tool = source.contains("tool");
+            entry.kind = tool ? BarKind::Tool : BarKind::Action;
+            entry.action = source.at(tool ? "tool" : "command").get<std::string>();
+            check(!entry.action.empty());
+            if (tool)
+                entry.subtool = source.value("subtool", "");
+        }
+        items.push_back(std::move(entry));
+    }
+    return items;
+}
 Json encode_layout(const StudioLayout& layout) {
     const auto& s = layout.dock.state();
     Json nodes = Json::array(), panels = Json::array(), floats = Json::array();
@@ -1053,7 +1106,15 @@ Json encode_layout(const StudioLayout& layout) {
         }
         panels.push_back(std::move(e));
     }
+    auto bars = Json{{"showSelection", layout.bars.show_selection}};
+    if (layout.bars.main)
+        bars["main"] = write_bar(*layout.bars.main);
+    if (layout.bars.selection)
+        bars["selection"] = write_bar(*layout.bars.selection);
+    if (layout.metric)
+        bars["brushUnit"] = *layout.metric ? "mm" : "px";
     return {{"root", s.root},
+            {"commandBars", std::move(bars)},
             {"nodes", std::move(nodes)},
             {"floats", std::move(floats)},
             {"panels", std::move(panels)},
@@ -1074,6 +1135,19 @@ StudioLayout decode_layout(const Json& j) {
     state.nodes.clear();
     state.root = number(j.at("root"));
     layout.liquid = j.value("liquid", false);
+    if (auto it = j.find("commandBars"); it != j.end()) {
+        check(it->is_object());
+        layout.bars.show_selection = it->value("showSelection", true);
+        if (it->contains("main"))
+            layout.bars.main = read_bar(it->at("main"));
+        if (it->contains("selection"))
+            layout.bars.selection = read_bar(it->at("selection"));
+        if (it->contains("brushUnit")) {
+            const auto unit = it->at("brushUnit").get<std::string>();
+            check(unit == "mm" || unit == "px");
+            layout.metric = unit == "mm";
+        }
+    }
     if (auto item = j.find("compactPagerSize"); item != j.end()) {
         check(item->is_array() && item->size() == 2);
         layout.compact_pager_size = {coordinate(item->at(0)), coordinate(item->at(1))};
@@ -1317,15 +1391,46 @@ Layouts Layouts::read(const fs::path& path) {
             layouts.damaged = true;
         }
     try {
+        layouts.automatic = block.value("autoWrite", true);
+        layouts.read_options = {block.value("readCommands", true), block.value("readUnits", true),
+                                block.value("confirmLoad", false)};
         if (block.contains("session"))
             layouts.session = decode_layout(block.at("session"));
+        if (block.contains("base"))
+            layouts.base = decode_layout(block.at("base"));
         auto selected = block.value("selected", "");
-        if (layouts.named.contains(selected))
+        // Older files can contain a separate, newer session and an older
+        // named snapshot. Preserve both without overwriting the latter.
+        if (layouts.named.contains(selected) &&
+            (!layouts.session || block.at("session") == block.at("named").at(selected))) {
             layouts.selected = selected;
+            if (!layouts.session)
+                layouts.session = layouts.named.at(selected);
+        } else if (layouts.session)
+            layouts.base = layouts.session;
     } catch (const std::exception&) {
         layouts.damaged = true;
     }
     return layouts;
+}
+void Layouts::capture(StudioLayout layout, bool force) {
+    if (!force && !automatic && session)
+        return;
+    // A field skipped during load still belongs to the target workspace.
+    // Preserve it until the user edits that property or explicitly updates.
+    if (!force && inherited_bars && layout.bars == *inherited_bars && session)
+        layout.bars = session->bars;
+    else
+        inherited_bars.reset();
+    if (!force && inherited_unit && layout.metric == inherited_unit && session)
+        layout.metric = session->metric;
+    else
+        inherited_unit.reset();
+    if (selected.empty())
+        base = layout;
+    else
+        named.at(selected) = layout;
+    session = std::move(layout);
 }
 void Layouts::save(const fs::path& path) const {
     auto j = read_settings(path);
@@ -1334,7 +1439,14 @@ void Layouts::save(const fs::path& path) const {
     for (auto& [name, layout] : named)
         named_layouts[name] = encode_layout(layout);
     auto& block = j["workspaces"];
-    block = {{"selected", selected}, {"named", std::move(named_layouts)}};
+    block = {{"selected", selected},
+             {"named", std::move(named_layouts)},
+             {"autoWrite", automatic},
+             {"readCommands", read_options.bars},
+             {"readUnits", read_options.units},
+             {"confirmLoad", read_options.confirm}};
+    if (base && !selected.empty())
+        block["base"] = encode_layout(*base);
     if (session)
         block["session"] = encode_layout(*session);
     write_settings(path, j);

@@ -716,19 +716,14 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         ui::Rect r{paper.x + area.x * s, paper.y + area.y * s, area.width * s, area.height * s};
         image_painter.transformed_image(r, image, paper_transform, {1, 1, 1, 1}, sample);
     };
-    if (!filtered && !it->second.updates.empty() && project.current(it->second.updated_key))
-        for (auto& part : it->second.updates)
-            overlay(part.area, part.image);
+    if (!projected_canvas)
+        paint_ink_updates(image_painter, sample, !filtered);
     if (applied_transform) {
         if (applied_transform->after.id != current.id || !project.current(applied_transform->after))
             applied_transform.reset();
         else if (it->second.key == applied_transform->before)
             paint_applied_transform(image_painter, sample);
     }
-    for (const auto& [coord, tile] : stroke_tiles)
-        overlay(tile.view.area, tile.view.image);
-    if (patch)
-        overlay(patch_rect, patch);
     if (slider_preview && slider_preview->patch && slider_preview->serial == project_serial &&
         slider_preview->owner.id == current.id && project.current(slider_preview->owner))
         overlay(slider_preview->patch->area, slider_preview->patch->image);
@@ -1536,6 +1531,77 @@ void App::preview_gesture() {
             return_preview();
     }
 }
+// The patch is a replacement for edited cel pixels. Unchanged samples
+// must leave the displayed frame untouched: sampling a second, smaller
+// texture at a different origin changes subpixel rounding and edge texels.
+ui::Picture App::stroke_picture(const Cached& base, std::span<const PreviewPixel> ink, Rect area,
+                                std::span<const ReferenceView> refs) {
+    std::vector<PreviewPixel> pixels(ink.begin(), ink.end());
+    std::vector<ReferenceView> behind;
+    if (projected_canvas) {
+        // The projected compositor draws front sheets once, after the ink.
+        for (const auto& row : refs)
+            if (row.track || (row.blend != ReferenceBlend::Over && row.blend != ReferenceBlend::Multiply))
+                behind.push_back(row);
+        refs = behind;
+    }
+    layer_references(pixels, area, refs);
+    apply_media(pixels, area);
+    auto image = std::make_shared<ui::Image>(area.width, area.height);
+    image->color_space = 1;
+    display_rows(pixels, image->rgba, area.width, area.height, base.background, area.x, area.y);
+    if (!base.picture || area.x < 0 || area.y < 0 || std::int64_t(area.x) + area.width > base.picture->width ||
+        std::int64_t(area.y) + area.height > base.picture->height ||
+        base.pixels.size() != std::size_t(base.picture->width) * base.picture->height)
+        return image;
+    for (int y = 0; y < area.height; ++y) {
+        const auto* before = base.pixels.data() + std::size_t(area.y + y) * base.picture->width + area.x;
+        auto row = std::size_t(y) * area.width;
+        for (int x = 0; x < area.width; ++x) {
+            const auto& now = ink[row + x];
+            if (now == before[x] || (!now.a && !before[x].a))
+                image->rgba[4 * (row + x) + 3] = 0;
+        }
+    }
+    // A second stroke can erase the first before its full image arrives.
+    // An older pending patch must not show through a return to the base.
+    for (const auto& pending : base.updates) {
+        const auto b = pending.area;
+        const auto l = std::max(area.x, b.x), r = std::min(area.x + area.width, b.x + b.width);
+        if (l >= r)
+            continue;
+        const auto bottom = std::min(area.y + area.height, b.y + b.height);
+        for (int y = std::max(area.y, b.y); y < bottom; ++y) {
+            const auto src = std::size_t(y - b.y) * b.width + l - b.x;
+            const auto dst = std::size_t(y - area.y) * area.width + l - area.x;
+            for (int k = 0; k < r - l; ++k)
+                if (pending.image->rgba[4 * (src + k) + 3])
+                    image->rgba[4 * (dst + k) + 3] = 255;
+        }
+    }
+    return image;
+}
+
+void App::paint_ink_updates(ui::Painter& painter, ui::Sampling sample, bool saved) {
+    const auto current = project.active_id();
+    if (!current || project.blank())
+        return;
+    const auto scale = paper.w / project.active().document->data.base.width();
+    auto draw = [&](Rect area, const ui::Picture& image) {
+        const ui::Rect box{paper.x + area.x * scale, paper.y + area.y * scale, area.width * scale, area.height * scale};
+        painter.transformed_image(box, image, paper_transform, {1, 1, 1, 1}, sample);
+    };
+    if (saved) {
+        auto it = cache.find(current);
+        if (it != cache.end() && !it->second.updates.empty() && project.current(it->second.updated_key))
+            for (const auto& part : it->second.updates)
+                draw(part.area, part.image);
+    }
+    for (const auto& [coord, tile] : stroke_tiles)
+        draw(tile.view.area, tile.view.image);
+    if (patch)
+        draw(patch_rect, patch);
+}
 void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
     computed_packets = result.packets;
     stamp_ms = result.work_ms;
@@ -1579,12 +1645,7 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
                 auto& slot = stroke_tiles[id];
                 if (slot.source == tile)
                     continue;
-                auto pixels = tile->pixels;
-                layer_references(pixels, tile->area, refs);
-                apply_media(pixels, tile->area);
-                slot = {tile,
-                        {tile->area, picture(pixels, tile->area.width, tile->area.height, c.background, tile->area.x,
-                                             tile->area.y)}};
+                slot = {tile, {tile->area, stroke_picture(c, tile->pixels, tile->area, refs)}};
                 invalidate(tile->area);
                 ++stamp_tiles;
             }
@@ -1592,10 +1653,7 @@ void App::show_stroke(StrokeQueue::Update result, DrawingKey before) {
             for (const auto& [coord, tile] : stroke_tiles)
                 invalidate(tile.view.area);
             stroke_tiles.clear();
-            layer_references(update->pixels, patch_rect, refs);
-            apply_media(update->pixels, patch_rect);
-            patch =
-                picture(update->pixels, patch_rect.width, patch_rect.height, c.background, patch_rect.x, patch_rect.y);
+            patch = stroke_picture(c, update->pixels, patch_rect, refs);
             invalidate(patch_rect);
         }
     }

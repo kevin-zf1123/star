@@ -46,12 +46,13 @@ void App::advance_switches(Clock::time_point now) {
 }
 
 void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool value, std::function<void()> fn,
-                       bool enabled, std::string tip, Id owner, std::optional<Glyph> mark) {
+                       bool enabled, std::string tip, Id owner, std::optional<Glyph> mark,
+                       std::optional<std::array<Glyph, 2>> thumb_icons) {
     const auto panel = panels.building;
     // The rail has a predictable travel distance even in a wide inspector.
     // Keep task names next to the switch and expose icon names to VoiceOver.
     const float rail = std::min(bounds.w, 52.f);
-    if (!mark && !label.empty() && bounds.w >= rail + 38) {
+    if (!mark && !thumb_icons && !label.empty() && bounds.w >= rail + 38) {
         this->label(dynamic_id++, parent, {bounds.x, bounds.y, bounds.w - rail - 6, bounds.h}, label, 12);
         bounds.x += bounds.w - rail;
     } else
@@ -68,12 +69,25 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     w.text = label;
     w.tip = tip.empty() ? label : std::move(tip);
     w.accessible_name = label.empty() ? w.tip : label;
-    w.paint = [this, state, enabled, mark](auto& painter, Rect box) {
+    w.paint = [this, state, enabled, mark, thumb_icons](auto& painter, Rect box) {
         const auto colors = ui::palette(scene().theme());
         const auto optics = scene().glass();
         auto& control = state->control;
         control.paint(painter, box, colors, preferences_.placement == GlassPlacement::Off ? nullptr : &optics, enabled,
-                      !mark);
+                      !mark && !thumb_icons);
+        if (thumb_icons) {
+            const auto area = control.geometry(box).thumb;
+            auto ink = Color::rgb(0x171b24, enabled ? 1.f : .45f);
+            if (control.expansion() > .6f && control.position() < .5f && colors.background.r < .5f)
+                ink = colors.ink;
+            const auto icon = (*thumb_icons)[control.position() >= .5f];
+            const auto size = std::min(18.f, area.h - 1);
+            if (icon == Glyph::Play)
+                playback_icon(painter, area, ink, size, false);
+            else
+                glyph(painter, area, icon, ink, size);
+            return;
+        }
         if (!mark)
             return;
         auto part = control.geometry(box);
@@ -111,6 +125,8 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     };
     put(std::move(w));
     state->widget = panel ? panels.control(panel, id).value_or(0) : actual;
+    if (thumb_icons && (*thumb_icons)[value] == Glyph::Play && state->widget)
+        paper_loop.controls.push_back(state->widget);
 }
 
 void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> options, std::size_t selected, Id view,

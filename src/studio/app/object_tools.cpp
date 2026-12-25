@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "vector_target.hpp"
 #include "../../tools/layer_reference.hpp"
 #include "../../tools/vector/drawing_index.hpp"
@@ -361,6 +362,11 @@ bool App::object_input(const ui::Event& e, ui::Point canvas) {
             state.tip = {q.x, q.y};
         }
     }
+    if (state.action == Action::Layer) {
+        const auto pitch = movement::pitch(doc.data, state.layers);
+        state.tip = {state.start.x + movement::snap(state.tip.x - state.start.x, pitch),
+                     state.start.y + movement::snap(state.tip.y - state.start.y, pitch)};
+    }
     if (state.action == Action::Handle) {
         const auto method = (e.modifiers & ui::Shift) ? TransformBox::Mode::LightTable : TransformBox::Mode::Scale;
         if (auto next = state.original.drag(state.handle, state.start, state.tip, state.original.corners, method))
@@ -387,16 +393,11 @@ bool App::object_input(const ui::Event& e, ui::Point canvas) {
         return true;
     }
     if (action == Action::Layer) {
-        auto rounded = [](double v) {
-            if (!(v >= INT32_MIN && v <= INT32_MAX))
-                throw std::invalid_argument("transform.invalid");
-            return int(std::round(v));
-        };
-        int dx = rounded(state.tip.x - state.start.x), dy = rounded(state.tip.y - state.start.y);
+        const double dx = state.tip.x - state.start.x, dy = state.tip.y - state.start.y;
         auto staged = doc;
         auto before = staged.data;
         auto attached = staged.attached_temporary_layers();
-        if (move_layer_targets(staged, state.layers, dx, dy)) {
+        if (movement::move_layers(staged, state.layers, dx, dy)) {
             staged.commit_layer_move(std::move(before), std::move(attached), tool_name(Tool::Object));
             std::swap(doc, staged);
             object_edit.reset();

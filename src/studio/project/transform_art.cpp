@@ -64,8 +64,8 @@ RegionSelection transform_mask(const DocumentData& d, const RegionSelection& bef
             result->set_span(y, left, right);
         } else {
             for (int x = b.x; x < b.x + b.width; ++x)
-                if (contains(x))
-                    result->set(x, y);
+                if (auto p = inverse.project({x + .5, y + .5}); p && selected(before, source, *p))
+                    result->set_coverage(x, y, before.coverage_document(int(std::floor(p->x)), int(std::floor(p->y))));
         }
     }
     auto extent = result->extent(b);

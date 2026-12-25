@@ -20,19 +20,24 @@ std::string hex_color(unsigned rgb) {
 }  // namespace
 bool App::painting_mask(Tool t) const {
     if (!mask_target || !project.active_id() || project.blank() ||
-        (t != Tool::Pen && t != Tool::Ink && t != Tool::Brush && t != Tool::Eraser && t != Tool::Pencil))
+        (t != Tool::Pen && t != Tool::Ink && t != Tool::Brush && t != Tool::Eraser && t != Tool::Pencil &&
+         t != Tool::FillRegion))
         return false;
     auto& d = project.active().document->data;
     if (!d.active_plane())
         return false;
     auto& l = d.layers[d.current_layer];
-    if (mask_effect) {
+    if (mask_effect || mask_effect.group) {
         for (auto id = mask_effect.group; id;) {
             auto g = std::ranges::find(d.groups, id, &LayerGroup::id);
-            if (g == d.groups.end() || !g->visible || g->locked)
+            if (g == d.groups.end() || !g->visible || !g->opacity || g->locked)
+                return false;
+            if (!mask_effect && id == mask_effect.group && (!g->mask || !g->mask_enabled))
                 return false;
             id = g->parent;
         }
+        if (!mask_effect)
+            return l.common.runtime_identity == mask_target;
         auto* node = effect_at(d, d.current_layer, mask_effect);
         return l.common.runtime_identity == mask_target && node && node->mask && !node->mask_source &&
                node->mask_enabled;
@@ -289,14 +294,14 @@ void App::appearance_controls(float width, float& y, bool editable) {
                 [this, current, identity] {
                     if (!current())
                         return;
-                    mask_target = !mask_effect && mask_target == identity ? 0 : identity;
+                    mask_target = !mask_effect && !mask_effect.group && mask_target == identity ? 0 : identity;
                     mask_effect = {};
                     if (mask_target && !painting_mask(options.tool))
                         select_tool(drawing_tool());
                     rebuild = true;
                 },
-                !mask_effect && identity == mask_target, editable && style.mask_enabled && !layer.common.flags[0],
-                tr("layers.maskTip"));
+                !mask_effect && !mask_effect.group && identity == mask_target,
+                editable && style.mask_enabled && !layer.common.flags[0], tr("layers.maskTip"));
         tool(25617, box(0), A::EnableMask, style.mask_enabled ? Glyph::Eye : Glyph::EyeOff, "layers.showMask",
              style.mask_enabled);
         tool(25618, box(1), A::InvertMask, Glyph::MaskInvert, "layers.invertMask", style.mask_inverted);

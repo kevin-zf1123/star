@@ -13,6 +13,11 @@ using Box = ui::Rect;
 namespace {
 constexpr auto document = ui::DockLayout::document;
 constexpr float title_height = 28;
+void title_glyph(ui::Painter& p, Box tab, Panel kind, ui::Color ink) {
+    // A rolled title has a shorter tab, but shares the open tab's leading
+    // inset, optical centre and drawing size at every backing scale.
+    glyph(p, {tab.x + 4, tab.y, 18, tab.h}, symbol(kind), ink, 15);
+}
 struct TitleControls {
     bool rotate, close, collapse, pin;
     TitleControls(Panel kind, float width, bool floating, bool folded)
@@ -78,6 +83,8 @@ bool inside_window(Box b, Box view) {
     return b.x >= view.x && b.y >= view.y && b.x + b.w <= view.x + view.w && b.y + b.h <= view.y + view.h;
 }
 float share(DockEdge edge, Box host, Panel type) {
+    if (type == Panel::Commands)
+        return std::clamp(46.f / std::max(1.f, horizontal(edge) ? host.w : host.h), .01f, .5f);
     const auto min = panel_type(type).minimum;
     if (horizontal(edge))
         return std::min(.5f, std::max(.25f, min.x / host.w));
@@ -435,7 +442,8 @@ void App::drag_event(const ui::Event& input, Grip kind, Id view, Id node, Id flo
         if (g.target) {
             const auto target = panels.cell(g.target);
             auto axis = horizontal(g.edge);
-            if (g.edge != DockEdge::Tab && (v.kind == Panel::Timing || v.kind == Panel::Filmstrip))
+            if (g.edge != DockEdge::Tab &&
+                (v.kind == Panel::Timing || v.kind == Panel::Filmstrip || v.kind == Panel::Commands))
                 v.vertical = axis;
             const auto part = share(g.edge, target->area, v.kind);
             next.dock.dock(actual, g.target, g.edge, part, g.before);
@@ -742,7 +750,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
                 control.tip = panel_type(kind).title();
                 control.plain = true;
                 control.paint = [this, kind](auto& painter, Box b) {
-                    glyph(painter, b, symbol(kind), ui::palette(scene().theme()).ink, 16);
+                    title_glyph(painter, b, kind, ui::palette(scene().theme()).ink);
                 };
                 panels.tab_handles[member] = control.id;
                 dock_handle(std::move(control), Grip::Frame, member, id, id);
@@ -840,7 +848,10 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
             const auto c = ui::palette(scene().theme());
             auto ink = on ? (many ? c.on_accent : c.ink) : c.secondary;
             if (compact || r.w < 47) {
-                glyph(p, r, compact ? Glyph::Drag : symbol(kind), ink, 16);
+                if (compact || many || r.w < 24)
+                    glyph(p, r, compact ? Glyph::Drag : symbol(kind), ink, 16);
+                else
+                    title_glyph(p, r, kind, ink);
                 return;
             }
             float estimate = 0;
@@ -850,15 +861,16 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
             const bool useIcon = r.w >= estimate + 28.f;
             const float font = estimate > r.w - 8 ? std::max(10.f, 12 * (r.w - 8) / estimate) : 12.f;
             if (useIcon)
-                glyph(p, {r.x + 4, r.y, 18, r.h}, symbol(kind), ink, 15);
+                title_glyph(p, r, kind, ink);
             float dx = useIcon ? 25 : 5;
             p.text({r.x + dx, r.y, r.w - dx - 2, r.h}, label, ink, font);
         };
         dock_handle(std::move(w), Grip::Tab, member, cell.node, cell.floating);
         panels.tab_handles[member] = *panels.control(view, id);
     };
+    const bool column = commands && settings.vertical;
     if (commands)
-        tab(view, {0, 2, 18, b.h - 4}, true);
+        tab(view, column ? Box{2, 0, b.w - 4, 18} : Box{0, 2, 18, b.h - 4}, true);
     else {
         const float end = TitleControls(type, width, cell.floating, false).width();
         float room = std::max(1.f, width - end - 4);
@@ -886,8 +898,8 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     }
     if (commands) {
         icon(
-            PanelMore, root, {width - 22, (b.h - 26) / 2, 22, 26}, Glyph::More,
-            tr("docking.panel_menu_duplicate_collapse_and_dock"),
+            PanelMore, root, column ? Box{(b.w - 26) / 2, b.h - 22, 26, 22} : Box{width - 22, (b.h - 26) / 2, 22, 26},
+            Glyph::More, tr("docking.panel_menu_duplicate_collapse_and_dock"),
             [this, view] {
                 panels.menu_view = view;
                 rebuild = true;
@@ -895,7 +907,9 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
             false, true, 16);
         panels.menus[view] = *panels.control(view, PanelMore);
     }
-    const Box rect = commands ? Box{18, 0, b.w - 40, b.h} : Box{0, title, b.w, b.h - title - 2};
+    const Box rect = column     ? Box{0, 18, b.w, b.h - 40}
+                     : commands ? Box{18, 0, b.w - 40, b.h}
+                                : Box{0, title, b.w, b.h - title - 2};
     if (rect.w >= 22 && rect.h >= 12) {
         const auto body = body_id(type);
         put({body, root, Kind::Group, rect});
@@ -911,8 +925,7 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
 void App::panel_contents(Panel type, Box local) {
     switch (type) {
     case Panel::Commands:
-        if (local.w >= 125 && local.h >= 30)
-            header(local);
+        header(local);
         break;
     case Panel::Tools:
         tools(local);

@@ -42,7 +42,7 @@ inline bool excluded_reference(const Layer& layer, const ProcessSettings& cfg) {
         return false;
     using Purpose = LayerAppearance::Purpose;
     const auto role = layer.appearance.purpose;
-    if ((cfg.omit_locked && layer.common.flags[0]) ||
+    if ((cfg.omit_locked && (layer.common.flags[0] || layer.appearance.group_locked)) ||
         (cfg.omit_draft && (layer.appearance.draft || layer.family == 0x10000400)) ||
         (cfg.omit_balloons && role == Purpose::Balloon))
         return true;

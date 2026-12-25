@@ -6,7 +6,11 @@
 #include "process_area.hpp"
 #include "layer_reference.hpp"
 #include "closed_fill.hpp"
+#include "coverage_fill.hpp"
+#include "../studio/drawing_planes.hpp"
+#include "../document/layer_groups.hpp"
 #include "../canvas/layer_composite.hpp"
+#include "../canvas/selection_mix.hpp"
 #include "../canvas/stroke_projection.hpp"
 #include "../canvas/process.hpp"
 #include "retas/mask_geometry.hpp"
@@ -101,12 +105,13 @@ ClosedArea polygon_coverage(std::span<const ToolPoint> path, int w, int h, unsig
     return result;
 }
 struct Field {
-    Document& doc;
+    const Document& doc;
     const StrokeOptions& options;
     const ProcessSettings& cfg;
     const Layer& layer;
     int x0, y0, w, h;
     bool selecting;
+    unsigned pitch{};
     ClosedArea coverage;
     // A gap can have a different surrounding ink from neighboring gaps.
     // Keep one entry per affected pixel, only for this mode.
@@ -118,11 +123,13 @@ struct Field {
     std::optional<PreviewImage> source;
     std::vector<ToolPoint> points;
     BinaryMask mask;
-    Field(Document& d, const StrokeOptions& o, const Layer& l, bool selection, int x, int y, int width, int height,
-          const PreviewScene* scene)
+    Field(const Document& d, const StrokeOptions& o, const Layer& l, bool selection, int x, int y, int width,
+          int height, const PreviewScene* scene)
         : doc(d), options(o), cfg(o.process), layer(l), x0(x), y0(y), w(width), h(height), selecting(selection),
           prepared(scene), points(*o.input_path), mask(width, height) {
         check(o.cancellation);
+        if (!o.paint_mask && d.data.active_plane())
+            pitch = line_bitmap_scale(l, *d.data.active_plane());
         for (auto& p : points) {
             p.x -= x0;
             p.y -= y0;
@@ -136,7 +143,7 @@ struct Field {
             frame->y -= y0;
         }
         shared = cfg.all_layers || cfg.snap_lines || (selection && !d.data.active_plane()->raster);
-        if (shared && cfg.area != AreaRule::Enclosed &&
+        if (!o.selection_fill && shared && cfg.area != AreaRule::Enclosed &&
             (cfg.input == Form::Flood || contours(cfg.output) || cfg.area == AreaRule::Particles || cfg.snap_lines))
             prepare({0, 0, w, h});
     }
@@ -148,6 +155,9 @@ struct Field {
                 return item.appearance.reference && item.common.flags[1] && item.appearance.visible();
             });
         auto& edit = view.layers.at(view.current_layer);
+        std::optional<folders::Tree> hierarchy;
+        if (cfg.all_layers && cfg.source == FillSource::Group && edit.appearance.group)
+            hierarchy.emplace(view);
         for (std::size_t i = 0; i < view.layers.size(); ++i) {
             auto& item = view.layers[i];
             bool current = &item == &edit;
@@ -171,7 +181,8 @@ struct Field {
                         include = item.common.flags[2];
                     break;
                 case FillSource::Group:
-                    include = item.appearance.group == edit.appearance.group;
+                    include = hierarchy ? hierarchy->contains(edit.appearance.group, item.appearance.group)
+                                        : !item.appearance.group;
                     break;
                 }
                 if (current)
@@ -244,27 +255,38 @@ struct Field {
             return centers->pixel(x + x0, y + y0);
         if (shared)
             return source ? canvas::straight_color(source->pixel(x + x0, y + y0)) : Pixel{};
+        if (options.paint_mask)
+            return {0, 0, 0, std::uint16_t(layer.appearance.coverage(x, y) * 257)};
         const auto& r = doc.data.active_plane()->raster;
         x += x0 - layer.common.x;
         y += y0 - layer.common.y;
         if (!r || !r->contains(x, y))
             return {};
+        if (pitch) {
+            if (x >= layer.common.width || y >= layer.common.height)
+                return {};
+            auto p = unpack(doc.data.active_plane()->common.color);
+            p.a = std::uint16_t(coverage_fill::alpha(*r, x, y, int(pitch)));
+            return p.a ? p : Pixel{};
+        }
         auto p = r->pixel(x, y);
         return p.a ? p : Pixel{};
     }
-    void enclose() {
+    void color_area() {
         auto box = mask.extent({0, 0, w, h});
         if (box.width <= 0 || box.height <= 0)
             return;
         if (shared)
             prepare(box);
+        if (x0 == INT_MIN || y0 == INT_MIN)
+            throw std::invalid_argument("fill.invalid");
         Rect page{-x0, -y0, doc.data.base.width(), doc.data.base.height()};
-        coverage = solve_closed_area(
+        coverage = solve_color_area(
             box, page, cfg, [&](int x, int y) { return mask.test(x, y) && permits(x, y); },
             [&](int x, int y) { return sample(x, y); }, options.cancellation);
         for (int y = box.y; y < box.y + box.height; ++y)
             for (int x = box.x; x < box.x + box.width; ++x)
-                mask.set(x, y, coverage.at(x, y) >= (selecting ? 128 : 1));
+                mask.set(x, y, coverage.at(x, y) != 0);
     }
     static unsigned difference(Pixel a, Pixel b) {
         return unsigned(std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b), std::abs(a.a - b.a)}));
@@ -278,8 +300,8 @@ struct Field {
         };
         std::vector<Span> pending;
         const auto& raster = doc.data.active_plane()->raster;
-        const bool simple = !shared && raster && raster->depth == 32 && raster->can_edit() && x0 == layer.common.x &&
-                            y0 == layer.common.y && w == raster->width && h == raster->height;
+        const bool simple = !shared && !options.paint_mask && raster && raster->depth == 32 && raster->can_edit() &&
+                            x0 == layer.common.x && y0 == layer.common.y && w == raster->width && h == raster->height;
         const bool selected = frame.has_value() || (!selecting && doc.region_selection.active());
         solid_runs::Read input;
         auto open = [&](int x, int y) {
@@ -326,7 +348,7 @@ struct Field {
         if (!inside(sx, sy) || !permits(sx, sy))
             return;
         auto match = sample(sx, sy);
-        const auto t = std::min(255u, cfg.tolerance) * 257;
+        const auto t = fill_tolerance(cfg);
         if (cfg.parameters.exclude_seed && difference(match, unpack(cfg.parameters.seed_color.rgba())) <= t)
             return;
         if (cfg.contiguous && !cfg.gap && !cfg.grow)
@@ -408,7 +430,8 @@ struct Field {
                             if (out[i] || !permits(x, y))
                                 continue;
                             auto extend = [&](int u, int v) {
-                                return inside(u, v) && out[std::size_t(v) * w + u] && sample(u, v).a <= sample(x, y).a;
+                                return inside(u, v) && out[std::size_t(v) * w + u] &&
+                                       fill_density(sample(u, v)) <= fill_density(sample(x, y));
                             };
                             if (extend(x - 1, y) || extend(x + 1, y) || extend(x, y - 1) || extend(x, y + 1)) {
                                 seeds[i] = 1;
@@ -446,7 +469,7 @@ struct Field {
         std::vector<MaskPoint> cluster;
         auto target = [&](int x, int y) {
             auto c = sample(x, y);
-            const auto limit = cfg.tolerance * 257u;
+            const auto limit = fill_tolerance(cfg);
             if (gaps)
                 return c.a <= limit;
             return c.a > limit && (!white || difference(c, Pixel::rgba8(255, 255, 255)) > limit);
@@ -597,6 +620,29 @@ struct Field {
             }
         }
     }
+    Rect selection_area() {
+        const auto& selection = doc.region_selection;
+        const auto width = doc.data.base.width(), height = doc.data.base.height();
+        const auto range = selection.active() ? selection.document_bounds() : Rect{0, 0, width, height};
+        auto edge = [](std::int64_t value, int page, int origin, int size) {
+            return int(std::clamp<std::int64_t>(std::clamp<std::int64_t>(value, 0, page) - origin, 0, size));
+        };
+        const int l = edge(range.x, width, x0, w), t = edge(range.y, height, y0, h);
+        const int r = edge(std::int64_t(range.x) + range.width, width, x0, w);
+        const int b = edge(std::int64_t(range.y) + range.height, height, y0, h);
+        if (l >= r || t >= b)
+            return {};
+        // Holes and partial values stay on the original carrier. The solver
+        // sees the nonzero footprint, then paint applies the weight once.
+        for (int y = t; y < b; ++y) {
+            check(options.cancellation);
+            mask.set_span(y, l, r);
+        }
+        if (cfg.area == AreaRule::Direct && cfg.closed == ClosedTarget::Colors && !cfg.grow)
+            return {l, t, r - l, b - t};
+        color_area();
+        return mask.extent({l, t, r - l, b - t});
+    }
     Rect solve_input() {
         if (points.empty())
             return {};
@@ -642,7 +688,7 @@ struct Field {
                 auto box = coverage.bounds;
                 for (int y = box.y; y < box.y + box.height; ++y)
                     for (int x = box.x; x < box.x + box.width; ++x)
-                        if (coverage.at(x, y) >= (selecting ? 128u : 1u))
+                        if (coverage.at(x, y))
                             mask.set(x, y);
                 return mask.extent(box);
             }
@@ -656,7 +702,7 @@ struct Field {
                 mask_polygon(mask, poly, INT64_MAX, PolygonEdgeMode::HalfOpen);
         }
         if (cfg.area == AreaRule::Enclosed)
-            enclose();
+            color_area();
         else if (cfg.area == AreaRule::Particles)
             particles();
         return mask.extent({0, 0, w, h});
@@ -667,7 +713,7 @@ struct Field {
         const bool aa = cfg.input == Form::Flood && cfg.anti_alias && !contours(cfg.output) && !cfg.grow;
         if (!region.width || (!perimeter && !vector_paths && !aa))
             return;
-        const auto tolerance = cfg.tolerance * 257u;
+        const auto tolerance = fill_tolerance(cfg);
         struct Mark {
             int x, y;
             unsigned alpha;
@@ -703,14 +749,14 @@ struct Field {
                     edge.push_back({x, y, 255});
                 else if (aa && c.a > tolerance && c.a < 65535) {
                     const auto alpha = 255u - (c.a + 128u) / 257u;
-                    if (alpha >= (selecting ? 128u : 1u))
+                    if (alpha)
                         edge.push_back({x, y, alpha});
                 }
             }
         }
         if (edge.empty())
             return;
-        if (aa && !selecting && std::ranges::any_of(edge, [](auto& e) { return e.alpha != 255; }))
+        if (aa && std::ranges::any_of(edge, [](auto& e) { return e.alpha != 255; }))
             coverage = {{l, t, r - l, b - t}, std::vector<std::uint8_t>(std::size_t(r - l) * (b - t), 255)};
         auto mark = [&](int x, int y, unsigned a) {
             mask.set(x, y);
@@ -748,6 +794,8 @@ struct Field {
         }
     }
     Rect solve() {
+        if (options.selection_fill)
+            return selection_area();
         auto region = solve_input();
         if (options.tool == Tool::Gradient)
             return region;
@@ -764,7 +812,7 @@ struct Field {
                                         cfg.area == AreaRule::Direct) {
             auto original = *options.input_path;
             std::vector<std::uint8_t> alpha;
-            if (!selecting && (cfg.anti_alias || !coverage.coverage.empty())) {
+            if (cfg.anti_alias || !coverage.coverage.empty()) {
                 alpha.resize(std::size_t(w) * h);
                 for (int y = 0; y < h; ++y)
                     for (int x = 0; x < w; ++x)
@@ -801,7 +849,16 @@ struct Field {
         }
         return mask.extent({0, 0, w, h});
     }
-    bool solid(Rect region, const Raster& source, Pixel color) {
+    unsigned weight(int x, int y) const {
+        if (!mask.test(x, y) || !permits(x, y))
+            return 0;
+        const unsigned area = coverage.coverage.empty() ? 255 : coverage.at(x, y);
+        const unsigned selected =
+            doc.region_selection.active() ? doc.region_selection.coverage_document(x + x0, y + y0) : 255;
+        const unsigned opacity = std::min(100u, cfg.opacity);
+        return (area * selected * opacity + 12750) / 25500;
+    }
+    bool solid(Document& output, Rect region, const Raster& source, Pixel color) {
         auto dest = source;
         const auto paint = Pixel::rgba8((color.r + 128) / 257, (color.g + 128) / 257, (color.b + 128) / 257);
         bool dirty = false;
@@ -819,9 +876,9 @@ struct Field {
             }
         }
         check(options.cancellation);
-        return dirty && commit(std::move(dest));
+        return dirty && commit(output, std::move(dest));
     }
-    bool paint(Rect region) {
+    bool paint(Document& output, Rect region) {
         if (region.width <= 0 || region.height <= 0 || !cfg.opacity)
             return false;
         const auto& d = doc.data;
@@ -834,6 +891,14 @@ struct Field {
             primary = Pixel::rgba8(255, 255, 255);
         const bool erase = (cfg.erase || (!primary.a && repairs.empty()) || cfg.output == Output::EraseClosed ||
                             (dust && cfg.parameters.dust_mode == 0));
+        if (pitch) {
+            if (layer.appearance.lock_alpha || dust || gradient || contours(cfg.output))
+                throw std::invalid_argument("studioTools.writable");
+            Raster dest = r;
+            return coverage_fill::write(dest, region, int(pitch), erase, options.cancellation,
+                                        [this](int x, int y) { return weight(x, y); }) &&
+                   commit(output, std::move(dest));
+        }
         std::array<double, 6> transform{};
         std::optional<Ramp> ramp;
         std::optional<ContourRamp> fields;
@@ -847,9 +912,11 @@ struct Field {
                 region, mask, w, h, cfg.ramp, primary, [&](int x, int y) { return sample(x, y); }, options.cancellation,
                 cfg.diagonal);
         }
-        if (!gradient && !fields && repairs.empty() && !erase && !cfg.blend && cfg.opacity == 100 &&
+        const auto& selection = doc.region_selection;
+        const bool weighted = selection.active() && selection.mask && selection.mask->fractional();
+        if (!weighted && !gradient && !fields && repairs.empty() && !erase && !cfg.blend && cfg.opacity == 100 &&
             primary.a == 65535 && coverage.coverage.empty() && !layer.appearance.lock_alpha && r.depth == 32)
-            return solid(region, r, primary);
+            return solid(output, region, r, primary);
         // Including a transparent contour replaces premultiplied colour
         // in the flooded area. Ordinary source-over would leave an opaque
         // interior fully opaque, even at the transparent boundary.
@@ -919,6 +986,8 @@ struct Field {
                         continue;
                     next.a = base.a;
                 }
+                if (weighted)
+                    next = canvas::selected_pixel(base, next, selection.coverage_document(x + x0, y + y0));
                 if (r.depth == 32)
                     next = Pixel::rgba8((next.r + 128) / 257, (next.g + 128) / 257, (next.b + 128) / 257,
                                         (next.a + 128) / 257);
@@ -933,15 +1002,16 @@ struct Field {
         check(options.cancellation);
         // The data is captured before the transaction and never sampled
         // again after committing. The old raster remains the undo snapshot.
-        return commit(std::move(dest));
+        return commit(output, std::move(dest));
     }
-    bool commit(Raster dest) {
-        doc.transact(
+    bool commit(Document& output, Raster dest) {
+        check(options.cancellation);
+        output.transact(
             options.tool == Tool::Gradient ? "@studioTools.gradient" : "@studioTools.fillRegion",
             [&](DocumentData& data) {
                 auto& plane = *data.active_plane();
                 plane.raster = std::move(dest);
-                plane.pixels_changed = true;
+                plane.pixels_changed = plane.raster_modified = true;
                 plane.ink.reset();
             },
             HistorySelection::PreserveCurrent);
@@ -950,6 +1020,22 @@ struct Field {
 };
 }  // namespace
 
+Rect fill_mask_area(const Document& doc, const StrokeOptions& o, const Layer& mask,
+                    const std::function<void(int, int, unsigned)>& put) {
+    if (!o.paint_mask || o.tool != Tool::FillRegion || !o.input_path || o.input_path->empty() ||
+        o.process.area == AreaRule::Particles || contours(o.process.output))
+        throw std::invalid_argument("studioTools.writable");
+    const auto& c = mask.common;
+    Field f(doc, o, mask, false, c.x, c.y, c.width, c.height, nullptr);
+    auto bounds = f.solve();
+    for (int y = bounds.y; y < bounds.y + bounds.height; ++y) {
+        check(o.cancellation);
+        for (int x = bounds.x; x < bounds.x + bounds.width; ++x)
+            if (auto alpha = f.weight(x, y))
+                put(x, y, alpha);
+    }
+    return bounds;
+}
 bool apply_region(Document& doc, const StrokeOptions& o, Rect* local_damage, const PreviewScene* prepared) {
     if (local_damage)
         *local_damage = {};
@@ -962,6 +1048,14 @@ bool apply_region(Document& doc, const StrokeOptions& o, Rect* local_damage, con
         auto origin = doc.region_selection.origin;
         Field field(doc, o, layer, true, origin[0], origin[1], size[0], size[1], prepared);
         auto box = field.solve();
+        if (!field.coverage.coverage.empty()) {
+            for (int y = box.y; y < box.y + box.height; ++y) {
+                check(o.cancellation);
+                for (int x = box.x; x < box.x + box.width; ++x)
+                    if (field.mask.test(x, y))
+                        field.mask.set_coverage(x, y, std::uint8_t(field.coverage.at(x, y)));
+            }
+        }
         auto next = combine_selection_mask(doc.region_selection, SelectionCombine(o.process.combine), d.base.width(),
                                            d.base.height(), box, field.mask);
         if (next == doc.region_selection)
@@ -973,7 +1067,8 @@ bool apply_region(Document& doc, const StrokeOptions& o, Rect* local_damage, con
     if (o.tool != Tool::FillRegion && o.tool != Tool::Gradient)
         throw std::invalid_argument("fill.invalid");
     auto* plane = d.active_plane();
-    if (!plane || !plane->raster || !plane->raster->can_edit())
+    const bool bitmap = plane && o.tool == Tool::FillRegion && line_bitmap_scale(layer, *plane);
+    if (!plane || !plane->raster || (!bitmap && !plane->raster->can_edit()))
         throw std::invalid_argument("studioTools.writable");
     if (o.tool == Tool::Gradient && o.process.ramp.new_layer && !o.process.erase && unpack(o.color).a) {
         // Draw into a detached, page-sized layer. A cancelled or empty drag
@@ -999,10 +1094,10 @@ bool apply_region(Document& doc, const StrokeOptions& o, Rect* local_damage, con
         });
         return true;
     }
-    Field f(doc, o, layer, false, layer.common.x, layer.common.y, plane->raster->width, plane->raster->height,
-            prepared);
+    Field f(doc, o, layer, false, layer.common.x, layer.common.y, bitmap ? layer.common.width : plane->raster->width,
+            bitmap ? layer.common.height : plane->raster->height, prepared);
     auto bounds = f.solve();
-    if (!f.paint(bounds))
+    if (!f.paint(doc, bounds))
         return false;
     if (local_damage)
         *local_damage = bounds;

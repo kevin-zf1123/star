@@ -90,6 +90,8 @@ struct StageEditor {
     std::uint64_t serial{};
     std::size_t page{};
     StageId target{};
+    ExposurePaper paper;
+    std::optional<PaperAnchor> aligned_to;
     TimelineStage draft;
     std::size_t cursor{};
     StageAxis channel{StageAxis::PositionX};

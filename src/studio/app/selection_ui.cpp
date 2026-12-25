@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "../../tools/vector/vector_sweep.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "retas/guide_tool.hpp"
@@ -64,7 +65,18 @@ void App::transform_selection(ui::Point a, ui::Point b) {
         begin_transform(false);
         return;
     }
-    const auto delta = transform_drag(area.document_bounds(), a, b);
+    auto delta = transform_drag(area.document_bounds(), a, b);
+    if (!keys.transform_mode) {
+        const auto targets = selected_art(target.data, checked_art(), ArtUse::Transform);
+        const auto pitch = movement::pitch(target.data, targets);
+        if (pitch > 1) {
+            delta.dx = movement::snap(b.x - a.x, pitch);
+            delta.dy = movement::snap(b.y - a.y, pitch);
+            if (delta.dx || delta.dy)
+                apply_to_art(*this, target, area, Homography::translate(delta.dx, delta.dy));
+            return;
+        }
+    }
     if (keys.transform_mode == 3) {
         if (!target.region_selection.active())
             return;

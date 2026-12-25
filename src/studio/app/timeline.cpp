@@ -110,7 +110,7 @@ void paint_gap(ui::Painter& p, Box full, Box visible, bool portrait, bool dark) 
     auto piece = full.clipped(visible);
     if (piece.empty() || full.w <= 0 || full.h <= 0)
         return;
-    p.box(piece, Color::rgb(dark ? 0x181c24 : 0xd6dee9));
+    p.box(piece, Color::rgb(dark ? 0x181c24 : 0xd6dee9, p.has_material() ? .29f : 1.f));
     auto ink = Color::rgb(dark ? 0x4c5564 : 0x9daec1);
     auto d = full.inset(std::min(3.f, std::min(full.w, full.h) * .15f));
     auto r = d.clipped(visible);
@@ -1013,7 +1013,8 @@ void App::time_grid(Box b) {
         const auto [marker_first, marker_last] = marks.value_or(std::pair{seek_first, seek_last});
         const auto current = motion ? motion_frame : frame;
         const auto c = ui::palette(scene().theme());
-        const auto head = ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x343943 : 0xe4e9f1);
+        const bool glass = p.has_material();
+        const auto head = ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x343943 : 0xe4e9f1, glass ? .32f : 1.f);
         auto red = Color::rgb(scene().theme() == ui::Theme::Dark ? 0xff7982 : 0xc42c3f);
         auto offset = [&](Box r) {
             r.x += box.x;
@@ -1021,12 +1022,20 @@ void App::time_grid(Box b) {
             return r;
         };
         auto bar = offset(grid.slider);
-        p.box(box, c.background, 5);
+        // One shared material pass for the whole grid. Per-cell glass
+        // would resample the backdrop thousands of times on a dense sheet.
+        auto backdrop = c.background;
+        if (glass)
+            backdrop.a = .48f;
+        p.control(box, backdrop, 5);
         p.box(offset(grid.ruler), head);
         p.box(offset(grid.rows), head);
         const auto pixel = 1.f / p.scale();
         auto cells = p.pixel_bounds(offset(grid.cells));
-        p.box(cells, c.edge);
+        if (!glass)
+            p.box(cells, c.edge);
+        auto separator = c.ink;
+        separator.a = .21f;
         auto lights = project.references();
         const auto num_frames = grid.frames + (v.pan.x > 0);
         const auto num_tracks = grid.tracks + (v.pan.y > 0);
@@ -1117,9 +1126,29 @@ void App::time_grid(Box b) {
             while (first && !mark(first))
                 --first;
             bool blank = (mark(first) & 7) == 0;
+            // Round the two ends of a whole run, not every cell. A hold
+            // crosses the separator even at fractional zoom or pan.
+            std::optional<std::size_t> hold_start;
+            Color hold_ink;
+            auto finish_hold = [&](std::size_t end) {
+                if (!hold_start)
+                    return;
+                auto run = offset(grid.segment(*hold_start, end - *hold_start, line, v));
+                if (grid.portrait) {
+                    run.x += (run.w - 1.f) * .5f;
+                    run.w = 1;
+                } else {
+                    run.y += (run.h - 1.f) * .5f;
+                    run.h = 1;
+                }
+                content.box(p.pixel_bounds(run), hold_ink);
+                hold_start.reset();
+            };
             for (std::size_t i = 0; i < num_frames && i + v.page < length; ++i) {
                 const auto f = v.page + i;
                 auto marker = mark(f);
+                if (marker)
+                    finish_hold(f);
                 if (marker & 7)
                     blank = false;
                 else if (marker & 8) {
@@ -1166,7 +1195,14 @@ void App::time_grid(Box b) {
                                                   substitution->stage == FilmStage::Chief ||
                                                   substitution->stage == FilmStage::Direction);
                 const auto text_ink = tinted ? Color::rgb(0x19212c) : selected ? c.on_accent : c.ink;
-                const auto fill = tinted ? tone : selected ? c.accent : held ? c.panel : c.elevated;
+                auto fill = tinted ? tone : selected ? c.accent : held ? c.panel : c.elevated;
+                if (glass) {
+                    fill.a = tinted || selected ? .88f : held ? .2f : .39f;
+                    if (!area.empty()) {
+                        content.box({area.x + area.w, area.y, pixel, area.h}, separator);
+                        content.box({area.x, area.y + area.h, area.w + pixel, pixel}, separator);
+                    }
+                }
                 content.box(area, fill, pixel, on ? red : c.edge, on ? std::round(1.6f * p.scale()) * pixel : 0.f);
                 if (alternate && area.w >= 5 && area.h >= 6) {
                     const auto border = on || selected ? 2.f : 1.f;
@@ -1282,17 +1318,18 @@ void App::time_grid(Box b) {
                         }
                     }
                 } else {
-                    auto x = r.x + r.w / 2, y = r.y + r.h / 2;
-                    const auto half = std::min(6.f, grid.frame_step * .36f);
-                    content.box(p.pixel_bounds(grid.portrait ? Box{x - .5f, y - half, 1, 2 * half}
-                                                             : Box{x - half, y - .5f, 2 * half, 1}),
-                                tinted     ? text_ink
-                                : selected ? c.on_accent
-                                           : c.secondary);
+                    auto stroke = tinted ? text_ink : selected ? c.on_accent : c.secondary;
+                    if (hold_start && hold_ink != stroke)
+                        finish_hold(f);
+                    if (!hold_start) {
+                        hold_start = f;
+                        hold_ink = stroke;
+                    }
                 }
                 if (!draft && which == ScoreBank::Derived)
                     paint_completion(content, area, row, f, anchor);
             }
+            finish_hold(std::min(length, v.page + num_frames));
             stage_marker(content, stage, strip, grid.portrait, v.page, num_frames, v.pan.x, grid.frame_step);
         }
         if (current >= v.page && current - v.page < num_frames) {
@@ -1307,7 +1344,10 @@ void App::time_grid(Box b) {
             content.box(p.pixel_bounds(active), Color::rgb(0, 0), 1, red, 1);
         }
         for (const auto& label : expanded) {
-            content.box(label.bounds, label.fill, 2);
+            auto plate = label.fill;
+            if (glass)
+                plate.a = std::max(plate.a, .83f);
+            content.box(label.bounds, plate, 2);
             content.text(label.bounds, label.text, label.ink, label.size, Align::Center);
         }
         if (grid_drag && grid_drag->view == view && grid_drag->moved && grid_drag->type == GridDrag::Cell) {
@@ -1351,7 +1391,7 @@ void App::time_grid(Box b) {
             bool edge = f == marker_first || f == marker_last;
             auto ink = at ? Color::rgb(0xffffff) : edge ? c.on_accent : c.secondary;
             if ((at || edge) && grid.frame_step >= 2)
-                ruler.box(r.inset(.5f), at ? Color::rgb(0xc33b4b) : c.accent, 3);
+                ruler.control(r.inset(.5f), at ? Color::rgb(0xc33b4b) : c.accent, 3, true);
             if (at || edge || f % every == 0) {
                 auto label = r;
                 if (grid.portrait) {
@@ -2370,51 +2410,35 @@ void App::timeline(Box b) {
     const bool direct_preview = short_controls && scope_left >= 65;
     const bool direct_toggles = direct_preview && scope_left >= 221 && !footage.empty();
     const float available = inline_controls ? b.w - 596 : scope_left - (direct_toggles ? 136 : direct_preview ? 32 : 3);
-    // Keep mode visible even when the timeline is docked as a narrow column.
-    const bool pair = available >= 505 || (portrait && available >= 361);
-    const float mode_width = pair                                                        ? 215.f
-                             : available >= 417 || (available < 289 && available >= 166) ? 126.f
-                             : available >= 95                                           ? 59.f
-                             : available >= 64                                           ? 30.f
-                                                                                         : 0.f;
+    // The same fixed-width switch is used in horizontal and vertical strips.
+    const float mode_width = available >= 117 ? 84.f : available >= 80 ? std::min(55.f, available - 33) : 0.f;
     const float header_end = available - mode_width;
     auto mode_switch = [&](Box area) {
         const bool can_switch = !motion && !gesture && !helper_drag && !stage_editor;
-        if (area.w >= 55) {
-            apply_workspace_button(PanelScroll, {area.x + area.w - 27, area.y, 27, area.h});
-            area.w -= 29;
-        }
-        if (area.w < 55) {
-            icon(
-                TimelinePreview, PanelScroll, area, timing_edit ? Glyph::Sheet : Glyph::Eye,
-                tr(timing_edit ? "timeline.enable_timing_edits" : "timeline.previewMode"),
-                [this] { set_timeline_edit(!timing_edit); }, timing_edit, can_switch, 16);
-            return;
-        }
-        const bool both = area.w >= 170;
-        const float w = both ? (area.w - 3) * .5f : area.w;
-        for (int i = 0; i < (both ? 2 : 1); ++i) {
-            const bool edit = both ? bool(i) : timing_edit;
-            button(
-                i ? TimelineEdit : TimelinePreview, PanelScroll, {area.x + (w + 3) * i, area.y, w, area.h},
-                tr(edit ? "timeline.enable_timing_edits" : "timeline.previewMode"),
-                [this, both, edit] { set_timeline_edit(both ? edit : !timing_edit); },
-                both ? timing_edit == edit : timing_edit, can_switch,
-                tr(edit ? "timeline.authoredHint" : "timeline.previewHint"));
-        }
+        const bool apply = area.w >= 77;
+        const float rail = std::min(52.f, area.w - (apply ? 29.f : 0.f));
+        const float start = area.x + std::max(0.f, area.w - rail - (apply ? 29.f : 0.f));
+        if (apply)
+            apply_workspace_button(PanelScroll, {start + rail + 2, area.y, 27, area.h});
+        const auto name = tr(timing_edit ? "timeline.enable_timing_edits" : "timeline.previewMode");
+        glass_toggle(
+            TimelineMode, PanelScroll, {start, area.y, rail, area.h}, name, timing_edit,
+            [this] { set_timeline_edit(!timing_edit); }, can_switch,
+            name + " · " + tr(timing_edit ? "timeline.authoredHint" : "timeline.previewHint"), view, {},
+            std::array{Glyph::Play, Glyph::StandCamera});
     };
     if (mode_width)
         mode_switch({header_end, 1, mode_width - 3, 27});
     const bool in_title = panels.control(view, TimelineChoice).has_value();
     auto count = project.frame_count();
     icon(
-        210, PanelScroll, {4, 0, 29, 29}, motion ? Glyph::Pause : Glyph::Play,
+        210, PanelScroll, {4, 0, 29, 29}, Glyph::Play,
         motion ? tr("timeline.pause_playback") : tr("key_manager.start_playback"),
         [this, view] {
             active_timeline = view;
             motion_toggle();
         },
-        playing, true, 17);
+        playing, true, 21);
     if (header_end >= 83 && !(second_row && !stacked && b.w < 150)) {
         icon(
             215, PanelScroll, {35, 0, 24, 29}, Glyph::Back, tr("key_manager.previous_drawing"),
@@ -2736,17 +2760,21 @@ void App::timing_settings(Box screen) {
         button(
             id, 873, {15 + (half + 6) * column, 4 + 37 * row, half, 30}, text,
             [this, &flag, id] {
-                if (id == 874)
-                    set_timeline_edit(!timing_edit);
-                else
-                    flag = !flag;
+                flag = !flag;
                 scene().set_selected(id, flag);
                 composition.clear();
                 panels.changed = true;
             },
             flag);
     };
-    toggle(874, 0, 0, tr("timeline.enable_timing_edits"), timing_edit);
+    const auto mode_name = tr(timing_edit ? "timeline.enable_timing_edits" : "timeline.previewMode");
+    glass_toggle(
+        874, 873, {15, 4, 52, 30}, mode_name, timing_edit, [this] { set_timeline_edit(!timing_edit); },
+        !motion && !gesture && !helper_drag && !stage_editor,
+        mode_name + " · " + tr(timing_edit ? "timeline.authoredHint" : "timeline.previewHint"), view, {},
+        std::array{Glyph::Play, Glyph::StandCamera});
+    if (half >= 130)
+        label(dynamic_id++, 873, {73, 4, half - 58, 30}, mode_name, 12);
     toggle(875, 1, 0, tr("timeline.only_current_track"), solo_track);
     toggle(876, 0, 1, tr("timeline.number_every_frame"), v.all_ticks);
     toggle(877, 1, 1, tr("timeline.vertical_slider_on_left"), v.slider_left);

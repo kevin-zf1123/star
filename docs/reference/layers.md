@@ -6,7 +6,11 @@ Use **Drawing > New layer** to add artwork to the active drawing. Use **New plan
 
 ## Choose what an edit affects
 
-Click a plane to make it the drawing target. Use the eye to change visibility and the checkboxes to target several planes, layers or folders for [selection edits](selections.md) and [transforms](floating-selection.md). Checking a folder includes its descendants. To exclude one plane, first uncheck any enclosing folders, check its layer and then uncheck that plane. STAR keeps the other planes checked.
+Click a layer or plane to use it alone. The pencil over a wavy line marks the current layer, which stays selected. Shift-click a range. Command-click on Mac or Ctrl-click elsewhere to add or remove a row. Tap a check directly for the same operation without a keyboard. Start on a check and drag down the column to apply its new state to each row you cross. Hold near the top or bottom to scroll and continue.
+
+The eye changes visibility. A hidden plane or a layer inside a hidden group cannot accept a stroke. A checked folder includes its descendants for [selection edits](selections.md) and [transforms](floating-selection.md). To exclude a plane, clear the enclosing folders, check the layer and clear the plane.
+
+Shift-click a mask thumbnail to toggle its effect and keep the current selection. Click the mask to enable it, select its owner alone and paint the mask. A linked mask only turns on. Command-click or Ctrl-click the image thumbnail to select its raw alpha, ignoring the owner's mask and opacity. The same modifier on a mask thumbnail selects its coverage even if the mask is off.
 
 STAR stores checks per drawing, using runtime layer and plane identities and folder IDs. With no checks, `selected_art` returns the eligible current plane. It skips hidden, fully transparent and undecoded objects. Copy can read locked artwork. Clear and Transform skip locked layers, locked folders, locked planes and layers with locked alpha. Transform also checks resolution and supported plane types.
 

@@ -1,5 +1,6 @@
 #include "retas/capacity.hpp"
 #include "raster_clear_menu.hpp"
+#include "../canvas/selection_mix.hpp"
 #include "selection/selection_raster.hpp"
 #include "retas/numeric.hpp"
 #include <algorithm>
@@ -78,6 +79,36 @@ void physical_clear(Bytes& bytes, int depth, std::int64_t sample) {
     for (int i = 0; i < depth / 8; ++i)
         bytes[p * (depth / 8) + i] = std::uint8_t(clear >> (8 * i));
 }
+// A partially cleared color pixel keeps its straight RGB. Work on the
+// same native alpha lane as a complete Clear, without a color conversion.
+bool clear_coverage(Bytes& bytes, int depth, std::int64_t at, unsigned amount, int x, int y, int pitch) {
+    const auto before = physical(bytes, depth, at);
+    if (amount < 255) {
+        if (depth == 32 || depth == 64 || depth == 8 || depth == 16) {
+            const auto offset = std::size_t(at) * (depth / 8) + (depth == 32 ? 3 : depth == 64 ? 6 : 0);
+            const unsigned alpha = bytes[offset] + (depth == 64 ? unsigned(bytes[offset + 1]) * 256 : 0);
+            const auto next = (alpha * (255 - amount) + 127) / 255;
+            if (next == alpha)
+                return false;
+            bytes[offset] = std::uint8_t(next);
+            if (depth == 64)
+                bytes[offset + 1] = std::uint8_t(next >> 8);
+            return true;
+        }
+        if (depth == 24) {
+            for (int c = 0; c < 3; ++c) {
+                auto& v = bytes[std::size_t(at) * 3 + c];
+                v = std::uint8_t((v * (255 - amount) + 255 * amount + 127) / 255);
+            }
+            return before != physical(bytes, depth, at);
+        }
+        if (amount <= canvas::selection_rank(x, y, pitch == 8 || pitch == 4 || pitch == 2 ? pitch : 1))
+            return false;
+    }
+    physical_clear(bytes, depth, at);
+    return before != selection_detail::clear_word(depth);
+}
+
 bool optimize(Raster& r, TileCoord key, Costs costs) {
     const auto at = r.tiles.find(key);
     if (at == r.tiles.end())
@@ -268,7 +299,9 @@ Result mask(Raster& r, const BinaryMask& source, Rect bounds, std::array<std::in
                         result.native_success = true;
                         for (auto y = t.t; y < t.b; ++y)
                             for (auto x = t.l; x < t.r; ++x) {
-                                if (source.test(int(x), int(y)) == clear_zero)
+                                const auto level = source.coverage(int(x), int(y));
+                                const auto amount = clear_zero ? 255u - level : unsigned(level);
+                                if (!amount)
                                     continue;
                                 visits(costs, std::uint64_t(n) * n);
                                 const auto start = (oy + n * y - ty * 256) * 256 + (ox + n * x - tx * 256),
@@ -282,8 +315,7 @@ Result mask(Raster& r, const BinaryMask& source, Rect bounds, std::array<std::in
                                     for (std::int64_t xx = 0; xx < n; ++xx) {
                                         const auto at = start + yy * 256 + xx;
                                         result.storage_changed |=
-                                            physical(bytes, r.depth, at) != selection_detail::clear_word(r.depth);
-                                        physical_clear(bytes, r.depth, at);
+                                            clear_coverage(bytes, r.depth, at, amount, int(xx), int(yy), int(n));
                                     }
                             }
                     }

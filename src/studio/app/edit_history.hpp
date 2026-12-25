@@ -52,6 +52,7 @@ public:
         std::uint64_t number{};
         EditKind kind{};
         EditScope scope;
+        std::uint64_t workspace{};
     };
 
 private:
@@ -72,6 +73,8 @@ private:
     HistoryOptions options_;
     std::uint64_t next_{};
     Branch past_, future_;
+    std::map<std::string, std::uint64_t> workspaces_;
+    std::uint64_t workspace_{}, last_workspace_{};
     bool replaying_{};
     void push(EditKind, EditScope, Apply);
 
@@ -86,6 +89,7 @@ public:
     const HistoryOptions& options() const { return options_; }
     void configure(HistoryOptions);
     void leave(std::uint64_t serial);
+    void select_workspace(const std::string& name, bool rename = false, bool remove = false);
     void observe(std::uint64_t serial, const Drawing&, bool seed = false);
     void add(EditKind, EditScope, Apply);
     const Route* top(bool redo, EditScope current, bool allow_drawing) const;

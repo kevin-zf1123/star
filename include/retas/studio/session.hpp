@@ -65,6 +65,7 @@ struct Checkpoint {
     std::vector<WrittenDrawing> drawings;
     std::optional<CutDelivery> package;
     std::optional<SavedLight> light;
+    std::shared_ptr<ProjectMetadata> clock_metadata;
     std::optional<MediaWrite> media;
     std::optional<WrittenSheet> sheet;
     bool recovered{}, published{};

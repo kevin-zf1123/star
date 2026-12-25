@@ -122,7 +122,8 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
     auto paper_clip = painter.clipped(view.transform.bounds(view.paper));
     std::set<DrawingId> used;
     auto draw_source = [&](DrawingKey key, std::span<const PreviewPixel> pixels, int w, int h,
-                           const Homography& transform, double opacity, ExposureStyle style, bool multiply) {
+                           const Homography& transform, double opacity, ExposureStyle style, bool multiply,
+                           bool smooth = false) {
         if (opacity <= 0 || w <= 0 || h <= 0 || pixels.size() != std::size_t(w) * h)
             return;
         used.insert(key.id);
@@ -140,7 +141,8 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
             }
         }
         auto mapping = screen * transform * Homography::scale(w, h);
-        paper_clip.projected_image(source.texture, mapping.m, float(opacity), sampling, multiply);
+        paper_clip.projected_image(source.texture, mapping.m, float(opacity), smooth ? ui::Sampling::Linear : sampling,
+                                   multiply);
     };
     auto draw_light = [&](const ReferenceView& ref) {
         const auto& opt = ref.options;
@@ -152,7 +154,8 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
                           Homography::translate(ref.flip_x ? ref.width : 0, ref.flip_y ? ref.height : 0) *
                           Homography::scale(ref.flip_x ? -1 : 1, ref.flip_y ? -1 : 1);
         draw_source(ref.owner, ref.pixels, ref.width, ref.height, pose, opt.effective_opacity_percent * .01, style,
-                    ref.blend == ReferenceBlend::Multiply);
+                    ref.blend == ReferenceBlend::Multiply,
+                    ref.high_quality || ref.pose != ReferencePose{} || ref.warp != Homography{});
     };
     for (auto it = refs.rbegin(); it != refs.rend(); ++it)
         if (it->blend == ReferenceBlend::Native)
@@ -179,6 +182,7 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
                         it->track->opacity * .01, *it->track, it->track->bank == ScoreBank::Primary);
         }
     }
+    paint_ink_updates(paper_clip, sampling);
     for (const auto& ref : refs)
         if (!ref.track && (ref.blend == ReferenceBlend::Over || ref.blend == ReferenceBlend::Multiply))
             draw_light(ref);

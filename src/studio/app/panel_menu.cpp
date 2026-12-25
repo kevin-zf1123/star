@@ -45,36 +45,46 @@ void App::choose_layout(StudioLayout next) {
         vertical = panels.layout.panels.at(id).vertical;
     hide_panels = false;
 }
+StudioLayout App::workspace_snapshot() {
+    if (!panels.replaced)
+        capture_scrolls();
+    auto next = panels.layout;
+    const auto* preview = temporary_environment ? &*temporary_environment
+                          : environment_edit    ? &*environment_edit
+                                                : nullptr;
+    if (preview && vertical != preview->vertical) {
+        if (preview->layout)
+            next = *preview->layout;
+        else
+            next.move_timeline(preview->vertical);
+    }
+    auto& views = next.panels;
+    if (temporary_timing && views.contains(temporary_timing->view)) {
+        auto& stored = views.at(temporary_timing->view);
+        stored.slider_left = temporary_timing->slider_left;
+        stored.all_ticks = temporary_timing->all_ticks;
+        stored.frame_span = temporary_timing->span;
+        stored.play_visible = temporary_timing->visible;
+    }
+    if (temporary_playback)
+        if (auto id = playback_timeline(); id && views.contains(id))
+            views.at(id).play_visible = temporary_playback->visible;
+    next.metric = preview ? preview->before.physical_width : preferences_.physical_width;
+    return next;
+}
 void App::remember_layout() {
     if (popup_view)
         close_popup_panel();
-    if (opts.startup_check || settings_error || panels.saved.damaged || opts.settings.empty() || !opts.capture.empty())
+    if (opts.startup_check || settings_error || panels.saved.damaged || !opts.capture.empty())
         return;
-    home.remember_drawing(*this);
+    if (!opts.settings.empty())
+        home.remember_drawing(*this);
+    if (!panels.saved.automatic && panels.saved.session)
+        return;
     try {
-        capture_scrolls();
-        panels.saved.session = panels.layout;
-        const auto* preview = temporary_environment ? &*temporary_environment
-                              : environment_edit    ? &*environment_edit
-                                                    : nullptr;
-        if (preview && vertical != preview->vertical) {
-            if (preview->layout)
-                panels.saved.session = *preview->layout;
-            else
-                panels.saved.session->move_timeline(preview->vertical);
-        }
-        auto& views = panels.saved.session->panels;
-        if (temporary_timing && views.contains(temporary_timing->view)) {
-            auto& stored = views.at(temporary_timing->view);
-            stored.slider_left = temporary_timing->slider_left;
-            stored.all_ticks = temporary_timing->all_ticks;
-            stored.frame_span = temporary_timing->span;
-            stored.play_visible = temporary_timing->visible;
-        }
-        if (temporary_playback)
-            if (auto id = playback_timeline(); id && views.contains(id))
-                views.at(id).play_visible = temporary_playback->visible;
-        panels.saved.save(opts.settings);
+        panels.saved.capture(workspace_snapshot());
+        if (!opts.settings.empty())
+            panels.saved.save(opts.settings);
     } catch (const std::exception& e) {
         std::cerr << "Unable to save the current workspace: " << e.what() << '\n';
         message(tr("panel_menu.workspace_save_failed") + std::string(tr(e.what())));
@@ -83,12 +93,268 @@ void App::remember_layout() {
 void App::open_workspace() {
     panels.menu_view = 0;
     panels.manager = true;
-    panels.confirm_delete = false;
-    panels.choice = panels.saved.selected;
-    if (!panels.saved.named.contains(panels.choice))
-        panels.choice = panels.saved.named.empty() ? std::string{} : panels.saved.named.begin()->first;
+    panels.workspace_action = WorkspaceAction::Panels;
     panels.name.clear();
+    panels.pending_workspace.reset();
     rebuild = true;
+}
+ui::MenuItem App::workspace_menu() const {
+    const auto& saved = panels.saved;
+    ui::MenuItem workspace{tr("workspace.menu")};
+    auto& list = workspace.children;
+    list.push_back({tr("workspace.base"), "WORKSPACE/use/", {}, true, saved.selected.empty()});
+    for (const auto& [name, _] : saved.named)
+        list.push_back({name, "WORKSPACE/use/" + name, {}, true, name == saved.selected});
+    list.emplace_back();
+    const bool writable = !settings_error && !saved.damaged;
+    list.push_back({tr("workspace.automatic"), "WORKSPACE/auto", {}, writable, saved.automatic});
+    list.push_back({tr("workspace.update"), "WORKSPACE/update", {}, writable && !saved.automatic});
+    list.push_back({tr("workspace.reload"), "WORKSPACE/reload", {}, bool(saved.session)});
+    list.push_back({tr("workspace.read"), "WORKSPACE/options", {}, writable});
+    list.emplace_back();
+    list.push_back({tr("workspace.create"), "WORKSPACE/create", {}, writable});
+    list.push_back({tr("workspace.rename"), "WORKSPACE/rename", {}, writable && !saved.selected.empty()});
+    list.push_back({tr("workspace.remove"), "WORKSPACE/remove", {}, writable && !saved.selected.empty()});
+    list.emplace_back();
+    list.push_back({tr("workspace.reset"), "WORKSPACE/reset", {}, writable});
+    return workspace;
+}
+void App::workspace_action(std::string_view command) {
+    if (command == "options" || command.starts_with("use/") || command == "reload") {
+        const bool reload = command == "reload";
+        std::string name = command.starts_with("use/") ? std::string(command.substr(4)) : panels.saved.selected;
+        if (command != "options" &&
+            ((!reload && name == panels.saved.selected) || (!name.empty() && !panels.saved.named.contains(name))))
+            return;
+        if (command == "options" || panels.saved.read_options.confirm) {
+            open_workspace();
+            panels.workspace_action = WorkspaceAction::Options;
+            panels.reading = panels.saved.read_options;
+            if (command != "options")
+                panels.pending_workspace = std::move(name);
+            return;
+        }
+        save_workspace(reload ? WorkspaceAction::Reload : WorkspaceAction::Switch, std::move(name));
+        return;
+    }
+    if (settings_error || panels.saved.damaged)
+        return;
+    if (command == "auto" || command == "update") {
+        save_workspace(command == "auto" ? WorkspaceAction::Auto : WorkspaceAction::Update, {});
+        return;
+    }
+    if ((command == "rename" || command == "remove") && panels.saved.selected.empty())
+        return;
+    if (command != "create" && command != "rename" && command != "remove" && command != "reset")
+        return;
+    open_workspace();
+    panels.workspace_action = command == "create"   ? WorkspaceAction::Create
+                              : command == "rename" ? WorkspaceAction::Rename
+                              : command == "remove" ? WorkspaceAction::Remove
+                                                    : WorkspaceAction::Reset;
+    if (command == "rename")
+        panels.name = panels.saved.selected;
+}
+void App::save_workspace(WorkspaceAction action, std::string name) {
+    // Flush the outgoing layout before changing the active key, even if
+    // the last drag finished during the idle writer's debounce interval.
+    const bool editing = action == WorkspaceAction::Create || action == WorkspaceAction::Rename;
+    try {
+        if (editing) {
+            name = trim(std::move(name));
+            if ((panels.saved.named.contains(name) &&
+                 (action != WorkspaceAction::Rename || name != panels.saved.selected)) ||
+                name == tr("workspace.base"))
+                throw std::invalid_argument(tr("workspace.duplicate"));
+        }
+        const auto live = workspace_snapshot();
+        auto next = panels.saved;
+        const bool switch_now = action == WorkspaceAction::Switch || action == WorkspaceAction::Reload ||
+                                action == WorkspaceAction::Remove || action == WorkspaceAction::Reset;
+        if (action != WorkspaceAction::Reload)
+            next.capture(live, action == WorkspaceAction::Update);
+        if (action == WorkspaceAction::Options)
+            next.read_options = panels.reading;
+        if (action == WorkspaceAction::Auto) {
+            next.automatic = !next.automatic;
+            if (next.automatic)
+                next.capture(live, true);
+        } else if (action == WorkspaceAction::Create) {
+            next.selected = std::move(name);
+            next.named.emplace(next.selected, live);
+            next.capture(live, true);
+        } else if (action == WorkspaceAction::Rename) {
+            if (next.selected != name) {
+                auto item = next.named.extract(next.selected);
+                if (item.empty())
+                    return;
+                item.key() = name;
+                next.named.insert(std::move(item));
+                next.selected = std::move(name);
+            }
+        } else if (action == WorkspaceAction::Reset) {
+            auto base = StudioLayout::standard(preferences_.vertical);
+            base.liquid = panels.layout.liquid;
+            base.metric = live.metric;
+            if (base.liquid)
+                base.seed_orbs();
+            next.capture(std::move(base), true);
+        } else if (switch_now) {
+            if (action == WorkspaceAction::Remove) {
+                if (next.selected.empty())
+                    return;
+                next.named.erase(next.selected);
+                name.clear();
+            }
+            if (panels.pending_workspace)
+                next.read_options = panels.reading;
+            if (action == WorkspaceAction::Reload)
+                name = next.selected;
+            if (!name.empty() && !next.named.contains(name))
+                return;
+            next.selected = std::move(name);
+            if (!next.selected.empty())
+                next.session = next.named.at(next.selected);
+            else if (next.base)
+                next.session = next.base;
+            else {
+                next.session = StudioLayout::standard(preferences_.vertical);
+#ifdef RETAS_MOBILE
+                next.session->liquid = true;
+                next.session->seed_orbs();
+#endif
+            }
+        }
+        std::optional<StudioLayout> incoming;
+        if (switch_now) {
+            incoming = *next.session;
+            next.inherited_bars.reset();
+            next.inherited_unit.reset();
+            if (action != WorkspaceAction::Reset && !next.read_options.bars) {
+                next.inherited_bars = live.bars;
+                incoming->bars = live.bars;
+            }
+            if (!next.read_options.units || !incoming->metric) {
+                next.inherited_unit = live.metric;
+                incoming->metric = live.metric;
+            }
+        }
+        if (!opts.settings.empty() && !opts.startup_check && opts.capture.empty() && !settings_error && !next.damaged)
+            next.save(opts.settings);
+        edits.select_workspace(next.selected, action == WorkspaceAction::Rename, action == WorkspaceAction::Remove);
+        panels.saved = std::move(next);
+        if (incoming) {
+            // View IDs belong to a layout. A delayed command, color menu
+            // or resize contact must never address another layout's view.
+            command_ui = {};
+            liquid = {};
+            if (incoming->metric) {
+                options.physical_width = preferences_.physical_width = *incoming->metric;
+                size_steps = {};
+            }
+            choose_layout(std::move(*incoming));
+        }
+        panels.pending_workspace.reset();
+        panels.manager = false;
+        liquid.layout_due.reset();
+        panels.changed = false;
+        rebuild = true;
+        auto current = panels.saved.selected.empty() ? tr("workspace.base") : panels.saved.selected;
+        message(tr("workspace.menu") + " · " + current);
+    } catch (const std::exception& e) {
+        if (panels.manager && scene().contains(809))
+            scene().set_text(809, tr(e.what()));
+        else
+            message(tr("panel_menu.workspace_save_failed") + std::string(tr(e.what())));
+    }
+}
+void App::workspace_options(Box screen) {
+    auto r = centered(screen, 444, 257);
+    auto w = r.w;
+    auto cancel = [this] {
+        panels.manager = false;
+        panels.pending_workspace.reset();
+        rebuild = true;
+    };
+    Widget modal{Dlg, 0, Kind::Modal, r, 30};
+    modal.radius = 18;
+    modal.translucent = preferences_.placement != GlassPlacement::Off;
+    settings_modal(std::move(modal), 791, cancel, {w - 44, 10, 30, 30});
+    label(790, Dlg, {16, 10, w - 66, 32}, tr("workspace.read"), 16);
+    label(809, Dlg, {16, 43, w - 32, 26}, tr("workspace.fixed"), 12);
+    auto toggle = [this, w](Id id, float y, const char* key, bool WorkspaceRead::* field) {
+        glass_toggle(id, Dlg, {16, y, w - 32, 32}, tr(key), panels.reading.*field, [this, field] {
+            panels.reading.*field = !(panels.reading.*field);
+            rebuild = true;
+        });
+    };
+    toggle(41110, 74, "workspace.commands", &WorkspaceRead::bars);
+    toggle(41111, 113, "workspace.units", &WorkspaceRead::units);
+    toggle(41112, 152, "workspace.ask", &WorkspaceRead::confirm);
+    button(807, Dlg, {w - 224, r.h - 49, 98, 32}, tr("dialogs.cancel"), cancel);
+    button(
+        804, Dlg, {w - 116, r.h - 49, 100, 32}, tr("workspace.accept"),
+        [this] {
+            if (panels.pending_workspace)
+                save_workspace(*panels.pending_workspace == panels.saved.selected ? WorkspaceAction::Reload
+                                                                                  : WorkspaceAction::Switch,
+                               *panels.pending_workspace);
+            else
+                save_workspace(WorkspaceAction::Options, {});
+        },
+        true);
+}
+void App::workspace_prompt(Box screen) {
+    if (panels.workspace_action == WorkspaceAction::Options) {
+        workspace_options(screen);
+        return;
+    }
+    const auto action = panels.workspace_action;
+    const bool naming = action == WorkspaceAction::Create || action == WorkspaceAction::Rename;
+    const auto title = tr(action == WorkspaceAction::Rename   ? "workspace.rename"
+                          : action == WorkspaceAction::Create ? "workspace.create"
+                          : action == WorkspaceAction::Reset  ? "workspace.reset"
+                                                              : "workspace.remove");
+    auto r = centered(screen, 424, 198);
+    const auto w = r.w;
+    const auto close = [this] {
+        panels.manager = false;
+        rebuild = true;
+    };
+    Widget modal{Dlg, 0, Kind::Modal, r, 30};
+    modal.radius = 18;
+    modal.translucent = preferences_.placement != GlassPlacement::Off;
+    settings_modal(std::move(modal), 791, close, {w - 45, 10, 30, 30});
+    label(790, Dlg, {16, 10, w - 68, 30}, title, 16);
+    auto accept = [this, action] { save_workspace(action, panels.name); };
+    if (naming) {
+        Widget name{803, Dlg, Kind::TextField, {16, 53, w - 32, 36}, 0, panels.name};
+        name.tip = name.accessible_name = tr("panel_menu.enter_a_new_name");
+        name.on_event = [this, accept](auto& scene, auto id, const auto& e) {
+            if (e.type == ui::Input::Change)
+                panels.name = scene.get(id).text;
+            if (e.type == ui::Input::KeyDown && e.key == ui::Key::Return)
+                accept();
+        };
+        put(std::move(name));
+    } else {
+        auto current = panels.saved.selected.empty() ? tr("workspace.base") : panels.saved.selected;
+        label(803, Dlg, {16, 53, w - 32, 36}, current, 15);
+    }
+    label(809, Dlg, {16, 95, w - 32, 34},
+          tr(naming                             ? (panels.saved.automatic ? "workspace.auto" : "workspace.manual")
+             : action == WorkspaceAction::Reset ? "workspace.resetHint"
+                                                : "workspace.removeHint"),
+          12);
+    button(804, Dlg, {w - 124, r.h - 47, 108, 32},
+           tr(action == WorkspaceAction::Create   ? "workspace.createButton"
+              : action == WorkspaceAction::Rename ? "panel_menu.rename"
+              : action == WorkspaceAction::Reset  ? "panel_menu.reset_layout"
+                                                  : "panel_menu.confirm_deletion"),
+           accept, naming);
+    button(807, Dlg, {w - 236, r.h - 47, 104, 32}, tr("dialogs.cancel"), close, !naming);
+    if (naming)
+        scene().focus(803);
 }
 void App::position_panel(Id view, std::size_t position) {
     auto& desk = panels.layout;
@@ -98,8 +364,8 @@ void App::position_panel(Id view, std::size_t position) {
         auto s = desk.minimum(view);
         float w = std::max(s.x, 288.f), h = std::max(s.y, 326.f);
         if (p.kind == Panel::Commands) {
-            w = 578;
-            h = 46;
+            w = p.vertical ? 46 : 578;
+            h = p.vertical ? 578 : 46;
         }
         if (p.kind == Panel::Filmstrip || p.kind == Panel::Timing) {
             w = p.vertical ? 156 : 478;
@@ -143,11 +409,15 @@ void App::position_panel(Id view, std::size_t position) {
         constexpr DockEdge edges[] = {DockEdge::Left, DockEdge::Right, DockEdge::Above, DockEdge::Below};
         const auto edge = edges[position - 1];
         const bool side = position <= 2;
-        if (p.kind == Panel::Timing || p.kind == Panel::Filmstrip)
+        if (p.kind == Panel::Timing || p.kind == Panel::Filmstrip || p.kind == Panel::Commands)
             p.vertical = side;
         auto min = desk.minimum(view);
         const auto size = side ? std::max(min.x, 197.f) : std::max(min.y, 126.f);
-        desk.dock.dock(view, desk.dock.state().root, edge, std::min(.5f, size / (side ? b.w : b.h)));
+        if (p.kind == Panel::Commands) {
+            const float span = side ? canvas_input.w : canvas_input.h;
+            desk.dock.dock(view, ui::DockLayout::document, edge, std::clamp(46.f / std::max(1.f, span), .01f, .5f));
+        } else
+            desk.dock.dock(view, desk.dock.state().root, edge, std::min(.5f, size / (side ? b.w : b.h)));
     }
     if (auto i = desk.first(Panel::Timing))
         vertical = desk.panels.at(i).vertical;
@@ -222,7 +492,13 @@ void App::panel_dialog(Box screen) {
         fold(group, DockFold::Hidden);
         close();
     });
-    if (type == Panel::Timing || type == Panel::Filmstrip) {
+    if (type == Panel::Commands) {
+        button(776, Dlg, {16, 124, 145, 30}, tr(settings.vertical ? "panel_menu.horizontal" : "panel_menu.vertical"),
+               [this, view, close] {
+                   turn_command_bar(view);
+                   close();
+               });
+    } else if (type == Panel::Timing || type == Panel::Filmstrip) {
         button(776, Dlg, {16, 124, 145, 30},
                type == Panel::Timing && !floating
                    ? (settings.vertical ? tr("panel_menu.dock_at_bottom") : tr("panel_menu.dock_on_left"))
@@ -288,8 +564,12 @@ void App::panel_dialog(Box screen) {
     label(784, Dlg, {17, 291, 302, 24}, tr("panel_menu.views_share_edits_but_remember_separate_layouts"), 12);
 }
 void App::workspace_dialog(Box screen) {
+    if (panels.workspace_action != WorkspaceAction::Panels) {
+        workspace_prompt(screen);
+        return;
+    }
     auto& u = panels;
-    auto r = centered(screen, 574, 478);
+    auto r = centered(screen, 574, 302);
     const auto leave = [this] {
         panels.manager = false;
         rebuild = true;
@@ -350,120 +630,23 @@ void App::workspace_dialog(Box screen) {
             leave();
         },
         false, !views.empty());
-    label(799, body, {16, 114, w, 23}, tr("panel_menu.save_and_switch_last_session_is_saved_separately"), 13);
-    std::vector<std::string> names;
-    for (auto& [name, _] : u.saved.named)
-        names.push_back(name);
-    auto at = std::ranges::find(names, u.choice);
-    const auto choice = at == names.end() ? 0 : std::size_t(at - names.begin());
-    bool exists = u.saved.named.contains(u.choice);
     const float half = (w - 7) / 2;
-    dropdown(800, body, {16, 143, half, 33},
-             names.empty() ? std::vector<std::string>{tr("panel_menu.no_saved_layouts")} : names, choice,
-             [this, names](auto i) {
-                 if (!names.empty()) {
-                     panels.choice = names.at(i);
-                     panels.confirm_delete = false;
-                     rebuild = true;
-                 }
-             });
     button(
-        801, body, {23 + half, 143, half * .5f - 3, 33}, tr("panel_menu.load"),
-        [this] {
-            panels.saved.selected = panels.choice;
-            choose_layout(panels.saved.named.at(panels.choice));
-            message(tr("panel_menu.layout_loaded") + panels.choice);
-        },
-        false, exists);
-    button(
-        802, body, {27 + 1.5f * half, 143, half * .5f - 4, 33}, tr("panel_menu.update"),
-        [this, leave] {
-            capture_scrolls();
-            auto next = panels.saved;
-            next.named.at(panels.choice) = panels.layout;
-            next.session = panels.layout;
-            next.selected = panels.choice;
-            next.save(opts.settings);
-            panels.saved = std::move(next);
-            message(tr("panel_menu.layout_updated") + panels.choice);
-            leave();
-        },
-        false, exists);
-    Widget name{803, body, Kind::TextField, {16, 185, half, 33}, 0, u.name};
-    name.tip = tr("panel_menu.enter_a_new_name");
-    name.on_event = [this](auto& s, auto id, const auto& e) {
-        if (e.type == ui::Input::Change)
-            panels.name = s.get(id).text;
-    };
-    put(name);
-    auto commit = [this, leave](bool rename) {
-        capture_scrolls();
-        auto desired = trim(scene().get(803).text);
-        auto next = panels.saved;
-        if (next.named.contains(desired)) {
-            scene().set_text(809, tr("panel_menu.this_name_exists_use_update_to_replace_the"));
-            return;
-        }
-        if (rename) {
-            next.named.emplace(desired, next.named.at(panels.choice));
-            next.named.erase(panels.choice);
-            if (next.selected == panels.choice)
-                next.selected = desired;
-        } else {
-            next.named.emplace(desired, panels.layout);
-            next.selected = desired;
-        }
-        next.session = panels.layout;
-        next.save(opts.settings);
-        panels.saved = std::move(next);
-        message(std::string(rename ? tr("panel_menu.renamed") : tr("panel_menu.layout_saved")) + desired);
-        leave();
-    };
-    button(
-        804, body, {23 + half, 185, half * .5f - 3, 33}, tr("panel_menu.save_as"), [commit] { commit(false); }, true);
-    button(
-        805, body, {27 + 1.5f * half, 185, half * .5f - 4, 33}, tr("panel_menu.rename"), [commit] { commit(true); },
-        false, exists);
-    label(809, body, {16, 221, w, 24}, tr("panel_menu.enter_a_name_above_loading_or_resetting_a"), 12);
-    button(806, body, {16, 253, half, 31}, tr("panel_menu.reset_layout"), [this] {
-        panels.saved.selected.clear();
-        choose_layout(StudioLayout::standard(preferences_.vertical));
-        message(tr("panel_menu.default_layout_restored"));
-    });
-    button(
-        807, body, {23 + half, 253, half, 31},
-        u.confirm_delete ? tr("panel_menu.confirm_deletion") : tr("panel_menu.delete_layout"),
-        [this] {
-            if (!panels.confirm_delete) {
-                panels.confirm_delete = rebuild = true;
-                return;
-            }
-            auto next = panels.saved;
-            next.named.erase(panels.choice);
-            if (next.selected == panels.choice)
-                next.selected.clear();
-            next.session = panels.layout;
-            next.save(opts.settings);
-            panels.saved = std::move(next);
-            open_workspace();
-        },
-        false, exists);
-    button(
-        808, body, {16, 293, half, 31}, tr("panel_menu.drawing_tabs"),
+        808, body, {16, 115, half, 31}, tr("panel_menu.drawing_tabs"),
         [this] {
             panels.layout.tabs = !panels.layout.tabs;
             panels.changed = rebuild = true;
         },
         u.layout.tabs);
     button(
-        810, body, {23 + half, 293, half, 31}, tr("panel_menu.rulers"),
+        810, body, {23 + half, 115, half, 31}, tr("panel_menu.rulers"),
         [this] {
             panels.layout.rulers = !panels.layout.rulers;
             panels.changed = rebuild = true;
         },
         u.layout.rulers);
     auto tools = [&](int i, std::string name, auto fn) {
-        button(811 + i, body, {16 + i * (w + 6) / 4, 336, (w - 18) / 4, 32}, std::move(name), [leave, fn] {
+        button(811 + i, body, {16 + i * (w + 6) / 4, 158, (w - 18) / 4, 32}, std::move(name), [leave, fn] {
             leave();
             fn();
         });
@@ -472,7 +655,7 @@ void App::workspace_dialog(Box screen) {
     tools(1, tr("key_manager.open_project"), [this] { pick_file(true); });
     tools(2, tr("panel_menu.extensions"), [this] { modal_plugins = true; });
     tools(3, tr("key_manager.settings"), [this] { modal_settings = true; });
-    label(815, body, {16, 375, w, 25}, tr("panel_menu.drag_titles_to_move_or_merge_panels_drag"), 12);
-    scene().set_vertical_scroll(body, 405, 0);
+    label(815, body, {16, 197, w, 25}, tr("panel_menu.drag_titles_to_move_or_merge_panels_drag"), 12);
+    scene().set_vertical_scroll(body, 227, 0);
 }
 }  // namespace retas::studio

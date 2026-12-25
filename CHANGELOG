@@ -1,3 +1,15 @@
+STAR 0.6.6
+
+- Switch workspaces from Window. Choose which layout settings to load, save changes automatically or update the active workspace by hand.
+- Customize the main and selection command bars with repeated commands, tools, colors, groups and dividers. Scroll instead of hiding controls on narrow screens. Dock the command bar vertically or horizontally. Hold a touch until the item lifts to move it.
+- Fill the current selection or page directly. Advanced fill supports reference layers, color targets, gap closing, antialiasing, expansion and a vector centerline limit. Preserve soft selections on color rasters, masks and single-ink drawing planes.
+- Select layers by row, range or a sweep down the check column. Shift-click a mask to toggle it. Command-click or Ctrl-click thumbnails to select raw alpha or mask coverage. Use a pencil over a straight line for Rename and a wavy line for the current layer.
+- Clear dense vector artwork without rebuilding each line. Keep the current plane as the single target. Clear checked artwork together and undo it in one step.
+- Keep transformed light-table references steady under a live stroke. Snap artwork while dragging, nudge one axis with arrow keys and align camera or track keys from a nine-point grid.
+- Use one preview and sheet-edit switch. Synchronize the turning paper on playback buttons. Draw continuous holds on the translucent timeline in both orientations.
+- Let glass orbs spread into the window edge, flatten on contact and change size smoothly when the pointer leaves or returns. Keep the header icon in place when a panel folds.
+- Save cumulative drawing time in RETAS directories, ZIP files and STAR packages.
+
 STAR 0.6.5
 
 - Copy vector main lines, drawing layers and folders across cels without rebuilding every stroke. Preserve the active plane, nested folder order, hidden members, linked masks and brush materials.

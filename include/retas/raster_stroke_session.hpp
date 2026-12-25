@@ -47,6 +47,8 @@ struct RasterStrokeProgress {
 class RasterStrokeSession {
     enum class State { Idle, Active, Finished, Cancelled };
     Raster source_, scratch_, coverage_;
+    std::optional<Raster> selected_result_;
+    bool publish_stroke(Raster&&, const RasterStrokeSessionResult&);
     RasterStrokeRuntime runtime_;
     Pixel color_;
     Pixel writeback_color_;
@@ -107,7 +109,9 @@ public:
                                                   std::stop_token = {});
     // Allocation-free rollback. raster() immediately exposes the source.
     void cancel() noexcept;
-    const Raster& raster() const noexcept { return state_ == State::Cancelled ? source_ : scratch_; }
+    const Raster& raster() const noexcept {
+        return state_ == State::Cancelled ? source_ : selected_result_ ? *selected_result_ : scratch_;
+    }
     const Raster& source() const noexcept { return source_; }
     const RasterStrokeRuntime& runtime() const noexcept { return runtime_; }
     const RasterStrokeProgress& progress() const noexcept { return progress_; }

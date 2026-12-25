@@ -68,6 +68,16 @@ The title row provides a permanent move target and visible window controls. On m
 
 A primary glass surface samples the scene beneath it. A secondary control adds blur and sets tint opacity. An accent raises that opacity by 80% of the remaining headroom. A scrollable list paints the material once across the visible viewport. Alternating rows use translucent stripes. The selected row has a separate tint. Painting an opaque panel behind a nested control would hide the drawing that the control should sample. Title and status capsules use a single ink color for the active theme. White text on the dark theme and black text on the light theme stay consistent as the drawing moves behind the glass. Text, icons, swatches and the actual rendered image have separate color roles. Apply the document proof to drawing colors, plane samples and the working color controls. The gallery retains the source appearance.
 
+### Switching workspaces
+
+[Layouts](../src/studio/app/workspace.hpp) keeps a default workspace, named layouts and the snapshot used at launch. A panel position and its visibility travel together. The optional fields are the pair of command bars and the preferred brush unit. A skipped field retains its live value while the destination keeps its stored value. This separation allows an artist to borrow a panel arrangement without overwriting its commands. Shortcuts belong to the input profile.
+
+[The workspace switch](../src/studio/app/panel_menu.cpp) captures the outgoing state before changing the active name. Automatic writes wait for a pause between gestures. Switching immediately after a drag still captures its final position. With automatic writing off, only **Update active workspace** replaces the registered snapshot with the live layout. Creating a workspace copies the live state. Layout undo follows its workspace, while drawing undo follows the drawing.
+
+[Command bars](../src/studio/app/command_bar.cpp) store ordered entries. A repeated command has a separate slot. Each slot contains an action ID, a tool or subtool ID, a color group with its current entry, or a divider. An absent list loads the default. A present empty list keeps an intentionally empty bar. The [palette](../src/studio/app/command_palette.cpp) resolves available actions from the menu and input profile. File paths and transient document IDs never become command slots.
+
+A regular drag pans the controls. Command or Ctrl reserves a drag for editing. Holding on a touch screen reserves it after 400 ms and lifts the item. Insertion uses the active axis and the current scroll offset. The center of a color accepts another color. Its two ends accept neighboring slots. The launcher uses the projected corners of the selection to stay near the artwork after a pan, flip or rotation. Its grip changes the display offset for this selection.
+
 ### Focus, floating views and compact input
 
 - An additional drawing view can follow the active project or remain independent. In the independent case a stroke edits the focused drawing. Timeline and sub-view commands still address their follow target. Tab docking changes placement. Activating the floating view keeps the main drawing beneath other panels.
@@ -77,6 +87,10 @@ A primary glass surface samples the scene beneath it. A secondary control adds b
 - A pointer starts with a candidate action. Movement must pass the device-specific threshold to reorder a panel. A playhead, scrollbar, slider or layer control can claim the gesture earlier. The hand scrolls over artwork, track headers, empty regions and reference media. A wheel gesture already scrolling a page keeps that owner while a dropdown passes under the pointer. Mouse, pen and touch can use different distances while preserving the same command semantics.
 
 ### Editing, tools and color
+
+The current layer stays in the checked set. A layer thumbnail samples raw alpha before the owner's mask and opacity. A mask thumbnail supplies the mask's own coverage. [The selection worker](../src/tools/layer_selection.cpp) snapshots the source. Publication checks the drawing and active selection before accepting the result. A mask contact cannot fall through to the underlying artwork when the owner becomes unavailable.
+
+[The selection carrier](../include/retas/fill.hpp) keeps nonzero bits for geometric tests. Only blocks with partial values need an extra byte per pixel. Painting and erasing apply coverage to the result of the operation once. [Single-ink bitmap fills](../src/tools/coverage_fill.hpp) distribute fractional coverage on the existing sample grid. A native 8× drawing needs no intermediate 8× RGBA surface.
 
 Tool class, toolbox and subtool are separate objects. A shortcut can select any of the three. A toolbox shortcut resolves a child and can therefore choose a different preset from a direct subtool shortcut. A drag onto a new or existing class moves the toolbox. New subtools pair an input, an output and a name. Adding a factory tool copies its settings and leaves the catalog intact. Imported SUT brushes, brush images and input profiles have separate storage and transfer paths.
 
@@ -91,6 +105,8 @@ Tool class, toolbox and subtool are separate objects. A shortcut can select any 
 A fill examines the selected reference set and exclusions. Enclosed fill separates barrier construction from evaluating original ink so closing a gap cannot change the source. Base color, trace planes, shadow designations, back paint and masks are separate destinations. On a shadow designation the switch-plane action finds the nearest favorite color. Editable layer masks and per-filter masks keep separate ownership. Planes, document-layer folders and timeline folders are different namespaces.
 
 ### Timing, groups and review
+
+[Camera and keyframe editing](../src/studio/app/stage_editor.cpp) uses the current frame and the same pending transform for a drag, a nine-point alignment or a key press. A quick alignment restores original size and orientation, then compensates for the parent transform so the chosen points coincide on the logical canvas. An arrow first reaches the next coordinate on its own axis. A move of 8× planes alone uses an eighth-pixel grid. Once aligned, each tap moves one canvas pixel.
 
 | Interaction | Workspace timeline | Exposure timeline |
 | --- | --- | --- |
@@ -121,6 +137,8 @@ Nine-point alignment places each cel on the card before the track transform. The
 
 ### Light table, gallery and files
 
+The [compositor](../src/studio/render/service.cpp) maps destination pixel centers back to the source in double precision. Transformed sheets use bilinear interpolation. High-quality reduction averages four samples. During a stroke, a changed tile can contain unchanged pixels. The live patch preserves the existing composite at those pixels so a rotated reference does not appear twice or shift at a tile boundary.
+
 The light table combines per-drawing registrations and a shared list. A folded section keeps its state. The top row is nearest the artist. In the downward page fan the nearest insertion gap lies at the **bottom** of the screen. Directly dropping onto the panel shows an insertion line. The current sheet can change position, visibility, opacity and half display, and stays present. Reference poses belong to the originating table. Flipping and drawing use inverse transforms so a mark remains under the tip when the user returns.
 
 Numeric inspection builds a temporary sequence starting with the original drawing. Append each visible local placement and then each visible shared placement. A drawing can occur several times. The placement key selects the matrix for both drawing and display. An automatically tracked key is last. Interleaving puts the original between consecutive references. The inspection sequence stays stable during the hold even if the current sheet has a different depth. The eye on a reference and the pin on a panel have different lifetimes.
@@ -130,6 +148,8 @@ The gallery can link a directory or copy assets to a chosen personal library. Se
 A file drop has a destination and a phase. Hover highlights an insertion area and leave removes it. An external file dropped directly onto the main artwork opens a drawing. Dropping onto Layers inserts artwork, onto the light table registers a reference, and onto a film track creates a cel. A gallery drag inside STAR can open the page fan over the drawing. A source picker accepts only its supported file count and directory type. A delayed platform callback must still match the original picker and project.
 
 ### Storage, undo and performance
+
+A save snapshots drawing time along with artwork. The project metadata stores cumulative milliseconds in `workTimeMs`. A delayed writer merges the larger value and preserves the other metadata fields. Loading an older file without a time starts at zero.
 
 - A project directory, ZIP member, standalone file and personal library item have different durable owners. A recent item follows file identity when possible. If the identity cannot be recovered, locating the file explicitly avoids opening an unrelated replacement. Preserve external revisions, security scopes and the final archive path. Editing a source scan can bind a companion without changing the exposure. Network volumes suppress automatic writes.
 - [Main and optional history](../src/studio/app/edit_history.hpp) use an ordered route containing the edit kind, session, drawing and timeline context. Composition edits always participate. Optional categories record changes to canvas dimensions, light-table and material placement, panels, orbs, environment, bindings, tools, files, timing or display. Applying a disabled category clears its entries. A reversible delete retains the file in the session's temporary area. Browsing and selecting do not consume history.

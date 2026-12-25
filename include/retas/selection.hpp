@@ -41,6 +41,8 @@ struct RegionSelection {
     bool active() const { return state != SelectionLayerState::Cleared; }
     bool contains_local(int x, int y) const;
     bool contains_document(int x, int y) const;
+    std::uint8_t coverage_local(int x, int y) const noexcept;
+    std::uint8_t coverage_document(int x, int y) const noexcept;
     Rect document_bounds() const noexcept;
     bool operator==(const RegionSelection&) const = default;
 };
@@ -88,6 +90,8 @@ public:
     RasterSelection(Rect bounds) : bounds_(bounds) {}
     const Rect& bounds() const noexcept { return bounds_; }
     bool contains(int x, int y) const noexcept;
+    bool fractional() const noexcept;
+    std::uint8_t coverage(int x, int y) const noexcept;
     RasterSelection frozen() const;
     // Thin native-mask adapters must reject a masked selection with no backing
     // carrier before planning or writing; rectangle selections are materialized

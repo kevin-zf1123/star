@@ -27,6 +27,8 @@ STAR reads the original index bytes and uses the selected sheet's same-stem MN6 
 
 The [film panel](../../src/studio/app/film.cpp) can group drawings by timeline folder, including cameras and nested groups. Remaining Stylos drawings use their actual top-level directories. Unassigned root pictures in a directory or ZIP appear in **Other**. Browsing those files creates no exposure. A full native delivery creates the four directories shown above and writes indexes for the drawing banks. A partial track export keeps the complete SXF and omits empty indexes for excluded tracks. Registration order resolves duplicate numbers, while `position` controls display.
 
+STAR stores cumulative drawing time in project metadata as `workTimeMs`. For `CUT.sxf` the companion file is `CUT.sxf.retas.msgpack`. A directory without a sheet uses `retas-studio.msgpack`. A ZIP or STAR project includes the metadata in its package. Reopening restores the counter. Saving time leaves native exposure cells unchanged.
+
 ## Create a cut with a sheet
 
 From the checkout, use an empty working directory and a built `build/core/paintman_process`. The commands below and in the related pages assume the program is on `PATH`. The nine hex strings label the nine category records in the [cut metadata](cut-metadata.md).

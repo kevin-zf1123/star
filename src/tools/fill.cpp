@@ -7,6 +7,7 @@
 #include "retas/raster_stroke_pixels.hpp"
 #include "../document/selection/selection_raster.hpp"
 #include "../canvas/raster/native_offscreen.hpp"
+#include "../canvas/selection_mix.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -219,6 +220,19 @@ Pixel canonical_write(Pixel pixel, int depth) {
     return {channel(pixel.r), channel(pixel.g), channel(pixel.b), channel(pixel.a)};
 }
 
+Pixel selected_color(const Raster& source, int x, int y, Pixel value, const std::optional<RasterSelection>& selection) {
+    if (!selection || !selection->fractional())
+        return value;
+    const auto level = selection->coverage(x, y);
+    if (source.depth == 1)
+        return level >= 128 ? value : fill_pixel(source, x, y);
+    auto result = canvas::selected_pixel(fill_pixel(source, x, y), value, level);
+    if (source.depth == 32) {
+        auto u8 = [](unsigned v) { return (v + 128) / 257; };
+        result = Pixel::rgba8(u8(result.r), u8(result.g), u8(result.b), u8(result.a));
+    }
+    return result;
+}
 void store_bucket_color(Raster& output, int x, int y, Pixel value) {
     if (output.can_edit())
         output.set_pixel(x, y, value);
@@ -1145,6 +1159,7 @@ FillResult fill_impl(Raster& target, Point seed, Pixel color, const BucketFillSe
                         written.a = luma(color);
                     }
                     written = canonical_write(written, source.depth);
+                    written = selected_color(source, target_x, target_y, written, selection);
                     if (fill_pixel(source, target_x, target_y) == written)
                         continue;
                     store_bucket_color(output, target_x, target_y, written);
@@ -1242,7 +1257,8 @@ FillResult fill_impl(Raster& target, Point seed, Pixel color, const BucketFillSe
                         output.set_pixel(tx * Raster::tile_side, ty * Raster::tile_side, Pixel{});
                 }
         }
-        if (!consecutive_scan && !scalar_mode && source.depth == 32 && source.can_edit()) {
+        if (!consecutive_scan && !scalar_mode && source.depth == 32 && source.can_edit() &&
+            (!selection || !selection->fractional())) {
             const auto written = canonical_write(color, 32);
             for (int y = 0; y < fill_mask.height(); ++y) {
                 if (stop.stop_requested())
@@ -1285,6 +1301,7 @@ FillResult fill_impl(Raster& target, Point seed, Pixel color, const BucketFillSe
                 written = consecutive_scan && source.depth == 32
                               ? Pixel::rgba8(written.r >> 8, written.g >> 8, written.b >> 8, written.a >> 8)
                               : canonical_write(written, source.depth);
+                written = selected_color(source, target_x, target_y, written, selection);
                 const bool different = fill_pixel(source, target_x, target_y) != written;
                 if (!different && !consecutive_scan)
                     continue;
@@ -1560,6 +1577,7 @@ FillResult close_fill_impl(Raster& target, const BinaryMask& request, Rect reque
                     written.a = luma(color);
                 }
                 written = canonical_write(written, source.depth);
+                written = selected_color(source, x, y, written, selection);
                 if (fill_pixel(source, x, y) == written)
                     continue;
                 store_bucket_color(output, x, y, written);
@@ -1704,10 +1722,11 @@ FillResult spread_fill_impl(Raster& target, const BinaryMask& stroke, Rect work_
                     throw Cancelled{};
                 if (!accepted.test(x, y))
                     continue;
-                const auto word = offscreen_detail::color_word(sampled_color, source.depth);
+                auto covered = selected_color(source, x, y, sampled_color, selection);
+                const auto word = offscreen_detail::color_word(covered, source.depth);
                 if (selection_detail::raw_pixel(source, x, y) == word)
                     continue;
-                offscreen_detail::store_color(output, x, y, sampled_color);
+                offscreen_detail::store_color(output, x, y, covered);
                 dirty.add(x, y);
                 ++result.changed_pixels;
             }
@@ -1765,12 +1784,12 @@ BinaryMask& BinaryMask::operator=(const BinaryMask& other) {
 
 BinaryMask::BinaryMask(const BinaryMask& other)
     : width_(other.width_), height_(other.height_), stride_(other.stride_), words_(other.words_),
-      blocks_(other.blocks_) {
+      blocks_(other.blocks_), levels_(other.levels_) {
 }
 
 BinaryMask::BinaryMask(BinaryMask&& other) noexcept
     : width_(other.width_), height_(other.height_), stride_(other.stride_), words_(std::move(other.words_)),
-      blocks_(std::move(other.blocks_)) {
+      blocks_(std::move(other.blocks_)), levels_(std::move(other.levels_)) {
     other.width_ = other.height_ = 0;
     other.stride_ = 0;
     ++other.mutation_generation_;
@@ -1783,6 +1802,7 @@ BinaryMask& BinaryMask::operator=(BinaryMask&& other) noexcept {
         stride_ = other.stride_;
         words_ = std::move(other.words_);
         blocks_ = std::move(other.blocks_);
+        levels_ = std::move(other.levels_);
         ++mutation_generation_;
         other.width_ = other.height_ = 0;
         other.stride_ = 0;
@@ -1801,6 +1821,34 @@ bool BinaryMask::test(int x, int y) const {
     const auto word = std::size_t(y) * stride_ + std::size_t(x >> 5);
     return (words_[word] & (std::uint32_t(1) << (x & 31))) != 0;
 }
+std::uint8_t BinaryMask::coverage(int x, int y) const noexcept {
+    if (!test(x, y))
+        return 0;
+    if (levels_.empty())
+        return 255;
+    const auto& tile = levels_[std::size_t(y / 256) * ((width_ + 255) / 256) + x / 256];
+    return tile.empty() ? 255 : tile[(y & 255) * 256 + (x & 255)];
+}
+
+void BinaryMask::set_coverage(int x, int y, std::uint8_t value) {
+    if (!value || value == 255)
+        return set(x, y, value != 0);
+    if (!contains(x, y))
+        return;
+    if (levels_.empty())
+        levels_.resize(blocks_.size());
+    auto& tile = levels_[std::size_t(y / 256) * ((width_ + 255) / 256) + x / 256];
+    if (tile.empty())
+        tile.assign(256 * 256, 255);
+    auto& level = tile[(y & 255) * 256 + (x & 255)];
+    if (!test(x, y))
+        set(x, y);
+    if (level != value) {
+        level = value;
+        ++mutation_generation_;
+    }
+}
+
 Rect BinaryMask::extent(Rect region) const noexcept {
     if (region.width <= 0 || region.height <= 0 || width_ <= 0 || height_ <= 0)
         return {};
@@ -1841,8 +1889,17 @@ void BinaryMask::set(int x, int y, bool value) {
         words_[word] &= ~bit;
     if (words_[word] != before)
         ++mutation_generation_;
-    if (value)
+    if (value) {
         materialize_block(x / 256, y / 256);
+        if (!levels_.empty()) {
+            auto& tile = levels_[std::size_t(y / 256) * ((width_ + 255) / 256) + x / 256];
+            const int local = (y & 255) * 256 + (x & 255);
+            if (!tile.empty() && tile[local] != 255) {
+                tile[local] = 255;
+                ++mutation_generation_;
+            }
+        }
+    }
 }
 
 void BinaryMask::set_span(int y, int left, int right) noexcept {
@@ -1861,8 +1918,19 @@ void BinaryMask::set_span(int y, int left, int right) noexcept {
         mutation_generation_ += std::popcount(bits & ~row[word]);
         row[word] |= bits;
     }
-    for (int block = left / 256; block <= (right - 1) / 256; ++block)
+    for (int block = left / 256; block <= (right - 1) / 256; ++block) {
         materialize_block(block, y / 256);
+        if (levels_.empty())
+            continue;
+        auto& tile = levels_[std::size_t(y / 256) * ((width_ + 255) / 256) + block];
+        if (tile.empty())
+            continue;
+        auto* start = tile.data() + (y & 255) * 256;
+        for (int i = std::max(0, left - block * 256); i < std::min(256, right - block * 256); ++i) {
+            mutation_generation_ += start[i] != 255;
+            start[i] = 255;
+        }
+    }
 }
 
 bool BinaryMask::block_present(int x, int y) const noexcept {
@@ -1888,6 +1956,8 @@ void BinaryMask::release_block(int x, int y) noexcept {
         std::fill(words_.begin() + std::size_t(row) * stride_ + left / 32,
                   words_.begin() + std::size_t(row) * stride_ + (right + 31) / 32, 0);
     blocks_[std::size_t(y) * columns + x] = 0;
+    if (!levels_.empty())
+        std::vector<std::uint8_t>().swap(levels_[std::size_t(y) * columns + x]);
     ++mutation_generation_;
 }
 void BinaryMask::optimize_blocks(Rect region) noexcept {
@@ -1911,6 +1981,7 @@ void BinaryMask::clear() {
         ++mutation_generation_;
     std::fill(words_.begin(), words_.end(), 0);
     std::fill(blocks_.begin(), blocks_.end(), 0);
+    levels_.clear();
 }
 
 namespace bucket_detail {

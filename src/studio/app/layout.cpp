@@ -238,13 +238,18 @@ void App::icon(Id id, Id parent, Box r, Glyph image, std::string tip, std::funct
         auto ink = selected ? c.on_accent : status_icon ? ui::caption_ink(scene().theme()) : c.ink;
         if (!enabled)
             ink.a = .34f;
-        glyph(p, r, image, ink, size);
+        if (image == Glyph::Play)
+            playback_icon(p, r, ink, size);
+        else
+            glyph(p, r, image, ink, size);
     };
     w.on_event = [action = std::move(action)](auto&, Id, const auto& e) {
         if (e.type == ui::Input::Action)
             action();
     };
     put(std::move(w));
+    if (image == Glyph::Play)
+        paper_loop.controls.push_back(panels.building ? panels.control(panels.building, id).value() : id);
 }
 void App::label(Id id, Id parent, Box b, std::string text, float size, Align align) {
     Widget w{id, parent, Kind::Label, b, 0, std::move(text)};
@@ -335,93 +340,7 @@ void App::pick_file(bool directory) {
     });
 }
 void App::header(Box b) {
-    const auto w = b.w, h = b.h;
-    float x = 3;
-    // Leave room for compact mode and the workspace picker even if a
-    // narrow command panel can only fit the two outer capsules.
-    const float step = std::clamp(std::floor((w - x - 32) / 14), std::min(30.f, (w - x - 20) / 4), 34.f);
-    const int slots = int((w - x - 32) / step);
-    auto group = [&](int count) {
-        const auto id = dynamic_id++;
-        Widget g{id, PanelScroll, Kind::Panel, {x, (h - 36) / 2, step * count + 6, 36}};
-        g.translucent = preferences_.placement == GlassPlacement::Panels;
-        g.glass_on_background = !panels.floating && !panels.layout.liquid && !popup_view;
-        g.radius = 18;
-        put(g);
-        x += step * count + 12;
-        return id;
-    };
-    auto pos = [step](int i) { return Box{3 + i * step, 3, step, 30}; };
-    const bool edit = !file_view.open && project.editable();
-    auto* d = edit ? project.active().document.get() : nullptr;
-    auto* grid = xview.open && !motion ? project.sheet() : nullptr;
-    const bool shadow_button = slots >= 8;
-    const bool large = slots >= 14;
-    const bool show_new = slots >= 12;
-    const bool normal = slots >= 11;
-    const bool small = slots >= 7;
-    const bool can_close = slots >= 5;
-    const bool project_save = file_view.open || grid || (project.sheet() && project.folder_project() && !edit);
-    auto commands = group(2 + int(normal) + int(show_new) + int(large) + int(can_close));
-    int j = 0;
-    if (show_new)
-        icon(
-            107, commands, pos(j++), Glyph::New, tr("key_manager.new_drawing"), [this] { new_dialog(); }, false,
-            !opening.valid());
-    icon(
-        102, commands, pos(j++), Glyph::Folder, tr("layout.open_project_folder"), [this] { pick_file(true); }, false,
-        !opening.valid());
-    if (normal)
-        icon(
-            103, commands, pos(j++), Glyph::File, tr("key_manager.open_file"), [this] { pick_file(false); }, false,
-            !opening.valid());
-    icon(
-        104, commands, pos(j++), Glyph::Save,
-        tr(project_save || project.packed() || project.clip_file() || project.spider_file() ||
-                   project.timeline_count() > 1 || project.first_sheet_pending()
-               ? "cut.save"
-               : "layout.save_current_drawing"),
-        [this, project_save] {
-            if (project_save)
-                save_all();
-            else
-                save();
-        },
-        false, project_save || edit);
-    if (large)
-        icon(116, commands, pos(j++), Glyph::SaveAs, tr("layout.save_drawing_as"), [this] { save(true); }, false, edit);
-    if (can_close)
-        icon(
-            20305, commands, pos(j), Glyph::CloseProject, tr("cut.close_current"), [this] { cut_page(CutPage::Close); },
-            false, project_serial && !opening.valid() && !busy());
-    if (small) {
-        auto history = group(2 + int(shadow_button));
-        icon(
-            105, history, pos(0), Glyph::Undo, tr(grid ? "inspector.undo_sheet" : "layout.undo_on_this_drawing"),
-            [this] { menu_action("EDIT_UNDO"); }, false, !motion && (grid ? grid->can_undo() : can_replay(false)));
-        icon(
-            106, history, pos(1), Glyph::Redo, tr(grid ? "inspector.redo_sheet" : "layout.redo_on_this_drawing"),
-            [this] { menu_action("EDIT_REDO"); }, false, !motion && (grid ? grid->can_redo() : can_replay(true)));
-        if (shadow_button)
-            icon(
-                15727, history, pos(2), Glyph::ShadowLayer, tr("shadow.new"), [this] { layer_command("STUDIO_NEW_SHADOW"); },
-                false,
-                d && d->data.dga && !d->data.unrestored_external_content && !motion && !grid &&
-                    std::ranges::find(d->data.layers, 0x10040000u, &Layer::family) == d->data.layers.end());
-    }
-    auto right = int(std::clamp(std::floor((w - x - 8) / step), 2.f, 5.f));
-    x = std::max(x, w - right * step - 8);
-    auto views = group(right);
-    int n = 0;
-    if (right >= 5)
-        icon(108, views, pos(n++), Glyph::Plugin, tr("dialogs.extensions"), [this] { modal_plugins = rebuild = true; });
-    if (right >= 4)
-        icon(117, views, pos(n++), Glyph::Keyboard, tr("layout.shortcuts_modifiers"), [this] { open_shortcuts(); });
-    if (right >= 3)
-        icon(109, views, pos(n++), Glyph::Settings, tr("key_manager.settings"),
-             [this] { modal_settings = rebuild = true; });
-    icon(LiquidEnter, views, pos(n++), Glyph::Focus, tr("liquid.enter"), [this] { set_compact(true); });
-    icon(118, views, pos(n), Glyph::Layout, tr("layout.workspace_add_panels"), [this] { open_workspace(); });
+    command_strip(BarTarget::Main, PanelScroll, {0, 0, b.w, b.h});
 }
 void App::tools(Box b) {
     constexpr int count = 23;
@@ -835,6 +754,18 @@ void App::layout() {
     shelf_targets.clear();
     shelf_hover = {};
     sample_queue.clear();
+    if (fill_dialog && s.contains(41301))
+        fill_dialog->scroll = s.scroll_y(41301);
+    if (command_ui.editor && s.contains(41124))
+        command_ui.editor->scroll = s.scroll_y(41124);
+    if (command_ui.group && s.contains(41141))
+        command_ui.group->scroll = s.scroll_y(41141);
+    command_ui.launcher.root = command_ui.group_root = 0;
+    command_ui.rails.clear();
+    command_ui.menus.clear();
+    command_ui.actions.clear();
+    command_ui.indexed = false;
+    paper_loop.controls.clear();
     panels.controls.clear();
     panels.scrolls.clear();
     panels.tab_handles.clear();
@@ -1041,6 +972,10 @@ void App::layout() {
         }
         building_status = false;
     }
+    if (!home.visible)
+        command_overlay(area.content);
+    else if (command_ui.editor || command_ui.group || command_ui.drag)
+        command_ui = {};
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     if (opts.capture.empty())
         update_menus(area.safe);
@@ -1074,6 +1009,8 @@ void App::layout() {
         !settings_prompt && !configuration && !motion && !opening.valid() && !gesture && !helper_drag && !dragging &&
         !popup_view && !shortcuts_open && !file_view.modal())
         save_problem(v);
+    else if (fill_dialog)
+        area_fill_panel(v);
     else if (shelf_creation)
         shelf_creation_modal(v);
     else if (browser_editor)

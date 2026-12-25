@@ -22,6 +22,8 @@ The [CLIP adapter](../../src/studio/media/clip_light.cpp) reads and writes overa
 
 ## Move and align references
 
+Arrow keys nudge only the chosen axis. From `(1.5, 0.5)`, Down gives `(1.5, 1)`. The next Down gives `(1.5, 2)`. Pointer movement stays continuous for references, video and image materials. Use a point on the nine-position grid to restore the original size, clear rotation and flips and place that point on its canvas counterpart.
+
 Expand the panel controls and drag the angle or scale value sideways, or tap to enter a number. For exact placement, open a row's **Position, rotation and scale**, enter scale in percent, angle in degrees or X/Y in pixels and press Return. Check several references and edit one checked row to move them together. Editing an unchecked row changes that reference alone. A group angle or scale change pivots around the transformed centre of the reference being edited. An X/Y edit adds the same displacement to every target.
 
 **Transform refs** opens a control frame in the visible workspace. Drag inside to translate and drag the rim to rotate. Enable **Scale on rim** to scale. Drag the cross or use **Frame only** to reposition the controls without moving the reference. [STAR updates reference positions as you drag](../../src/studio/app/free_transform.cpp). Closing the controls or losing pointer capture keeps the last placement. Reset clears position, rotation, scale, warp and both flips for the target group.
@@ -34,7 +36,7 @@ The [solver](../../src/studio/render/alignment.cpp) represents a rotation, unifo
 
 [`Reference::matrix()`](../../include/retas/studio/project.hpp) applies `warp` first, then the pose `(a*u - b*v + x, b*u + a*v + y)`. The scale is `hypot(a,b)` and the angle is `atan2(b,a)`. `Project::configure_references` checks that the registration keys are distinct and that every row, opacity, tint and inverse matrix is valid before changing the group. A live transform checks the project, active drawing and light table revision as it updates.
 
-The [canvas](../../src/studio/app/canvas.cpp) borrows the cached pixels through [`ReferenceView`](../../include/retas/studio/render.hpp). Keep those pixels alive through `layer_references`. The [compositor](../../src/studio/render/service.cpp) maps destination pixel centres back to the source, applies flips in source coordinates and uses nearest or bilinear sampling according to the quality setting. It fills underlays from front to back, then draws references above the working sheet in reverse order. Multiply has its own blend path. [Workbench tests](../../tests/studio/workbench.cpp) exercise thumbnail drops, tint, mirrored transforms, clearing and restoring.
+The [canvas](../../src/studio/app/canvas.cpp) borrows cached pixels through [`ReferenceView`](../../include/retas/studio/render.hpp). Keep those pixels alive through `layer_references`. The [compositor](../../src/studio/render/service.cpp) maps destination pixel centers back to the source and applies flips in source coordinates. A transformed reference uses bilinear sampling. High-quality reduction takes four bilinear samples per destination pixel. Underlays composite front to back. Sheets above the current drawing composite in reverse order. Multiply has a separate blend path. [Workbench tests](../../tests/studio/workbench.cpp) check unchanged pixels before, during and after a stroke over rotated references.
 
 ## Prepare a CEL source with the compatibility API
 

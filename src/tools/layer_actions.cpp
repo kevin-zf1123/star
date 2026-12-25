@@ -2,6 +2,7 @@
 #include "../document/layer_groups.hpp"
 #include <climits>
 #include "layer_actions.hpp"
+#include "process_area.hpp"
 #include "layer_merge.hpp"
 #include "../canvas/layer_composite.hpp"
 #include "retas/layer_plane.hpp"
@@ -52,8 +53,8 @@ void mask_from_selection(const RegionSelection& selection, Layer& l) {
             auto bounds = local->extent({0, 0, c.width, c.height});
             for (int y = bounds.y; y < bounds.y + bounds.height; ++y)
                 for (int x = bounds.x; x < bounds.x + bounds.width; ++x)
-                    if (selection.contains_document(x + c.x, y + c.y))
-                        set_mask(*raster, x, y, 255);
+                    if (const auto coverage = local->coverage(x, y))
+                        set_mask(*raster, x, y, coverage);
         }
     }
     a.mask = std::move(raster);
@@ -614,27 +615,49 @@ struct MaskContact::State {
     Layer layer;
     fx::Target effect;
     std::unique_ptr<brush::Engine> engine;
+    std::unique_ptr<StrokeOptions> region;
     bool conceal;
     State(const Document& doc, const StrokeOptions& o)
         : owner(doc), display(doc.data), layer(doc.data.layers.at(doc.data.current_layer)),
           conceal(o.tool == Tool::Eraser || !(o.color >> 48)) {
         effect = o.mask_effect;
-        if (effect) {
-            auto* node = effect_at(display, display.current_layer, effect);
-            if (!node || node->mask_source || !node->mask || node->mask->depth != 8 ||
-                node->mask->width != display.base.width() || node->mask->height != display.base.height())
-                throw std::invalid_argument("layers.invalid_mask");
-            layer.appearance.mask = node->mask;
-            layer.appearance.mask_enabled = node->mask_enabled;
-            layer.appearance.mask_inverted = node->mask_inverted;
+        if (effect || effect.group) {
+            auto bind = [&](const auto& subject) {
+                if (!subject.mask || subject.mask->depth != 8 || subject.mask->width != display.base.width() ||
+                    subject.mask->height != display.base.height())
+                    throw std::invalid_argument("layers.invalid_mask");
+                layer.appearance.mask = subject.mask;
+                layer.appearance.mask_enabled = subject.mask_enabled;
+                layer.appearance.mask_inverted = subject.mask_inverted;
+                layer.appearance.mask_source.reset();
+            };
+            if (effect) {
+                auto* node = effect_at(display, display.current_layer, effect);
+                if (!node || node->mask_source)
+                    throw std::invalid_argument("layers.invalid_mask");
+                bind(*node);
+            } else {
+                const folders::Tree tree(display);
+                for (auto id : tree.ancestors(effect.group)) {
+                    const auto& f = tree.at(id).value;
+                    if (!f.visible || !f.opacity || f.locked)
+                        throw std::invalid_argument("layers.invalid_mask");
+                }
+                bind(tree.at(effect.group).value);
+            }
             layer.common.x = layer.common.y = 0;
             layer.common.width = display.base.width();
             layer.common.height = display.base.height();
             layer.common.resolution = display.base.dpi;
         }
-        if (!layer.appearance.mask || !layer.appearance.mask_enabled || layer.common.flags[0] ||
-            layer.common.resolution != doc.data.base.dpi)
+        if (!layer.appearance.mask || !layer.appearance.mask_enabled || layer.appearance.mask_source ||
+            layer.common.flags[0] || layer.common.resolution != doc.data.base.dpi)
             throw std::invalid_argument("layers.invalid_mask");
+        if (o.tool == Tool::FillRegion && o.input_path) {
+            conceal |= o.process.erase || o.process.output == Output::EraseClosed;
+            region = std::make_unique<StrokeOptions>(o);
+            return;
+        }
         auto style = std::make_shared<brush::Style>();
         if (o.tool == Tool::Ink && o.ink_style) {
             *style = *o.ink_style;
@@ -668,35 +691,68 @@ struct MaskContact::State {
         engine = std::make_unique<brush::Engine>(
             Raster(layer.common.width, layer.common.height, 32, layer.common.resolution), s);
     }
+    std::shared_ptr<const Raster>& destination(DocumentData& data) const {
+        const auto i = data.current_layer;
+        if (effect) {
+            if (auto* node = effect_at(data, i, effect); node && node->mask_enabled && !node->mask_source)
+                return node->mask;
+        } else if (effect.group) {
+            auto g = std::ranges::find(data.groups, effect.group, &LayerGroup::id);
+            if (g != data.groups.end() && g->mask_enabled && !g->locked)
+                return g->mask;
+        } else {
+            auto& owner = data.layers.at(i);
+            if (owner.common.runtime_identity == layer.common.runtime_identity && owner.appearance.mask_enabled &&
+                !owner.appearance.mask_source)
+                return owner.appearance.mask;
+        }
+        throw std::invalid_argument("matte.stale");
+    }
     void append(brush::Sample point) {
+        if (region)
+            return;
         point.x -= layer.common.x;
         point.y -= layer.common.y;
         engine->append(point);
     }
+    void put(Raster& mask, int x, int y, unsigned alpha) const {
+        const auto& prior = layer.appearance;
+        const auto v = prior.coverage(x, y);
+        const auto next = (v * (255 - alpha) + (conceal ? 0u : 255u) * alpha + 127) / 255;
+        if (v != next)
+            set_mask(mask, x, y, std::uint8_t(prior.mask_inverted ? 255 - next : next));
+    }
     Rect flush(bool release) {
+        if (region) {
+            if (!release)
+                return {};
+            auto& target = destination(display);
+            auto mask = std::make_shared<Raster>(*target);
+            auto area =
+                fill_mask_area(owner, *region, layer, [&](int x, int y, unsigned alpha) { put(*mask, x, y, alpha); });
+            target = std::move(mask);
+            return area;
+        }
         if (release)
             engine->finish();
         const auto& ink = engine->result();
         auto b = engine->take_damage();
         if (!b.width || !b.height)
             return {};
-        auto& view = display.layers.at(display.current_layer).appearance;
-        auto& destination = effect ? effect_at(display, display.current_layer, effect)->mask : view.mask;
-        auto mask = std::make_shared<Raster>(*destination);
-        auto& prior = layer.appearance;
+        auto& target = destination(display);
+        auto mask = std::make_shared<Raster>(*target);
         const int right = std::min(mask->width, b.x + b.width), bottom = std::min(mask->height, b.y + b.height);
         for (int y = std::max(b.y, 0); y < bottom; ++y)
             for (int x = std::max(b.x, 0); x < right; ++x) {
-                if (owner.region_selection.active() &&
-                    !owner.region_selection.contains_document(x + layer.common.x, y + layer.common.y))
+                const unsigned weight =
+                    owner.region_selection.active()
+                        ? owner.region_selection.coverage_document(x + layer.common.x, y + layer.common.y)
+                        : 255;
+                if (!weight)
                     continue;
-                const auto v = prior.coverage(x, y), a = unsigned(ink.pixel(x, y).a) / 257;
-                const auto next = (v * (255 - a) + (conceal ? 0u : 255u) * a + 127) / 255;
-                const auto raw = prior.mask_inverted ? 255 - next : next;
-                if (mask->pixel(x, y).a / 257 != raw)
-                    set_mask(*mask, x, y, std::uint8_t(raw));
+                put(*mask, x, y, (unsigned(ink.pixel(x, y).a) * weight + 32767) / 65535);
             }
-        destination = std::move(mask);
+        target = std::move(mask);
         return b;
     }
 };
@@ -713,20 +769,16 @@ const DocumentData& MaskContact::data() const {
     return s_->display;
 }
 bool MaskContact::commit(Document& doc) {
-    auto i = doc.data.current_layer;
-    auto mask = s_->effect ? effect_at(s_->display, i, s_->effect)->mask : s_->display.layers.at(i).appearance.mask;
+    auto mask = s_->destination(s_->display);
     if (mask->same_pixels(*s_->layer.appearance.mask))
         return false;
     doc.transact(
         "@layers.paint_mask",
         [&](auto& d) {
-            if (s_->effect) {
-                auto* node = effect_at(d, i, s_->effect);
-                if (!node || node->mask != s_->layer.appearance.mask)
-                    throw std::invalid_argument("matte.stale");
-                node->mask = mask;
-            } else
-                d.layers[i].appearance.mask = mask;
+            auto& target = s_->destination(d);
+            if (target != s_->layer.appearance.mask)
+                throw std::invalid_argument("matte.stale");
+            target = mask;
         },
         HistorySelection::PreserveCurrent);
     return true;

@@ -4,6 +4,25 @@
 
 Use **Fill** (Bucket) in STAR to paint from a seed, **Gradient** to place a color transition, or **Consecutive fill** in the batch panel to repeat an ordered set of seeds. The [area fill presets](../../src/tools/process.cpp) also support a lasso, enclosed regions and cleanup of small gaps. Select the drawing and destination plane before choosing a reference source.
 
+## Fill the selection without a seed
+
+**Edit > Fill with current color** paints the selected part of the active plane. With no selection it paints the part that overlaps the page. The bucket in the selection bar calls the same command. An empty intersection changes nothing. The command keeps the selection and records one undo step if pixels change.
+
+**Edit > Advanced fill** opens a draft. Choose the main color, sub color, transparent ink or an independent custom color. Set opacity and blend mode. Transparent ink erases. The dialog keeps the last confirmed settings during the session. Cancel leaves the drawing and the last settings alone.
+
+| Control | How to use it |
+| --- | --- |
+| Target colors | With enclosed areas off, fill all pixels, transparent pixels, black pixels, white or transparent pixels, or the complement of any of the three specific targets. Tolerance controls how close a pixel must be to the target. |
+| Fill enclosed areas only | Select closed color regions, clear holes, black regions, areas surrounded by the chosen color, or silhouettes. The silhouette options differ in how they handle ink that crosses the selection edge. |
+| Close gaps | Close openings up to the chosen size inside the reference snapshot. The source artwork stays intact. Use the image border as a boundary if the canvas edge should close a region. |
+| Area scaling | A negative value pulls the edge in. A positive value grows it with a square or round footprint, or stops at the darkest part of a line. A selection still limits the final write. |
+| Multiple references | Choose all visible layers, reference layers, the checked set or the current folder and its children. Exclude drafts, text, balloons, the destination, paper and frames, or locked layers. A vector centerline can bound the fill even on a thick stroke. |
+| Antialiasing | Keep partial coverage along a soft boundary. Opacity and selection coverage each apply once. |
+
+For example, put a raster below the outline, mark the outline as a reference and select the intended area. Choose **Transparent areas only**, enable enclosed areas and use **Reference layers**. Exclude the destination. Start with a zero gap and raise it only enough to close the opening. Use a small positive expansion to reach under the ink.
+
+[The command](../../src/studio/app/area_fill.cpp) and area tools use the [same region solver](../../src/tools/process_area.cpp). A color raster can use all 19 region blend modes. A single-ink drawing plane keeps its own color. At 8×, a 50% weight on an empty pixel sets 32 of its 64 bits. On an editable layer, folder or filter mask, ink reveals and transparent ink conceals. A linked mask follows its source. The command leaves vector geometry alone. For vector paint faces, use the bucket below.
+
 ## Fill one area or sweep across several
 
 On a normal click, [Project::bucket](../../src/studio/project/project.cpp) subtracts the layer origin from the document point. It passes a projected selection to `fill_document` for a raster and the actual region selection to `fill_vector_document` for a vector plane. A vector seed keeps subpixel precision until each coordinate multiplied by 16 is truncated toward zero.

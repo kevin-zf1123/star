@@ -5,6 +5,7 @@
 #include "../../src/canvas/process.hpp"
 #include "retas/studio/color.hpp"
 #include "../../src/tools/layer_actions.hpp"
+#include "../../src/tools/layer_selection.hpp"
 #include "../../src/io/cel/render_input.hpp"
 #include "../../src/io/cel/layer_style.hpp"
 #include "retas/layer_plane.hpp"
@@ -751,6 +752,134 @@ void filter_masks() {
     doc.undo();
     require(read(d, 20, 20) == before, "undo folder mask");
 }
+void thumbnail_coverage() {
+    auto p = page();
+    auto& doc = *p.active().document;
+    auto& d = doc.data;
+    auto& source = d.layers[1];
+    source.common.x = -5;
+    source.common.y = 2;
+    source.common.opacity = 14;
+    source.common.flags[1] = 0;
+    for (int i : {1, 4, 32, 64, 127, 128, 200, 255})
+        pixels(d, 1).set_pixel(5 + i / 4, 18, Pixel::rgba8(120, 80, 92, i));
+    for (int y = 20; y <= 30; ++y)
+        for (int x = 10; x <= 56; ++x)
+            pixels(d, 1).set_pixel(x + 5, y, Pixel::rgba8(0, 0, 0, 128));
+    auto matte = std::make_shared<Raster>(72, 60, 8, 144);
+    matte->tiles[{0, 0}] = std::make_shared<Bytes>(matte->tile_bytes(), 0);
+    (*matte->tiles.at({0, 0}))[18 * 256 + 13] = 94;
+    source.appearance.mask = matte;
+    source.appearance.mask_inverted = true;
+    auto selection = LayerSelection(d, 1, 0, false).read();
+    require(selection.coverage_document(0, 20) == 1 && selection.coverage_document(8, 20) == 32 &&
+                selection.coverage_document(50, 20) == 200 && selection.coverage_document(63, 20) == 255 &&
+                selection.coverage_document(20, 24) == 128 && !selection.contains_document(1, 1),
+            "alpha selection applied visibility, opacity, mask or wrong owner offset");
+    source.appearance.mask_enabled = false;
+    auto stored = LayerSelection(d, 1, 0, true).read();
+    require(stored.coverage_document(8, 20) == 161 && stored.coverage_document(0, 0) == 0 &&
+                stored.coverage_document(19, 4) == 255 && !source.appearance.mask_enabled,
+            "disabled inverted mask selected the display fallback or leaked outside the layer");
+    auto flipped = invert_selection(selection, 72, 60);
+    require(flipped.coverage_document(8, 20) == 223 && flipped.coverage_document(20, 24) == 127, "invert gray alpha");
+    auto moved = move_selection(selection, 72, 60, 2, 4);
+    require(moved.coverage_document(10, 24) == 32, "moving a mask flattened its levels");
+    BinaryMask patch(72, 60);
+    patch.set_coverage(20, 24, 80);
+    for (auto [mode, expected] : {std::pair{SelectionCombine::Replace, 80},
+                                  {SelectionCombine::Add, 128},
+                                  {SelectionCombine::Intersect, 80},
+                                  {SelectionCombine::Subtract, 48}}) {
+        auto result = combine_selection_mask(selection, mode, 72, 60, {20, 24, 1, 1}, patch);
+        require(result.coverage_document(20, 24) == expected, "composing area masks lost gray levels");
+    }
+    doc.select_region(selection, "Alpha");
+    doc.select_region(stored, "Mask");
+    doc.undo();
+    require(doc.region_selection.coverage_document(8, 20) == 32, "undo lost fractional coverage");
+    doc.redo();
+    require(doc.region_selection.coverage_document(8, 20) == 161, "redo lost fractional coverage");
+    doc.undo();
+    require(edit_layer(doc, A::AddMask) && d.layers[2].appearance.coverage(20, 24) == 128,
+            "selection to mask binarized alpha");
+    StrokeOptions o;
+    o.eraser.width_px = 8;
+    o.eraser.pressure_on = false;
+    o.physical_width = false;
+    o.tool = Tool::Eraser;
+    o.paint_mask = true;
+    auto path = [&](StrokeOptions options) {
+        Gesture s(p, options, {{12, 24}, 1});
+        s.feed({{42, 24}, 1});
+        s.preview();
+        s.feed({{12, 24}, 1});
+        require(s.finish({{42, 24}, 1}), "gray selection stroke refused");
+    };
+    path(o);
+    require(d.layers[2].appearance.coverage(20, 24) == 64, "mask stroke accumulated selection per dab");
+    doc.undo();
+    require(edit_layer(doc, A::DropMask), "drop layer mask");
+    o.paint_mask = false;
+    path(o);
+    require(pixels(d, 2).pixel(20, 24).a == 127 * 257 && pixels(d, 2).pixel(20, 21).a == 65535,
+            "eraser did not use gray coverage once");
+    doc.undo();
+    const auto group = create_folder(doc, "Paint");
+    auto& folder = d.groups.front();
+    folder.mask = matte;
+    folder.mask_inverted = true;
+    folder.opacity = 30;
+    auto area = LayerSelection(d, 0, group, false).read();
+    require(area.coverage_document(20, 24) == 255, "folder alpha applied its own opacity");
+    o.mask_effect = {group, 0};
+    o.paint_mask = true;
+    auto original = pixels(d, 2);
+    path(o);
+    require(LayerSelection(d, 0, group, true).read().coverage_document(20, 24) == 127 &&
+                pixels(d, 2).same_pixels(original),
+            "folder mask changed layer artwork or applied the wrong selection");
+    doc.undo();
+    require(LayerSelection(d, 0, group, true).read().coverage_document(20, 24) == 255, "folder mask undo");
+    o.mask_effect = {};
+    o.paint_mask = false;
+    auto style = std::make_shared<brush::Style>();
+    style->size = 8;
+    style->hardness = 1;
+    o.ink_style = style;
+    o.ink_title = "ink";
+    o.pen.width_px = o.brush.width_px = 8;
+    o.pen.sampling = false;
+    o.pen.direct_draw = true;
+    o.pen.pressure = o.brush.pressure_on = false;
+    o.brush.hardness = 100;
+    o.color = 0xffff00000000ffffull;
+    Temporary temp;
+    for (auto tool : {Tool::Pen, Tool::Brush, Tool::Ink}) {
+        o.tool = tool;
+        pixels(d, 2) = Raster(72, 60, 32, 144);
+        path(o);
+        const auto c = pixels(d, 2).pixel(20, 24);
+        require(c.a == 128 * 257 && c.r == 65535 && !c.g && !c.b && !pixels(d, 2).pixel(20, 21).a,
+                "repeated dabs darkened a 50% selection or picked up hidden white");
+        if (tool == Tool::Ink) {
+            const auto file = temp.path / "gray.cel";
+            p.save(p.active_id(), file);
+            auto reopened = Project::open(file);
+            require(!reopened.active().ink_mismatch && pixels(reopened.active().document->data, 2).pixel(20, 24) == c,
+                    "material replay lost the stored stencil");
+            auto erase = std::make_shared<brush::Style>(*style);
+            erase->blend = brush::Composite::Erase;
+            o.ink_style = erase;
+            path(o);
+            require(pixels(d, 2).pixel(20, 24).a == 64 * 257, "material eraser lost the partial mask");
+            doc.undo();
+        }
+        doc.undo();
+        require(!pixels(d, 2).pixel(20, 24).a && doc.region_selection.coverage_document(20, 24) == 128,
+                "gray stroke undo damaged the selection");
+    }
+}
 void protected_ink() {
     Temporary temp;
     auto p = page();
@@ -829,6 +958,7 @@ int main() try {
     folder_tree();
     linked_masks();
     filter_masks();
+    thumbnail_coverage();
     protected_ink();
     dot_screen();
     std::cout << "Layer composition, masks, locks and archive round trip passed\n";

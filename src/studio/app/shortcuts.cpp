@@ -646,6 +646,11 @@ bool App::dispatch_shortcut(std::string_view name) {
     } else if (name == "STUDIO_ONION") {
         onion = !onion;
         rebuild = true;
+    } else if (name == "STUDIO_COMMAND_BAR" || name == "STUDIO_SELECTION_SETTINGS")
+        open_command_bar(name == "STUDIO_COMMAND_BAR" ? BarTarget::Main : BarTarget::Selection);
+    else if (name == "STUDIO_SELECTION_BAR") {
+        panels.layout.bars.show_selection = !panels.layout.bars.show_selection;
+        bar_changed(BarTarget::Selection);
     } else if (name == "STUDIO_LAYOUT")
         open_workspace();
     else if (name == "STUDIO_TOOL_IO")
@@ -835,6 +840,10 @@ bool App::claims_shortcut(ui::Key key, unsigned flags) {
            bound({}) || !keys.match_tools(key, flags).empty();
 }
 bool App::keyboard(const ui::Event& e) {
+    if (e.key == ui::Key::Escape && !scene().popup() && !scene().modal() && dismiss_command_ui())
+        return true;
+    if (defer_layer_input(e, true))
+        return true;
     if (releasing()) {
         deferred.emplace_back([this, e] {
             if (!keyboard(e))
@@ -851,6 +860,20 @@ bool App::keyboard(const ui::Event& e) {
     active_modifiers = e.modifiers;
     if (hover_picker && hover_input(e))
         return true;
+    if (e.type == ui::Input::KeyDown && !e.modifiers && !dialog && !scene().popup() &&
+        (!scene().focused() || scene().get(scene().focused()).kind != ui::Kind::TextField)) {
+        const int x = int(e.key == ui::Key::Right) - int(e.key == ui::Key::Left);
+        const int y = int(e.key == ui::Key::Down) - int(e.key == ui::Key::Up);
+        if (x || y) {
+            if (stage_editor && scene().modal() == StageTool) {
+                nudge_stage(x, y);
+                return true;
+            }
+            if (!scene().modal() && !file_view.open && !xview.open && !home.visible && !canvas_size && !motion &&
+                !playing && !gesture && !helper_drag && !dragging && nudge_art(x, y))
+                return true;
+        }
+    }
     if (dialog || scene().modal() || scene().popup())
         return false;
     if (canvas_size && e.type == ui::Input::KeyDown) {

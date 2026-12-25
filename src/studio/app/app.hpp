@@ -273,6 +273,7 @@ struct Options {
     std::optional<std::uint64_t> cache_bytes;
 };
 std::string tool_name(Tool);
+std::vector<std::string> area_blend_names();
 std::string exposure_marker(const ScoreCell&, NativePreferenceEncoding);
 ui::Picture picture(std::span<const PreviewPixel>, int, int, std::optional<PreviewPixel> background, int x = 0,
                     int y = 0);
@@ -1053,7 +1054,8 @@ struct App : ProjectSession {
     void switch_row(ui::Id key, ui::Id parent, ui::Rect, std::vector<SwitchChoice>, std::size_t selected,
                     ui::Id view = 0, std::optional<SwitchTint> tint = {});
     void glass_toggle(ui::Id, ui::Id, ui::Rect, std::string, bool, std::function<void()>, bool enabled = true,
-                      std::string tip = {}, ui::Id owner = 0, std::optional<Glyph> icon = {});
+                      std::string tip = {}, ui::Id owner = 0, std::optional<Glyph> icon = {},
+                      std::optional<std::array<Glyph, 2>> thumb_icons = {});
     void advance_switches(Clock::time_point);
     void advance_satellites(Clock::time_point);
     void switch_pager(ui::Id);
@@ -1317,6 +1319,7 @@ struct App : ProjectSession {
     void edit_stage(StageId);
     void stage_panel();
     void stage_editor_close(bool commit);
+    void nudge_stage(int x, int y);
     void stage_group(std::span<const StageId>, bool camera);
     bool directory_groups_available() const;
     void rebuild_directory_groups();
@@ -1670,6 +1673,8 @@ struct App : ProjectSession {
     void pick_filters(Tool, const ProcessSettings&, float, float&);
     bool drag_selection{};
     void move_art(ui::Point, ui::Point, bool from_selection);
+    unsigned move_pitch(ui::Point start, bool from_selection) const;
+    unsigned helper_move_pitch{1};
     ReferenceControls reference_input() const;
 
     Navigation navigation{};
@@ -1823,6 +1828,7 @@ struct App : ProjectSession {
     bool transform_current() const;
     void poll_transform();
     void accept_transform();
+    bool nudge_art(int x, int y);
     void calculate_transform();
     void cancel_transform();
     void set_transform_box(const TransformBox&);
@@ -2022,6 +2028,8 @@ struct App : ProjectSession {
     }
     void drain_input();
     void show_stroke(StrokeQueue::Update, DrawingKey);
+    ui::Picture stroke_picture(const Cached&, std::span<const PreviewPixel>, Rect, std::span<const ReferenceView>);
+    void paint_ink_updates(ui::Painter&, ui::Sampling, bool saved = true);
     std::size_t computed_packets{};
     double stamp_ms{}, inbox_ms{};
     ui::Picture assembled;
@@ -2096,6 +2104,21 @@ struct App : ProjectSession {
     } layer_tiles;
     ui::Picture layer_tile(std::size_t);
     void poll_layer_tiles();
+    struct LayerRead {
+        std::uint64_t serial{};
+        DrawingKey key{};
+        std::uint64_t selection{};
+        std::stop_source stop;
+        std::future<RegionSelection> job;
+        std::function<void()> next;
+        std::string label;
+        std::deque<std::pair<ui::Event, bool>> input;
+    } layer_read;
+    bool defer_layer_input(const ui::Event&, bool shortcut);
+    void read_layer_region(std::size_t layer, std::uint64_t group, bool mask);
+    void poll_layer_region();
+    void pick_mask(ui::Id view, std::size_t layer, std::uint64_t group, bool toggle);
+    std::function<bool(Clock::time_point)> sweep_layer_checks;
     void prefetch_drawings();
     void trim_thumbnails();
     void update_previews();
@@ -2210,7 +2233,63 @@ struct App : ProjectSession {
     void pin_window(ui::Id root);
     void fold(ui::Id node, ui::DockFold);
     void capture_scrolls();
+    StudioLayout workspace_snapshot();
     void remember_layout();
+    ui::MenuItem workspace_menu() const;
+    void workspace_action(std::string_view);
+    void save_workspace(WorkspaceAction, std::string);
+    void workspace_prompt(ui::Rect);
+    void workspace_options(ui::Rect);
+    BarInteraction command_ui;
+    void open_command_bar(BarTarget);
+    void command_palette(ui::Rect);
+    void command_overlay(ui::Rect);
+    void command_editor_items();
+    void index_bar_commands();
+    std::vector<ui::MenuItem> menu_contents();
+    BarInteraction::Choice describe_bar_item(const BarItem&) const;
+    std::optional<BarInteraction::Spot> bar_spot(const BarInteraction::Drag&);
+    void bar_cell(BarInteraction::Rail&, ui::Id, ui::Id, ui::Rect, std::size_t,
+                  std::size_t color = BarInteraction::none);
+    bool command_input(const ui::Event&);
+    void update_bar_controls(Clock::time_point);
+    void command_strip(BarTarget, ui::Id parent, ui::Rect, bool preview = false);
+    ui::Id bar_scroller(BarInteraction::Rail&, ui::Id, ui::Rect, float total);
+    void scroll_commands(ui::Id, float by);
+    void turn_command_bar(ui::Id view);
+    void bar_event(BarTarget, BarInteraction::Cell, BarItem, ui::Id, const ui::Event&, bool enabled = true);
+    void bar_action(BarTarget, std::size_t, const BarItem&, ui::Id);
+    void bar_drop(const BarInteraction::Drag&);
+    void bar_context(BarTarget, std::size_t, ui::Id, ui::Point, std::size_t color = BarInteraction::none);
+    void bar_group(ui::Rect);
+    void bar_add(BarTarget, BarItem);
+    void bar_changed(BarTarget);
+    void bar_preview(ui::Painter&, ui::Rect, const BarItem&, ui::Color, float);
+    void bar_ghost(ui::Painter&, ui::Id);
+    bool can_fill_area() const;
+    struct AreaFill {
+        ProcessSettings settings;
+        unsigned ink{}, custom{};
+        float scroll{};
+        AreaFill() {
+            settings.input = Form::Lasso;
+            settings.output = Output::Fill;
+            settings.closed = ClosedTarget::Colors;
+            settings.tolerance = 26;
+            settings.color_margin = 10;
+            settings.gap = 2;
+            settings.corners = 0;
+            settings.image_border = false;
+            settings.anti_alias = false;
+        }
+    };
+    std::optional<AreaFill> last_fill, fill_dialog;
+    void fill_area(bool advanced);
+    void submit_fill(const AreaFill&, bool advanced);
+    void area_fill_panel(ui::Rect);
+    void selection_commands(ui::Rect);
+    void position_selection_commands();
+    bool dismiss_command_ui();
     void choose_layout(StudioLayout);
     void change_timeline(bool);
     void workspace_dialog(ui::Rect);
@@ -2428,6 +2507,13 @@ struct App : ProjectSession {
     void start_clock();
     void pause_at(std::optional<std::size_t>);
     void motion_stop();
+    struct PlaybackIcons {
+        unsigned frame{};
+        Clock::time_point next{Clock::time_point::max()};
+        std::vector<ui::Id> controls;
+    } paper_loop;
+    void playback_icon(ui::Painter&, ui::Rect, ui::Color, float size, bool action = true) const;
+    void advance_playback_icons(Clock::time_point);
     void motion_tick();
     void motion_start(bool play = true, std::optional<PlaybackPreset> preset = {},
                       std::optional<std::size_t> resume = {});
@@ -2574,8 +2660,7 @@ enum : ui::Id {
     PanelPin = 756,
     PanelSizer = 757,
     PanelOrientation = 758,
-    TimelinePreview = 27901,
-    TimelineEdit = 27902,
+    TimelineMode = 27901,
     TimelineApply = 27903,
     TimelineChoice = 27981,
     TimelineCreate = 27983,

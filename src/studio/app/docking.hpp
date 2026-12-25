@@ -36,6 +36,7 @@ struct DockDrag {
     bool moved{}, copy{};
     std::chrono::steady_clock::time_point since{};
 };
+enum class WorkspaceAction { Panels, Switch, Create, Rename, Remove, Reset, Options, Update, Reload, Auto };
 struct DockUI {
     StudioLayout layout;
     Layouts saved;
@@ -49,8 +50,11 @@ struct DockUI {
     std::map<ui::Id, ui::Rect> detached;  // relative to the main window
     ui::Rect host{};
     std::set<ui::Id> expanded;
-    bool manager{}, confirm_delete{}, changed{}, replaced{};
-    std::string choice, name;
+    bool manager{}, changed{}, replaced{};
+    WorkspaceAction workspace_action{WorkspaceAction::Panels};
+    std::string name;
+    WorkspaceRead reading;
+    std::optional<std::string> pending_workspace;
     Panel add_kind{Panel::Properties};
     std::size_t placement{};
     std::optional<ui::Id> control(ui::Id view, ui::Id local) const;

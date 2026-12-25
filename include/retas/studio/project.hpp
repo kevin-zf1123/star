@@ -276,11 +276,13 @@ struct WrittenDrawing {
     std::shared_ptr<const Bytes> ink;
     NativePreviewOptions preview;
     std::shared_ptr<const PictureEdit> picture;
+    std::shared_ptr<ProjectMetadata> clock_metadata;
 };
 struct WrittenSheet {
     std::filesystem::path path;
     std::unique_ptr<ScoreDocument> snapshot;
     Bytes bytes;
+    std::shared_ptr<ProjectMetadata> clock_metadata;
 };
 enum class ExpressionColor : std::uint8_t { Color, Gray, Monochrome };
 enum class PaperTemplate : std::uint8_t { Blank, SketchAndInk, AnimationLines };
@@ -521,6 +523,9 @@ class Project {
     OpenOptions options_;
     MediaTimeline media_;
     ProjectMetadata metadata_;
+    ProjectMetadata timed_metadata() const;
+    std::shared_ptr<ProjectMetadata> member_time(const std::filesystem::path&) const;
+    void accept_time(std::shared_ptr<ProjectMetadata>);
     DrawingId active_{};
     struct Binding {
         ScoreBank bank;

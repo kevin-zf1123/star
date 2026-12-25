@@ -30,6 +30,7 @@ class StarPackage final {
     static Fingerprint fingerprint(const fs::path&);
     void check_file() const;
     void publish_locked(const fs::path&, std::span<const fs::path>, bool);
+    void publish_member(const fs::path& overlay, ProjectMetadata* clock);
 
 public:
     ~StarPackage();
@@ -48,7 +49,7 @@ public:
     // publication lock. Existing compressed members are copied verbatim.
     void publish(const fs::path& overlay, std::span<const fs::path> removed = {}, bool replace_current = false);
     void write_drawing(WrittenDrawing&, const Bytes* prior_ink);
-    void put(const fs::path& member, std::span<const std::uint8_t> contents);
+    void put(const fs::path& member, std::span<const std::uint8_t> contents, ProjectMetadata* clock = nullptr);
     void put_matching(const fs::path& member, std::span<const std::uint8_t> contents, const Bytes* before);
 };
 }  // namespace retas::studio

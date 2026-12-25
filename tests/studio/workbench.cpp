@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "peg_paper.hpp"
 #include "../../src/tools/layer_actions.hpp"
 #include "film_catalog.hpp"
 #include "filter_editor.hpp"
@@ -3853,9 +3854,14 @@ struct Run {
         a.set_timeline_edit(false);
         layout();
         auto mode = [&](bool edit) {
-            auto control = a.panels.control(time, edit ? TimelineEdit : TimelinePreview);
-            require(control.has_value(), "missing direct timeline mode switch");
-            click(*control, Device::Mouse);
+            const auto control = a.panels.control(time, TimelineMode);
+            require(control && s().get(*control).selected == a.timing_edit && s().bounds(*control).w <= 52,
+                    "timeline mode is not a compact binary switch");
+            const auto at = s().bounds(*control);
+            if (a.timing_edit != edit)
+                click(*control, Device::Mouse);
+            require(s().bounds(*a.panels.control(time, TimelineMode)) == at,
+                    "switching modes moved the timeline control");
             require(a.timing_edit == edit, "timeline mode switch did not update");
         };
         auto previous = p.stage();
@@ -4198,6 +4204,129 @@ struct Run {
         a.set_timeline_edit(editing);
         layout();
     }
+    void light_stroke_pixels() {
+        stage = "stable light-table sampling through live and committed tiles";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.hide_panels = true;
+        ui::Offscreen gpu;
+        for (bool camera : {false, true}) {
+            CutSpec spec;
+            spec.width = 375;
+            spec.height = 240;
+            spec.frames = 12;
+            spec.drawings = 2;
+            spec.hold = 1;
+            spec.vector = camera;
+            auto next = Project::create_cut(spec);
+            next.seek(animation, 0, 0);
+            auto& subject = *next.drawings()[1].document;
+            auto reference = make_layer(subject.data.base, {});
+            for (int y = 4; y < 238; ++y)
+                for (int x = 4; x < 368; ++x)
+                    if ((x + 3 * y) % 7 < 2 || x % 17 == 0 || y % 13 < 2)
+                        reference.planes[0].raster->set_pixel(x, y, Pixel::rgba8(10, 50, y * 9 % 256, 210));
+            subject.insert_layer(0, std::move(reference), "Diagonal reference");
+            if (camera) {
+                TimelineStage tree;
+                StageNode node;
+                node.title = "A";
+                auto lane = tree.add(node);
+                auto lens = tree.group(std::array{lane}, "Camera", 255, 174);
+                auto& motion = tree.find(lens)->motion;
+                motion[StageAxis::PositionX].base = 170;
+                motion[StageAxis::PositionY].base = 122;
+                motion[StageAxis::Angle].base = 13;
+                motion[StageAxis::Scale].base = 89;
+                next.set_stage(tree);
+            }
+            a.load(std::move(next));
+            a.preferences_.all_tracks = true;
+            a.motion_selection = {};
+            a.seek(0);
+            a.reset_view();
+            const auto id = a.project.drawings()[1].id;
+            a.add_reference(id, ReferenceScope::Drawing);
+            auto row = *a.project.reference_info(id, ReferenceScope::Drawing);
+            row.pose = {1.12, .23, 14.9, -39.36};
+            row.opacity = 84;
+            a.project.table_opacity(100);
+            a.light_hidden = false;
+            a.angle = 13;
+            a.zoom = .27;
+            layout();
+            a.request(id, true);
+            a.request(a.project.active_id(), true);
+            wait_for_drawings();
+            s().invalidate();
+            s().paint();
+            if (camera) {
+                a.prefetch_motion(false);
+                if (a.warming.valid())
+                    a.warming.wait();
+                a.finish_exposures();
+                a.update_canvas_exposure();
+                require(a.projected_canvas && a.canvas_exposure && a.canvas_exposure->image,
+                        "camera exposure was not ready for the patch test");
+            }
+            auto& c = a.cache.at(a.project.active_id());
+            auto display = [&] {
+                ui::Frame f;
+                f.viewport = s().viewport();
+                f.damage = {f.viewport};
+                ui::Painter p(f, f.viewport);
+                p.box(f.viewport, ui::Color::rgb(0x45455f));
+                a.paint(p, f.viewport);
+                return gpu.render(f, 1);
+            };
+            for (bool multiply : {false, true}) {
+                row.multiply = multiply;
+                a.project.configure_reference(row);
+                a.cancel();
+                auto idle = display();
+                auto active = a.references();
+                require(std::ranges::any_of(active, [&](auto& r) { return r.owner.id == id && r.pose == row.pose; }),
+                        "missing rotated, scaled light-table reference");
+                for (bool tiled : {true, false}) {
+                    for (bool changed : {false, true}) {
+                        a.cancel(false);
+                        StrokeQueue::Update result;
+                        result.received = Clock::now();
+                        auto& update = result.patch.emplace();
+                        update.area = {42, 51, 158, 112};
+                        for (int y = 51; y < 163; ++y)
+                            for (int x = 42; x < 200; ++x)
+                                update.pixels.push_back(changed && y == 102 && x > 115 && x < 161
+                                                            ? PreviewPixel{65, 33, 211, 255}
+                                                            : c.pixels.at(y * 375 + x));
+                        if (tiled)
+                            update.tiles[{0, 0}] =
+                                std::make_shared<TilePatch>(TilePatch{update.area, std::move(update.pixels)});
+                        a.show_stroke(std::move(result), a.project.key(a.project.active_id()));
+                        auto image = display();
+                        auto k = a.paper.w / 375;
+                        auto modified =
+                            a.paper_transform.bounds({a.paper.x + 114 * k, a.paper.y + 100 * k, 50 * k, 5 * k})
+                                .inset(-2.f);
+                        std::size_t delta = 0;
+                        for (std::size_t i = 0; i < image->rgba.size(); i += 4) {
+                            if (std::equal(image->rgba.begin() + i, image->rgba.begin() + i + 4,
+                                           idle->rgba.begin() + i))
+                                continue;
+                            ++delta;
+                            require(changed &&
+                                        modified.contains({float(i / 4 % image->width), float(i / 4 / image->width)}),
+                                    "unmodified paper flickered under a new stroke");
+                        }
+                        require((delta > 0) == changed, "new active ink never reached the compositor");
+                    }
+                }
+            }
+            a.cancel();
+        }
+        a.hide_panels = false;
+        a.reset_view();
+    }
     void camera_drawing() {
         stage = "draw through a moving camera on the fixed workspace paper";
         using enum StageAxis;
@@ -4372,6 +4501,91 @@ struct Run {
         auto gate = s().bounds(StageGate);
         wait_for_drawings();
         image("camera-new");
+        auto nudge = [&](StageId target) {
+            auto old = edit.draft;
+            const auto channel = edit.channel;
+            edit.target = target;
+            auto& node = *edit.draft.find(target);
+            node.motion[StageAxis::PositionX].base = 1.5;
+            node.motion[StageAxis::PositionY].base = .5;
+            s().focus(0);
+            auto before = edit.history.size();
+            ui::Event arrow{Input::KeyDown, Device::Keyboard};
+            arrow.key = Key::Down;
+            require(s().dispatch(arrow) && node.motion[StageAxis::PositionX].at(edit.cursor) == 1.5 &&
+                        node.motion[StageAxis::PositionY].at(edit.cursor) == 1 && edit.history.size() == before + 1,
+                    "stage modal ignored the arrow or changed both axes");
+            arrow.repeat = true;
+            s().dispatch(arrow);
+            require(node.motion[StageAxis::PositionY].at(edit.cursor) == 2 &&
+                        !node.motion[StageAxis::PositionX].find(edit.cursor),
+                    "repeated arrow did not follow the active stage axis");
+            edit.draft = std::move(old);
+            edit.history.resize(before);
+            edit.target = camera;
+            edit.channel = channel;
+            edit.selected.reset();
+            layout();
+        };
+        nudge(camera);
+        nudge(track0);
+        auto align = [&](StageId target, bool camera_node) {
+            const auto active_tree = a.project.stage();
+            auto original = edit.draft;
+            const auto current = edit.cursor;
+            const auto count = edit.history.size();
+            edit.target = target;
+            auto& n = *edit.draft.find(target);
+            if (camera_node) {
+                n.width = 125;
+                n.height = 87;
+                n.motion[StageAxis::PivotX].base = 62.5;
+                n.motion[StageAxis::PivotY].base = 43.5;
+            } else
+                n.motion.uniform = false;
+            n.motion[StageAxis::PositionX].base = 18.75;
+            n.motion[StageAxis::PositionY].base = 33.25;
+            n.motion[StageAxis::Scale].base = 61;
+            n.motion[StageAxis::ScaleY].base = 73;
+            n.motion[StageAxis::Angle].base = 26;
+            n.motion[StageAxis::Opacity].base = 74;
+            n.motion[StageAxis::PositionX].set({12, 44, Interpolation::Linear});
+            const auto prior = edit.draft;
+            layout();
+            const auto scroll = s().bounds(StagePose);
+            const auto bottom = s().bounds(StageValue + 72);
+            const auto size = bottom.y + bottom.h - scroll.y + s().scroll_y(StagePose) + 6;
+            s().set_vertical_scroll(StagePose, size, size);
+            image(camera_node ? "camera-grid" : "track-grid");
+            for (unsigned i = 0; i < 9; ++i) {
+                s().set_vertical_scroll(StagePose, size, size);
+                click(StageValue + 64 + i, i % 2 ? Device::Touch : Device::Pen);
+                auto& aligned = *edit.draft.find(target);
+                const auto t = aligned.transform(current);
+                const auto expected =
+                    paper_offset(PaperAnchor(i), 320, 180, camera_node ? 125 : 320, camera_node ? 87 : 180);
+                const auto pt = t.map({});
+                require(std::hypot(pt.x - expected[0], pt.y - expected[1]) < .001 &&
+                            aligned.motion[StageAxis::Scale].at(current) == 100 &&
+                            (camera_node || aligned.motion[StageAxis::ScaleY].at(current) == 100) &&
+                            aligned.motion[StageAxis::Angle].at(current) == 0 &&
+                            aligned.motion[StageAxis::Opacity].at(current) == 74 &&
+                            aligned.motion[StageAxis::PositionX].at(12) == 44 && edit.history.size() == count + 1 &&
+                            a.project.stage() == active_tree && s().get(StageValue + 64 + i).selected,
+                        "quick alignment missed the logical paper or mutated another frame");
+                click(StageRevert);
+                require(edit.draft == prior && edit.history.size() == count, "quick alignment split the undo");
+            }
+            edit.redo.clear();
+            edit.draft = std::move(original);
+            edit.target = camera;
+            edit.selected.reset();
+            edit.scroll = 0;
+            s().set_vertical_scroll(StagePose, size, 0);
+            layout();
+        };
+        align(camera, true);
+        align(track0, false);
         click(StageKey);
         auto slider = s().bounds(StageFrame);
         auto last = P{slider.x + slider.w - 4, slider.y + slider.h * .5f};
@@ -4820,7 +5034,8 @@ struct Run {
         require(!a.liquid.menu && a.liquid.fold_edges && a.liquid.poses.at(view).submerged > .95f,
                 "Tab did not hide the menu and edge orb together");
         auto& pose = a.liquid.poses.at(view);
-        require(pose.contour.count > 1 && pose.contour.bounds().w < r, "edge contour remained a detached circle");
+        require(pose.contour.bounds().w < r && pose.contour.bounds().h > 2 * r,
+                "edge contour remained a detached circle");
         image("edge-tucked");
         const auto edge_point = P{a.liquid.walls.x + 2, pose.anchor.y};
         pointer(Input::Move, Device::Mouse, edge_point);
@@ -4970,6 +5185,554 @@ struct Run {
         key(Key::Tab);
         a.preferences_.liquid.reduce_motion = reduce;
         a.set_compact(false);
+        layout();
+    }
+    void command_bars() {
+        stage = "editable command bars and selection fills";
+        auto old = a.panels.layout;
+        const auto v = s().viewport();
+        auto saved = a.preferences_.physical_width;
+        auto saved_profile = a.panels.saved;
+        const auto previous_settings = a.opts.settings;
+        a.opts.settings = tmp / "command-bars.json";
+        a.panels.saved = {};
+        a.load(Project::create(360, 240, 144, 1, false));
+        a.set_compact(false, false);
+        a.choose_layout(StudioLayout::standard());
+        s().resize(1500, 960);
+        auto& doc = *a.project.active().document;
+        const auto area = rectangle_selection({90, 70, 128, 98});
+        doc.region_selection = area;
+        a.ink_index = 0;
+        a.set_color(0x184da7);
+        layout();
+        wait_for_drawings();
+        layout();
+        auto bar = [&](BarTarget target, bool preview = false, bool group = false) -> BarInteraction::Rail {
+            for (auto& rail : a.command_ui.rails)
+                if (rail.target == target && rail.preview == preview && rail.group == group)
+                    return rail;
+            throw std::runtime_error("command strip missing: " + std::to_string(int(target)));
+        };
+        auto widget = [&](BarTarget target, std::size_t index, bool preview = false) {
+            for (auto c : bar(target, preview).cells)
+                if (c.index == index)
+                    return c.widget;
+            throw std::runtime_error("command outside visible range " + std::to_string(index));
+        };
+        auto locate = [&](BarTarget target, std::string key) {
+            auto& list = a.panels.layout.bars.get(target);
+            auto i = std::ranges::find(list, key, &BarItem::action);
+            require(i != list.end(), "action missing");
+            return widget(target, std::size_t(i - list.begin()));
+        };
+        constexpr auto main = BarTarget::Main, selection = BarTarget::Selection;
+        auto contents = [&](BarTarget t = BarTarget::Main) { return a.panels.layout.bars.get(t); };
+        auto pixel = [&](int x, int y) { return doc.data.active_plane()->raster->pixel(x, y); };
+        auto value = [&](Id id, double n) {
+            s().set_value(id, n);
+            auto fn = s().get(id).on_event;
+            fn(s(), id, ui::Event{Input::Change});
+            if (a.rebuild)
+                layout();
+        };
+        auto point = [&](Id id) { return center(s().bounds(id)); };
+        auto drag = [&](Id id, P to, unsigned mods = 0, Device device = Device::Mouse, bool hold = false,
+                        bool cancel = false) {
+            auto from = point(id);
+            require(s().hit(from) == id, "could not press command");
+            auto event = [&](Input type, P pos) {
+                ui::Event e{type, device, 77};
+                e.position = pos;
+                e.button = 1;
+                e.modifiers = mods;
+                s().dispatch(e);
+            };
+            event(Input::Down, from);
+            if (hold) {
+                auto now = Clock::now();
+                a.update_bar_controls(now + 350ms);
+                require(a.command_ui.drag && !a.command_ui.drag->armed, "touch moved a command before the hold");
+                a.update_bar_controls(now + 430ms);
+                a.update_bar_controls(now + 514ms);
+                require(a.command_ui.drag && a.command_ui.drag->armed && a.command_ui.lift > 0,
+                        "hold did not lift the toolbar control");
+                image("command-lift");
+            }
+            event(Input::Move, to);
+            event(cancel ? Input::Cancel : Input::Up, to);
+            settle_ink();
+            if (a.rebuild)
+                layout();
+        };
+#ifdef __APPLE__
+        constexpr auto mod = ui::Command;
+#else
+        constexpr auto mod = ui::Control;
+#endif
+        require(s().contains(41135) && s().get(41135).visible && a.can_fill_area(), "no toolbar for selection");
+        require(a.command_ui.actions.contains("EDIT_FILL_AREA") && a.command_ui.actions.contains("EDIT_ADVANCED_FILL"),
+                "missing fill commands in Edit");
+        image("selection-launcher");
+        const auto original = s().bounds(41135);
+        const auto pos = point(41137);
+        drag(41137, {pos.x - 70, pos.y - 21}, 0, Device::Touch);
+        require(s().bounds(41135).x < original.x - 40 && s().bounds(41135).y < original.y - 12,
+                "selection bar did not follow its grip");
+        auto off = a.command_ui.launcher.offset;
+        a.pan.x += 21;
+        a.position_paper(a.canvas_view);
+        a.update_bar_controls(Clock::now());
+        require(a.command_ui.launcher.offset == off && s().bounds(41135).x > original.x - 68,
+                "selection bar ignored the view transform");
+        click(locate(selection, "EDIT_FILL_AREA"), Device::Mouse);
+        require(pixel(113, 110) == Pixel::rgba8(0x18, 0x4d, 0xa7) && !pixel(8, 8).a && doc.region_selection == area,
+                "direct fill from selection launcher failed");
+        a.menu_action("EDIT_UNDO");
+        layout();
+        require(!pixel(113, 110).a && doc.region_selection == area, "command fill did not undo as one step");
+        click(locate(selection, "EDIT_ADVANCED_FILL"));
+        require(a.fill_dialog && s().modal() == Dlg && !s().get(41319).enabled && !s().get(41322).enabled &&
+                    s().get(41312).items.size() == 7,
+                "advanced fill initial controls");
+        click(41318);
+        click(41321);
+        require(s().get(41319).enabled && s().get(41322).enabled && s().get(41312).items.size() == 10 &&
+                    s().get(41330).enabled && s().get(41329).enabled,
+                "closed and multiple-reference settings did not enable");
+        value(41322, 2);
+        value(41319, 5);
+        value(41317, 1);
+        click(41324);
+        click(41325);
+        require(a.fill_dialog->settings.source == FillSource::Selected && a.fill_dialog->settings.omit_text &&
+                    a.fill_dialog->settings.omit_balloons && a.fill_dialog->settings.gap == 5,
+                "multiple references not bound");
+        image("advanced-fill");
+        click(41331);
+        require(!a.fill_dialog && !a.last_fill && !pixel(113, 110).a, "cancel applied a fill or saved the draft");
+        a.menu_action("EDIT_ADVANCED_FILL");
+        layout();
+        a.ink_colors[1] = 0x54c826;
+        click(41305);
+        value(41308, 50);
+        click(41332);
+        require(!a.fill_dialog && a.last_fill && a.last_fill->ink == 1 &&
+                    pixel(113, 110) == Pixel::rgba8(84, 200, 38, 128) && !pixel(5, 5).a && doc.region_selection == area,
+                "secondary color or opacity lost at dispatch");
+        a.menu_action("EDIT_ADVANCED_FILL");
+        layout();
+        click(41306);
+        require(!s().get(41310).enabled && int(s().get(41308).value) == 50, "transparent mode lost last settings");
+        click(41332);
+        require(pixel(113, 110).a == 64 * 257, "transparent fill failed to erase at requested opacity");
+        a.menu_action("EDIT_UNDO");
+        layout();
+        a.menu_action("EDIT_UNDO");
+        layout();
+        const auto original_main = contents(), original_selection = contents(selection);
+        click(41121);
+        require(a.command_ui.editor && a.command_ui.editor->bar == selection && !s().modal() &&
+                    std::ranges::any_of(a.command_ui.choices,
+                                        [](const auto& choice) { return choice.value.action == "EDIT_FILL_AREA"; }),
+                "selection bar settings or catalog");
+        click(41131);
+        click(41132);
+        require(contents(selection).size() == original_selection.size() + 2 && contents() == original_main,
+                "selection settings modified main commands");
+        click(41139);
+        click(41126);
+        require(contents(selection) == original_selection, "selection reset");
+        click(locate(selection, "EDIT_DESELECT"));
+        require(!s().contains(41135) && !doc.region_selection.active(), "deselect did not dismiss the launcher");
+        a.menu_action("STUDIO_COMMAND_BAR");
+        layout();
+        require(a.command_ui.editor && a.command_ui.editor->bar == main && !a.command_ui.choices.empty(),
+                "main command catalog missing");
+        for (std::size_t i = 0; i < 6; ++i)
+            require(std::ranges::any_of(a.command_ui.choices, [&](auto& entry) { return entry.category == i; }),
+                    "missing command category");
+        image("command-catalog");
+        auto search_for = [&](std::string text) {
+            s().set_text(41125, text);
+            auto f = s().get(41125).on_event;
+            f(s(), 41125, {Input::Change});
+            layout();
+            auto r = s().bounds(41124);
+            auto id = s().hit({r.x + 38, r.y + 47});
+            if (!id || id == 41124 || s().get(id).accessible_name.empty())
+                throw std::runtime_error("command search returned no tile");
+            return id;
+        };
+        auto tile = search_for("EDIT_FILL_AREA");
+        require(s().get(tile).accessible_name == tr("fillArea.simple"), "wrong tile");
+        auto before = [&](Id id) {
+            auto b = s().bounds(id);
+            return P{b.x + 3, b.y + b.h / 2};
+        };
+        drag(tile, before(widget(main, 0)));
+        require(contents().size() == original_main.size() + 1 && contents()[0].action == "EDIT_FILL_AREA",
+                "catalog drag did not insert a command at the live bar");
+        tile = search_for("EDIT_FILL_AREA");
+        click(tile);
+        require(contents()[0] == contents()[1], "duplicate commands were collapsed");
+        drag(41131, before(widget(main, 1)));
+        require(contents()[1].kind == BarKind::Divider, "could not drag in a separator");
+        drag(41132, before(widget(main, 0)));
+        require(contents().front() == BarItem::ink(0x184da7), "dragging the active drawing color failed");
+        a.set_color(0xe74a24);
+        layout();
+        drag(41132, point(widget(main, 0)));
+        require(contents()[0].colors == std::vector<unsigned>{0x184da7, 0xe74a24},
+                "dropping on the swatch did not group colors");
+        click(41126);
+        click(widget(main, 0));
+        require(a.command_ui.group && bar(main, false, true).cells.size() == 2, "missing color menu");
+        image("color-group");
+        click(bar(main, false, true).cells[0].widget);
+        require(a.ink_colors[a.ink_index] == 0x184da7 && !a.command_ui.group, "group color was not selected");
+        click(widget(main, 0));
+        drag(bar(main, false, true).cells[1].widget, before(widget(main, 1)), mod);
+        require(contents()[0] == BarItem::ink(0x184da7) && contents()[1] == BarItem::ink(0xe74a24),
+                "could not extract individual color");
+        auto saved_bar = contents();
+        drag(widget(main, 1), before(widget(main, 0)));
+        require(contents() == saved_bar, "unmodified mouse drag rearranged the bar");
+        a.scroll_commands(bar(main).host, -bar(main).offset);
+        drag(widget(main, 1), before(widget(main, 0)), mod, Device::Mouse, false, true);
+        require(contents() == saved_bar, "cancelled reorder changed commands");
+        drag(widget(main, 1), before(widget(main, 0)), mod);
+        require(contents()[0] == saved_bar[1] && contents()[1] == saved_bar[0], "command-drag failed to reorder");
+        auto outside = point(Canvas);
+        drag(widget(main, 1), outside, 0, Device::Touch);
+        require(contents().size() == saved_bar.size(), "ordinary touch drag removed a command");
+        drag(widget(main, 1), outside, 0, Device::Touch, true);
+        require(contents().size() == saved_bar.size() - 1 && contents()[0] == saved_bar[1], "hold and remove failed");
+        drag(widget(main, 2), outside, mod);
+        require(contents()[1].action == "EDIT_FILL_AREA" && contents()[1] == contents()[2],
+                "separator removed a neighboring command");
+        require(a.ink_colors[a.ink_index] == 0x184da7, "reordering swatches selected a color");
+        click(widget(main, 0));
+        require(a.ink_colors[a.ink_index] == 0xe74a24, "extracted swatch lost its original value");
+        doc.region_selection = area;
+        layout();
+        click(widget(main, 2));
+        require(pixel(90, 70) == Pixel::rgba8(0xe7, 0x4a, 0x24), "a duplicate command lost its independent button");
+        a.menu_action("STUDIO_SELECTION_BAR");
+        layout();
+        require(!s().contains(41135) && doc.region_selection.active(), "hiding selection bar cleared selection");
+        a.remember_layout();
+        auto round = Layouts::read(a.opts.settings);
+        require(round.session && round.session->bars == a.panels.layout.bars && !round.session->bars.show_selection,
+                "command bar did not survive workspace save and reopen");
+        a.menu_action("STUDIO_SELECTION_BAR");
+        layout();
+        a.set_compact(true, false);
+        layout();
+        require(s().contains(41135), "compact mode lost selection launcher");
+        image("selection-compact");
+        a.set_compact(false, false);
+        stage = "command bars retain every item when narrow or vertical";
+        const auto view = a.panels.layout.first(Panel::Commands);
+        std::vector<BarItem> many;
+        for (unsigned i = 1; i <= 42; ++i)
+            many.push_back(BarItem::ink(0x802525 + i * 2));
+        a.panels.layout.bars.main = many;
+        a.panels.layout.panels.at(view).scroll = 0;
+        layout();
+        auto wheel = [&](Id host, P delta, bool touchpad = false) {
+            ui::Event event{touchpad ? Input::Pan : Input::Wheel, touchpad ? Device::Trackpad : Device::Mouse};
+            event.position = center(s().bounds(host));
+            event.wheel = delta;
+            s().dispatch(event);
+        };
+        auto first = bar(main);
+        require(first.limit > 0 && first.cells.size() == many.size() && !first.vertical && first.offset == 0,
+                "narrow command bar discarded actions");
+        auto at = point(first.cells[3].widget);
+        wheel(first.host, {0, -2});
+        auto s1 = bar(main);
+        require(s1.offset == 2 * s1.step && point(first.cells[3].widget).x == at.x - s1.offset,
+                "wheel did not move horizontal bar continuously");
+        wheel(first.host, {-13.5f, 0}, true);
+        require(bar(main).offset == s1.offset + 13.5f, "precision pan discarded the fractional part");
+        auto drag_start = point(first.cells[9].widget);
+        const auto ink = a.ink_colors;
+        drag(first.cells[9].widget, {drag_start.x - 56, drag_start.y}, 0, Device::Touch);
+        require(bar(main).offset == s1.offset + 69.5f && contents() == many && a.ink_colors == ink && !s().captured(),
+                "touch scroll invoked or moved a command");
+        wheel(first.host, {-999, 0});
+        auto from = point(first.cells[0].widget);
+        auto edge = s().bounds(first.host);
+        P to{edge.x + edge.w - 1, edge.y + edge.h / 2};
+        auto reorder = [&](Input type, P point) {
+            ui::Event e{type, Device::Mouse, 42};
+            e.position = point;
+            e.modifiers = mod;
+            e.button = 1;
+            s().dispatch(e);
+        };
+        reorder(Input::Down, from);
+        reorder(Input::Move, to);
+        auto clock = Clock::now();
+        for (int k = 0; k < 80; ++k)
+            a.update_bar_controls(clock + 40ms * k);
+        require(a.command_ui.drag && s().captured() && bar(main).offset > 400,
+                "edge scroll cancelled the drag when its source left the viewport");
+        reorder(Input::Cancel, to);
+        require(!s().captured() && !a.command_ui.drag && contents() == many,
+                "displaced command survived a cancelled drag");
+        wheel(first.host, {-1000, 0});
+        reorder(Input::Down, from);
+        reorder(Input::Move, to);
+        clock = Clock::now();
+        for (int k = 0; k < 180; ++k)
+            a.update_bar_controls(clock + 40ms * k);
+        require(bar(main).offset == bar(main).limit && a.command_ui.drag,
+                "edge did not reach the final insertion point");
+        reorder(Input::Up, to);
+        require(!s().captured() && !a.command_ui.drag && contents().back() == many.front() &&
+                    contents().front() == many[1],
+                "release after edge scroll did not put the first item last");
+        a.panels.layout.bars.main = many;
+        layout();
+        first = bar(main);
+        wheel(first.host, {999, 0});
+        require(bar(main).offset == bar(main).limit, "right scroll did not reach final command");
+        click(first.cells.back().widget);
+        require(a.ink_colors[a.ink_index] == many.back().colors[0], "last scrolled control is unreachable");
+        click(a.panels.menus.at(view));
+        click(776);
+        require(a.panels.layout.panels.at(view).vertical && bar(main).vertical &&
+                    a.panels.layout.minimum(view).x < a.panels.layout.minimum(view).y &&
+                    bar(main).cells.size() == many.size(),
+                "vertical placement lost commands");
+        auto column = bar(main);
+        wheel(column.host, {0, 999});
+        require(bar(main).offset == 0 && point(column.cells[1].widget).y > point(column.cells[0].widget).y,
+                "vertical wheel did not reach beginning of list");
+        auto top = point(column.cells.front().widget);
+        wheel(column.host, {0, -15.5f}, true);
+        require(bar(main).offset == 15.5f && point(column.cells.front().widget).y == top.y - 15.5f,
+                "trackpad did not scroll vertical strip");
+        wheel(column.host, {0, 10});
+        image("commands-vertical");
+        auto lower = s().bounds(column.cells[2].widget);
+        drag(column.cells[0].widget, {lower.x + lower.w / 2, lower.y + lower.h - 3}, mod);
+        require(contents()[2] == many[0] && contents()[0] == many[1],
+                "vertical command insertion used horizontal coordinates");
+        wheel(bar(main).host, {0, -1});
+        a.remember_layout();
+        auto again = Layouts::read(a.opts.settings);
+        require(again.session && again.session->panels.at(view).vertical &&
+                    again.session->panels.at(view).scroll == bar(main).offset &&
+                    again.session->bars == a.panels.layout.bars,
+                "vertical orientation or scroll not retained");
+        a.position_panel(view, 0);
+        layout();
+        require(bar(main).vertical && s().bounds(bar(main).host).h > s().bounds(bar(main).host).w,
+                "floating command bar lost its orientation");
+        a.turn_command_bar(view);
+        layout();
+        require(!bar(main).vertical && s().bounds(bar(main).host).w > s().bounds(bar(main).host).h,
+                "rotating a floating command bar did not swap dimensions");
+        a.set_compact(true, false);
+        a.liquid.menu = true;
+        layout();
+        require(bar(main).cells.size() == many.size() && s().contains(LiquidExit),
+                "compact menu ignored the configured controls or hid the exit");
+        a.panels.layout.bars.main.reset();
+        s().resize(540, 720);
+        layout();
+        auto top_rail = bar(main);
+        require(top_rail.fixed && top_rail.limit > 0 && s().contains(14814) && s().contains(CompactExport) &&
+                    s().contains(25808),
+                "compact menu dropped actions on a narrow screen");
+        wheel(top_rail.host, {0, -500});
+        require(bar(main).offset == bar(main).limit, "compact command row did not scroll");
+        image("commands-narrow");
+        click(110);
+        require(!a.liquid.menu, "retract lost its fixed position");
+        a.set_compact(false, false);
+        a.last_fill.reset();
+        a.preferences_.physical_width = a.options.physical_width = saved;
+        a.opts.settings = previous_settings;
+        a.panels.saved = saved_profile;
+        a.choose_layout(std::move(old));
+        s().resize(v.w, v.h);
+        layout();
+    }
+    void live_workspaces() {
+        stage = "active workspaces, switching before persistence and isolated edits";
+        const auto previous_settings = a.opts.settings;
+        const auto initial = a.panels.saved;
+        const auto path = tmp / "live-workspaces.json";
+        auto previous = a.panels.layout;
+        a.set_compact(false, false);
+        a.load(cut());
+        a.opts.settings = path;
+        a.panels.saved = {};
+        a.edits.select_workspace({});
+        auto start = StudioLayout::standard();
+        start.rulers = false;
+        start.tabs = false;
+        a.choose_layout(std::move(start));
+        layout();
+        const auto drawing = a.project.key(a.project.active_id());
+        auto current = [&](std::string name) {
+            auto items = a.workspace_menu().children;
+            auto it = std::ranges::find(items, "WORKSPACE/use/" + name, &ui::MenuItem::action);
+            require(it != items.end() && it->selected &&
+                        std::ranges::count_if(items,
+                                              [](const auto& item) {
+                                                  return item.action.starts_with("WORKSPACE/use/") && item.selected;
+                                              }) == 1,
+                    "workspace menu lost the active check");
+        };
+        auto run = [&](std::string cmd) {
+            a.menu_action("WORKSPACE/" + cmd);
+            layout();
+        };
+        auto name = [&](std::string text) {
+            require(a.panels.manager && s().contains(803), "no workspace name prompt");
+            s().set_text(803, text);
+            s().get(803).on_event(s(), 803, ui::Event{Input::Change});
+            click(804);
+        };
+        current("");
+        run("create");
+        image("workspace-register", 2);
+        name("  Drawing  ");
+        current("Drawing");
+        a.open_workspace();
+        layout();
+        click(808);
+        click(791);
+        auto now = Clock::now();
+        a.update_hands(now);
+        a.update_hands(now + 1s);
+        auto saved = Layouts::read(path);
+        require(saved.selected == "Drawing" && saved.named.at("Drawing").tabs && saved.base && !saved.base->tabs &&
+                    !saved.named.at("Drawing").rulers,
+                "idle save did not update the active named workspace");
+        run("create");
+        name("Review / 参考");
+        current("Review / 参考");
+        a.open_workspace();
+        layout();
+        click(810);
+        click(791);
+        run("use/Drawing");
+        require(a.panels.layout.tabs && !a.panels.layout.rulers, "switch leaked the outgoing configuration");
+        run("use/Review / 参考");
+        require(a.panels.layout.tabs && a.panels.layout.rulers, "switch dropped a just-finished panel change");
+        run("rename");
+        name("Drawing");
+        require(a.panels.manager && a.panels.saved.named.size() == 2, "duplicate name overwrote a layout");
+        name("Review");
+        current("Review");
+        saved = Layouts::read(path);
+        require(saved.selected == "Review" && saved.session && saved.session->rulers &&
+                    !saved.named.contains("Review / 参考") && saved.named.at("Review").rulers,
+                "new name or active configuration did not survive reopen");
+        run("remove");
+        click(807);
+        current("Review");
+        run("remove");
+        click(804);
+        current("");
+        require(!a.panels.saved.named.contains("Review") && !a.panels.layout.tabs && !a.panels.layout.rulers,
+                "removal lost the separate default workspace");
+        run("use/Drawing");
+        current("Drawing");
+        require(a.panels.layout.tabs && !a.panels.layout.rulers && a.project.current(drawing),
+                "workspace changes damaged the drawing or the other workspace");
+        const bool original_unit = a.preferences_.physical_width;
+        run("auto");
+        require(!a.panels.saved.automatic && !Layouts::read(path).automatic, "manual mode did not persist");
+        a.panels.layout.rulers = true;
+        a.panels.layout.bars.selection = BarItems{BarItem::ink(0xdeab51)};
+        a.panels.changed = true;
+        a.remember_layout();
+        saved = Layouts::read(path);
+        require(!saved.named.at("Drawing").rulers && !saved.named.at("Drawing").bars.selection &&
+                    a.panels.layout.bars.selection && a.panels.layout.rulers,
+                "manual mode overwrote a registered workspace");
+        run("use/");
+        run("use/Drawing");
+        require(!a.panels.layout.rulers && !a.panels.layout.bars.selection, "switch preserved unsaved manual edits");
+        BarItem swatch = BarItem::ink(0xdeab51);
+        swatch.colors.push_back(0x123456);
+        swatch.active = 1;
+        a.panels.layout.bars.selection = BarItems{swatch, swatch, BarItem::divider()};
+        a.options.physical_width = a.preferences_.physical_width = !original_unit;
+        run("update");
+        auto chosen = a.panels.layout.bars;
+        saved = Layouts::read(path);
+        require(saved.selected == "Drawing" && saved.named.at("Drawing").bars == chosen &&
+                    saved.session->metric == !original_unit,
+                "explicit update lost color grouping or unit");
+        a.panels.layout.bars.selection.reset();
+        run("reload");
+        require(a.panels.layout.bars == chosen && !a.panels.saved.automatic, "active workspace reload failed");
+        run("auto");
+        run("options");
+        click(41110);
+        click(41111);
+        click(41112);
+        image("workspace-read");
+        click(804);
+        require(a.panels.saved.read_options == WorkspaceRead{false, false, true}, "wrong load options");
+        run("use/");
+        require(a.panels.pending_workspace.has_value() && s().modal() == Dlg, "switch skipped confirmation");
+        click(807);
+        current("Drawing");
+        run("use/");
+        click(804);
+        current("");
+        require(a.panels.layout.bars == chosen && !a.panels.layout.tabs &&
+                    a.preferences_.physical_width != original_unit,
+                "selective loading lost live bars or failed to apply panel positions");
+        a.remember_layout();
+        saved = Layouts::read(path);
+        require(!saved.damaged && saved.read_options == WorkspaceRead{false, false, true} &&
+                    !saved.session->bars.selection && saved.session->metric == original_unit,
+                "skipped fields were silently written back into the destination");
+        run("reload");
+        click(41110);
+        click(41111);
+        click(41112);
+        click(804);
+        require(!a.panels.layout.bars.selection && a.options.physical_width == original_unit,
+                "rechecking the read options did not restore saved fields");
+        run("use/Drawing");
+        require(a.panels.layout.bars == chosen && a.options.physical_width != original_unit && !a.panels.manager &&
+                    a.project.current(drawing),
+                "normal switch failed to restore exact settings");
+        a.options.physical_width = a.preferences_.physical_width = original_unit;
+        // An older profile can carry a manually saved layout and a newer session.
+        auto legacy = Layouts::read(path);
+        legacy.session->rulers = true;
+        legacy.save(path);
+        auto kept = Layouts::read(path);
+        require(kept.session->rulers && !kept.named.at("Drawing").rulers && kept.selected.empty(),
+                "separate historical snapshots were silently merged");
+        EditHistory history;
+        history.configure({true});
+        history.select_workspace("A");
+        history.add(EditKind::Panels, {}, [](App&, bool) {});
+        history.select_workspace("B");
+        require(!history.top(false, {}, true), "another workspace inherited layout undo");
+        history.select_workspace("A");
+        history.select_workspace("Renamed", true);
+        require(history.top(false, {}, true), "renaming discarded the active layout undo");
+        history.select_workspace("", false, true);
+        history.select_workspace("Renamed");
+        require(!history.top(false, {}, true), "new workspace inherited a deleted layout's undo");
+        a.panels.saved = initial;
+        a.edits.select_workspace(initial.selected);
+        a.opts.settings = previous_settings;
+        a.choose_layout(std::move(previous));
         layout();
     }
     void desk_tests() {
@@ -5332,6 +6095,78 @@ struct Run {
         image("compact");
         click(110);
         require(!a.liquid.menu, "hide top menu");
+    }
+    void liquid_contacts() {
+        stage = "wet rim, paired squeeze and glass restoring its free contour";
+        auto original = a.panels.layout;
+        auto saved = a.preferences_.placement;
+        auto reduce = a.preferences_.liquid.reduce_motion;
+        auto old_zoom = a.zoom;
+        auto old_pan = a.pan;
+        a.preferences_.placement = GlassPlacement::Panels;
+        a.preferences_.liquid.reduce_motion = false;
+        auto desk = StudioLayout::standard();
+        const auto corner = desk.orb(Panel::Wheel, {{0, 0}, 45});
+        const auto top = desk.orb(Panel::Subview, {{.235f, 0}, 46});
+        const auto one = desk.orb(Panel::Layers, {{.49f, .44f}, 42});
+        const auto two = desk.orb(Panel::Navigator, {{.68f, .44f}, 42});
+        desk.liquid = true;
+        a.liquid = {};
+        a.choose_layout(std::move(desk));
+        a.liquid.active = top;
+        a.zoom = 2.5;
+        layout();
+        wait_for_drawings();
+        auto& poses = a.liquid.poses;
+        auto& fixed = poses.at(top);
+        auto& cap = fixed.contour.circles.front();
+        auto point = [&](float x, float y) {
+            return P{cap.center.x + x * fixed.radius, a.liquid.walls.y + y * fixed.radius};
+        };
+        require(fixed.contour.contains(point(1.58f, .015f)) && !fixed.contour.contains(point(1.58f, .28f)) &&
+                    !fixed.contour.contains(point(2.5f, 0)),
+                "edge droplet does not taper towards the wall");
+        auto& bend = poses.at(corner);
+        auto reach = 1.97f * bend.radius;
+        auto walls = a.liquid.walls;
+        require(bend.contour.contains({walls.x + reach, walls.y + 1}) &&
+                    bend.contour.contains({walls.x + 1, walls.y + reach}),
+                "corner did not meet both walls");
+        auto selected = a.liquid.handles.at(top);
+        ui::Frame frame{s().viewport(), 2};
+        ui::Painter paint(frame, frame.viewport);
+        s().get(selected).paint(paint, s().bounds(selected));
+        require(std::ranges::any_of(frame.draws,
+                                    [](const auto& d) { return d.cluster && d.kind == ui::Primitive::Glass; }) &&
+                    std::ranges::none_of(frame.draws, [](const auto& d) { return d.cluster && d.stroke > 0; }),
+                "selected orb gained a painted outline");
+        auto& left = poses.at(one);
+        const auto rest = left.anchor;
+        const auto radius = left.radius;
+        auto& right = a.panels.layout.orbs.at(two);
+        const auto origin = right.relative;
+        right.relative.x = (rest.x + radius * 1.64f - a.liquid.free.x) / a.liquid.free.w;
+        auto now = Clock::now();
+        a.update_liquid(now + 220ms);
+        require(left.squeeze.x > .1f && poses.at(two).squeeze.x < -.1f &&
+                    !left.contour.contains({rest.x + radius * .88f, rest.y}) &&
+                    left.contour.contains({rest.x, rest.y + 1.06f * radius}),
+                "pressure failed to flatten the contact face");
+        image("wet-glass", 2);
+        right.relative = origin;
+        a.update_liquid(now + 238ms);
+        require(left.squeeze.x > 0 && left.recoil.x < 0, "shape jumped back without spring release");
+        a.update_liquid(now + 1s);
+        require(left.squeeze == P{} && left.contour.contains({rest.x + radius * .94f, rest.y}) &&
+                    !left.contour.contains({rest.x, rest.y + 1.06f * radius}),
+                "free drop stayed compressed");
+        a.preferences_.placement = saved;
+        a.preferences_.liquid.reduce_motion = reduce;
+        a.pan = old_pan;
+        a.zoom = old_zoom;
+        a.liquid = {};
+        a.choose_layout(std::move(original));
+        layout();
     }
     void surface() {
         stage = "continuous droplet surface";
@@ -11478,6 +12313,35 @@ struct Run {
                     }
                 }
             require(found, "three-frame exposure was not used for its label");
+            // A run after the first drawing spans frames two and three,
+            // including their shared separator, at any fractional scale.
+            for (float dpi : {1.f, 1.5f, 2.f}) {
+                ui::Frame material;
+                material.scale = dpi;
+                material.panel_glass =
+                    ui::PanelGlass{s().glass(), ui::Color::rgb(0x73899e, .3f), ui::Color::rgb(0x212121)};
+                ui::Painter lens(material, b);
+                s().get(*a.panels.control(view, TimeStart)).paint(lens, b);
+                auto base = portrait ? b.y + 23 : b.x + 60;
+                const auto x0 = std::round((base + step) * dpi) / dpi;
+                const auto x1 = std::round((base + step * 3) * dpi) / dpi;
+                bool covered = false, glass = false;
+                for (const auto& draw : material.draws) {
+                    if (draw.kind == ui::Primitive::Glass && draw.control_glass && draw.rect == b)
+                        glass = true;
+                    if (draw.kind != ui::Primitive::Box)
+                        continue;
+                    require(draw.fill.a < 1 || draw.rect.w * draw.rect.h < b.w * b.h * .30f,
+                            "opaque plate blocked the timeline glass");
+                    const auto start = portrait ? draw.rect.y : draw.rect.x;
+                    const auto end = start + (portrait ? draw.rect.h : draw.rect.w);
+                    const auto thickness = portrait ? draw.rect.w : draw.rect.h;
+                    if (draw.fill == ui::palette(s().theme()).secondary && thickness <= 2 &&
+                        std::abs(start - x0) < .01f && std::abs(end - x1) < .01f)
+                        covered = true;
+                }
+                require(glass && covered, "hold stopped short of a shared boundary or lost glass");
+            }
             image(portrait ? "dense-timeline-vertical" : "dense-timeline-horizontal", 2);
         };
         check(false);
@@ -12016,6 +12880,130 @@ struct Run {
         a.motion_stop();
         a.preferences_.cache_policy = previous;
         a.configure_cache();
+        layout();
+    }
+    void peg_paper_loop() {
+        stage = "fixed peg register and inextensible playback sheets";
+        namespace paper = peg_paper;
+        auto span = [](const paper::Outline& edge, int i) {
+            double d = 0;
+            for (int j = i; j < i + paper::segments; ++j) {
+                const auto a = edge[j], b = edge[j + 1];
+                d += std::hypot(a.across - b.across, a.reach - b.reach, a.lift - b.lift);
+            }
+            return d;
+        };
+        require(paper::heights(0) == paper::heights(1), "paper loop seam");
+        const auto high = paper::heights(.375f);
+        const auto half = paper::heights(.72f);
+        require(high[0] == 0 && high[1] > 0 && high[2] > high[1] && half[1] == 0 && half[2] > .6f,
+                "top two drawings were not picked up and lowered in order");
+        for (int i = 0; i < paper::frames; ++i) {
+            auto height = paper::heights(float(i) / paper::frames);
+            for (float h : height) {
+                auto outline = paper::fold(h);
+                for (int j = 0; j < 3; ++j) {
+                    const auto expected = j == 1 ? paper::width : paper::length;
+                    require(std::abs(span(outline, j * paper::segments) - expected) < .001 * expected,
+                            "curl stretched an edge");
+                }
+                require(outline.front().lift == 0 && outline.back().lift == 0 && paper::curl(0, 3.1f, h).lift == 0 &&
+                            paper::curl(paper::width, 3.1f, h).lift == 0,
+                        "the registration holes moved during playback");
+                for (int j = 0; j <= paper::segments; ++j) {
+                    auto at = outline[paper::segments + j];
+                    require(at.x() >= .7f && at.x() <= 23.3f && at.y() >= paper::hole_y + 1.6f,
+                            "paper crossed the registration holes");
+                }
+            }
+        }
+    }
+    void synchronous_playback_icons() {
+        stage = "simultaneous timeline, orb, mode and menu playback icons";
+        const bool reduce = a.preferences_.liquid.reduce_motion;
+        a.preferences_.liquid.reduce_motion = false;
+        a.set_compact(false, false);
+        a.choose_layout(StudioLayout::standard());
+        a.keys = InputProfile::read({}, a.options);
+        a.load(cut());
+        a.set_timeline_edit(false);
+        layout();
+        wait_for_drawings();
+        const auto time = a.panels.layout.first(Panel::Timing);
+        const auto control = [&](Id view, Id id) {
+            auto out = a.panels.control(view, id);
+            require(out.has_value(), "missing playback control");
+            return *out;
+        };
+        // Paint each live control into a separate frame. Compare the image
+        // bound by that widget, including those created during playback.
+        auto check = [&](Id id, unsigned phase) {
+            const auto& w = s().get(id);
+            require(w.paint && std::ranges::find(a.paper_loop.controls, id) != a.paper_loop.controls.end(),
+                    "playback control missed the transport invalidation");
+            const auto box = s().bounds(id);
+            ui::Frame frame{s().viewport(), 2};
+            ui::Painter p(frame, frame.viewport);
+            w.paint(p, box);
+            bool seen = false;
+            for (const auto& d : frame.draws)
+                if (d.image) {
+                    ui::Frame expected{frame.viewport, 2};
+                    ui::Painter reference(expected, frame.viewport);
+                    const float size = d.image->width / 2.f;
+                    playback_glyph(reference, {0, 0, size, size}, ui::Color::rgb(0xffffff), size, phase);
+                    if (!expected.draws.empty() && expected.draws.front().image &&
+                        expected.draws.front().image->rgba == d.image->rgba)
+                        seen = true;
+                }
+            require(seen, "playback control presented another phase");
+        };
+        check(control(time, 210), 0);
+        click(control(time, 210));
+        wait_motion();
+        require(a.playing, "timeline play failed");
+        auto start = a.start_time;
+        a.advance_playback_icons(start + 500ms);
+        require(a.paper_loop.frame == 15 && a.paper_loop.next > start + 500ms, "missing flip wakeup");
+        check(control(time, 210), 15);
+        check(control(time, TimelineMode), 15);
+        a.set_compact(true, false);
+        Id orb = 0, compact = 0;
+        for (auto& [id, ball] : a.panels.layout.orbs) {
+            if (ball.role == OrbRole::Playback)
+                orb = id;
+            if (a.panels.layout.panels.at(id).kind == Panel::Timing) {
+                compact = id;
+                ball.open = true;
+            }
+        }
+        require(orb && compact, "compact fixture lacks player or time strip");
+        a.liquid.menu = true;
+        layout();
+        require(a.playing && a.start_time == start, "opening the compact menu reset the transport");
+        auto player = a.liquid.handles.at(orb);
+        check(player, 15);
+        check(14815, 15);
+        check(control(compact, 210), 15);
+        a.advance_playback_icons(start + 800ms);
+        check(player, 24);
+        check(14815, 24);
+        check(control(compact, 210), 24);
+        image("paper-playing", 2);
+        a.advance_playback_icons(start + 1600ms);
+        check(player, 0);
+        check(14815, 0);
+        a.preferences_.liquid.reduce_motion = true;
+        a.advance_playback_icons(start + 2090ms);
+        require(a.paper_loop.next == Clock::time_point::max(), "reduced motion still requests paper frames");
+        a.preferences_.liquid.reduce_motion = false;
+        a.motion_stop();
+        a.advance_playback_icons(start + 2300ms);
+        layout();
+        require(a.paper_loop.frame == 0 && a.paper_loop.next == Clock::time_point::max(), "stopped icon still moving");
+        check(a.liquid.handles.at(orb), 0);
+        a.set_compact(false, false);
+        a.preferences_.liquid.reduce_motion = reduce;
         layout();
     }
     void playback_tests() {
@@ -13654,10 +14642,22 @@ struct Run {
             return std::array{s().bounds(control(PanelCollapse)), s().bounds(control(PanelMore)),
                               s().bounds(control(PanelClose))};
         };
+        auto leading = [&] {
+            auto id = a.panels.tab_handles.at(view);
+            ui::Frame frame;
+            ui::Painter painter(frame, s().viewport());
+            s().get(id).paint(painter, s().bounds(id));
+            auto image = std::ranges::find_if(
+                frame.draws, [](const auto& draw) { return draw.kind == ui::Primitive::Image && draw.image; });
+            require(image != frame.draws.end(), "missing floating panel title symbol");
+            return image->rect;
+        };
+        const auto title = leading();
         const auto positions = icons();
         toggle();
         require(dock.state().nodes.at(root).fold == ui::DockFold::Icons, "window did not fold");
         require(icons() == positions, "collapsed window moved title actions");
+        require(leading() == title, "collapsed window shifted or resized the leading symbol");
         auto grab = s().bounds(control(PanelCollapse));
         P at{grab.x - 30, grab.y + 10};
         send(Input::Down, at);
@@ -14980,6 +15980,18 @@ struct Run {
         require(!s().get(id(29500)).items.empty(), "missing transform target name");
         const auto initial = values();
         const auto old_zoom = a.zoom;
+        a.change_reference(ReferenceChange::PositionX, 1.5, true);
+        a.change_reference(ReferenceChange::PositionY, .5, true);
+        layout();
+        key(Key::Down);
+        require(std::abs(values().center.x - 1.5) < 1e-5 && std::abs(values().center.y - 1) < 1e-5,
+                "first placement arrow did not align only the pressed axis");
+        key(Key::Right);
+        key(Key::Right);
+        require(std::abs(values().center.x - 3) < 1e-5 && std::abs(values().center.y - 1) < 1e-5,
+                "repeated placement arrows lost a pixel");
+        a.reset_reference_transform();
+        layout();
         auto center_at = center(a.canvas_view);
         center_at.x += 53;
         center_at.y += 37;
@@ -17044,6 +18056,230 @@ struct Run {
         a.loop_motion = old_loop;
         layout();
     }
+    void layer_thumbnail_input() {
+        stage = "layer checks, range selection and thumbnail actions";
+        a.set_compact(false);
+        a.hide_panels = false;
+        auto page = Project::create(128, 96, 144, 1, false);
+        auto& data = page.active().document->data;
+        for (unsigned i = 1; i < 32; ++i)
+            data.layers.push_back(make_layer(data.base, {.name = ascii("Row " + std::to_string(i))}));
+        auto& source = data.layers[30];
+        source.common.opacity = 24;
+        source.planes[0].raster->set_pixel(24, 20, Pixel::rgba8(120, 20, 75, 143));
+        auto mask = std::make_shared<Raster>(128, 96, 8, 144);
+        mask->tiles[{0, 0}] = std::make_shared<Bytes>(mask->tile_bytes(), 0);
+        (*mask->tiles.at({0, 0}))[20 * 256 + 24] = 77;
+        source.appearance.mask = std::move(mask);
+        source.appearance.mask_enabled = false;
+        data.current_layer = 31;
+        a.load(std::move(page));
+        a.keys = InputProfile::read({}, a.options);
+        a.select_tool(Tool::Pen);
+        StudioLayout desk;
+        auto view = desk.make(Panel::Layers);
+        desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .31f);
+        a.choose_layout(std::move(desk));
+        layout();
+        auto& doc = *a.project.active().document;
+        auto rows = [&](bool marks) {
+            std::vector<ui::Rect> positions;
+            for (const auto& [_, id] : a.panels.controls.at(view)) {
+                const auto& w = s().get(id);
+                if (marks ? (w.accessible_name == tr("area.layer") || w.accessible_name == tr("layers.activeCheck"))
+                          : w.tip.ends_with("  ·  " + tr("layers.drag_owner")))
+                    positions.push_back(s().bounds(id));
+            }
+            std::ranges::sort(positions, {}, &ui::Rect::y);
+            require(positions.size() == 32, "layer list did not expose all rows");
+            return positions;
+        };
+        auto targets = [&] { return selected_art(doc.data, a.checked_art(), ArtUse::Clipboard); };
+        auto check = rows(true);
+        auto list = rows(false);
+        auto go = [&](int row, unsigned mods = 0) { press_at(center(rows(false).at(row)), mods); };
+        auto preview = [&](bool mask) {
+            auto b = rows(false).at(1);
+            float size = std::min(b.h - 4, b.w * .25f);
+            return P{b.x + 8 + size / 2 + (mask ? size + 5 : 0), b.y + b.h / 2};
+        };
+        require(targets().size() == 1 && targets().contains(31), "active layer was not the initial target");
+        press_at(center(check[0]), 0, Device::Touch);
+        require(a.checked_art().empty() && targets().contains(31), "tap deselected the active layer");
+        press_at(center(check[2]), 0, Device::Touch);
+        require(rows(true) == check && rows(false) == list && targets().size() == 2 && targets().contains(31) &&
+                    targets().contains(29),
+                "checking shifted the row or excluded the active layer");
+        press_at(center(check[2]), 0, Device::Pen);
+        require(a.checked_art().empty() && rows(true) == check, "second press did not restore single selection");
+        go(0);
+        go(3, ui::Shift);
+        require(targets().size() == 4 && targets().contains(31) && targets().contains(28),
+                "Shift range lost endpoints");
+        go(2, ui::Command);
+        require(!targets().contains(29) && targets().size() == 3 && doc.data.current_layer == 31,
+                "Command removed the active layer or changed the brush target");
+        go(2, ui::Control);
+        require(targets().size() == 4, "Ctrl did not add the row");
+        go(0);
+        require(a.checked_art().empty(), "plain row did not clear other checks");
+        go(2, ui::Command);
+        auto marked = a.checked_art();
+        press_at(preview(true), ui::Shift, Device::Pen);
+        require(data.current_layer == 31 && a.checked_art() == marked && data.layers[30].appearance.mask_enabled &&
+                    !a.mask_target && rows(true) == check,
+                "Shift-mask altered selection or moved the controls");
+        press_at(preview(true), ui::Shift);
+        press_at(preview(false), ui::Command);
+        require(data.current_layer == 31 && a.checked_art() == marked &&
+                    doc.region_selection.coverage_document(24, 20) == 143,
+                "thumbnail did not select raw alpha");
+        press_at(preview(true), ui::Control);
+        require(!data.layers[30].appearance.mask_enabled && data.current_layer == 31 && a.checked_art() == marked &&
+                    doc.region_selection.coverage_document(24, 20) == 77,
+                "disabled mask did not supply its actual coverage");
+        press_at(preview(true), 0, Device::Touch);
+        require(data.current_layer == 30 && a.checked_art().empty() && data.layers[30].appearance.mask_enabled &&
+                    a.painting_mask(a.options.tool),
+                "mask tap did not enable and enter mask painting");
+        auto y = rows(true)[1].y;
+        press_at(preview(true), ui::Shift);
+        require(!data.layers[30].appearance.mask_enabled && rows(true)[1].y == y && !a.supports(Tool::Pen),
+                "hidden active mask redirected a stroke into artwork or shifted the row");
+        press_at(preview(true), ui::Shift);
+        require(a.painting_mask(a.options.tool), "reenabling a mask forgot the current paint target");
+        a.transparent_ink = false;
+        a.menu_action("EDIT_FILL_AREA");
+        settle_ink();
+        layout();
+        require(data.layers[30].appearance.coverage(24, 20) == 131 &&
+                    data.layers[30].planes[0].raster->pixel(24, 20) == Pixel::rgba8(120, 20, 75, 143),
+                "selection fill leaked from a selected mask to owner art");
+        a.menu_action("EDIT_UNDO");
+        layout();
+        require(data.layers[30].appearance.coverage(24, 20) == 77, "selection mask fill did not undo");
+        go(0);
+        require(!a.mask_target && a.supports(Tool::Pen), "ordinary layer did not restore drawing");
+        check = rows(true);
+        const auto port = a.panels.control(view, 27201).value();
+        auto box = s().bounds(port);
+        auto near = center(check[1]);
+        P bottom{near.x, box.y + box.h - 1};
+        pointer(Input::Down, Device::Touch, near, 27);
+        pointer(Input::Move, Device::Touch, bottom, 27);
+        require(a.sweep_layer_checks && a.checked_art().layers.size() > 3, "sweep missed intervening layer checks");
+        auto now = Clock::now();
+        for (int i = 1; i <= 60; ++i)
+            require(a.sweep_layer_checks(now + i * 33ms), "held sweep lost capture");
+        require(s().scroll_y(port) > 0 && a.checked_art().layers.size() == 32,
+                "stationary edge did not mark the entire list");
+        pointer(Input::Up, Device::Touch, bottom, 27);
+        layout();
+        check = rows(true);
+        require(a.checked_art().layers.size() == 32, "release flipped a crossed check twice");
+        const auto last =
+            std::ranges::find_if(check.rbegin(), check.rend(), [&](const auto& b) { return box.contains(center(b)); });
+        require(last != check.rend(), "no visible bottom checkbox");
+        auto end = center(*last);
+        P top{end.x, box.y + 1};
+        pointer(Input::Down, Device::Pen, end, 28);
+        pointer(Input::Move, Device::Pen, top, 28);
+        now = Clock::now();
+        for (int i = 1; i <= 65; ++i)
+            require(a.sweep_layer_checks(now + i * 33ms), "reverse sweep lost capture");
+        pointer(Input::Up, Device::Pen, top, 28);
+        layout();
+        require(s().scroll_y(port) == 0 && targets().size() == 1 && targets().contains(31),
+                "sweep back to the top did not keep only the active layer");
+        image("layer-rows");
+        // A linked mask can be turned on, but cannot take a brush contact
+        // or discard the other checks.
+        go(2, ui::Control);
+        auto checked = a.checked_art();
+        data.layers[29].appearance.source_id = 831;
+        auto& style = data.layers[30].appearance;
+        style.mask_source = MaskSource{MaskSource::Kind::Layer, MaskSource::Channel::Alpha, 831};
+        style.mask_enabled = false;
+        layout();
+        press_at(preview(true), 0, Device::Pen);
+        require(data.layers[30].appearance.mask_enabled && !a.mask_target && a.checked_art() == checked &&
+                    data.current_layer == 31,
+                "linked mask became a paint target");
+
+        stage = "pen contact immediately following a full-resolution alpha pick";
+        auto fresh = Project::create(640, 480, 144, 1, false);
+        auto& scene_data = fresh.active().document->data;
+        auto art = make_layer(scene_data.base, {});
+        auto& bitmap = *art.planes[0].raster;
+        for (int y = 208; y < 272; ++y)
+            for (int x = 260; x < 320; ++x)
+                bitmap.set_pixel(x, y, Pixel::rgba8(64, 64, 64, 128));
+        scene_data.layers.push_back(std::move(art));
+        scene_data.current_layer = 0;
+        a.load(std::move(fresh));
+        a.select_tool(Tool::Pen);
+        a.options.color = 0xffff000000000000ULL;
+        a.options.pen.width_px = 8;
+        a.options.pen.pressure = false;
+        a.options.physical_width = false;
+        a.reset_view();
+        layout();
+        wait_for_drawings();
+        auto& picked = *a.project.active().document;
+        auto pt = [&](float x) {
+            auto v = a.transform_view().map({x, 240.});
+            return P{float(v.x), float(v.y)};
+        };
+        const auto stroke = [&] {
+            pointer(Input::Down, Device::Pen, pt(270));
+            pointer(Input::Move, Device::Pen, pt(300));
+            pointer(Input::Move, Device::Pen, pt(340));
+            pointer(Input::Up, Device::Pen, pt(351));
+        };
+        for (bool sampled : {false, true}) {
+            a.options.pen.sampling = sampled;
+            a.options.pen.direct_draw = !sampled;
+            stroke();
+            const auto unmasked = *scene_data.layers[0].planes[0].raster;
+            picked.undo();
+            a.refresh();
+            layout();
+            wait_for_drawings();
+            a.read_layer_region(scene_data.layers.size() - 1, 0, false);
+            require(a.layer_read.job.valid(), "large alpha read did not run asynchronously");
+            stroke();
+            require(!a.gesture && !a.layer_read.input.empty(), "drawing reached the previous selection");
+            a.layer_read.job.wait();
+            a.poll_layer_region();
+            a.drain_input();
+            settle_ink();
+            const auto& drawn = *scene_data.layers[0].planes[0].raster;
+            unsigned hit = 0, clipped = 0;
+            for (int y = 0; y < 480; ++y)
+                for (int x = 0; x < 640; ++x) {
+                    const unsigned ink = unmasked.pixel(x, y).a / 257;
+                    const bool selected = x >= 260 && x < 320 && y >= 208 && y < 272;
+                    const unsigned expected = selected ? (ink * 128 + 127) / 255 : 0;
+                    require(drawn.pixel(x, y).a == expected * 257,
+                            "first contact after picking alpha bypassed gray coverage");
+                    hit += selected && ink;
+                    clipped += !selected && ink;
+                }
+            require(hit && clipped, "alpha pick probe did not cross the selection boundary");
+            picked.undo();
+            picked.set_region_selection({});
+            a.refresh();
+            layout();
+            wait_for_drawings();
+        }
+        a.read_layer_region(scene_data.layers.size() - 1, 0, false);
+        a.project.active().document->set_region_selection(rectangle_selection({5, 7, 8, 8}));
+        a.layer_read.job.wait();
+        a.poll_layer_region();
+        require(a.project.active().document->region_selection.contains_document(6, 9) &&
+                    !a.project.active().document->region_selection.contains_document(295, 240),
+                "stale alpha computation replaced a later selection");
+    }
     void folders_and_mattes() {
         stage = "layer folder header, clipping sources and drag-copy";
         auto p = Project::create(340, 240, 144, 2, false);
@@ -17082,6 +18318,8 @@ struct Run {
         auto row = [&](const char* k) -> Id {
             for (auto& [_, id] : a.panels.controls.at(view))
                 if (s().get(id).tip == tr(k) || s().get(id).accessible_name == tr(k) ||
+                    (std::string_view(k) == "layers.drag_group" && s().get(id).tip.starts_with(tr(k))) ||
+                    (std::string_view(k) == "area.layer" && s().get(id).accessible_name == tr("layers.activeCheck")) ||
                     (std::string_view(k) == "layers.drag_owner" &&
                      s().get(id).tip.ends_with("  ·  " + tr("layers.drag_owner"))))
                     return id;
@@ -19551,6 +20789,39 @@ struct Run {
         a.choose_layout(StudioLayout::standard());
         layout();
     }
+    void picker_reentry() {
+        stage = "continuous magnification after leaving and reversing a picker";
+        auto start = Clock::now();
+        for (int hz : {60, 90, 120}) {
+            PickerLens lens;
+            const P old{18, 30}, target{130, 20};
+            lens.track(old, true, start, false);
+            lens.track({500, 30}, false, start, false);
+            require(lens.gain == 1 && lens.point == old, "picker exit jumped to the distant pointer");
+            auto t = start + 55ms;
+            lens.advance(t, false);
+            const auto small = lens.gain, rate = lens.speed;
+            require(small > 0 && small < 1 && rate < 0, "picker did not contract");
+            lens.track(target, true, t, false);
+            require(std::abs(lens.gain - small) < 1e-5f && std::abs(lens.speed - rate) < 1e-4f && lens.point == old,
+                    "reversal broke value or velocity continuity");
+            for (int i = 1; i <= hz / 2; ++i) {
+                auto sample = t + std::chrono::nanoseconds(1'000'000'000LL * i / hz);
+                float prior = lens.gain;
+                lens.advance(sample, false);
+                require(lens.gain >= 0 && lens.gain <= 1 && std::abs(lens.gain - prior) < .19f,
+                        "picker jerked on return");
+                if (i == hz / 6)
+                    require(lens.gain > small && lens.point.x > 100, "inward movement did not lift the target");
+            }
+            require(lens.gain == 1 && lens.point == target && !lens.moving && !lens.advance(t + 1s, false),
+                    "picker did not rejoin live input and stop in half a second");
+            lens.track(old, true, t + 1s, false);
+            require(lens.point == old, "picker kept lagging after reentry");
+            lens.track(old, false, t + 2s, true);
+            require(!lens.gain && !lens.moving, "reduced motion left a pending lens");
+        }
+    }
     void scroll_satellites() {
         stage = "slide to pick a brush, dwell to reveal adjacent choices";
         a.load(example_cut());
@@ -21925,6 +23196,29 @@ struct Run {
             pointer(Input::Up, device, end);
             require(a.free_transform && !a.free_transform->drag, "transform drag did not release");
         };
+        {
+            // Move the selected art with a pen and inspect the in-flight frame.
+            // A release at the same point must leave the handles where they were.
+            auto at = controls[10];
+            at.x += 43;
+            auto dragged_to = P{at.x + 19.3f, at.y + 8.7f};
+            pointer(Input::Down, Device::Pen, at);
+            pointer(Input::Move, Device::Pen, dragged_to);
+            require(a.free_transform && a.free_transform->drag, "selection body did not start a pen drag");
+            const auto drag_origin = a.free_transform->box.corners[0];
+            const auto aligned = [](double v) { return std::abs(v - std::round(v)) < 1e-6; };
+            require(aligned(drag_origin.x) && aligned(drag_origin.y) &&
+                        drag_origin.x != a.free_transform->original.corners[0].x,
+                    "drag preview did not snap");
+            pointer(Input::Up, Device::Pen, dragged_to);
+            require(a.free_transform && !a.free_transform->drag && a.free_transform->box.corners[0] == drag_origin,
+                    "release moved the snapped preview");
+            key(Key::Left);
+            const auto stepped = a.free_transform->box.corners[0];
+            require(stepped.y == drag_origin.y && std::abs(stepped.x - drag_origin.x + 1) < 1e-6,
+                    "selection transform did not take a single horizontal step");
+            click(24304);
+        }
         for (unsigned i = 0; i < 8; ++i) {
             auto at = controls[i];
             move(at, {at.x + 18, at.y + 9}, Device::Touch);
@@ -22447,6 +23741,7 @@ int main(int argc, char** argv) {
         const bool on_controls = argc == 4 && std::string_view(argv[2]) == "--controls";
         const bool on_orbs = argc == 4 && std::string_view(argv[2]) == "--orbs";
         const bool on_desk = argc == 4 && std::string_view(argv[2]) == "--desk";
+        const bool on_bars = argc == 4 && std::string_view(argv[2]) == "--bars";
         const bool on_workspace = argc == 4 && std::string_view(argv[2]) == "--workspace";
         const bool on_vectors = argc == 5 && std::string_view(argv[2]) == "--vector-tools";
         const bool on_tools = argc == 5 && std::string_view(argv[2]) == "--tools";
@@ -22468,8 +23763,8 @@ int main(int argc, char** argv) {
               : on_sheet || on_links                                 ? fs::path(argv[5])
               : on_pages || on_proof || on_clip_media || on_material ? fs::path(argv[4])
               : on_open_ui || on_play_ui || on_controls || on_orbs || on_sut || on_tools || on_vectors || on_views ||
-                      on_objects || on_erasers || on_workspace || on_desk || on_stage || on_edits || on_filters ||
-                      measure_filters || on_files || on_detail || on_catalog || on_paths || on_text
+                      on_objects || on_erasers || on_workspace || on_desk || on_bars || on_stage || on_edits ||
+                      on_filters || measure_filters || on_files || on_detail || on_catalog || on_paths || on_text
                   ? fs::path(argv[3])
               : !o.brushes.empty()     ? fs::path(argv[4])
               : argc > 2 && !on_sample ? fs::path(argv[2])
@@ -22641,6 +23936,7 @@ int main(int argc, char** argv) {
                         r.group_document(fs::absolute(path_of(argv[i])));
                     r.stage_drag();
                     r.flipper_eye_focus();
+                    r.light_stroke_pixels();
                     r.camera_drawing();
                     r.camera_controls();
                     r.browse_layered_reference();
@@ -22654,6 +23950,8 @@ int main(int argc, char** argv) {
                     r.compact_progress();
                     r.image_open_routes();
                 } else if (on_play_ui) {
+                    r.peg_paper_loop();
+                    r.synchronous_playback_icons();
                     r.playback_key_scope();
                     r.timeline_navigation();
                     r.playback_defaults();
@@ -22664,6 +23962,8 @@ int main(int argc, char** argv) {
                     r.workspace_swipe();
                     r.gesture_tests();
                     r.surface();
+                    r.liquid_contacts();
+                    r.picker_reentry();
                     r.bubbles();
                     r.scroll_satellites();
                     r.persistent_satellites();
@@ -22676,6 +23976,7 @@ int main(int argc, char** argv) {
                     app.choose_tool(Tool::Pen, "pen/normal");
                     r.layout();
                     r.pen_diagnostics();
+                    r.layer_thumbnail_input();
                     r.folders_and_mattes();
                     r.size_lock_and_focus();
                     r.interactive_controls();
@@ -22685,9 +23986,13 @@ int main(int argc, char** argv) {
                     r.combined_timeline();
                     r.pan_every_track();
                     r.sync_and_order();
+                } else if (on_bars) {
+                    r.command_bars();
+                    r.live_workspaces();
                 } else if (on_desk) {
                     r.workspace_swipe();
                     r.desk_tests();
+                    r.live_workspaces();
                     r.gallery_folders();
                     r.film_drop();
                     r.flipper_targets();

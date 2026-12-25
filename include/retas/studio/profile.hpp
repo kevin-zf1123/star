@@ -33,6 +33,8 @@ struct LightSnapshot;
 struct FilmTrack;
 class ProjectMetadata {
     friend class Project;
+    friend class StarPackage;
+    void write_time(const std::filesystem::path& output);
     friend struct ProjectFiles;
     bool remap_files(const std::map<std::string, std::string>&, std::span<const ExposureBinding>,
                      const std::map<FilmTrack, FilmTrack>&);
@@ -43,6 +45,7 @@ class ProjectMetadata {
     std::vector<ExposureBinding> bindings_;
     std::map<std::string, std::string> picture_edits_;
     std::vector<std::uint8_t> timelines_;
+    std::int64_t work_time_ms_{};
     std::string error_;
 
 public:

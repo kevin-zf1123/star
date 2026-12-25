@@ -538,7 +538,10 @@ void App::stage_marker(ui::Painter& p, const StageLine& row, Rect strip, bool ve
     };
     auto viewer = p.clipped(strip);
     if (row.kind != StageKind::Artwork) {
-        viewer.box(strip, c.panel);
+        auto backdrop = c.panel;
+        if (p.has_material())
+            backdrop.a = .18f;
+        viewer.box(strip, backdrop);
         if (row.kind == StageKind::Video) {
             auto t = project.media().find(row.media);
             if (!t)

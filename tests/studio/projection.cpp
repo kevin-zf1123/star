@@ -1,4 +1,5 @@
 #include "../../src/studio/project/transform_art.hpp"
+#include "../../src/studio/project/movement.hpp"
 #include "../../src/studio/project/canvas_size.hpp"
 #include "../../src/document/selection/selection_raster.hpp"
 #include "retas/brush/dga.hpp"
@@ -281,6 +282,60 @@ void projected_selection() {
             }
     }
 }
+void movement_grid() {
+    using namespace retas::studio::movement;
+    require(step(.5, 1) == 1 && step(.5, -1) == 0 && step(-.5, 1) == 0 && step(-.5, -1) == -1 && step(1.5, 0) == 1.5 &&
+                step(.05, 1, 8) == .125 && step(.125, 1, 8) == 1.125 && step(-.05, -1, 8) == -.125 &&
+                step(-.125, -1, 8) == -1.125,
+            "directional snap missed the first grid line or changed the orthogonal coordinate");
+    for (const auto family : {0x12000200u, 0x14002000u}) {
+        auto data = make_document(96, 80, 32);
+        auto& l = data.layers[0];
+        l.family = family;
+        l.common.depth = 1;
+        l.planes = {make_plane(l, 0x11210001), make_plane(l, 0x11220001)};
+        l.current_plane = 0;
+        const std::array points{ViewPoint{0, 0},     ViewPoint{118, 154}, ViewPoint{255, 255},
+                                ViewPoint{256, 256}, ViewPoint{257, 257}, ViewPoint{767, 639}};
+        for (auto& plane : l.planes)
+            for (auto at : points)
+                selection_detail::store_raw_pixel(*plane.raster, at.x, at.y, 1);
+        data.layers.push_back(make_layer(data.base, {}));
+        require(pitch(data, ArtTargets{{0, {0, 1}}}) == 8 && pitch(data, ArtTargets{{0, {0}}, {1, {0}}}) == 1,
+                "mixed target ignored the coarse grid");
+        for (int sx : {-4, -3, -1, 1, 3, 4}) {
+            Document working(data);
+            auto before = working.data;
+            const double offset = sx / 8.;
+            require(move_layers(working, std::array<std::size_t, 1>{0}, offset, -offset), "8x move ignored a fraction");
+            working.commit_layer_move(std::move(before), {}, "move");
+            auto verify = [&](const DocumentData& sample, int expected) {
+                auto& owner = sample.layers[0];
+                for (const auto& plane : owner.planes)
+                    for (auto at : points)
+                        require(selection_detail::raw_pixel(*plane.raster, at.x + expected - 8 * owner.common.x,
+                                                            at.y - expected - 8 * owner.common.y),
+                                "8x shift lost a boundary sample");
+            };
+            verify(working.data, sx);
+            working.undo();
+            verify(working.data, 0);
+            working.redo();
+            verify(working.data, sx);
+        }
+    }
+    std::vector<PreviewPixel> sheet(4000 * 3), whole(4000 * 3), part(20);
+    sheet[4000 + 3072] = {0, 0, 0, 255};
+    ReferenceView ref{4000, 3, sheet};
+    ref.pose.x = .375;
+    ref.high_quality = false;
+    ref.options.effective_opacity_percent = 100;
+    layer_references(whole, {0, 0, 4000, 3}, std::span(&ref, 1));
+    layer_references(part, {3066, 1, 20, 1}, std::span(&ref, 1));
+    require(whole[4000 + 3072].a == 159 && whole[4000 + 3073].a == 96 &&
+                std::equal(part.begin(), part.end(), whole.begin() + 7066),
+            "fractional light transform quantized a distant endpoint or changed at the patch origin");
+}
 void sparse_line_tiles() {
     // The only selected stroke crosses the 256-sample boundary in both
     // axes. Adjoining ink and a distant tile must not be cleared or moved.
@@ -448,6 +503,7 @@ int main() try {
     handles();
     bitmap();
     projected_selection();
+    movement_grid();
     sparse_line_tiles();
     lines();
     save_during_transform(t.path);

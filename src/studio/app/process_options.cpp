@@ -857,9 +857,7 @@ void App::process_options(Tool group, float w, float& y) {
         if (tool == Tool::FillRegion && route != Output::EraseClosed && route != Output::Clean)
             toggle("studioTools.erase", &ProcessSettings::erase);
         if (painting && tool != Tool::Dot) {
-            std::vector<std::string> names;
-            for (int id : {0, 2, 8, 14, 16, 15, 1, 7, 11, 5, 21, 22, 3, 9, 4, 18, 17, 19, 20})
-                names.push_back(tr("brush.blend." + std::to_string(id)));
+            auto names = area_blend_names();
             property_key("brush.blend");
             dropdown(
                 25486, PropertyBody, {12, y, w, 31}, names, cfg.blend,

@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../project/movement.hpp"
 #include "eraser_options.hpp"
 #include "vector_target.hpp"
 #include "retas/layer_move.hpp"
@@ -84,13 +85,45 @@ std::optional<std::pair<std::size_t, std::size_t>> hit_art(const DocumentData& d
     return {};
 }
 
+namespace {
+std::vector<std::size_t> moving_layers(const DocumentData& d, const ArtChecks& checks) {
+    auto targets = checks.empty() ? selected_move_layers(d) : std::vector<std::size_t>{};
+    if (!checks.empty())
+        for (const auto& [index, planes] : selected_art(d, checks, ArtUse::Clipboard))
+            targets.push_back(index);
+    if (targets.empty() && checks.empty() && d.current_layer >= 0)
+        targets.push_back(std::size_t(d.current_layer));
+    std::erase_if(targets, [&](auto i) {
+        const auto& l = d.layers.at(i);
+        return !layer_move_eligible(l) || l.appearance.group_locked || !l.appearance.visible();
+    });
+    return targets;
+}
+}  // namespace
+unsigned App::move_pitch(ui::Point start, bool from_selection) const {
+    auto& doc = *project.active().document;
+    if (from_selection)
+        return movement::pitch(doc.data, selected_art(doc.data, checked_art(), ArtUse::Transform));
+    if (view_config.parameters.move_inside && doc.region_selection.active()) {
+        ArtChecks all;
+        for (const auto& l : doc.data.layers)
+            if (layer_move_eligible(l) && l.appearance.visible())
+                all.layers.insert(l.common.runtime_identity);
+        return movement::pitch(doc.data, selected_art(doc.data, all, ArtUse::Transform));
+    }
+    if (view_config.view.pick_under_pointer) {
+        auto clicked = hit_art(doc.data, {start.x, start.y});
+        return clicked ? movement::pitch(doc.data, std::array{clicked->first}) : 1;
+    }
+    return movement::pitch(doc.data, moving_layers(doc.data, checked_art()));
+}
 void App::move_art(ui::Point start, ui::Point end, bool from_selection) {
     if (!project.active_id() || !project.editable())
         return;
-    const double x = std::round(end.x - start.x), y = std::round(end.y - start.y);
-    if (!(x >= INT_MIN && x <= INT_MAX && y >= INT_MIN && y <= INT_MAX))
+    const auto pitch = move_pitch(start, from_selection);
+    const double dx = movement::snap(end.x - start.x, pitch), dy = movement::snap(end.y - start.y, pitch);
+    if (!(dx >= INT_MIN && dx <= INT_MAX && dy >= INT_MIN && dy <= INT_MAX))
         throw std::invalid_argument("transform.invalid");
-    const int dx = int(x), dy = int(y);
     auto& doc = *project.active().document;
     const auto& cfg = view_config.parameters;
     const bool through = !from_selection && cfg.move_inside && doc.region_selection.active();
@@ -157,10 +190,7 @@ void App::move_art(ui::Point start, ui::Point end, bool from_selection) {
         select(changed);
         return;
     }
-    auto targets = clicked ? std::vector<std::size_t>{clicked->first} : selected_move_layers(doc.data);
-    if (targets.empty())
-        targets.push_back(std::size_t(doc.data.current_layer));
-    std::erase_if(targets, [&](auto i) { return !layer_move_eligible(doc.data.layers.at(i)); });
+    auto targets = clicked ? std::vector<std::size_t>{clicked->first} : moving_layers(doc.data, checked_art());
     if (targets.empty())
         return;
     if (!dx && !dy) {
@@ -195,14 +225,14 @@ void App::move_art(ui::Point start, ui::Point end, bool from_selection) {
                     staged.data.current_layer = int(n);
             }
         }
-        if (!move_layer_targets(staged, targets, dx, dy))
+        if (!movement::move_layers(staged, targets, dx, dy))
             return;
         doc.transact(tr("drawing_tools.move_layer"), [&](auto& d) { d = std::move(staged.data); });
     } else {
         auto staged = doc;
         auto before = staged.data;
         auto attached = staged.attached_temporary_layers();
-        if (!move_layer_targets(staged, targets, dx, dy))
+        if (!movement::move_layers(staged, targets, dx, dy))
             return;
         staged.commit_layer_move(std::move(before), std::move(attached), tr("drawing_tools.move_layer"));
         std::swap(doc, staged);
@@ -350,6 +380,8 @@ bool App::process_helper(Document& doc, Tool tool) {
     auto edit = options;
     edit.tool = tool;
     edit.process = settings;
+    edit.paint_mask = painting_mask(tool);
+    edit.mask_effect = edit.paint_mask ? mask_effect : fx::Target{};
     edit.view_scale = zoom;
     edit.tablet = tablet;
     if (auto it = guides.find(project.active_id());

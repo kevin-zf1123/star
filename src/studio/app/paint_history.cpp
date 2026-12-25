@@ -164,10 +164,7 @@ void App::preview_paint_history(Cached& c, std::span<const ReferenceView> refs) 
     views.reserve(paint_history->pending.size());
     for (const auto& tile : paint_history->pending) {
         const auto area = tile->area;
-        auto pixels = tile->pixels;
-        layer_references(pixels, area, refs);
-        apply_media(pixels, area);
-        views.push_back({area, picture(pixels, area.width, area.height, c.background, area.x, area.y)});
+        views.push_back({area, stroke_picture(c, tile->pixels, area, refs)});
     }
     c.updates.swap(views);
     c.updated_key = paint_history->current;

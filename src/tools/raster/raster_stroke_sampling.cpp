@@ -311,8 +311,7 @@ RasterStrokeSessionResult RasterStrokeSession::advance_sampled(Point point, doub
         progress.input_samples = inputs.size();
         progress.previous = point;
         progress.previous_strength = float(strength);
-        const bool changed = result.changed ? stroke_differs(source_, output, result.dirty) : changed_;
-        scratch_ = std::move(output);
+        const bool changed = publish_stroke(std::move(output), result);
         sampled_inputs_ = std::move(inputs);
         sampled_prefix_ = event == RasterStrokeEvent::Release ? nullptr : std::move(prefix);
         progress_ = progress;

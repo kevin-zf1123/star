@@ -134,6 +134,8 @@ ui::Point StudioLayout::minimum(Id view) const {
     if (!view)
         return {314, 180};
     auto& p = panels.at(view);
+    if (p.kind == Panel::Commands && p.vertical)
+        return {42, 172};
     if (p.kind == Panel::Timing && p.vertical)
         return {166, 240};
     if (p.kind == Panel::Filmstrip && p.vertical)

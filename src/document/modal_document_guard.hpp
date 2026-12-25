@@ -263,7 +263,7 @@ inline bool selection_same(const RegionSelection& a, const RegionSelection& b, s
     for (int y = 0; y < a.mask->height(); ++y) {
         poll(stop);
         for (int x = 0; x < a.mask->width(); ++x)
-            if (a.mask->test(x, y) != b.mask->test(x, y))
+            if (a.mask->coverage(x, y) != b.mask->coverage(x, y))
                 return false;
     }
     for (int y = 0; y < (a.mask->height() + 255) / 256; ++y) {

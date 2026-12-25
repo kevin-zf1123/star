@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <span>
 namespace retas {
 struct VectorPaintArchive;
 }
@@ -9,7 +10,8 @@ struct Editor;
 namespace retas::vector_native_line_detail {
 // Complete ordinary Vert owner/attachment admission precedes candidate edits.
 // The explicit plane also proves that the Editor owns the requested child.
-void preflight(vector_graph_detail::Editor&, std::size_t plane, const VectorPaintArchive* companions = nullptr);
+void preflight(vector_graph_detail::Editor&, std::size_t plane, const VectorPaintArchive* companions = nullptr,
+               std::span<const std::size_t> resetting = {});
 // 59C4E0 ->59CBF0 ->5A0D20, then545800. Releases MC slots before
 // their start/end CPs and endpoint-first Vertex/SC/Scale destruction.
 // The caller must first preflight the complete target and discard exceptions.

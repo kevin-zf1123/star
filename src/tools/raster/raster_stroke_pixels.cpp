@@ -1,5 +1,6 @@
 #include "retas/capacity.hpp"
 #include "retas/raster_stroke_pixels.hpp"
+#include "../../canvas/selection_mix.hpp"
 #include "retas/text_tool.hpp"
 #include "retas/raster_stroke_geometry.hpp"
 #include "raster_stroke_pixels_internal.hpp"
@@ -421,6 +422,10 @@ static RasterStrokePixelResult render_pixels(Raster& target, Point center, const
                 const unsigned coverage = aa ? aa_coverage(x, y, center, dab.radius_pixels) : 255;
                 if (!coverage || (selection && !selection->contains(x / selection_pitch, y / selection_pitch)) ||
                     (reference && !reference->allows(x, y)))
+                    continue;
+                if (selection_pitch > 1 && selection_pitch <= 8 && selection && selection->fractional() &&
+                    selection->coverage(x / selection_pitch, y / selection_pitch) <=
+                        canvas::selection_rank(x, y, selection_pitch))
                     continue;
                 auto normalized = source;
                 // AA normalizes packed64 after scaling its 16-bit alpha. A
