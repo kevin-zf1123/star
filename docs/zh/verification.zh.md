@@ -1,6 +1,6 @@
 # STAR 工作流验证
 
-[English](../verification.md) · [构建与运行](../../README.md) · [契约索引](../README.md)
+[English](../verification.md) · [构建与运行](../../README.md) · [文档索引](README.zh.md)
 
 根据要验证的行为选择测试。工作台测试需要启用 `RETAS_BUILD_STUDIO=ON` 和 `PAINTMAN_BUILD_TESTS=ON`。以下示例使用 `build/studio` 中的单配置构建。
 

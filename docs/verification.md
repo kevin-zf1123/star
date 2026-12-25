@@ -1,6 +1,6 @@
 # Verifying STAR workflows
 
-[中文](zh/verification.zh.md) · [Build and run](../README.md) · [Contracts](README.md)
+[中文](zh/verification.zh.md) · [Build and run](../README.md) · [Documentation](README.md)
 
 Choose a test by the behaviour you need to verify. The Studio targets require `RETAS_BUILD_STUDIO=ON` and `PAINTMAN_BUILD_TESTS=ON`. The examples below use a single-configuration build in `build/studio`.
 

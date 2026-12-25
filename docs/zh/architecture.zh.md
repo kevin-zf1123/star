@@ -1,6 +1,6 @@
 # 编辑器、工程与渲染的边界
 
-[English](../architecture.md) · [工作台指南](studio.zh.md) · [契约索引](../README.md) · [工作区设计](workspace-design.zh.md) · [画稿与滤镜](spider-effects.zh.md) · [导出](exports.zh.md)
+[English](../architecture.md) · [工作台指南](studio.zh.md) · [文档索引](README.zh.md) · [工作区设计](workspace-design.zh.md) · [画稿与滤镜](spider-effects.zh.md) · [导出](exports.zh.md)
 
 每个已打开的工程各自持有编辑会话，画张和律表有独立的撤销历史。画布和律表视图按会话 ID 跟随工程，后台工作线程读取不可变快照。视图可以切换画张并复用已有图像，文档身份和历史保持稳定。
 
@@ -59,7 +59,7 @@ static_assert(requested != DrawingKey{18, 4});
 | [studio/media](../../src/studio/media) | 画稿编解码、CLIP 附加数据、渲染交付副本、视频与图像编码、图库快照、显示时间戳和声音输出 |
 | [studio/render](../../src/studio/render) | 任务队列、进程寿命、共享内存、CPU 并行绘制、SIMD 显示转换与可选的 GPU 曝光合成 |
 | [SDK](../../sdk/README.zh.md) 与[扩展宿主](../../src/studio/plugins) | 发现扩展、协商 ABI、插入控件、同步处理命令和钢笔请求 |
-| [document](../../src/document) | 图层、平面、选区、浮动内容、修订和[分类撤销](vector-paint-history-contract.zh.md) |
+| [document](../../src/document) | 图层、平面、选区、浮动内容、修订和[分类撤销](reference/vector-paint.zh.md) |
 | [tools](../../src/tools) | 工具约束、采样解释与编辑操作，包括 [Stylos 钢笔](stylos-vector-pen.zh.md) |
 | [canvas](../../src/canvas) | 稀疏光栅、视图变换、辅助线、预览、透光台合成和图像输出 |
 | [vector](../../src/vector) 与 [filters](../../src/filters) | 矢量几何、拓扑、图结构修改、渲染器和图像算子 |
@@ -190,6 +190,6 @@ static_assert(requested != DrawingKey{18, 4});
 
 ## 代价与失败处理
 
-常驻文档、历史、保存快照、全尺寸预览和 GPU 纹理可能同时占用内存。工作台会预览全部画稿，默认保留当前张、可见参考和相邻曝光的全尺寸结果。用户可选择保留整卡，或指定预览字节目标。回收预览时保留固定图像和编辑数据，缩略图另有额度。总内存用量可能超过该目标。表示范围与分配失败见[资源核算](resource-accounting-contract.zh.md)。
+常驻文档、历史、保存快照、全尺寸预览和 GPU 纹理可能同时占用内存。工作台会预览全部画稿，默认保留当前张、可见参考和相邻曝光的全尺寸结果。用户可选择保留整卡，或指定预览字节目标。回收预览时保留固定图像和编辑数据，缩略图另有额度。总内存用量可能超过该目标。表示范围与分配失败见[资源核算](reference/capacity.zh.md)。
 
 渲染进程不可用时，工作台报告预览失败并保留文档，下次请求可重新启动进程。重新执行已经提交的编辑会造成重复绘制。保存冲突时保留外部文件，用户可以选择新目标。本地替换不能排除其他写入者在最后一次核对之后修改文件。

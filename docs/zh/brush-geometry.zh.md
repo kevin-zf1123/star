@@ -1,6 +1,6 @@
 # 笔刷几何与可编辑交付
 
-[English](../brush-geometry.md) · [工作台指南](studio.zh.md) · [Stylos 钢笔](stylos-vector-pen.zh.md) · [规范保存](vector-canonical-save-contract.zh.md)
+[English](../brush-geometry.md) · [工作台指南](studio.zh.md) · [Stylos 钢笔](stylos-vector-pen.zh.md) · [规范保存](reference/vector-paths.zh.md)
 
 STAR 分开保存可编辑几何和画面外观。绘制原生线条时选择 Stylos 钢笔，绘制纹理笔触时选择材质子工具，两者位于同一工具组。
 
@@ -100,6 +100,8 @@ void inspect(const retas::Layer& owner, std::size_t plane) {
 原生坐标用有符号整数表示图层像素的十六分之一。`exact_centerline` 接受在该网格上的直线和二次曲线。三次曲线降阶时，先核对两侧反推的二次控制点是否相等，再检查整数分子是否整除。对已准备好邻点的样条，使用整数权重计算中点和两段的控制点。出现不能整除的结果时拒绝直接映射。
 
 ```cpp
+#include <cstdint>
+
 // p0 ... p3 是某一坐标轴上的整数值，单位为十六分之一像素。
 bool reducible(std::int32_t p0, std::int32_t p1, std::int32_t p2, std::int32_t p3) {
     const auto first = 3LL * p1 - p0;

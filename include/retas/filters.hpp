@@ -292,7 +292,7 @@ FilterResult apply_gaussian_filter(DocumentData& document, const GaussianBlurSet
 // materialize backing even at size0 or after a component is rejected; actual
 // mask cleanup precedes typed voting and fill. A normally completed nonempty
 // scan is Applied even without byte changes or positive component damage;
-// empty clipped bounds are Unchanged. See filter-dust-contract.md.
+// empty clipped bounds are Unchanged. See docs/reference/filter-dust.md.
 FilterResult apply_filter(Raster& raster, FilterKind kind, const FilterSettings& settings, std::stop_token stop = {});
 FilterResult apply_filter(Raster& raster, FilterKind kind, const FilterSettings& settings,
                           const FilterExecutionOptions& options, std::stop_token stop = {});

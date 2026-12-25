@@ -1,6 +1,6 @@
 # Editor, project and rendering boundaries
 
-[中文](zh/architecture.zh.md) · [Studio guide](studio.md) · [Contracts](README.md) · [Workspace decisions](workspace-design.md) · [Document and effects](spider-effects.md) · [Export](exports.md)
+[中文](zh/architecture.zh.md) · [Studio guide](studio.md) · [Documentation](README.md) · [Workspace decisions](workspace-design.md) · [Document and effects](spider-effects.md) · [Export](exports.md)
 
 Each open cut owns an editing session with separate histories for the drawings and the sheet. Canvas and Xsheet views follow a session by ID while background workers consume immutable snapshots. A view can switch drawings and reuse imagery without changing document identity or history.
 
@@ -59,7 +59,7 @@ The application serializes edits on its window thread. A `Drawing` keeps a stron
 | [studio/media](../src/studio/media) | Drawing codecs, CLIP attachments, baked export copies, movie and image encoding, gallery snapshots, presentation timestamps and audio output |
 | [studio/render](../src/studio/render) | Job queue, process lifetime, shared memory, parallel CPU drawing, SIMD display conversion and optional GPU exposure assembly |
 | [SDK](../sdk/README.md) and [extension host](../src/studio/plugins) | Discovery, ABI negotiation, control placement, synchronous command and pen callbacks |
-| [document](../src/document) | Layers, planes, selection, floating content, revisions and [typed undo](vector-paint-history-contract.md) |
+| [document](../src/document) | Layers, planes, selection, floating content, revisions and [typed undo](reference/vector-paint.md#restore-layer-content-with-undo-and-redo) |
 | [tools](../src/tools) | Tool-specific constraints, sample interpretation and editing operations including the [Stylos pen](stylos-vector-pen.md) |
 | [canvas](../src/canvas) | Sparse raster storage, view transforms, guides, previews, light-table composition and image output |
 | [vector](../src/vector) and [filters](../src/filters) | Vector geometry and topology, graph mutations, renderers and image operators |
@@ -190,6 +190,6 @@ The same record holds `filmVersions` for role, preferred version, assignee and c
 
 ## Costs and failure handling
 
-Resident documents, histories, save snapshots, full-size previews and GPU textures can coexist. Studio prepares every drawing and retains full-size previews of the current drawing, visible references and adjacent exposures by default. The user can also retain all previews or set a byte target. Eviction preserves pinned images and editing data. Thumbnails have a separate limit. The total process memory can exceed that target. [Resource accounting](resource-accounting-contract.md) describes representation checks and allocation failures.
+Resident documents, histories, save snapshots, full-size previews and GPU textures can coexist. Studio prepares every drawing and retains full-size previews of the current drawing, visible references and adjacent exposures by default. The user can also retain all previews or set a byte target. Eviction preserves pinned images and editing data. Thumbnails have a separate limit. The total process memory can exceed that target. [Resource accounting](reference/capacity.md) describes representation checks and allocation failures.
 
 An unavailable worker produces a failed preview, leaves the document intact and can be restarted on a subsequent request. Retrying an already submitted edit would duplicate it. A save conflict leaves the external file untouched and lets the user choose a fresh destination. Local replacement cannot exclude a separate writer that changes a file after the final check.

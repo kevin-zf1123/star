@@ -4,7 +4,7 @@ STAR is a C++23 workspace for drawing, painting and timing animation. Choose **F
 
 [Download a desktop build](https://github.com/kevin-zf1123/star/releases) · [Changes](CHANGELOG) · [Build status](https://github.com/kevin-zf1123/star/actions/workflows/ci.yml)
 
-[Studio guide](docs/studio.md) · [工作台指南](docs/zh/studio.zh.md) · [Architecture](docs/architecture.md) · [中文架构](docs/zh/architecture.zh.md) · [Extension SDK](sdk/README.md) · [Contract index / 文档索引](docs/README.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
+[Studio guide](docs/studio.md) · [工作台指南](docs/zh/studio.zh.md) · [Architecture](docs/architecture.md) · [中文架构](docs/zh/architecture.zh.md) · [Extension SDK](sdk/README.md) · [Documentation](docs/README.md) · [文档索引](docs/zh/README.zh.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
 
 [Workspace design](docs/workspace-design.md) · [工作区设计](docs/zh/workspace-design.zh.md) · [Spider and effects](docs/spider-effects.md) · [单张与滤镜](docs/zh/spider-effects.zh.md) · [Export targets](docs/exports.md) · [导出](docs/zh/exports.zh.md)
 
@@ -120,7 +120,7 @@ Add `--package` to any mobile build command to include the APK or Apple app in a
 
 ## Change and verify a feature
 
-1. Find the relevant [contract](docs/README.md) and check which original version and entry point it covers. Test the target layer, tool and file operation together.
+1. Start with the [guide for your task](docs/README.md). Trace the editor action or CLI command to the code that changes the drawing. Test the target layer, tool and file operation together.
 2. Keep core declarations in [include/retas](include/retas) and register core implementations in the owning module's `src/<module>/CMakeLists.txt`. [Studio targets](cmake/Studio.cmake) separate project logic, the render worker, the frontend and the SDK.
 3. Register behavioral checks by entry point in [Studio](tests/studio.cmake), [core](tests/core.cmake), [rendering](tests/render.cmake) or [CLI](tests/cli.cmake). Build the selected targets before running CTest.
 

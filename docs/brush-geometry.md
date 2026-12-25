@@ -1,6 +1,6 @@
 # Brush geometry and editable delivery
 
-[中文](zh/brush-geometry.zh.md) · [Studio guide](studio.md) · [Stylos pen](stylos-vector-pen.md) · [Canonical save](vector-canonical-save-contract.md)
+[中文](zh/brush-geometry.zh.md) · [Studio guide](studio.md) · [Stylos pen](stylos-vector-pen.md) · [Canonical save](reference/vector-paths.md#save-and-reopen)
 
 STAR stores editable geometry and rendered appearance separately. Choose the Stylos pen for native line work or a material subtool for textured strokes. Both appear in the same tool group.
 
@@ -100,6 +100,8 @@ For vector drawings, the DGA retains editable paths and widths. A reader that ig
 An ordinary native coordinate is a signed integer in sixteenths of an owner pixel. `exact_centerline` admits a line or quadratic on that grid. For a cubic, degree reduction checks equality of the two possible quadratic controls before dividing their integer numerators. For a prepared spline, it evaluates the midpoint and both half-segment controls with integer weights. A nonintegral result rejects this direct mapping.
 
 ```cpp
+#include <cstdint>
+
 // p0 ... p3 are the coordinates of one axis in signed sixteenths.
 bool reducible(std::int32_t p0, std::int32_t p1, std::int32_t p2, std::int32_t p3) {
     const auto first = 3LL * p1 - p0;

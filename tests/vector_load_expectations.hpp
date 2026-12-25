@@ -44,7 +44,7 @@ inline void reconstruct(VectorPaintArchive& archive) {
                                high(archive.gradnodes), high(archive.gradations), high(archive.textures)};
     position(archive.border.common);
 }
-// Writer rules are derived from vector-canonical-save-contract.md. These
+// For the writer rules, see docs/reference/vector-paths.md. These
 // expectations start from the live input, so an accidental loss of suffixes
 // during the first production Save cannot be hidden by a roundtrip.
 inline int nullable(int id) {
