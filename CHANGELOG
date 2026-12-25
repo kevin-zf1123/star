@@ -1,3 +1,9 @@
+STAR 0.6.5
+
+- Copy vector main lines, drawing layers and folders across cels without rebuilding every stroke. Preserve the active plane, nested folder order, hidden members, linked masks and brush materials.
+- Undo or redo a multi-layer paste in one step. Keep the original stack out of each appended layer's history. Prepare large selection highlights in the background and discard stale results after switching cels.
+- Keep the canvas and playback at the cut's resolution. A root scan or a larger camera no longer adds a blank border. Artwork inside the card remains visible outside the camera frame. Workspace movie export takes the camera crop.
+
 STAR 0.6.4
 
 - Share unchanged vector data and raster tile indexes across undo and redo steps. Keep every stroke editable. Release SDL worker storage after GPU jobs.

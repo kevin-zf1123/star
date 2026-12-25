@@ -15,7 +15,7 @@ final class RSUITests: XCTestCase {
         case referenceFiles = 23210, pictureGrid = 23209
         case imageFiles = 32502, photos = 32503, imageFolder = 32504, closeImages = 32505
         case backdrop = 28900, commandSearch = 26880, commandQuery = 26881
-        case layerName = 15602
+        case layerName = 15602, layerProperties = 15711
         case trackOverlays = 20606, trackClose = 25001, trackReset = 25002
         case firstTrackOpacity = 25102, firstTrackFull = 25104, firstTrackMono = 25105
         case firstTrackHalf = 25106, firstTrackTint = 25107, redTint = 25010
@@ -658,6 +658,40 @@ final class RSUITests: XCTestCase {
         XCTAssertTrue(ready(.backdrop).isHittable)
     }
 
+    func testDrawingClipboardAndUndo() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        ready(.compactExit).tap()
+        ready(.paper)
+
+        // The popover rows are drawn by the scene. Measure from the Edit
+        // button so a different title inset doesn't change the tap location.
+        func edit(_ y: CGFloat) {
+            let button = app.buttons["Edit"].firstMatch
+            button.tap()
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
+                .withOffset(CGVector(dx: 0, dy: y)).tap()
+        }
+        ready(.undo, enabled: false)
+        edit(313) // Select all
+        ready(.undo)
+        edit(135) // Copy
+        ready(.undo).tap()
+        ready(.undo, enabled: false)
+        for cel in ["A5.dga", "A4.dga"] {
+            app.buttons[cel].firstMatch.tap()
+            ready(.undo, enabled: false)
+            edit(165) // Paste as new layer or plane
+            ready(.undo).tap()
+            ready(.undo, enabled: false)
+            ready(.redo).tap()
+            ready(.undo).tap()
+            ready(.undo, enabled: false)
+        }
+    }
+
     func testHardwareKeysInEditors() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -666,7 +700,7 @@ final class RSUITests: XCTestCase {
             app.launch()
             ready(.compactExit).tap()
             if rename {
-                app.buttons["Rename"].firstMatch.tap()
+                ready(.layerProperties).tap()
                 ready(.layerName).tap()
             } else {
                 let button = app.buttons["Shortcuts & modifiers"].firstMatch

@@ -122,11 +122,9 @@ void admission(const Layer& l, double dpi, Ledger& b) {
 }
 void copy_line(Editor& out, const VectorLineArchive& input, int source,
                std::optional<vector_copy_detail::Matrix> matrix = {}) {
-    const auto found = std::ranges::find(input.lines, source, &VectorPoolRecord<VectorLine>::index);
-    if (found == input.lines.end())
-        throw std::invalid_argument("Vector floating has a dead source LC");
-    const auto old = found->value;
-    auto style = old;
+    const auto& old = out.value(input.lines, source);
+    VectorLine style;
+    style.color = old.color;
     style.half_width_bits = vector_copy_detail::width(old.half_width_bits, matrix);
     const int id = out.new_line(style);
     int carry = -1;
@@ -137,7 +135,7 @@ void copy_line(Editor& out, const VectorLineArchive& input, int source,
         out.model(model).line = id;
         out.reference();
     }
-    out.cache(id, true);
+    vector_geometry_detail::rebuild_line(out, id, true);
 }
 void save(Layer& layer, const VectorLineArchive& a) {
     layer.specific = encode_vector_line_archive(a);
@@ -498,6 +496,8 @@ Layer capture_vector_move(Layer& remainder, const Layer& source, const std::vect
         const auto index = planes[i];
         Editor from(input, nullptr, remainder, index, b.wire, b.nodes, b.refs, b.storage, b.work, {}),
             to(output, nullptr, payload, i, b.wire, b.nodes, b.refs, b.storage, b.work, {});
+        from.use_drawing_limits();
+        to.use_drawing_limits();
         const auto lines = from.owner.lines;
         if (selection.state == SelectionLayerState::FullPlane)
             captured = true;
@@ -514,12 +514,11 @@ Layer capture_vector_move(Layer& remainder, const Layer& source, const std::vect
                 captured = true;
                 const auto clone = to.owner.lines.back();
                 if (selection.state != SelectionLayerState::FullPlane) {
-                    Graph graph(output, to.budget);
                     const bool marked = !(selection.vector_flags & 1u);
                     const bool keep =
                         marked ? std::ranges::any_of(to.line(clone).members,
                                                      [&](auto m) { return bool(to.model(m.model).flags & 0x10000u); })
-                               : graph.line_matches(to.line(clone), scope, true, to.budget);
+                               : Graph(output, to.budget).line_matches(to.line(clone), scope, true, to.budget);
                     if (!keep) {
                         if (selection.vector_flags & 1u)
                             vector_eraser_detail::retain_point_selection(to, i, clone, scope);
@@ -612,6 +611,7 @@ bool materialize_vector_target(Layer& destination, std::size_t target, const Lay
             lines = vector_line_plane_references(original);
         const auto tail = pure_target ? reader.rest() : Bytes{};
         Editor to(output, destination, OwnerLists(vertices, models, lines), b.wire, b.nodes, b.refs, b.storage, b.work);
+        to.use_drawing_limits();
         auto from = payload.common;
         from.x = integer(double(from.x) + delta[0]);
         from.y = integer(double(from.y) + delta[1]);
@@ -620,11 +620,11 @@ bool materialize_vector_target(Layer& destination, std::size_t target, const Lay
                 vector_copy_detail::between(from, payload.planes[i].common.resolution, destination.common,
                                             destination.planes[target].common.resolution);
             for (int id : vector_line_plane_references(payload.planes[i])) {
-                auto& line = record(input.lines, id).value;
+                auto& line = to.value(input.lines, id);
                 if (vert)
                     line.color = destination.planes[target].common.color;
                 for (auto m : line.members)
-                    record(input.models, m.model).value.flags &= ~0x10000u;
+                    to.value(input.models, m.model).flags &= ~0x10000u;
                 copy_line(to, input, id, matrix);
             }
         }
@@ -635,16 +635,13 @@ bool materialize_vector_target(Layer& destination, std::size_t target, const Lay
             destination.planes[target].specific = w.data;
         } else {
             OwnerLists actual(destination.planes[target], nullptr);
-            const auto old_vertices = actual.vertices, old_models = actual.models;
-            actual.lines = to.owner.lines;
-            for (int id : to.owner.vertices)
-                if (std::ranges::find(old_vertices, id) == old_vertices.end() &&
-                    std::ranges::find(vertices, id) == vertices.end())
-                    actual.vertices.push_back(id);
-            for (int id : to.owner.models)
-                if (std::ranges::find(old_models, id) == old_models.end() &&
-                    std::ranges::find(models, id) == models.end())
-                    actual.models.push_back(id);
+            // A directed copy only appends new identities. The prefix
+            // describes all existing planes, not just the destination.
+            actual.lines = std::move(to.owner.lines);
+            actual.vertices.insert(actual.vertices.end(), to.owner.vertices.begin() + vertices.size(),
+                                   to.owner.vertices.end());
+            actual.models.insert(actual.models.end(), to.owner.models.begin() + models.size(),
+                                 to.owner.models.end());
             actual.publish(destination.planes[target], nullptr);
         }
         destination.specific = encode_vector_line_archive(output);
@@ -715,14 +712,15 @@ void materialize_vector_move(Layer& destination, const Layer& payload, const std
         if (index >= destination.planes.size() || destination.planes[index].family != payload.planes[i].family)
             throw std::invalid_argument("Vector floating destination changed");
         Editor to(output, nullptr, destination, index, b.wire, b.nodes, b.refs, b.storage, b.work, {});
+        to.use_drawing_limits();
         const auto lines = vector_line_plane_references(payload.planes[i]);
         // 645CA0 clears source MC selection bits and recolors every copied LC
         // to the actual destination plane before the directed geometry copy.
         for (int id : lines) {
-            auto& line = record(input.lines, id).value;
+            auto& line = to.value(input.lines, id);
             line.color = destination.planes[index].common.color;
             for (const auto member : line.members)
-                record(input.models, member.model).value.flags &= ~0x10000u;
+                to.value(input.models, member.model).flags &= ~0x10000u;
         }
         const auto matrix = vector_copy_detail::between(from, payload.planes[i].common.resolution, destination.common,
                                                         destination.planes[index].common.resolution);

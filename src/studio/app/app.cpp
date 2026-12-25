@@ -1039,6 +1039,7 @@ void App::idle() {
         poll_pick();
     if (hover_picker)
         hover_tick(Clock::now());
+    poll_line_highlight();
     update_ants(Clock::now());
     if (!gesture && !playing && !motion && !opening.valid() && !xview.open) {
         strokes.prime(project, options.live_antialias);

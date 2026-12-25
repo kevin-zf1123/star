@@ -255,8 +255,14 @@ struct Editor {
             throw std::invalid_argument("Border editor requires its Paint base graph");
         return *p;
     }
-    template <class T> T* find_value(std::vector<VectorPoolRecord<T>>& pool, int id) {
+    template <class Pool> auto find_value(Pool& pool, int id) -> decltype(&pool.front().value) {
+        using Record = typename Pool::value_type;
         if (indexed_lookup) {
+            // Fresh drawing pools are usually dense. Keep sparse or permuted
+            // archives in their physical order and check each lookup by ID.
+            budget.charge();
+            if (std::size_t(id) < pool.size() && pool[id].index == id)
+                return &pool[id].value;
             // Edits publish sorted pools. Probe by identity without changing
             // the physical order of an original, possibly unsorted archive.
             std::size_t first = 0, last = pool.size();
@@ -288,7 +294,7 @@ struct Editor {
             // Other graph kernels can replace or reorder slots. Use a cached
             // position only after checking the live record, then repair on hit.
             budget.charge(pool.size());
-            const auto at = std::ranges::find(pool, id, &VectorPoolRecord<T>::index);
+            const auto at = std::ranges::find(pool, id, &Record::index);
             if (at == pool.end())
                 return nullptr;
             if (old == positions.end())
@@ -297,10 +303,10 @@ struct Editor {
             return &at->value;
         }
         budget.charge(pool.size());
-        const auto at = std::ranges::find(pool, id, &VectorPoolRecord<T>::index);
+        const auto at = std::ranges::find(pool, id, &Record::index);
         return at == pool.end() ? nullptr : &at->value;
     }
-    template <class T> T& value(std::vector<VectorPoolRecord<T>>& pool, int id) {
+    template <class Pool> auto& value(Pool& pool, int id) {
         auto* result = find_value(pool, id);
         if (!result)
             throw std::invalid_argument("LCOL cut dead pool identity");

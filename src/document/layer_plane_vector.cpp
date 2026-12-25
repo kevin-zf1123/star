@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <unordered_set>
 
 namespace retas::stack_detail {
 namespace {
@@ -243,21 +244,16 @@ void clear_line_marks(VectorLineArchive& a, const Lists& list) {
         for (auto member : record(a.lines, id).members)
             record(a.models, member.model).flags &= ~0x10000u;
 }
-}  // namespace
-// Duplicate only the selected plane's ownership graph. Identity domains
-// live on the vector layer, so a second copy of the reference lists alone
-// would leave both planes pointing to the same stroke.
-std::map<int, int> duplicate_drawing_graph(Layer& owner, Plane& plane) {
-    if ((owner.family != 0x22100000 && owner.family != 0x24400000) ||
-        (plane.family != 0x21210001 && plane.family != 0x21220001))
-        throw std::invalid_argument("layers.copy_restricted");
-    Lists owned(plane);
-    auto graph = decode_vector_line_archive(owner);
+// The graph is shared by all planes. Walk each pool in stored order once,
+// following references only from the requested planes. IDs can be sparse.
+VectorLineArchive selected_graph(const VectorLineArchive& graph, std::span<const Lists> planes) {
     VectorLineArchive source;
-    std::set<int> vertices(owned.vertices.begin(), owned.vertices.end());
-    std::set<int> models(owned.models.begin(), owned.models.end());
-    std::set<int> lines(owned.lines.begin(), owned.lines.end());
-    std::set<int> subs, scales, crossings;
+    std::unordered_set<int> vertices, models, lines, subs, scales, crossings;
+    for (auto& owned : planes) {
+        vertices.insert(owned.vertices.begin(), owned.vertices.end());
+        models.insert(owned.models.begin(), owned.models.end());
+        lines.insert(owned.lines.begin(), owned.lines.end());
+    }
     for (const auto& row : graph.lines)
         if (lines.contains(row.index)) {
             source.lines.push_back(row);
@@ -293,6 +289,39 @@ std::map<int, int> duplicate_drawing_graph(Layer& owner, Plane& plane) {
     for (const auto& row : graph.crosspoints)
         if (crossings.contains(row.index))
             source.crosspoints.push_back(row);
+    return source;
+}
+}  // namespace
+
+void retain_drawing_planes(Layer& owner, std::span<const std::size_t> planes) {
+    auto graph = decode_vector_line_archive(owner);
+    std::vector<Lists> lists;
+    std::vector<Plane> selected;
+    for (auto i : planes) {
+        lists.emplace_back(owner.planes.at(i));
+        selected.push_back(std::move(owner.planes[i]));
+    }
+    auto subset = selected_graph(graph, lists);
+    subset.header_suffix = std::move(graph.header_suffix);
+    subset.body_suffix = std::move(graph.body_suffix);
+    subset.layer_suffix = std::move(graph.layer_suffix);
+    subset.high_water = graph.high_water;
+    owner.planes = std::move(selected);
+    owner.current_plane = 0;
+    owner.specific = encode_vector_line_archive(subset);
+    owner.runtime_vector_high_water = {};
+}
+
+// Duplicate only the selected plane's ownership graph. Identity domains
+// live on the vector layer, so a second copy of the reference lists alone
+// would leave both planes pointing to the same stroke.
+std::map<int, int> duplicate_drawing_graph(Layer& owner, Plane& plane) {
+    if ((owner.family != 0x22100000 && owner.family != 0x24400000) ||
+        (plane.family != 0x21210001 && plane.family != 0x21220001))
+        throw std::invalid_argument("layers.copy_restricted");
+    Lists owned(plane);
+    auto graph = decode_vector_line_archive(owner);
+    auto source = selected_graph(graph, {&owned, 1});
     Maps mapping;
     prepare_base(mapping, graph, source);
     append_base(graph, source, mapping);

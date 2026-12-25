@@ -28,6 +28,7 @@ target_sources(retas_core PRIVATE
   raster/raster_stroke_sampling.cpp
   raster/raster_stroke_session.cpp
   selection/selection_tools.cpp
+  vector/stylos_append.cpp
   selection/selection_trace.cpp
   selection/selection_trace_stroke.cpp
   selection/selection_wand.cpp

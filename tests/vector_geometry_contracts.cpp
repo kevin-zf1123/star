@@ -332,13 +332,19 @@ int main() {
         }
         expanded_line.raw(std::span<const std::uint8_t>(wire[5][0].second).subspan(12));
         changed[5][0].second = std::move(expanded_line.data);
-        reject_projection(changed, "repeated pointer-node geometry expansion is bounded before excessive allocation");
+        const auto expanded_occurrences = decode_vector_line_geometry(fixture(changed), 0);
+        check(expanded_occurrences.strokes.size() == 1 && expanded_occurrences.strokes.front().spans.size() == 40000 &&
+                  expanded_occurrences.strokes.front().spans.front().width_nodes.size() == 3 &&
+                  expanded_occurrences.strokes.front().spans.back().width_nodes.size() == 3,
+              "representable repeated model occurrences keep every width profile");
         const auto reject_records = [&](Records bad, const char* message) {
             auto malformed = fixture(bad);
             const auto before = malformed.specific;
             rejects([&] { (void)decode_vector_line_geometry(malformed, 0); }, message);
             check(malformed.specific == before, "failed geometry parse leaves every source byte intact");
         };
+        put(changed[5][0].second, 0, 0x7fffffff);
+        reject_records(changed, "line member count beyond the record rejects before expansion");
         changed = wire;
         put(changed[0][0].second, 12, 99);
         reject_records(changed, "dead vertex adjacency rejects");

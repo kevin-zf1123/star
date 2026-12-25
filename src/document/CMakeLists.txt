@@ -19,6 +19,7 @@ target_sources(retas_core PRIVATE
   plane_operations.cpp
   raster_clear_menu.cpp
   selection/clipboard.cpp
+  selection/clipboard_stack.cpp
   selection/floating.cpp
   selection/selection.cpp
   selection/selection_clipboard_target.cpp

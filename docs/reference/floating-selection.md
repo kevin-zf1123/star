@@ -2,7 +2,7 @@
 
 [简体中文](../zh/reference/floating-selection.zh.md) · [Documentation](../README.md)
 
-On the drawing canvas, make a [selection](selections.md), choose **Edit > Copy** or **Cut**, and switch to the destination drawing. STAR keeps a copy of the layers and planes in its own clipboard. Choose the paste command according to where the artwork should land.
+For a whole drawing layer or folder, check it in **Layers** and choose **Edit > Copy**. This works without a selection, even with implicit canvas selection disabled. To copy or cut part of the drawing, make a [selection](selections.md) first. Switch to the destination drawing and choose a paste command.
 
 ## Choose a paste destination
 
@@ -56,7 +56,9 @@ A null packet means Copy was unavailable. A packet without layers means the oper
 
 ### Determine which planes contribute
 
-The default copy path counts all selected layers before filtering by visibility and operability. With one selected layer it copies selected visible planes. With several, all visible planes of eligible layers can contribute. STAR sets `SelectionCopyOptions::explicit_planes` for checked targets and vector drawing copies, so only marked planes contribute. `current_plane_only` further restricts the source. Nonempty text requires a `text_fonts` backend.
+For whole drawing layers, the [drawing clipboard](../../src/document/selection/clipboard_stack.cpp) keeps the native graph and the selected folder tree. A plane-only copy follows the chosen lines to their models, vertices and width records. When appending to a populated layer, STAR shifts incoming IDs and rebinds material strokes. Pasting a stack assigns fresh layer and folder IDs. Internal mask references follow the new IDs. A mask whose local source was omitted keeps its captured pixels.
+
+For a partial selection, the default copy path counts selected layers before checking visibility and operability. With one selected layer it copies selected visible planes. With several, all visible planes of eligible layers can contribute. STAR uses `SelectionCopyOptions::explicit_planes` to limit a checked copy to marked planes. `current_plane_only` further restricts the source. Nonempty text requires a `text_fonts` backend.
 
 Full-plane raster copy preserves physical tiles and hidden RGB. Partial copy on a 32-bit mode-5 plane turns white transparent. The 64-bit path retains the alpha words. For binary paint (`0x11000800`), nonzero `copy_paint_and_line` folds the first main line (`0x11110002`) into the copied color plane (`0x12100001`) if that line is visible and unselected. The fold runs before white removal and masking. Black at alpha 128 over white at alpha 128 gives RGBA `(85,85,85,192)`. STAR turns the fold off for checked artwork.
 

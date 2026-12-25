@@ -692,8 +692,13 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     auto filtered = filter_picture(current.id);
     if (projected_canvas)
         paint_projected_canvas(painter, refs);
+    // Short-lived filter, pen and transform previews still use cel
+    // coordinates. Constrain them to the same output as the exposure.
+    auto image_painter = projected_canvas
+                             ? painter.clipped(projected_canvas->view.transform.bounds(projected_canvas->view.paper))
+                             : painter;
     if (!projected_canvas || filtered)
-        painter.transformed_image(paper, filtered ? filtered : assembled, paper_transform, {1, 1, 1, 1}, sample);
+        image_painter.transformed_image(paper, filtered ? filtered : assembled, paper_transform, {1, 1, 1, 1}, sample);
     if (blank) {
         if (free_transform && free_transform->placement)
             paint_transform(painter);
@@ -709,7 +714,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     }
     auto overlay = [&](Rect area, const ui::Picture& image) {
         ui::Rect r{paper.x + area.x * s, paper.y + area.y * s, area.width * s, area.height * s};
-        painter.transformed_image(r, image, paper_transform, {1, 1, 1, 1}, sample);
+        image_painter.transformed_image(r, image, paper_transform, {1, 1, 1, 1}, sample);
     };
     if (!filtered && !it->second.updates.empty() && project.current(it->second.updated_key))
         for (auto& part : it->second.updates)
@@ -718,7 +723,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         if (applied_transform->after.id != current.id || !project.current(applied_transform->after))
             applied_transform.reset();
         else if (it->second.key == applied_transform->before)
-            paint_applied_transform(painter, sample);
+            paint_applied_transform(image_painter, sample);
     }
     for (const auto& [coord, tile] : stroke_tiles)
         overlay(tile.view.area, tile.view.image);

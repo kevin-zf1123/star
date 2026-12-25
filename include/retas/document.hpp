@@ -20,6 +20,9 @@ class StylosPenHistoryGroup;
 namespace snapshot_detail {
 struct Payload;
 }
+namespace selection_copy_detail {
+struct AppendedStack;
+}
 namespace adjust_render_detail {
 struct TableCache;
 }
@@ -567,7 +570,9 @@ class Document {
         Bytes specific, name;
         std::optional<TextArc> arc;
     };
-    struct StackEdit {};
+    struct StackEdit {
+        std::shared_ptr<const selection_copy_detail::AppendedStack> appended;
+    };
     struct PageTransformEdit {
         std::int32_t kind{};
     };

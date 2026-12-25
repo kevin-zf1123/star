@@ -54,6 +54,7 @@ Choose a [workbench case](../../tests/studio/workbench.cpp) for the interaction 
 | --- | --- |
 | `--controls` | Size locks, input focus, flippers, drawing through references and timeline panning |
 | `--orbs` | Compact shortcuts, swipes, edge positioning and continuous picker magnification |
+| `--detail` | Copy checked folders and vector planes, undo and reopen, discard a stale line highlight |
 | `--paths` | Plane and layer menus, brush paths and reference alignment |
 | `--files` | Root images, file operations, CLIP and archive editing |
 | `--stage-ui` | Camera and track projection, pen coordinates, workspace order and flipper focus |

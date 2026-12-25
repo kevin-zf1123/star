@@ -1844,6 +1844,8 @@ struct App : ProjectSession {
     void line_selection_options(float width, float& y);
     struct LineHighlight;
     std::shared_ptr<LineHighlight> line_highlight;
+    std::future<std::shared_ptr<LineHighlight>> pending_line_highlight;
+    void poll_line_highlight();
     void paint_line_highlight(ui::Painter&);
     struct RangeStroke;
     std::shared_ptr<RangeStroke> range_stroke;

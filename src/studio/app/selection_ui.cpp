@@ -216,7 +216,75 @@ struct App::LineHighlight {
     unsigned mode{};
     ArtTargets targets;
     std::vector<std::array<ui::Point, 2>> segments;
+
+    void append(const BaseInfo& base, const Layer& layer, const std::vector<std::size_t>& planes,
+                const RegionSelection& area, std::shared_ptr<const drawing_edit::Index> index,
+                const ProjectedStrokes* plotted = nullptr) {
+        const auto start = segments.size();
+        try {
+            if (!plotted && !index)
+                index = std::make_shared<drawing_edit::Index>(layer);
+            const auto whole = (mode & 1u) == 0;
+            const auto marked =
+                whole ? indicated_lines(marked_drawing(base, layer, planes, area)) : std::set<int>{};
+            for (auto j : planes) {
+                if (layer.planes[j].raster)
+                    continue;
+                for (int id : vector_line_plane_references(layer.planes[j])) {
+                    if (whole && !marked.contains(id))
+                        continue;
+                    const auto& stroke = plotted ? plotted->at(id) : index->at(id).stroke;
+                    for (const auto& span : stroke.spans) {
+                        auto draw = [&](double start, double end) {
+                            auto at = [&](double t) {
+                                auto coordinate = [&](double a, double c, double b) {
+                                    return (span.linear ? std::lerp(a, b, t)
+                                                        : std::lerp(std::lerp(a, c, t), std::lerp(c, b, t), t)) /
+                                           16;
+                                };
+                                return ui::Point{
+                                    float(layer.common.x + coordinate(span.start.x, span.control.x, span.end.x)),
+                                    float(layer.common.y + coordinate(span.start.y, span.control.y, span.end.y))};
+                            };
+                            auto a = at(start);
+                            const auto mid = at((start + end) * .5), b = at(end);
+                            const float bend = std::hypot(a.x + b.x - 2 * mid.x, a.y + b.y - 2 * mid.y);
+                            const int steps = std::clamp(int(std::ceil(std::sqrt(2 * bend))), 1, 128);
+                            for (int k = 1; k <= steps; ++k) {
+                                auto next = at(std::lerp(start, end, double(k) / steps));
+                                segments.push_back({a, next});
+                                a = next;
+                            }
+                        };
+                        if (whole)
+                            draw(0, 1);
+                        else
+                            for (auto part : drawing_edit::selected_parts(span, layer, area))
+                                draw(part.first, part.last);
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+            // Optional geometry cannot invalidate the selection. Drop the
+            // incomplete owner while keeping the other highlights and mask.
+            segments.resize(start);
+        }
+    }
 };
+
+void App::poll_line_highlight() {
+    if (!pending_line_highlight.valid() ||
+        pending_line_highlight.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    auto result = pending_line_highlight.get();
+    if (project.active_id() == result->key.id && project.current(result->key) &&
+        project.active().document->region_selection_generation() == result->revision &&
+        preferences_.line_selection == result->mode)
+        line_highlight = std::move(result);
+    // A more recent selection may be waiting for the one worker slot.
+    if (scene().contains(Canvas))
+        scene().invalidate(Canvas);
+}
 
 void App::paint_line_highlight(ui::Painter& paint) {
     const auto& doc = *project.active().document;
@@ -230,6 +298,17 @@ void App::paint_line_highlight(ui::Painter& paint) {
     auto targets = selected_art(doc.data, checked_art(), ArtUse::Transform);
     if (!line_highlight || line_highlight->key != key || line_highlight->revision != revision ||
         line_highlight->mode != mode || line_highlight->targets != targets) {
+        // A pasted drawing may contain tens of thousands of curves. The
+        // boundary is immediate. Build its detailed strokes off the UI thread
+        // without letting a rapid sequence of cels queue more snapshots.
+        std::size_t bytes{};
+        for (auto& [i, _] : targets)
+            if (drawing_edit::Index::supported(doc.data.layers[i]))
+                bytes += doc.data.layers[i].specific.size();
+        const bool warm = applied_transform && applied_transform->after == key;
+        const bool background = !warm && bytes >= 256 * 1024;
+        if (background && pending_line_highlight.valid())
+            return;
         auto result = std::make_shared<LineHighlight>();
         result->key = key;
         result->revision = revision;
@@ -237,71 +316,39 @@ void App::paint_line_highlight(ui::Painter& paint) {
         result->mode = mode;
         auto area = doc.region_selection;
         area.vector_flags = mode;
+        const int active = doc.data.current_layer;
+        auto index = strokes.spatial(project);
+        if (background) {
+            std::map<std::size_t, Layer> selected;
+            for (auto& [i, _] : result->targets)
+                if (drawing_edit::Index::supported(doc.data.layers[i]))
+                    selected.emplace(i, doc.data.layers[i]);
+            pending_line_highlight = std::async(std::launch::async,
+                [result, area = std::move(area), base = doc.data.base, selected = std::move(selected), active, index] {
+                    for (const auto& [i, layer] : selected)
+                        result->append(base, layer, result->targets.at(i), area, int(i) == active ? index : nullptr);
+                    return result;
+                });
+            line_highlight.reset();
+            return;
+        }
         for (const auto& [i, planes] : result->targets) {
             const auto& layer = doc.data.layers[i];
             if (!drawing_edit::Index::supported(layer))
                 continue;
-            try {
-                // The exact projected spans have just been validated for
-                // this generation. Avoid building a second spatial index
-                // on the UI thread for the first post-transform highlight.
-                const auto* plotted =
-                    applied_transform && applied_transform->after == key && applied_transform->strokes.contains(i)
-                        ? &applied_transform->strokes.at(i)
-                        : nullptr;
-                auto index = !plotted && int(i) == doc.data.current_layer ? strokes.spatial(project) : nullptr;
-                if (!plotted && !index)
-                    index = std::make_shared<drawing_edit::Index>(layer);
-                const auto whole = (mode & 1u) == 0;
-                const auto marked =
-                    whole ? indicated_lines(marked_drawing(doc.data.base, layer, planes, area)) : std::set<int>{};
-                for (auto j : planes) {
-                    if (layer.planes[j].raster)
-                        continue;
-                    for (int id : vector_line_plane_references(layer.planes[j])) {
-                        if (whole && !marked.contains(id))
-                            continue;
-                        const auto& stroke = plotted ? plotted->at(id) : index->at(id).stroke;
-                        for (const auto& span : stroke.spans) {
-                            auto draw = [&](double start, double end) {
-                                auto at = [&](double t) {
-                                    auto coordinate = [&](double a, double c, double b) {
-                                        return (span.linear ? std::lerp(a, b, t)
-                                                            : std::lerp(std::lerp(a, c, t), std::lerp(c, b, t), t)) /
-                                               16;
-                                    };
-                                    return ui::Point{
-                                        float(layer.common.x + coordinate(span.start.x, span.control.x, span.end.x)),
-                                        float(layer.common.y + coordinate(span.start.y, span.control.y, span.end.y))};
-                                };
-                                auto a = at(start);
-                                const auto mid = at((start + end) * .5), b = at(end);
-                                const float bend = std::hypot(a.x + b.x - 2 * mid.x, a.y + b.y - 2 * mid.y);
-                                const int steps = std::clamp(int(std::ceil(std::sqrt(2 * bend))), 1, 128);
-                                for (int k = 1; k <= steps; ++k) {
-                                    auto next = at(std::lerp(start, end, double(k) / steps));
-                                    result->segments.push_back({a, next});
-                                    a = next;
-                                }
-                            };
-                            if (whole)
-                                draw(0, 1);
-                            else
-                                for (auto part : drawing_edit::selected_parts(span, layer, area))
-                                    draw(part.first, part.last);
-                        }
-                    }
-                }
-            } catch (const std::invalid_argument&) {
-                // An unsupported vector owner can still show the selection boundary.
-            }
+            const auto* plotted = warm && applied_transform->strokes.contains(i) ? &applied_transform->strokes.at(i)
+                                                                                : nullptr;
+            result->append(doc.data.base, layer, planes, area, int(i) == active ? index : nullptr, plotted);
         }
         line_highlight = std::move(result);
     }
     const auto scale = paper.w / doc.data.base.width();
     auto point = [&](ui::Point p) { return paper_transform.map({paper.x + p.x * scale, paper.y + p.y * scale}); };
+    auto visible = projected_canvas
+                       ? paint.clipped(projected_canvas->view.transform.bounds(projected_canvas->view.paper))
+                       : paint;
     for (const auto& segment : line_highlight->segments)
-        paint.line(point(segment[0]), point(segment[1]), ui::Color::rgb(0x00afce, .86f), 2.4f);
+        visible.line(point(segment[0]), point(segment[1]), ui::Color::rgb(0x00afce, .86f), 2.4f);
 }
 
 void App::line_selection_options(float w, float& y) {

@@ -167,6 +167,39 @@ void repeated_light_placements() {
     require(p.clear_all_references() && p.restore_cleared_references() && p.references().size() == 2,
             "restore lost a repeated light placement");
 }
+void cut_paper_size(const fs::path& worker) {
+    auto project = Project::create(64, 48, 144, 4, false);
+    const auto wide = project.drawings()[2].id;
+    const auto high = project.drawings()[3].id;
+    auto& page = project.drawing(wide).document->data;
+    page = make_document(82, 36, 32, 144);
+    page.active_plane()->raster->set_pixel(9, 0, Pixel::rgba8(255, 0, 0));
+    page.active_plane()->raster->set_pixel(8, 0, Pixel::rgba8(0, 0, 255));
+    project.drawing(high).document->data = make_document(43, 75, 32, 144);
+    project.activate(high);
+    const std::array tracks{MotionTrack{ScoreBank::Derived, 0}};
+    auto plan = MotionPlan::capture(project, tracks, 2, 2, true, MotionSource::Display);
+    const auto& result = plan.result;
+    require(result.paper && result.width == 64 && result.height == 48 && result.paper->gate == Rect{0, 0, 64, 48},
+            "different-sized cels enlarged the card to a synthetic width and height");
+    const auto sample = result.unique.front().samples.front();
+    const auto origin = sample.placement().map({9, 0});
+    require(origin.x == 0 && origin.y == 6, "oversized drawing lost its center registration");
+    std::atomic_size_t ready{};
+    const auto movie = std::move(plan).render(worker, 1, {64, 48, true}, {}, ready);
+    const auto& picture = movie.images.at(movie.frames.front());
+    require(picture.width == 64 && picture.height == 48 && picture.rgba[6 * 64 * 4] == 255 &&
+                !picture.rgba[6 * 64 * 4 + 2],
+            "motion preview did not crop at the fixed card edge");
+    project.activate(wide);
+    require(ExposurePaper::workspace(project, project.stage()) == movie.paper, "selecting a cel changed the card");
+    AnimationPaper sheet;
+    sheet.width = sheet.drawing_width = 40;
+    sheet.height = sheet.drawing_height = 30;
+    project.animation_paper(sheet);
+    require(ExposurePaper::resolve(project, project.stage()).gate == Rect{0, 0, 40, 30},
+            "declared paper lost priority over drawing sizes");
+}
 void mixed_size_alignment(const fs::path& worker) {
     auto project = Project::create(64, 48, 144, 2, false);
     const auto small = project.drawings().back().id;
@@ -902,6 +935,7 @@ int main(int argc, char** argv) {
         drawing_sheet_dpi();
         repeated_light_placements();
         mixed_size_alignment(fs::absolute(argv[1]));
+        cut_paper_size(fs::absolute(argv[1]));
         motion_planes(fs::absolute(argv[1]));
         motion_plane_inks(fs::absolute(argv[1]));
         recurring_motion_sources(fs::absolute(argv[1]));

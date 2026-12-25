@@ -2,6 +2,7 @@
 #include "../../tools/process_geometry.hpp"
 #include "app.hpp"
 #include "retas/clipboard.hpp"
+#include "../../document/selection/clipboard_stack.hpp"
 #include "retas/light_table.hpp"
 #include "../media/image.hpp"
 #include "retas/vector_clear_menu.hpp"
@@ -701,10 +702,16 @@ void App::new_from_clipboard() {
                     throw std::invalid_argument("picture.noImage");
                 const auto dpi = own->layers->front().common.resolution;
                 auto page = make_document(capture.width, capture.height, 32, dpi > 0 ? dpi : 144.);
-                auto imported = prepare_plain_paste(page, *own);
-                if (!imported.floating)
-                    throw std::invalid_argument("picture.noImage");
-                page.layers = prepare_pasted_layers(page, *imported.floating);
+                if (own->stack && !own->stack->groups.empty()) {
+                    page.layers.clear();
+                    page.current_layer = -1;
+                    selection_copy_detail::append_stack(page, *own);
+                } else {
+                    auto imported = prepare_plain_paste(page, *own);
+                    if (!imported.floating)
+                        throw std::invalid_argument("picture.noImage");
+                    page.layers = prepare_pasted_layers(page, *imported.floating);
+                }
                 page.dga = true;
                 PreviewOptions display;
                 display.drawing_plane_inks = display.drawing_vector_antialias = true;
@@ -746,8 +753,9 @@ bool App::edit_command(std::string_view command) {
         message(tr("layers.hiddenTarget"));
         return true;
     }
-    const bool implicit = !doc.region_selection.active() && preferences_.implicit_canvas;
     const bool mixed = !checked_art().empty();
+    const bool implicit = !doc.region_selection.active() &&
+                          (preferences_.implicit_canvas || (mixed && command == "EDIT_COPY"));
     // Do not publish a synthetic selection or make Select All a separate
     // history item. Only commit the changed artwork from the private copy.
     const bool drawing_plane =
@@ -760,11 +768,17 @@ bool App::edit_command(std::string_view command) {
         (implicit || doc.region_selection.active()) && !doc.has_floating_selection()) {
         const bool copying = command != "EDIT_CLEAR", remove = command != "EDIT_COPY";
         auto targets = selected_art(data, checked_art(), remove ? ArtUse::Clear : ArtUse::Clipboard);
-        if (targets.empty()) {
+        auto area = implicit ? full_selection(data.base.width(), data.base.height()) : doc.region_selection;
+        std::shared_ptr<const SelectionCopyPacket> packet;
+        if (copying && !remove && area.state == SelectionLayerState::FullPlane && !doc.vector_indication_active &&
+            area.origin == std::array<int, 2>{} && area.bounds == Rect{0, 0, data.base.width(), data.base.height()}) {
+            const auto& checks = checked_art();
+            packet = selection_copy_detail::copy_stack(data, targets, checks.layers, checks.groups);
+        }
+        if (!packet && targets.empty()) {
             message(tr("transform.locked"));
             return true;
         }
-        auto area = implicit ? full_selection(data.base.width(), data.base.height()) : doc.region_selection;
         const auto flags = data.dga && !implicit && area.state != SelectionLayerState::FullPlane
                                ? preferences_.line_selection
                                : 0x321u;
@@ -794,15 +808,14 @@ bool App::edit_command(std::string_view command) {
                 }
             }
         };
-        std::shared_ptr<const SelectionCopyPacket> packet;
-        if (copying) {
+        if (copying && !packet) {
             Document target(data);
             prepare(target);
             SelectionCopyOptions how;
             how.explicit_planes = true;
             if (mixed)
                 how.copy_paint_and_line = 0;
-            packet = target.copy_selection(how, {});
+            packet = selection_copy_detail::bind_folders(data, checked_art().groups, target.copy_selection(how, {}));
             if (!packet || !packet->layers || packet->layers->empty()) {
                 message(tr("drawing_tools.this_area_cannot_be_copied"));
                 return true;

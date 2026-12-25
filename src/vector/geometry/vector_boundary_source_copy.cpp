@@ -38,8 +38,8 @@ struct GeometryCopier {
             throw std::invalid_argument("Vector source copy requires a typed destination topology owner");
     }
     template <class T> const T& read(std::vector<VectorPoolRecord<T>> VectorLineArchive::* lane, int id) {
-        if (&graph == &e.a && e.indexed_lookup)
-            return e.value(e.a.*lane, id);
+        if (e.indexed_lookup)
+            return e.value(graph.*lane, id);
         return get(graph.*lane, id, e.budget);
     }
     int component(int value, int shift) {
@@ -600,12 +600,12 @@ struct Copier : GeometryCopier {
 }  // namespace
 int copy_directed_model(Editor& e, const VectorLineArchive& source, int model, bool forward, int& carry,
                         std::array<std::int32_t, 2> translation, std::optional<vector_copy_detail::Matrix> matrix) {
-    const auto& old = get(source.models, model, e.budget);
+    const auto& old = e.indexed_lookup ? e.value(source.models, model) : get(source.models, model, e.budget);
     // Same-pool native copies hold stable object addresses. Our vector pools
     // capture their variable chains before allocation, billed before copies.
     std::uint64_t snapshot = sizeof(VectorModelCurve) + old.subcurves.size() * sizeof(int);
     for (int sc : old.subcurves) {
-        const auto& part = get(source.subcurves, sc, e.budget);
+        const auto& part = e.indexed_lookup ? e.value(source.subcurves, sc) : get(source.subcurves, sc, e.budget);
         snapshot += sizeof(VectorSubcurve) + part.scales.size() * sizeof(int);
     }
     charge(e.storage, snapshot, retas::capacity::bytes, "Directed MC source snapshot size overflow");

@@ -40,6 +40,8 @@ An ordinary raster or selection layer has no additional plane type. The insertio
 
 ## Copy or rearrange artwork
 
+Check a layer or a folder and choose **Edit > Copy**. Each **Paste as new layer or plane** inserts an independent copy at the top of the destination stack. A complete drawing folder keeps its name, child order, visibility, masks and effects. Nested folders and hidden children travel with it. Copy a single plane instead to add it to a compatible layer. See [clipboard and selection rules](floating-selection.md).
+
 - **Duplicate plane** appends a plane with a fresh identity, mode 1 and ordinal `field_14 = -1`. For eligible raster planes it copies the pixels. For vector drawing lines, rulers and shapes it copies the common properties into an empty plane.
 - To duplicate **strokes**, hold the configured drag-to-duplicate modifier and drag a drawing plane to a gap within its own layer. STAR copies the vector geometry, remaps line IDs and rebinds brush data. Raster drag-copy supports the three dedicated line types. An ordinary plane drag reorders planes within the same layer.
 - To group artwork, check whole layers or folders under a common parent and choose **Group checked layers**. A single plane cannot be grouped separately. Use **Ungroup** to keep the contents at the parent level.

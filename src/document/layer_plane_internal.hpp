@@ -13,6 +13,7 @@ void transfer_raster(Plane&, const CommonElement& destination_owner, const Plane
 Rect merged_owner_bounds(const CommonElement& destination, const Layer& source);
 int plane_default_mode(std::uint32_t family) noexcept;
 std::map<int, int> duplicate_drawing_graph(Layer&, Plane&);
+void retain_drawing_planes(Layer&, std::span<const std::size_t>);
 void merge_vector_planes(Layer&, std::size_t target, std::size_t source);
 // The source line IDs change on insertion. Material attachments use this map.
 std::map<int, int> append_vector_layer(Layer&, const Layer&);

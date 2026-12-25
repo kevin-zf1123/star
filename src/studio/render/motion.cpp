@@ -55,27 +55,45 @@ ExposurePaper ExposurePaper::resolve(const Project& project, const TimelineStage
         out.width = int(std::lround(paper->paper_width()));
         out.height = int(std::lround(paper->paper_height()));
     } else {
-        // A loose reference or a scan of the timing sheet must never enlarge the stage.
+        // Some Stylos cuts have a placeholder MN6 and an Xsheet scan
+        // registered at the root. Use one real paper size from the track
+        // folders. Never combine a width and height from different cels.
+        using Size = std::pair<int, int>;
+        std::map<Size, std::size_t> counts;
+        int best_rank = -1;
         for (const auto& cel : project.drawings()) {
-            if (cel.pinned || cel.loose_parent || cel.track.empty() || !cel.document)
+            if (cel.pinned || cel.loose_parent || cel.root_picture() || cel.track.empty() || !cel.document)
                 continue;
-            out.width = std::max(out.width, cel.document->data.base.width());
-            out.height = std::max(out.height, cel.document->data.base.height());
+            const bool root = !cel.bank && !project.root().empty() && cel.document->path.parent_path() == project.root();
+            const int rank = root ? 0 : cel.stationary ? 1 : 2;
+            if (rank < best_rank)
+                continue;
+            if (rank > best_rank) {
+                counts.clear();
+                best_rank = rank;
+            }
+            auto& page = cel.document->data.base;
+            ++counts[{page.width(), page.height()}];
         }
-        if ((!out.width || !out.height) && project.active_id()) {
-            auto& page = project.active().document->data.base;
-            out.width = page.width();
-            out.height = page.height();
+        if (!counts.empty()) {
+            auto score = [](const auto& entry) {
+                const auto [w, h] = entry.first;
+                return std::pair{entry.second, std::int64_t(w) * h};
+            };
+            std::tie(out.width, out.height) = std::ranges::max_element(counts, {}, score)->first;
+        } else if (auto* page = project.drawing_base()) {
+            out.width = page->width();
+            out.height = page->height();
         }
     }
     auto [w, h] = stage.size(out.width, out.height);
-    out.width = std::max(w, out.width);
-    out.height = std::max(h, out.height);
     out.gate = {(out.width - w) / 2, (out.height - h) / 2, w, h};
     if (paper && paper->valid() && stage.camera()) {
         auto base = paper->base_box();
-        out.gate.x = std::clamp(int(std::lround(base.x + (base.width - w) * .5)), 0, out.width - w);
-        out.gate.y = std::clamp(int(std::lround(base.y + (base.height - h) * .5)), 0, out.height - h);
+        if (out.width > w)
+            out.gate.x = std::clamp(int(std::lround(base.x + (base.width - w) * .5)), 0, out.width - w);
+        if (out.height > h)
+            out.gate.y = std::clamp(int(std::lround(base.y + (base.height - h) * .5)), 0, out.height - h);
     }
     return out;
 }
@@ -84,8 +102,12 @@ std::optional<ExposurePaper> ExposurePaper::workspace(const Project& project, co
         return {};
     if (!stage.animated()) {
         const auto& page = project.active().document->data.base;
+        const auto& sheet = project.animation_paper();
+        if (sheet && sheet->valid() && (std::lround(sheet->paper_width()) != page.width() ||
+                                        std::lround(sheet->paper_height()) != page.height()))
+            return resolve(project, stage);
         const bool mixed = std::ranges::any_of(project.drawings(), [&](const auto& cel) {
-            if (cel.pinned || cel.loose_parent || cel.track.empty() || !cel.document)
+            if (cel.pinned || cel.loose_parent || cel.root_picture() || cel.track.empty() || !cel.document)
                 return false;
             const auto& source = cel.document->data.base;
             return source.width() != page.width() || source.height() != page.height();
@@ -102,8 +124,16 @@ StageSample ExposurePaper::sample(const TimelineStage& stage, const StageNode* n
     if (lens) {
         m[2] -= m[0] * gate.x + m[1] * gate.y;
         m[5] -= m[3] * gate.x + m[4] * gate.y;
-        if (output.inset[0] || output.inset[1])
-            output.gate = {gate.x, gate.y, gate.width, gate.height};
+        if (output.inset[0] || output.inset[1]) {
+            // Clip letterbox bars to the card even when the primary
+            // camera is larger than the drawing paper.
+            output.gate = {std::max(0, gate.x), std::max(0, gate.y), std::min(width, gate.width),
+                           std::min(height, gate.height)};
+            for (int i = 0; i < 2; ++i) {
+                const auto margin = i == 0 ? gate.x : gate.y;
+                output.inset[i] = std::clamp(output.inset[i] + std::min(0, margin), 0, (output.gate[i + 2] + 1) / 2);
+            }
+        }
     }
     const auto [x, y] = paper_offset(anchor, width, height, sw, sh);
     m[2] -= x;

@@ -2,6 +2,9 @@
 #include "floating.hpp"
 
 namespace retas {
+namespace selection_copy_detail {
+struct LayerStack;
+}
 // Native COPY holder, independent of a live floating selection. Rectangles
 // and owner XY are raw capture geometry; no floating delta/target is exported.
 struct SelectionCopyPacket {
@@ -11,6 +14,9 @@ struct SelectionCopyPacket {
     Rect tight_bounds, capture_frame;
     // Relative to the producing Document only; this is not a destination ID.
     bool source_is_current_document{}, current_plane_only{};
+    // In-process drawing clipboard. Only the paired immutable layer array
+    // can use its original folder and plane bindings.
+    std::shared_ptr<const selection_copy_detail::LayerStack> stack;
 };
 class TextFontBackend;
 struct SelectionCopyOptions {

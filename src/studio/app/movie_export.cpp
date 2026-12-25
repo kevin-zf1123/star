@@ -129,10 +129,14 @@ struct Background {
         const auto gate = view.paper ? view.paper->gate : Rect{0, 0, view.width, view.height};
         const int w = gate.width, h = gate.height;
         if (w != view.width || h != view.height) {
-            crop.resize(std::size_t(w) * h * 4);
-            for (int row = 0; row < h; ++row) {
-                const auto first = (std::size_t(gate.y + row) * view.width + gate.x) * 4;
-                std::copy_n(drawing.data() + first, std::size_t(w) * 4, crop.data() + std::size_t(row) * w * 4);
+            // A camera may extend past an edge of the fixed card.
+            crop.assign(std::size_t(w) * h * 4, 0);
+            const int x = std::max(0, gate.x), y = std::max(0, gate.y);
+            const int right = std::min(view.width, gate.x + w), bottom = std::min(view.height, gate.y + h);
+            for (int row = y; row < bottom && right > x; ++row) {
+                const auto first = (std::size_t(row) * view.width + x) * 4;
+                const auto dest = (std::size_t(row - gate.y) * w + x - gate.x) * 4;
+                std::copy_n(drawing.data() + first, std::size_t(right - x) * 4, crop.data() + dest);
             }
             drawing = crop;
         }

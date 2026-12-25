@@ -5,7 +5,7 @@
 
 namespace retas::ink_detail {
 namespace {
-using Offsets = std::array<std::int64_t, 6>;
+using Offsets = PoolOffsets;
 void advance(int& id, std::int64_t base) {
     if (id < 0)
         return;
@@ -104,12 +104,17 @@ std::unique_ptr<Document> isolated_owner(const DocumentData& d) {
     l.specific = encode_vector_line_archive(empty);
     return std::make_unique<Document>(std::move(data));
 }
-bool append_line(Layer& target, const Layer& line) {
+namespace {
+bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets) {
     if (line.planes.size() != 1 || line.family != target.family ||
         line.planes.front().family != target.planes.at(target.current_plane).family)
         return false;
     auto graph = decode_vector_line_archive(line);
-    if (graph.lines.size() != 1)
+    if (!offsets && graph.lines.size() != 1)
+        return false;
+    if (offsets && std::ranges::any_of(graph.models, [](const auto& row) {
+            return row.value.targets[0] >= 0 || row.value.targets[1] >= 0;
+        }))
         return false;
     Reader old(target.specific);
     auto header = old.section(), pools = old.section();
@@ -158,6 +163,15 @@ bool append_line(Layer& target, const Layer& line) {
             std::max(target.runtime_vector_high_water[i].value_or(-1), std::max(int(base[i] - 1), graph.high_water[i]));
     target.specific = std::move(result.data);
     p.specific = std::move(ids);
+    if (offsets)
+        *offsets = base;
     return true;
+}
+}  // namespace
+bool append_line(Layer& target, const Layer& line) {
+    return append_graph(target, line, nullptr);
+}
+bool append_plane_graph(Layer& target, const Layer& source, PoolOffsets& offsets) {
+    return append_graph(target, source, &offsets);
 }
 }  // namespace retas::ink_detail

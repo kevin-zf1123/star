@@ -11,6 +11,7 @@
 #include "../../src/tools/vector/vector_sweep.hpp"
 #include "../../src/tools/brush/reference.hpp"
 #include "../../src/document/selection/selection_raster.hpp"
+#include "../../src/document/selection/clipboard_stack.hpp"
 #include "retas/brush/archive.hpp"
 #include "retas/brush/dga.hpp"
 #include "retas/brush/pressure.hpp"
@@ -1744,6 +1745,24 @@ void warp_stack() {
             "round trip changed geometry or material");
     auto at = std::size_t(drawing.data.current_layer);
     auto plane = std::size_t(drawing.data.layers[at].current_plane);
+    auto clip = selection_copy_detail::copy_stack(drawing.data, {{at, {plane}}}, {}, {});
+    require(clip && drawing.paste_settled(*clip, "paste line plane"), "vector material plane paste");
+    auto sibling = drawing.data.active_plane()->ink;
+    require(sibling && sibling->owner == drawing.data.layers[at].common.runtime_identity &&
+                sibling->plane != changed->plane && sibling->plane == drawing.data.active_plane()->common.runtime_identity &&
+                sibling->strokes.at(0)->path->geometry.line != native.geometry.line &&
+                sibling->rendered.same_pixels(changed->rendered),
+            "pasted vector material retained a source identity or changed the rendered ink");
+    material.save(material.active_id(), dir.path / "pasted-ink.dga");
+    auto pasted = Project::open(dir.path / "pasted-ink.dga");
+    require(!pasted.active().ink_mismatch && pasted.active().document->data.active_plane()->ink &&
+                pasted.active().document->data.active_plane()->ink->strokes[0]->path->geometry ==
+                    sibling->strokes.at(0)->path->geometry,
+            "reopening lost the pasted material bindings");
+    drawing.undo();
+    require(drawing.data.layers[at].planes.size() == opened.active().document->data.layers[at].planes.size() &&
+                drawing.data.active_plane()->ink && drawing.data.active_plane()->ink->strokes[0]->path->geometry ==
+                    native.geometry, "plane paste undo lost the original material");
     duplicate_plane_entry(drawing, at, plane, plane + 1);
     auto& copied = drawing.data.layers[at].planes[plane + 1];
     require(copied.ink && copied.ink->strokes[0]->path->geometry.line != native.geometry.line,

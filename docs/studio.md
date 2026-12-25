@@ -275,7 +275,9 @@ Choose **New camera folder** for the selected tracks. To pan over artwork A whil
 2. Scrub to a frame. Click the diamond beside a property to add or remove a key. With **Auto-key** on, editing a value sets a key at the playhead. A property with keys continues to animate when you adjust it.
 3. Choose **Hold**, **Linear** or **Bézier**. In **Value graph**, drag a key or adjust a tangent. Hold Shift while dragging a tangent to match both slopes. Click **Apply**. Use **Apply motion** to suspend or resume a transform while keeping its keys.
 
-Keep **Camera on canvas** enabled in **Show tracks** to draw through the camera. The camera frame stays in one place on the full paper. If the project defines a base frame, STAR centers the camera frame there. Otherwise it uses the center of the paper. Artwork outside that frame stays visible. The Hand tool, zoom and view rotation move the entire workspace. Drawing inside it puts the ink on the active cel in its original coordinates.
+Enable **Camera on canvas** in **Show tracks** to draw through the camera. The canvas and playback keep the cut’s full paper size. You can still see the artwork between the camera frame and the paper edge. Pan, zoom and rotate the view as usual. STAR maps your pen back to the original cel. Workspace movie export takes the camera crop.
+
+Without a camera, the animation paper sets the cut size. For a cut with mixed drawing sizes and no paper setting, STAR uses the most common size on the drawing tracks. A scan of the timing sheet at the root can still appear on a track without changing the paper size.
 
 A held drawing can move on every frame. The stopped canvas, motion check and motion check export share the same workspace exposure for a given composition and frame. The export crops it to the first enabled camera with content. Other cameras fit inside that frame. Turn off **Camera on canvas** to see the original drawing without changing the camera keys.
 
@@ -479,7 +481,9 @@ In a selection tool's properties, **Vector lines** controls which parts of a dra
 
 In **Modifier keys**, choose a tool or subtool with selection output. Set the held key to replace, add, subtract, intersect or toggle add/subtract. Hold the key before putting the pen down. The selection mode stays fixed through the gesture and returns to the preset for the next selection.
 
-**Ctrl + V** pastes onto a new plane when copying one vector drawing plane to a compatible layer. Other artwork goes onto new layers. **Ctrl + Shift + V** pastes directly onto the active plane. Pasting onto a fixed-color drawing plane uses the destination ink. Each paste takes one undo. The factory Apple profile also accepts Command in place of Ctrl.
+To copy several layers, check them or their folders in **Layers**, press **Ctrl + C**, switch drawings and press **Ctrl + V**. You can paste into several drawings from the same copy. A checked folder keeps its nesting and order. Checking the folder and one of its children copies the child once. Each paste takes one undo. On Apple platforms the factory profile also accepts Command in place of Ctrl.
+
+Copying a single vector plane to a compatible drawing or correction layer creates a sibling plane. Checking the entire layer copies the layer. Use **Ctrl + Shift + V** to write to the active plane and apply its line color.
 
 Choose **px**, **mm** or **Default** in the tool properties. Brush-like tools such as Liquify and line correction keep their own unit. **Default** follows the brush preference. A millimeter size uses the resolution of the active paper.
 

@@ -1,4 +1,5 @@
 #include "retas/byte_storage.hpp"
+#include "../../src/document/selection/clipboard_stack.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/studio/stroke_queue.hpp"
 #include "retas/vector_geometry.hpp"
@@ -91,6 +92,40 @@ void drawing_history() {
     d.redo();
     undo();
 }
+void repeated_layer_paste() {
+    constexpr std::size_t count = 16, payload = 128 * 1024;
+    auto cut = Project::create(192, 160, 144, 2, true);
+    auto& src = *cut.drawings().front().document;
+    auto& dest = *cut.drawings().back().document;
+    auto& layer = src.data.layers.front();
+    auto graph = decode_vector_line_archive(layer);
+    graph.layer_suffix.resize(payload, 0x5a);
+    layer.specific = encode_vector_line_archive(graph);
+    selection_copy_detail::PlaneTargets planes;
+    for (std::size_t i = 0; i < layer.planes.size(); ++i)
+        planes[0].push_back(i);
+    auto clip = selection_copy_detail::copy_stack(src.data, planes, {layer.common.runtime_identity}, {});
+    require(bool(clip), "no drawing layer packet");
+    auto resident = byte_storage_usage().resident;
+    for (std::size_t i = 0; i < count; ++i)
+        require(dest.paste_settled(*clip, "paste"), "paste failed");
+    auto check = [&] {
+        // One independent copy per layer, including layers held by redo.
+        require(byte_storage_usage().resident < resident + 3 * count * payload,
+                "each paste retained every previous drawing layer");
+    };
+    check();
+    for (std::size_t i = 0; i < count; ++i) {
+        dest.undo();
+        require(dest.data.layers.size() == count - i, "undo detached the wrong number of layers");
+    }
+    check();
+    for (std::size_t i = 0; i < count; ++i)
+        dest.redo();
+    require(dest.data.layers.size() == count + 1 && dest.data.layers.back().specific == layer.specific,
+            "redo changed the original drawing payload");
+    check();
+}
 void trimmed_raster_history() {
     auto project = Project::create(192, 160, 144, 1, false);
     auto& d = *project.active().document;
@@ -131,6 +166,7 @@ int main() try {
     configure_byte_storage({true, 0x7fffffffu, 1024});
     drawing_history();
     trimmed_raster_history();
+    repeated_layer_paste();
     const auto usage = byte_storage_usage();
     require(!usage.backed && !usage.resident, "document close retained stroke buffers");
     configure_byte_storage({});

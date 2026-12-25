@@ -45,6 +45,7 @@
 #include "vector_paint_history.hpp"
 #include "selection/floating_capture.hpp"
 #include "selection/selection_copy.hpp"
+#include "selection/clipboard_stack.hpp"
 #include "../canvas/page_geometry.hpp"
 #include <algorithm>
 #include <bit>
@@ -4153,6 +4154,27 @@ bool Document::paste_settled(const SelectionCopyPacket& packet, const std::strin
     require_no_floating_transform();
     if (!packet.layers || packet.layers->empty())
         return false;
+    if (!target && !has_floating_selection() && selection_copy_detail::can_paste_stack(packet, data)) {
+        // A complete, in-process drawing can settle without an intermediate
+        // floating graph. Keep the selection and every inserted folder in one edit.
+        prepare_selection_command(label, {}, [&](Document& staged, std::uint64_t&, std::uint64_t&) {
+            staged.select_region(selection_copy_detail::stack_selection(packet, staged.data, staged.region_selection),
+                                 label);
+            staged.transact(label, [&](auto& next) { selection_copy_detail::append_stack(next, packet); });
+            auto& change = staged.undo_.back();
+            StackEdit edit;
+            if (staged.data.layers.size() > change.data.layers.size()) {
+                edit.appended = std::make_shared<const selection_copy_detail::AppendedStack>(change.data);
+                change.data = {};
+            }
+            change.runtime = std::move(edit);
+            auto group = std::make_shared<const CompoundEdit>(CompoundEdit{std::move(staged.undo_), {}});
+            staged.undo_.clear();
+            staged.undo_.push_back({DocumentData{}, label, revision_, HistorySelection::RestoreSnapshot,
+                                    std::move(group)});
+        });
+        return true;
+    }
     FloatingSelection exported;
     exported.kind = FloatingKind::General;
     exported.layers = packet.layers;
@@ -6954,6 +6976,11 @@ void Document::replay(std::vector<Revision>& source, std::vector<Revision>& dest
             floating_selection_ = std::move(floating);
             ++floating_selection_generation_;
         }
+    } else if (const auto* stack = std::get_if<StackEdit>(&runtime); stack && stack->appended) {
+        destination.push_back({DocumentData{}, source.back().label, revision_, selection, *stack});
+        auto& detached = destination.back().data;
+        std::swap(detached, source.back().data);
+        stack->appended->exchange(data, detached);
     } else if (auto* added = std::get_if<AddLayerEdit>(&source.back().runtime)) {
         const bool inserting = added->detached.has_value();
         const auto index = added->index;

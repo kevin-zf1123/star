@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../../src/tools/layer_actions.hpp"
 #include "film_catalog.hpp"
 #include "filter_editor.hpp"
 #include "../media/clip.hpp"
@@ -10351,6 +10352,155 @@ struct Run {
         a.options = std::move(previous);
         a.choose_layout(StudioLayout::standard());
         layout();
+    }
+    void deferred_line_highlight() {
+        stage = "paste a large drawing, switch away and return to the selected lines";
+        a.load(Project::create(320, 190, 144, 3, true));
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.select_tool(Tool::Pen);
+        const bool show = std::exchange(a.show_selection, true);
+        layout();
+        wait_for_drawings();
+        stroke(Device::Pen, .4);
+        auto& source = *a.project.active().document;
+        source.transact("dense drawing", [](DocumentData& data) {
+            auto& layer = data.layers[data.current_layer];
+            auto graph = decode_vector_line_archive(layer);
+            graph.layer_suffix.resize(320 * 1024, 0x35);
+            layer.specific = encode_vector_line_archive(graph);
+        });
+        a.toggle_art(source.data.current_layer, {});
+        key(Key('C'), ui::Control);
+        a.seek(1);
+        key(Key('V'), ui::Control);
+        auto paint = [&] {
+            ui::Frame frame;
+            ui::Painter painter(frame, s().viewport());
+            a.paint_line_highlight(painter);
+            return !frame.draws.empty();
+        };
+        auto finish = [&] {
+            require(a.pending_line_highlight.valid() &&
+                        a.pending_line_highlight.wait_for(10s) == std::future_status::ready,
+                    "large selection did not finish on the worker");
+            a.poll_line_highlight();
+        };
+        require(count() == 1, "whole-layer paste switched away from the active main line plane");
+        require(!paint(), "building the detailed highlight blocked the initial paint");
+        a.seek(2);
+        finish();
+        require(!paint(), "stale highlight reached a different drawing");
+        a.seek(1);
+        require(!paint(), "unexpected ready highlight after discarding a stale drawing");
+        finish();
+        require(paint(), "returning to the drawing lost its selected strokes");
+        a.show_selection = show;
+    }
+    void copy_drawing_folders() {
+        stage = "copy complete line layers and nested folders between drawings";
+        const auto implicit = a.preferences_.implicit_canvas;
+        auto profile = a.keys;
+        a.keys = InputProfile::read({}, a.options);
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.load(Project::create(320, 190, 144, 3, true));
+        a.select_tool(Tool::Pen);
+        layout();
+        wait_for_drawings();
+        stroke(Device::Pen, .4);
+        auto& src = *a.project.active().document;
+        auto& data = src.data;
+        require(count() == 1, "clipboard needs a nonempty line drawing");
+        for (int i = 1; i < 4; ++i)
+            move_layer_entry(src, 0, 0, 0, i, true);
+        for (int i = 0; i < 4; ++i)
+            data.layers[i].common.name = ascii(std::string(1, 'A' + i));
+        auto folder = [&](std::string name, std::initializer_list<int> layers, std::initializer_list<std::uint64_t> folders) {
+            ArtChecks checked;
+            for (int i : layers)
+                checked.layers.insert(data.layers[i].common.runtime_identity);
+            checked.groups.insert(folders);
+            return create_folder(src, std::move(name), false, 0, &checked);
+        };
+        const auto inner = folder("Inks", {1}, {});
+        const auto outer = folder("Character", {0}, {inner});
+        const auto extra = folder("Details", {2}, {});
+        edit_folder(src, inner, FolderAction::Opacity, 72);
+        data.layers[0].common.flags[1] = 0;
+        data.layers[1].appearance.source_id = 1;
+        MaskSource link;
+        link.kind = MaskSource::Kind::Layer;
+        link.id = 1;
+        data.layers[2].appearance.mask_source = link;
+        data.layers[2].appearance.mask = std::make_shared<Raster>(320, 190, 8, 144);
+        a.preferences_.implicit_canvas = false;
+        a.toggle_group(outer);
+        a.toggle_group(inner);
+        a.toggle_group(extra);
+        a.toggle_art(3, {});
+        const auto before = src.history_revision();
+        a.clipboard.reset();
+        key(Key('C'), ui::Command);
+        require(a.clipboard && a.clipboard->layers && a.clipboard->layers->size() == 4 &&
+                    src.history_revision() == before,
+                "checked subtrees or loose drawing layers were duplicated or missed");
+        a.seek(1);
+        auto& dst = *a.project.active().document;
+        const auto existing = create_folder(dst, "Existing");
+        dst.data.layers.front().appearance.source_id = 1;
+        const auto original = dst.data.groups;
+        const auto prior = dst.history_revision();
+        auto check = [&](std::size_t offset, std::size_t g) {
+            auto& d = dst.data;
+            require(d.layers.size() == offset + 4 && d.groups.size() == g + 3, "paste flattened drawing groups");
+            const auto& top = d.groups[g];
+            const auto& nested = d.groups[g + 1];
+            const auto& last = d.groups[g + 2];
+            require(top.name == "Character" && !top.parent && top.id != existing && nested.name == "Inks" &&
+                        nested.parent == top.id && nested.opacity == 72 && last.name == "Details" && !last.parent,
+                    "paste lost folder membership, settings or order");
+            const std::uint64_t parents[]{top.id, nested.id, last.id, 0};
+            const auto& mask = d.layers[offset + 2].appearance;
+            require(!d.layers[offset].common.flags[1] && mask.mask_source && mask.mask_source->id != 1 &&
+                        mask.mask_source->id == d.layers[offset + 1].appearance.source_id,
+                    "a hidden group member was lost or a mask linked to the destination's existing layer");
+            for (int i = 0; i < 4; ++i) {
+                auto& l = d.layers[offset + i];
+                require(l.common.name == data.layers[i].common.name && l.appearance.group == parents[i] &&
+                            l.common.runtime_identity != data.layers[i].common.runtime_identity &&
+                            l.planes.front().common.runtime_identity != data.layers[i].planes.front().common.runtime_identity &&
+                            decode_vector_line_archive(l).lines.size() == 1,
+                        "pasted drawing changed order, identity or line data");
+            }
+        };
+        key(Key('V'), ui::Command);
+        check(1, 1);
+        const auto first = dst.data.layers.at(1).common.runtime_identity;
+        const auto first_group = dst.data.groups.at(1).id;
+        require(dst.history_revision() == prior + 1 && dst.region_selection.active(), "paste was not one edit");
+        dst.undo();
+        require(dst.data.groups == original && dst.data.layers.size() == 1 && !dst.region_selection.active(),
+                "undo left a partial folder or selection");
+        dst.redo();
+        check(1, 1);
+        key(Key('V'), ui::Control);
+        check(5, 4);
+        require(first_group != dst.data.groups.at(4).id && first != dst.data.layers.at(5).common.runtime_identity,
+                "repeated paste reused a live identity");
+        const auto path = tmp / "pasted-folders.dga";
+        a.project.save(a.project.active_id(), path);
+        auto opened = Project::open(path);
+        auto& loaded = opened.active().document->data;
+        require(!opened.active().ink_mismatch && loaded.groups == dst.data.groups && loaded.layers.size() == 9 &&
+                    loaded.layers[6].appearance.group == loaded.groups[5].id &&
+                    loaded.layers[7].appearance.mask_source == dst.data.layers[7].appearance.mask_source,
+                "reopen changed the pasted folder tree or mask binding");
+        a.seek(2);
+        require(a.edit_command("EDIT_PASTE") && a.project.active().document->data.groups.size() == 3,
+                "second destination lost the clipboard tree");
+        a.keys = std::move(profile);
+        a.preferences_.implicit_canvas = implicit;
     }
     void implicit_canvas() {
         stage = "no selection, whole-canvas commands and mixed targets";
@@ -22191,6 +22341,8 @@ struct Run {
         outside_paper();
         correction_clear();
         implicit_canvas();
+        copy_drawing_folders();
+        deferred_line_highlight();
         line_selection_modes();
         video_holds();
         playback_defaults();
@@ -22469,6 +22621,8 @@ int main(int argc, char** argv) {
                 } else if (on_detail) {
                     r.tool_detail();
                     r.shelf_tools();
+                    r.copy_drawing_folders();
+                    r.deferred_line_highlight();
                     r.line_selection_modes();
                     app.load(cut());
                     r.layout();
