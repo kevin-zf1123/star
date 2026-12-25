@@ -24,6 +24,12 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
     std::vector<fs::path> loose;
     std::map<StageId, std::vector<DrawingId>> loose_cels;
     for (const auto& drawing : project.drawings()) {
+        if (drawing.root_picture()) {
+            placed.insert(drawing.id);
+            if (drawing.picture->file != drawing.document->path)
+                assigned.insert(drawing.picture->file);
+            continue;
+        }
         if (drawing.loose_parent) {
             loose_cels[*drawing.loose_parent].push_back(drawing.id);
             placed.insert(drawing.id);
@@ -422,17 +428,25 @@ void App::film(Rect b) {
             if (!second)
                 tab_space -= width;
         }
-        if (panels.layout.liquid && view != popup_view && tab_space >= 70) {
-            tab_space -= 29;
+        const bool rotate = panels.layout.liquid && view != popup_view;
+        const bool stacked = tab_space < (rotate ? 165 : 136) && b.h >= (second ? 129 : 103);
+        const float controls_y = stacked ? (second ? 52 : 26) : 0;
+        const float step = stacked ? std::min(32.f, b.w / (rotate ? 3 : 2)) : 29.f;
+        const float reserved = stacked ? 0 : 67;
+        float end = stacked ? b.w : tab_space;
+        auto control = [&] {
+            end -= step;
+            return Rect{end + 1, controls_y, step - 2, 24};
+        };
+        if (rotate && end >= reserved + step) {
             icon(
-                PanelOrientation, PanelScroll, {tab_space, 0, 27, 24}, Glyph::Orientation,
+                PanelOrientation, PanelScroll, control(), Glyph::Orientation,
                 tr(state.vertical ? "panel_menu.horizontal" : "panel_menu.vertical"),
                 [this, view] { rotate_floating_panel(view); }, false, true, 17);
         }
-        if (tab_space >= 71) {
-            tab_space -= 28;
+        if (end >= reserved + step) {
             icon(
-                FilmSizeMenu, PanelScroll, {tab_space, 0, 26, 24}, Glyph::ReelSize, tr("display.filmSize"),
+                FilmSizeMenu, PanelScroll, control(), Glyph::ReelSize, tr("display.filmSize"),
                 [this, view] {
                     auto id = panels.control(view, FilmSizeMenu).value();
                     auto box = scene().bounds(id);
@@ -453,12 +467,13 @@ void App::film(Rect b) {
                 },
                 false, true, 14);
         }
-        if (tab_space >= 89) {
-            tab_space -= 29;
+        if (end + .01f >= reserved + step) {
             icon(
-                27801, PanelScroll, {tab_space, 0, 27, 24}, Glyph::VersionTree, tr("versions.title"),
+                27801, PanelScroll, control(), Glyph::VersionTree, tr("versions.title"),
                 [this] { show_versions(); }, false, !motion, 16);
         }
+        if (!stacked)
+            tab_space = end;
         auto title = [](const auto& item) {
             return item.camera ? tr("stage.newCamera") + " · " + item.title : item.title;
         };
@@ -468,8 +483,8 @@ void App::film(Rect b) {
             v.manual_page = true;
             rebuild = true;
         };
-        if (tab_space / tabs >= 56) {
-            const float width = (tab_space - 8) / tabs;
+        if (tab_space / tabs >= 64) {
+            const float width = std::min(176.f, (tab_space - 8) / tabs);
             for (std::size_t i = 0; i < tabs; ++i)
                 button(
                     i < 5 ? 18620 + i : dynamic_id++, PanelScroll, {4 + width * i, 0, width - 3, 24}, title(groups[i]),
@@ -483,8 +498,9 @@ void App::film(Rect b) {
             dropdown(18625, PanelScroll, {3, 0, tab_space - 6, 25}, std::move(names), current,
                      [choose, keys = std::move(keys)](auto i) { choose(keys.at(i)); });
         }
-        b.y += second ? 52 : 26;
-        b.h -= second ? 52 : 26;
+        const float header = 26 * (1 + int(second) + int(stacked));
+        b.y += header;
+        b.h -= header;
     }
     auto folded = [&](const auto& item) {
         return std::ranges::any_of(item.ancestors, [&](const auto& key) { return state.folded_films.contains(key); });

@@ -70,8 +70,8 @@ bool App::collect_property(Widget& widget) {
     // A property is a logical row. A numeric value, its buttons and the
     // slider below it are one setting. Never separate the label from it.
     // Multiple exclusion buttons share a single visible parameter in CSP.
-    bool same = (key.starts_with("native/") || key == "toolParam.ObjectSelectable" ||
-                 key == "toolParam.ObjectOperationAtBlank2") &&
+    bool same = (key.starts_with("native/") || key == "quickAlign" || key == "brush.size" ||
+                 key == "toolParam.ObjectSelectable" || key == "toolParam.ObjectOperationAtBlank2") &&
                 !rows.empty() && rows.back().key == book.group + "/" + key;
     if (!rows.empty() && rows.back().group == book.group && key.empty()) {
         const auto& row = rows.back();

@@ -7,6 +7,9 @@
 #include <future>
 
 namespace retas::studio {
+inline constexpr std::array anchor_names{"placement.topLeft", "placement.top", "placement.topRight",
+                                         "placement.left", "placement.canvasCenter", "placement.right",
+                                         "placement.bottomLeft", "placement.bottom", "placement.bottomRight"};
 struct ReferenceControls {
     bool rotate_drag{}, click_center{true}, keep_ratio{};
     bool touch_move{}, touch_scale{}, touch_rotate{};
@@ -88,6 +91,8 @@ struct TransformSession {
     std::optional<Drag> drag;
     std::optional<PlacementEdit> placement;
     std::vector<Reference> lights;
+    std::vector<Reference> initial_lights;
+    std::optional<PaperAnchor> aligned_to;
     std::vector<Reference> placed;
     // A modifying subtool must see the displayed selection. Hold its first
     // packet until the pending geometry has reached the editable document.
@@ -97,13 +102,13 @@ struct TransformSession {
         DrawingKey key;
         spiderui::Picture prepared;
     };
-    std::map<DrawingId, LightTexture> textures;
+    std::map<ReferenceKey, LightTexture> textures;
     bool lighting() const { return placement.has_value() || !lights.empty(); }
     bool ring() const { return lighting() && !material_frame; }
     void reset_flips();
     bool includes(const Reference& row) const {
         for (const auto& ref : lights)
-            if (ref.scope == row.scope && ref.id == row.id)
+            if (ref.scope == row.scope && ref.key() == row.key())
                 return true;
         return false;
     }

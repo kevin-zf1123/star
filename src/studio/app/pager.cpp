@@ -77,7 +77,12 @@ std::size_t nearest(const std::vector<PagerPage>& pages, DrawingId active, std::
 }
 std::pair<std::size_t, std::size_t> position(const std::vector<PagerLane>& rows, DrawingId id, std::size_t frame,
                                              const FilmDisplay* selected, const PagerPage* alternate,
-                                             std::optional<MotionTrack> preferred = {}) {
+                                             std::optional<MotionTrack> preferred = {}, std::uint32_t registration = 0) {
+    if (registration)
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            for (std::size_t j = 0; j < rows[i].frames.size(); ++j)
+                if (rows[i].frames[j].id == id && rows[i].frames[j].registration == registration)
+                    return {i, j};
     if (preferred)
         for (std::size_t i = 0; i < rows.size(); ++i)
             if (rows[i].column == preferred ||
@@ -438,11 +443,13 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
     if (light) {
         if (paging_source && !light_refs.empty() && *paging_source != project.active_id() &&
             (*paging_source != state.owner || state.light_pages.empty())) {
-            std::set<DrawingId> ids;
+            std::set<ReferenceKey> ids;
             std::vector<PagerPage> frames;
-            for (auto id : light_refs)
-                if (ids.insert(id).second)
-                    frames.push_back({id, {}, id != *paging_source});
+            for (auto row : light_refs)
+                if (ids.insert(row).second) {
+                    auto& page = frames.emplace_back(PagerPage{row.drawing, {}, row.drawing != *paging_source});
+                    page.registration = row.registration;
+                }
             return std::make_shared<const Lanes>(Lanes{{FilmStage::Table, {}, std::move(frames)}});
         }
         if (state.serial == project_serial && paging_source == state.owner && !state.light_pages.empty() &&
@@ -451,16 +458,16 @@ std::shared_ptr<const std::vector<PagerLane>> App::pager_lanes(bool light) {
             return std::make_shared<const Lanes>(Lanes{{FilmStage::Table, {}, state.light_pages}});
         std::vector<PagerPage> list;
         auto cur = project.active_id();
-        std::set<DrawingId> added{cur};
         std::vector<PagerPage> right;
         const auto prev = adjacent(-1);
         for (auto& ref : project.references()) {
-            if (!added.insert(ref.id).second)
+            if (ref.id == cur)
                 continue;
             auto& film = project.drawing(ref.id);
             bool prior = ref.id == prev || (film.track == project.active().track &&
                                             film.bank == project.active().bank && &film < &project.active());
-            (prior ? list : right).push_back({ref.id, {}, true});
+            auto& page = (prior ? list : right).emplace_back(PagerPage{ref.id, {}, true});
+            page.registration = ref.registration;
         }
         list.push_back(
             {cur, unbound ? std::nullopt : std::optional(Placement{bank, track, frame}), false, project.blank()});
@@ -778,8 +785,8 @@ void App::pager_activate(const PagerPage& p) {
         paging_source = state.owner;
         light_refs.clear();
         for (const auto& page : state.light_pages)
-            light_refs.push_back(page.id);
-        auto at = std::ranges::find(light_refs, p.id);
+            light_refs.emplace_back(page.id, page.registration);
+        auto at = std::ranges::find(light_refs, ReferenceKey{p.id, p.registration});
         light_index = at == light_refs.end() ? 0 : std::size_t(at - light_refs.begin());
     } else {
         paging_source.reset();
@@ -977,7 +984,7 @@ void App::pager_input(Id view, const ui::Event& e) {
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         const auto [row, index] = position(*drag.lanes, project.active_id(), frame, shown,
                                            !light && state.alternate ? &*state.alternate : nullptr,
-                                           light ? std::nullopt : stage_options().last_opened);
+                                           light ? std::nullopt : stage_options().last_opened, light ? light_registration() : 0);
         drag.row = drag.start_row = row;
         drag.index = drag.start_index = index;
         const auto& lane = drag.lanes->at(row);
@@ -996,6 +1003,8 @@ void App::pager_input(Id view, const ui::Event& e) {
         }
         drag.origin = {project.active_id(), unbound ? std::nullopt : std::optional(Placement{bank, track, frame}),
                        light && project.active_id() != state.owner, project.blank()};
+        if (light)
+            drag.origin.registration = light_registration();
         if (!light && unbound && state.alternate && state.alternate->id == project.active_id())
             drag.origin = *state.alternate;
         if (!light) {
@@ -1338,7 +1347,7 @@ void App::pager_control(Id view, int& z) {
         const auto* shown = light || unbound ? nullptr : project.display_at(bank, track, frame);
         auto [row, index] =
             position(rows, project.active_id(), frame, shown, !light && state.alternate ? &*state.alternate : nullptr,
-                     light ? std::nullopt : stage_options().last_opened);
+                     light ? std::nullopt : stage_options().last_opened, light ? light_registration() : 0);
         if (held && held->lanes) {
             row = held->row;
             index = held->index;
@@ -1631,14 +1640,14 @@ void App::pager_settings(Box area) {
             names.push_back(d.name);
         }
     glass_toggle(
-        25209, Dlg, {20, 222, 137, 33}, tr("pager.bg"), state.show_background_draft,
+        25209, Dlg, {20, 222, 52, 33}, tr("pager.bg"), state.show_background_draft,
         [this] {
             auto& draft = liquid.pages.show_background_draft;
             draft = !draft;
             rebuild = true;
         },
         true, {}, 0, Glyph::Photo);
-    dropdown(25210, Dlg, {166, 222, w - 186, 33}, std::move(names), selected, [this, ids](auto n) {
+    dropdown(25210, Dlg, {81, 222, w - 101, 33}, std::move(names), selected, [this, ids](auto n) {
         liquid.pages.background_draft = ids.at(n);
         liquid.pages.show_background_draft = true;
         rebuild = true;

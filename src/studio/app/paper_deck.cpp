@@ -143,26 +143,27 @@ std::optional<App::LightSlot> App::light_slot(Point at, Id surface) {
     }
     return {};
 }
-void App::insert_film(const LightSlot& slot, DrawingId id, std::optional<ReferenceScope> from) {
+void App::insert_film(const LightSlot& slot, ReferenceKey row, std::optional<ReferenceScope> from) {
+    const auto id = row.drawing;
     if (!id || slot.owner != project.active_id())
         return;
     if (id == slot.owner && slot.scope == local) {
         message(tr("light.same"));
         return;
     }
-    const bool registered = project.reference_info(id, slot.scope).has_value();
-    if (from && *from != slot.scope) {
-        project.move_reference(id, *from, slot.scope, slot.gap, slot.above);
-        if (checked_lights.erase({*from, id}))
-            checked_lights.insert({slot.scope, id});
+    if (from) {
+        project.move_reference(row, *from, slot.scope, slot.gap, slot.above);
+        if (checked_lights.erase({*from, row}))
+            checked_lights.insert({slot.scope, row});
     } else {
-        project.reference(std::array{id}, slot.scope);
-        if (!registered && preferences_.table.automatic)
-            project.set_reference_opacity(id, preferences_.table.initial, slot.scope);
-        project.move_reference(id, slot.scope, slot.scope, slot.gap, slot.above);
+        row = project.reference(std::array{id}, slot.scope).front().key();
+        forget_light_checks();
+        if (preferences_.table.automatic)
+            project.set_reference_opacity(row, preferences_.table.initial, slot.scope);
+        project.move_reference(row, slot.scope, slot.scope, slot.gap, slot.above);
     }
     light_hidden = false;
-    reference_to_move = id;
+    reference_to_move = row;
     selected_light = slot.scope;
     request(id, true);
     composition.clear();
@@ -211,8 +212,9 @@ void App::drop_picture(LightSlot slot, const BrowserItem& item, ui::Picture show
                           }});
     message(tr("reference.loading"));
 }
-bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing, const BrowserItem* external,
+bool App::drag_reference(const ui::Event& event, bool release, ReferenceKey row, const BrowserItem* external,
                          ui::Picture shown, std::optional<ReferenceScope> origin, std::shared_ptr<void> lease) {
+    auto drawing = row.drawing;
     auto [surface, at] = drop_position(event);
     auto target = light_slot(at, surface);
     if (!target) {
@@ -230,9 +232,6 @@ bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing
             foreign = it->second.picture ? it->second.picture : it->second.thumb;
         drawing = 0;
     }
-    if (target->fan && drawing && !origin)
-        if (auto existing = project.reference_info(drawing))
-            origin = existing->scope;
     const auto& slot = *target;
     if (!paper_deck || paper_deck->serial != project_serial || paper_deck->slot.owner != slot.owner ||
         paper_deck->slot.surface != slot.surface || paper_deck->slot.on_canvas != slot.on_canvas ||
@@ -281,7 +280,7 @@ bool App::drag_reference(const ui::Event& event, bool release, DrawingId drawing
         if (external)
             drop_picture(slot, *external, shown, std::move(lease));
         else
-            insert_film(slot, drawing, origin);
+            insert_film(slot, row, origin);
     }
     return true;
 }
@@ -542,8 +541,10 @@ void App::insert_picture_layer(DrawingId owner, const std::string& name, const D
     if (settings.name.empty() || settings.name.size() > 255)
         settings.name = ascii("Image");
     auto layer = make_layer(dimensions.base, settings);
-    layer.common.x = (page.width() - raster.width) / 2;
-    layer.common.y = (page.height() - raster.height) / 2;
+    const auto offset = paper_offset(project.paper_alignment().image, page.width(), page.height(), raster.width,
+                                     raster.height);
+    layer.common.x = offset[0];
+    layer.common.y = offset[1];
     layer.planes.front().raster = std::move(raster);
     layer.planes.front().pixels_changed = true;
     const auto index = std::size_t(doc.data.current_layer);
@@ -567,7 +568,8 @@ void App::update_deck() {
                     std::move(ready.version), std::move(ready.data), job.title, job.slot.owner, job.slot.scope,
                     job.slot.gap, preferences_.table.automatic ? preferences_.table.initial : 100, job.slot.above);
                 if (project.active_id() == job.slot.owner || job.slot.scope == shared) {
-                    reference_to_move = id;
+                    forget_light_checks();
+                    reference_to_move = project.references(job.slot.scope).at(job.slot.gap).key();
                     selected_light = job.slot.scope;
                     light_hidden = false;
                     request(id, true);

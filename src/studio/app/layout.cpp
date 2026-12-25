@@ -133,7 +133,7 @@ void App::put(Widget widget) {
         widget.control_glass = apply;
     }
     if (building_status) {
-        widget.adaptive_ink = true;
+        widget.monochrome_ink = true;
         if (widget.kind == Kind::Button)
             widget.plain = true;
     }
@@ -233,9 +233,9 @@ void App::icon(Id id, Id parent, Box r, Glyph image, std::string tip, std::funct
     w.selected = selected;
     w.tip = std::move(tip);
     w.radius = std::min(r.w, r.h) * .5f;
-    w.paint = [this, enabled, selected, image, size, adaptive = building_status](auto& p, auto r) {
+    w.paint = [this, enabled, selected, image, size, status_icon = building_status](auto& p, auto r) {
         auto c = ui::palette(scene().theme());
-        auto ink = selected ? c.on_accent : adaptive ? p.contrast_ink(r, c.ink) : c.ink;
+        auto ink = selected ? c.on_accent : status_icon ? ui::caption_ink(scene().theme()) : c.ink;
         if (!enabled)
             ink.a = .34f;
         glyph(p, r, image, ink, size);
@@ -265,8 +265,10 @@ void App::button(Id id, Id parent, Box b, std::string text, std::function<void()
     };
     put(std::move(w));
 }
-void App::slider(Id id, Id parent, Box b, double lo, double hi, double v, std::function<void(double)> fn) {
+void App::slider(Id id, Id parent, Box b, double lo, double hi, double v, std::function<void(double)> fn,
+                 bool enabled) {
     Widget w{id, parent, Kind::Slider, b};
+    w.enabled = enabled;
     w.minimum = lo;
     w.maximum = hi;
     w.value = v;
@@ -277,12 +279,12 @@ void App::slider(Id id, Id parent, Box b, double lo, double hi, double v, std::f
     put(std::move(w));
 }
 void App::dropdown(Id id, Id parent, Box b, std::vector<std::string> items, std::size_t v,
-                   std::function<void(std::size_t)> fn, bool flip_choices) {
+                   std::function<void(std::size_t)> fn, bool flip_choices, bool enabled) {
     Widget w{id, parent, Kind::Dropdown, b};
     w.flip_choices = flip_choices;
     w.items = std::move(items);
     w.value = double(v);
-    w.enabled = !w.items.empty();
+    w.enabled = enabled && !w.items.empty();
     w.on_event = [fn = std::move(fn)](auto& s, Id id, const auto& e) {
         if (e.type == ui::Input::Change)
             fn(std::size_t(s.get(id).value));
@@ -862,6 +864,7 @@ void App::layout() {
     for (auto& [_, wheel] : liquid.wheels)
         wheel.overlay = 0;
     liquid.arcs.clear();
+    liquid.arc_locks.clear();
     for (auto& [_, w] : liquid.switches)
         w->widget = 0;
 #ifdef RETAS_MOBILE

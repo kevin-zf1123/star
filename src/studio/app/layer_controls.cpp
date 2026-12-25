@@ -83,6 +83,10 @@ void App::appearance_controls(float width, float& y, bool editable) {
         if (!current())
             return;
         auto& doc = *project.active().document;
+        if (action == A::MergeDown) {
+            layer_command("STUDIO_MERGE_DOWN");
+            return;
+        }
         if (action == A::Group && !checked_art().empty()) {
             try {
                 create_folder(doc, {}, false, 0, &checked_art());
@@ -207,15 +211,23 @@ void App::appearance_controls(float width, float& y, bool editable) {
     const float left = wide ? swatch + length + 13 : 5;
     opacity(25603, {left, y, width - left, 30}, false);
     y += 33;
-    const float row = std::min(37.f, (w - swatch - 5) / 6);
-    const auto button_box = [&](int n) { return ui::Rect{5 + n * row, y, row, 31}; };
-    tool(25604, button_box(0), A::Reference, Glyph::ReferenceLayer, "layers.reference", style.reference);
-    tool(25605, button_box(1), A::Draft, Glyph::DraftLayer, "layers.draft", style.draft);
-    tool(25606, button_box(2), A::Lock, Glyph::LayerLock, "layers.lock", layer.common.flags[0]);
-    tool(25607, button_box(3), A::LockAlpha, Glyph::AlphaLock, "layers.lockAlpha", style.lock_alpha);
-    tool(25608, button_box(4), A::Monochrome, Glyph::Tint, "layers.monochrome", style.monochrome);
+    // Keep the layer actions and their color picker together. Below six
+    // usable targets per line, wrap the related actions instead of shrinking.
+    const bool wrap = w - swatch - 5 < 6 * 26;
+    const float pitch = std::min(37.f, (w - swatch - 5) / (wrap ? 3 : 6));
+    const auto cell = [&](int n) {
+        const bool first = wrap && n < 3;
+        const auto step = first ? std::min(37.f, w / 3) : pitch;
+        return ui::Rect{5 + (wrap ? n % 3 : n) * step, y + (wrap && !first ? 33 : 0), step, 31};
+    };
+    const auto picker = [&] { return ui::Rect{width - swatch, y + (wrap ? 33 : 0), swatch, 30}; };
+    tool(25604, cell(0), A::Reference, Glyph::ReferenceLayer, "layers.reference", style.reference);
+    tool(25605, cell(1), A::Draft, Glyph::DraftLayer, "layers.draft", style.draft);
+    tool(25606, cell(2), A::Lock, Glyph::LayerLock, "layers.lock", layer.common.flags[0]);
+    tool(25607, cell(3), A::LockAlpha, Glyph::AlphaLock, "layers.lockAlpha", style.lock_alpha);
+    tool(25608, cell(4), A::Monochrome, Glyph::Tint, "layers.monochrome", style.monochrome);
     icon(
-        25624, 27200, button_box(5), Glyph::Grid, tr("pattern.toggle"),
+        25624, 27200, cell(5), Glyph::Grid, tr("pattern.toggle"),
         [this, current] {
             if (!current())
                 return;
@@ -226,23 +238,20 @@ void App::appearance_controls(float width, float& y, bool editable) {
                 refresh();
         },
         style.tone.enabled, editable && can_edit_layer(doc, A::Monochrome), 18);
-    colors(25609, {width - swatch, y, swatch, 30}, A::Tint, style.tint, "layers.tint");
-    y += 33;
-    const auto space = std::min(38.f, (w - swatch - 5) / 6);
-    auto cell = [&](int n) { return ui::Rect{5 + n * space, y, space, 30}; };
+    colors(25609, picker(), A::Tint, style.tint, "layers.tint");
+    y += wrap ? 66 : 33;
     const bool ungroup = style.group && checked_art().empty();
     tool(25610, cell(0), A::Group, Glyph::Folder, ungroup ? "layers.ungroup" : "layers.group", ungroup);
     tool(25611, cell(1), A::TransferDown, Glyph::Transfer, "layers.transfer");
-    tool(25612, cell(2), A::MergeDown, Glyph::Merge, "layers.merge");
+    tool(25612, cell(2), A::MergeDown, Glyph::Merge, merge_down_label(data));
     tool(25613, cell(3), A::AddMask, Glyph::Mask, "layers.createMask");
     tool(25614, cell(4), A::ApplyMask, Glyph::MaskBake,
          layer.planes.size() == 1 && layer.planes.front().raster ? "layers.applyMask" : "layers.rasterMask");
     icon(
         25628, 27200, cell(5), Glyph::Link, tr("matte.title"), [this] { choose_mask(); }, bool(style.mask_source),
         editable && !layer.common.flags[0] && !masks.busy(), 17);
-    colors(25615, {width - swatch, y, swatch, 30}, A::PlaneLabel, plane_label(*data.active_plane()).value_or(0x1000000),
-           "layers.planeTag");
-    y += 33;
+    colors(25615, picker(), A::PlaneLabel, plane_label(*data.active_plane()).value_or(0x1000000), "layers.planeTag");
+    y += wrap ? 66 : 33;
     if (style.tone.enabled) {
         auto* target = keys.slot("view/tone");
         if (target && target->options.process.output == Output::ToneMove) {
@@ -257,11 +266,13 @@ void App::appearance_controls(float width, float& y, bool editable) {
         }
     }
     if (style.mask) {
-        float size = std::min(33.f, w * .16f);
-        auto box = [&](int n) { return ui::Rect{width - (4 - n) * size, y, size, 30}; };
+        const bool split_mask = w < 205;
+        const float size = std::min(33.f, w / (split_mask ? 4 : 6));
+        const auto caption = split_mask ? w : w - size * 4 - 3;
+        auto box = [&](int n) { return ui::Rect{width - (4 - n) * size, y + (split_mask ? 33 : 0), size, 30}; };
         if (style.mask_source) {
             button(
-                25629, 27200, {5, y, w - size * 4 - 3, 30}, tr("matte.bake"),
+                25629, 27200, {5, y, caption, 30}, tr("matte.bake"),
                 [this, current] {
                     if (!current() || masks.busy())
                         return;
@@ -274,7 +285,7 @@ void App::appearance_controls(float width, float& y, bool editable) {
                 false, editable && !layer.common.flags[0] && !masks.busy(), tr("matte.bakeHelp"));
         } else
             button(
-                25616, 27200, {5, y, w - size * 4 - 3, 30}, tr("layers.editMask"),
+                25616, 27200, {5, y, caption, 30}, tr("layers.editMask"),
                 [this, current, identity] {
                     if (!current())
                         return;
@@ -291,7 +302,7 @@ void App::appearance_controls(float width, float& y, bool editable) {
         tool(25618, box(1), A::InvertMask, Glyph::MaskInvert, "layers.invertMask", style.mask_inverted);
         tool(25619, box(2), A::UpdateMask, Glyph::Lasso, "layers.replaceMask");
         tool(25620, box(3), A::DropMask, Glyph::Remove, "layers.removeMask");
-        y += 34;
+        y += split_mask ? 67 : 34;
         if (style.mask_source) {
             const auto& link = *style.mask_source;
             constexpr const char* channels[]{"matte.alpha", "matte.luma", "matte.red", "matte.green", "matte.blue"};

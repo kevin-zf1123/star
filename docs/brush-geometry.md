@@ -113,6 +113,10 @@ bool reducible(std::int32_t p0, std::int32_t p1, std::int32_t p2, std::int32_t p
 
 `exact_half_width` checks whether eight times the full pixel width round-trips through a positive finite binary32 value. This check describes the storage field. Concrete tools and renderers impose their own supported domains. No generic pixel tolerance is used for either check.
 
+### Liquify on short bends
+
+[WarpedCurve](../src/tools/vector/warp_curve.cpp) estimates each control point on the storage grid. A control can round onto the chord beyond an endpoint. The two legs then point in opposite directions, leaving a zero tangent inside the curve. The fitter tests nearby integer controls against the same error bound and subdivides the interval when necessary. A control coinciding with an endpoint represents a straight segment. Live preview and release use the same acceptance rule.
+
 ## Limits and cost
 
 [SUT tests](../tests/studio/sut.cpp) exercise sparse tiles with separate alpha, grayscale and BGRx planes. [Ink tests](../tests/studio/ink.cpp) check nontransparent colour averaging, crossing tile boundaries, preview versus commit, replay, mixtures and native reopening. [Geometry tests](../tests/studio/brush.cpp) check stored coordinates and sampler rules. Input checks include a paused contact, reversal, release at the current point, subpixel tablet motion and repeated timer deposits. They compare live and reopened pixels for the same input. These checks cover individual brush effects. Exact CSP pixel parity remains unverified. The classic edge uses a procedural grain pattern. Its [edge window](../src/tools/brush/edge_window.cpp) computes the peak coverage and the squared distance to transparent pixels in separate row and column passes. Tests compare these values to direct enumeration for every binary 3 × 3 pattern, graded coverage, clipped image edges and missing tiles. The CLIP importer uses saved images for references and can also reconstruct supported animation tracks and editable vector cels.

@@ -21,11 +21,24 @@ struct MotionExposure {
     std::vector<StageSample> samples;
     auto operator<=>(const MotionExposure&) const = default;
 };
+// The camera gate stays fixed on the workspace paper. Each track maps its
+// own original pixels into that space, independently of the viewing transform.
+struct ExposurePaper {
+    int width{}, height{};
+    Rect gate;
+    PaperAnchor anchor{PaperAnchor::Center};
+    static ExposurePaper resolve(const Project&, const TimelineStage&);
+    static std::optional<ExposurePaper> workspace(const Project&, const TimelineStage&);
+    StageSample sample(const TimelineStage&, const StageNode*, double frame, int source_width, int source_height) const;
+    VideoSample video(const TimelineStage&, const MediaClip&, double frame) const;
+    bool operator==(const ExposurePaper&) const = default;
+};
 struct MotionFrames {
     std::size_t first{};
     int width{}, height{};
     std::vector<std::size_t> frames;
     std::vector<MotionExposure> unique;
+    std::optional<ExposurePaper> paper;
     std::vector<Thumbnail> images;
     std::vector<DrawingKey> sources;
     std::size_t gpu_exposures{};

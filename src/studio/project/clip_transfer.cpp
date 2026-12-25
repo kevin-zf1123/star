@@ -185,7 +185,7 @@ ImportedAnimation Project::clip_book(ScoreBank current_bank) const {
     // Unexposed films are still part of the document. A later cel designation
     // in CSP must be able to select them without recreating their layers.
     for (const auto& d : drawings_) {
-        if (d.pinned || d.loose_parent || registered.contains(d.id))
+        if (d.pinned || d.root_picture() || d.loose_parent || registered.contains(d.id))
             continue;
         const auto bank = d.bank.value_or(current_bank);
         auto t = column({bank, ascii_lower(d.track)}, d.track, true);

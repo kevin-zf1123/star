@@ -14,5 +14,6 @@ Rect merged_owner_bounds(const CommonElement& destination, const Layer& source);
 int plane_default_mode(std::uint32_t family) noexcept;
 std::map<int, int> duplicate_drawing_graph(Layer&, Plane&);
 void merge_vector_planes(Layer&, std::size_t target, std::size_t source);
-void append_vector_layer(Layer&, const Layer&);
+// The source line IDs change on insertion. Material attachments use this map.
+std::map<int, int> append_vector_layer(Layer&, const Layer&);
 }  // namespace retas::stack_detail

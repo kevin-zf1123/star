@@ -2,6 +2,7 @@
 #include "exposure_gpu.hpp"
 #include "ipc.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace retas::studio {
 std::vector<MotionTrack> MotionSelection::resolve(const ScoreData& sheet, ScoreBank current, std::size_t row,
@@ -38,6 +39,84 @@ std::size_t MotionFrames::step(std::size_t f, int direction, bool by_exposure) c
     } while (by_exposure && index != at && frames[index] == frames[at]);
     return index + first;
 }
+namespace {
+bool in_camera(const TimelineStage& stage, const StageNode* node) {
+    for (unsigned depth = 0; node && depth <= 128; ++depth, node = stage.find(node->parent))
+        if (node->kind == StageKind::Camera && node->enabled)
+            return true;
+    return false;
+}
+}  // namespace
+ExposurePaper ExposurePaper::resolve(const Project& project, const TimelineStage& stage) {
+    ExposurePaper out;
+    out.anchor = project.paper_alignment().track;
+    const auto& paper = project.animation_paper();
+    if (paper && paper->valid()) {
+        out.width = int(std::lround(paper->paper_width()));
+        out.height = int(std::lround(paper->paper_height()));
+    } else {
+        // A loose reference or a scan of the timing sheet must never enlarge the stage.
+        for (const auto& cel : project.drawings()) {
+            if (cel.pinned || cel.loose_parent || cel.track.empty() || !cel.document)
+                continue;
+            out.width = std::max(out.width, cel.document->data.base.width());
+            out.height = std::max(out.height, cel.document->data.base.height());
+        }
+        if ((!out.width || !out.height) && project.active_id()) {
+            auto& page = project.active().document->data.base;
+            out.width = page.width();
+            out.height = page.height();
+        }
+    }
+    auto [w, h] = stage.size(out.width, out.height);
+    out.width = std::max(w, out.width);
+    out.height = std::max(h, out.height);
+    out.gate = {(out.width - w) / 2, (out.height - h) / 2, w, h};
+    if (paper && paper->valid() && stage.camera()) {
+        auto base = paper->base_box();
+        out.gate.x = std::clamp(int(std::lround(base.x + (base.width - w) * .5)), 0, out.width - w);
+        out.gate.y = std::clamp(int(std::lround(base.y + (base.height - h) * .5)), 0, out.height - h);
+    }
+    return out;
+}
+std::optional<ExposurePaper> ExposurePaper::workspace(const Project& project, const TimelineStage& stage) {
+    if (!project.active_id())
+        return {};
+    if (!stage.animated()) {
+        const auto& page = project.active().document->data.base;
+        const bool mixed = std::ranges::any_of(project.drawings(), [&](const auto& cel) {
+            if (cel.pinned || cel.loose_parent || cel.track.empty() || !cel.document)
+                return false;
+            const auto& source = cel.document->data.base;
+            return source.width() != page.width() || source.height() != page.height();
+        });
+        if (!mixed)
+            return {};
+    }
+    return resolve(project, stage);
+}
+StageSample ExposurePaper::sample(const TimelineStage& stage, const StageNode* node, double frame, int sw, int sh) const {
+    const bool lens = in_camera(stage, node);
+    auto output = stage.sample(node, frame, width, height, lens);
+    auto& m = output.inverse;
+    if (lens) {
+        m[2] -= m[0] * gate.x + m[1] * gate.y;
+        m[5] -= m[3] * gate.x + m[4] * gate.y;
+        if (output.inset[0] || output.inset[1])
+            output.gate = {gate.x, gate.y, gate.width, gate.height};
+    }
+    const auto [x, y] = paper_offset(anchor, width, height, sw, sh);
+    m[2] -= x;
+    m[5] -= y;
+    return output;
+}
+VideoSample ExposurePaper::video(const TimelineStage& stage, const MediaClip& clip, double frame) const {
+    const bool lens = in_camera(stage, stage.video(clip.id));
+    auto shot = stage.video_sample(clip, frame, width, height, lens);
+    if (lens)
+        shot.placement = Homography::translate(gate.x, gate.y) * shot.placement;
+    return shot;
+}
 MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTrack> tracks, std::size_t first,
                                std::size_t last, bool include_pixels, MotionSource source,
                                std::span<const ExposureStyle> styles, const TimelineStage* preview) {
@@ -57,6 +136,8 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
     r.stage_version = project.stage_version();
     const auto& stage = source == MotionSource::Display && preview ? *preview : project.stage();
     const bool animated = stage.animated();
+    if (source == MotionSource::Display)
+        r.paper = ExposurePaper::workspace(project, stage);
     const auto reference = project.active_id() ? &project.active().document->data.base : nullptr;
     const int page_width = reference ? reference->width() : 0, page_height = reference ? reference->height() : 0;
     const auto output = stage.size(page_width, page_height);
@@ -129,7 +210,10 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
             exposure.missing |= held.missing;
             if (!held.id)
                 continue;
-            if (animated)
+            if (r.paper) {
+                const auto& page = project.drawing(held.id).document->data.base;
+                exposure.samples.push_back(r.paper->sample(stage, nodes[i], double(f), page.width(), page.height()));
+            } else if (animated)
                 exposure.samples.push_back(stage.sample(nodes[i], double(f), page_width, page_height));
             exposure.drawings.push_back(held.id);
             if (styled)
@@ -165,18 +249,41 @@ MotionPlan MotionPlan::capture(const Project& project, std::span<const MotionTra
         r.width = base.width();
         r.height = base.height();
     }
-    if (stage.camera()) {
+    if (r.paper) {
+        r.width = r.paper->width;
+        r.height = r.paper->height;
+    } else if (stage.camera()) {
         r.width = output[0];
         r.height = output[1];
     }
     if (!r.width || !r.height)
         throw std::invalid_argument("No drawings are linked on these tracks. Check the exposure numbers.");
+    // Align source paper before applying any camera or keyed track transform.
+    // The sampled inverse is part of the exposure cache key. Leave equal-sized
+    // layers on the direct path and copy integer translations without filtering.
+    const auto anchor = project.paper_alignment().track;
+    if (!r.paper && anchor != PaperAnchor::TopLeft) {
+        const int w = stage.camera() ? page_width : r.width, h = stage.camera() ? page_height : r.height;
+        for (auto& exposure : r.unique)
+            for (std::size_t i = 0; i < exposure.drawings.size(); ++i) {
+                const auto& page = project.drawing(exposure.drawings[i]).document->data.base;
+                const auto [x, y] = paper_offset(anchor, w, h, page.width(), page.height());
+                if (!x && !y)
+                    continue;
+                if (exposure.samples.empty())
+                    exposure.samples.resize(exposure.drawings.size());
+                auto& inverse = exposure.samples[i].inverse;
+                inverse[2] -= x;
+                inverse[5] -= y;
+            }
+    }
     return plan;
 }
 MotionPlan MotionPlan::missing(const Project& project, std::span<const std::size_t> mixtures) const {
     MotionPlan jobs;
     jobs.result.width = result.width;
     jobs.result.height = result.height;
+    jobs.result.paper = result.paper;
     jobs.result.sheet_generation = result.sheet_generation;
     jobs.result.stage_version = result.stage_version;
     for (auto i : mixtures) {

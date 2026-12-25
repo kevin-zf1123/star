@@ -49,8 +49,8 @@ struct View {
 };
 View view(const App& app, Box r) {
     auto& a = *app.alignment;
-    auto& start = app.project.drawing(a.refs[0]).document->data.base;
-    auto& end = app.project.drawing(a.refs[1]).document->data.base;
+    auto& start = app.project.drawing(a.refs[0].drawing).document->data.base;
+    auto& end = app.project.drawing(a.refs[1].drawing).document->data.base;
     const auto w = std::max(start.width(), end.width()), h = std::max(start.height(), end.height());
     auto scale = std::min(r.w / w, r.h / h) * a.zoom;
     return {{r.x + (r.w - scale * w) * .5f + a.pan.x, r.y + (r.h - scale * h) * .5f + a.pan.y, w * scale, h * scale},
@@ -64,21 +64,22 @@ std::optional<std::string> InbetweenRatios::canonical(std::string_view value) {
     const auto common = std::gcd(n, d);
     return std::to_string(n / common) + "/" + std::to_string(d / common);
 }
-std::array<DrawingId, 2> App::alignment_pair() const {
-    std::array<DrawingId, 2> pair{};
+std::array<ReferenceKey, 2> App::alignment_pair() const {
+    std::array<ReferenceKey, 2> pair{};
     if (!project.active_id() || project.blank())
         return pair;
     std::size_t n = 0;
-    auto add = [&](DrawingId id) {
-        if (n == 2 || !id || id == project.active_id() || pair[0] == id)
+    auto add = [&](ReferenceKey id) {
+        if (n == 2 || !id || id.drawing == project.active_id() || pair[0] == id ||
+            (!id.registration && pair[0].drawing == id.drawing))
             return;
         pair[n++] = id;
     };
     if (checked_owner == project.active_id() && !checked_lights.empty())
         for (const auto& ref : reference_group())
-            add(ref.id);
+            add(ref.key());
     for (auto ref : project.references())
-        add(ref.id);
+        add(ref.key());
     for (auto d : {-1, 1})
         if (auto id = adjacent(d))
             add(*id);
@@ -102,7 +103,7 @@ void App::start_alignment() {
     auto refs = project.references();
     auto chosen = reference_group();
     const bool exactly_two = checked_owner == a.target && checked_lights.size() == 2 && chosen.size() == 2 &&
-                             chosen.front().id != chosen.back().id;
+                             chosen.front().key() != chosen.back().key();
     a.choosing = !exactly_two && std::ranges::count_if(refs, [&](auto r) { return r.id != a.target; }) > 2;
     if (!a.choosing)
         prepare_alignment();
@@ -120,7 +121,7 @@ void App::prepare_alignment() {
     for (unsigned i = 0; i < 2; ++i) {
         a.previous[i] = project.reference_info(a.refs[i]).value_or(Reference{}).pose;
         if (a.four)
-            request(a.refs[i], true);
+            request(a.refs[i].drawing, true);
     }
     if (preferences_.direct_half) {
         a.numerator = "1";
@@ -145,7 +146,7 @@ void App::alignment_preview() {
             auto centered = a.previous;
             std::array<ContinuousViewPoint, 2> pivots;
             for (unsigned i = 0; i < 2; ++i) {
-                const auto& base = project.drawing(a.refs[i]).document->data.base;
+                const auto& base = project.drawing(a.refs[i].drawing).document->data.base;
                 const auto ref = project.reference_info(a.refs[i]).value_or(Reference{});
                 pivots[i] = ref.warp.map({base.width() * .5, base.height() * .5});
                 auto mid = centered[i].map(pivots[i]);
@@ -156,7 +157,7 @@ void App::alignment_preview() {
             }
             a.poses = inbetween_poses(centered[0], centered[1], ratio(a));
             for (unsigned i = 0; i < 2; ++i) {
-                const auto& base = project.drawing(a.refs[i]).document->data.base;
+                const auto& base = project.drawing(a.refs[i].drawing).document->data.base;
                 auto& p = a.poses[i];
                 p.a *= target.dpi / base.dpi;
                 p.b *= target.dpi / base.dpi;
@@ -183,15 +184,17 @@ void App::commit_alignment() {
     auto& a = *alignment;
     if (a.four)
         for (auto id : a.refs) {
-            auto it = cache.find(id);
+            auto it = cache.find(id.drawing);
             if (it == cache.end() || !it->second.picture || !project.current(it->second.key))
                 return;
         }
-    auto registered = project.references();
     std::vector<DrawingId> missing;
     for (auto id : a.refs)
-        if (std::ranges::find(registered, id, &Reference::id) == registered.end())
-            missing.push_back(id);
+        if (!project.reference_info(id)) {
+            if (id.registration)
+                throw std::invalid_argument("light.invalid");
+            missing.push_back(id.drawing);
+        }
     if (!missing.empty())
         project.reference(missing, ReferenceScope::Drawing);
     std::array<Reference, 2> changes;
@@ -231,12 +234,12 @@ void App::alignment_choices(Box screen) {
     put(modal);
     label(15800, Dlg, {18, 8, w - 42, 35}, tr("align.choose"), 17);
     label(15811, Dlg, {18, 44, w - 36, 30}, tr("align.choose_hint"), 13);
-    std::vector<DrawingId> refs{0};
+    std::vector<ReferenceKey> refs{ReferenceKey{}};
     std::vector<std::string> titles{tr("align.unselected")};
     for (const auto& ref : project.references()) {
         if (ref.id == a.target)
             continue;
-        refs.push_back(ref.id);
+        refs.push_back(ref.key());
         titles.push_back(std::to_string(refs.size() - 1) + "  ·  " + project.drawing(ref.id).name);
     }
     for (unsigned i = 0; i < 2; ++i) {
@@ -264,6 +267,20 @@ void App::alignment_choices(Box screen) {
             prepare_alignment();
         },
         true, a.chosen[0] && a.chosen[1]);
+}
+void App::apply_paper_alignment() {
+    const auto settings = preferences_.paper_alignment;
+    if (project.paper_alignment().track != settings.track) {
+        clear_exposures();
+        stage_cache = workspace_cache = {};
+        preloaded_at.reset();
+        visible_previews_dirty = true;
+    }
+    project.set_paper_alignment(settings);
+    for (auto& [_, entry] : parked)
+        entry.project.set_paper_alignment(settings);
+    composition.clear();
+    scene().invalidate();
 }
 void App::alignment_settings(Box box) {
     constexpr Id body = 28840;
@@ -377,7 +394,24 @@ void App::alignment_settings(Box box) {
         [this] { exit_environment([this] { start_alignment(); }); }, false, bool(alignment_pair()[1]));
     button(3686, body, {(w + 6) / 2, 379, (w - 6) / 2, 32}, tr("tasks.title"),
            [this] { exit_environment([this] { show_panel(Panel::Tasks); }); });
-    scene().set_vertical_scroll(body, 420, registration_scroll, 38);
+    label(39849, body, {0, 424, w, 26}, tr("placement.defaults"), 14);
+    constexpr std::array names{"placement.newLight", "placement.newVideo", "placement.newImage", "placement.track"};
+    constexpr std::array members{&PaperAlignment::light, &PaperAlignment::video, &PaperAlignment::image,
+                                 &PaperAlignment::track};
+    const int columns = w >= 540 ? 4 : w >= 260 ? 2 : 1;
+    const float col = w / columns, side = std::min(102.f, col - 4);
+    for (int i = 0; i < 4; ++i) {
+        const float x = (i % columns) * col, y = 453 + (i / columns) * (side + 40);
+        const auto title = tr(names[i]);
+        const auto member = members[i];
+        label(39850 + 10 * i, body, {x, y, col, 25}, title, 12, ui::Align::Center);
+        anchor_grid(39851 + 10 * i, body, {x + (col - side) / 2, y + 27, side, side},
+                    preferences_.paper_alignment.*member, title, [this, member](PaperAnchor anchor) {
+                        preferences_.paper_alignment.*member = anchor;
+                        rebuild = true;
+                    });
+    }
+    scene().set_vertical_scroll(body, 460 + (4 / columns) * (side + 40), registration_scroll, 38);
 }
 void App::alignment_ratios(Box row, bool quick) {
     const auto& a = *alignment;
@@ -431,7 +465,7 @@ void App::current_alignment(Box screen) {
     icon(15801, Dlg, {w - 44, 10, 30, 30}, Glyph::Close, tr("dialogs.cancel"), cancel);
     const float half = (w - 44) * .5f;
     for (unsigned i = 0; i < 2; ++i) {
-        auto name = project.drawing(a.refs[i]).name;
+        auto name = project.drawing(a.refs[i].drawing).name;
         auto x = 18 + i * (half + 8);
         label(15802 + i, Dlg, {x, 48, half, 27}, tr(i ? "align.last" : "align.first") + "  ·  " + name, 13);
     }
@@ -491,16 +525,17 @@ void App::alignment_dialog(Box screen) {
     put(modal);
     label(15800, Dlg, {18, 7, w - 64, 37}, tr("align.start"), 18);
     icon(15801, Dlg, {w - 47, 9, 32, 32}, Glyph::Close, tr("dialogs.cancel"), close);
-    std::vector<DrawingId> refs;
+    std::vector<ReferenceKey> refs;
     std::vector<std::string> names;
-    auto add = [&](DrawingId id) {
-        if (id == a.target || std::ranges::find(refs, id) != refs.end())
+    auto add = [&](ReferenceKey id) {
+        if (id.drawing == a.target || std::ranges::find(refs, id) != refs.end() ||
+            (!id.registration && std::ranges::find(refs, id.drawing, &ReferenceKey::drawing) != refs.end()))
             return;
         refs.push_back(id);
-        names.push_back(project.drawing(id).name);
+        names.push_back(std::to_string(refs.size()) + " · " + project.drawing(id.drawing).name);
     };
     for (auto r : project.references())
-        add(r.id);
+        add(r.key());
     for (auto id : a.refs)
         add(id);
     // When a pair was explicitly chosen, keep both selectors scoped to the
@@ -549,7 +584,7 @@ void App::alignment_dialog(Box screen) {
         for (unsigned i = 0; i < 2; ++i) {
             if (a.count < 4 && a.count / 2 != i)
                 continue;
-            auto it = cache.find(a.refs[i]);
+            auto it = cache.find(a.refs[i].drawing);
             if (it == cache.end() || !it->second.picture || !project.current(it->second.key)) {
                 p.text(r, tr("canvas.preparing"), c.secondary, 14, ui::Align::Center);
                 continue;
@@ -650,7 +685,7 @@ void App::alignment_dialog(Box screen) {
         if (e.type != Up || !vi.rect.contains(e.position))
             return;
         auto source = a.refs.at(a.count / 2);
-        auto it = cache.find(source);
+        auto it = cache.find(source.drawing);
         if (it == cache.end() || !it->second.picture || !project.current(it->second.key))
             return;
         auto xy = vi.transform(a.previous[a.count / 2]).unmap(e.position);

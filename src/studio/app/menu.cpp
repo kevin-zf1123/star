@@ -386,7 +386,7 @@ void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
         const auto id = dynamic_id++;
         ui::Widget w{id, 0, ui::Kind::Button, {x, safe.y + 1, width - 2, 27}, 13, group.title};
         w.plain = true;
-        w.adaptive_ink = true;
+        w.monochrome_ink = true;
         w.on_event = [this, items = std::move(group.children)](auto&, ui::Id id, const ui::Event& event) {
             if (event.type == ui::Input::Action)
                 command_menu(id, items);

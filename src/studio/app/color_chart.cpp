@@ -174,7 +174,8 @@ void App::chart_extract() {
 void App::chart_panel(ui::Rect area) {
     chart_read_drafts();
     auto& doc = charts.current();
-    float w = std::max(186.f, area.w - 16), y = 4;
+    const float w = std::max(100.f, area.w - 22);
+    float y = 4;
     auto add = [&](int i, Glyph mark, const char* key, auto action, bool enabled = true) {
         float step = std::min(35.f, w / 7);
         icon(21901 + i, PanelScroll, {7 + i * step, y, step - 2, 29}, mark, tr(key), action, false, enabled, 16);

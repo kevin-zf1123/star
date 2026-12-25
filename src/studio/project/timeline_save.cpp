@@ -231,7 +231,7 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                   d.picture};
         // Without an index, loose images would cease to be films as soon as
         // the first SXF exists. Never register the timing scans as cels.
-        if (create && !retired && item.reference && !d.registration && !d.bank &&
+        if (create && !retired && item.reference && !d.root_picture() && !d.registration && !d.bank &&
             !cut_io::reference_bank(path.parent_path()) &&
             std::ranges::find(sheet_images_, path, &SheetImage::file) == sheet_images_.end())
             item.change = true;
@@ -311,7 +311,7 @@ std::future<CutDelivery> Project::publish_relocations(std::optional<bool> minimu
                             saved.path = item.target;
                             saved.picture = working;
                         }
-                        if (working->bytes) {
+                        if (working->bytes && working->file != item.target) {
                             meta.picture_edits_.erase(cut_io::picture_member(source));
                             meta.picture_edits_[cut_io::picture_member(member(out.directory, item.target))] =
                                 cut_io::picture_member(member(out.directory, working->file));

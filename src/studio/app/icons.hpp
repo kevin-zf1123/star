@@ -161,7 +161,8 @@ enum class Glyph {
     DockCanvas,
     PressureResponse,
     AlignCels,
-    LoopPlayback
+    LoopPlayback,
+    LockOpen
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);

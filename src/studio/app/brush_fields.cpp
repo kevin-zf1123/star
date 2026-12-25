@@ -341,15 +341,23 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
         begin(name);
         label(id++, body, {left, y, label_width - 4, 29}, tr(name), narrow ? 11 : 13);
     };
+    const auto* owner = keys.slot(model->id);
+    const bool main_size = !secondary && !edit.join && page == 0 && owner;
+    const bool size_locked = main_size && owner->size_locked;
     auto control = [&](std::string_view key, double value, double low, double high, double step,
                        std::function<void(double)> set) {
         caption(key);
         auto field_id = id++, slide_id = id++;
         const auto numeric = std::min(77.f, std::max(43.f, field * .32f));
-        const auto slide = std::max(0.f, field - numeric - 7);
+        const bool diameter = main_size && key == "brush.size";
+        const bool locked = diameter && size_locked;
+        const float slide = std::max(0.f, field - numeric - 7);
         Widget entry{field_id, body, Kind::TextField, {left + width - numeric, y, numeric, 29}, 0, number(value)};
+        entry.enabled = !locked;
         entry.accessible_name = tr(key);
-        entry.on_event = [this, set, low, high, slide_id, step, publish, pull, live](auto& s, Id id, const auto& ev) {
+        entry.on_event = [this, set, low, high, slide_id, step, publish, pull, live, diameter, model](auto& s, Id id, const auto& ev) {
+            if (diameter && keys.size_locked(options.tool, model->id))
+                return;
             const bool arrow = ev.type == ui::Input::KeyDown && (ev.key == ui::Key::Up || ev.key == ui::Key::Down);
             if (ev.type != ui::Input::Change && ev.type != ui::Input::Blur && !arrow)
                 return;
@@ -378,8 +386,14 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
                     s.set_value(fid, v);
         };
         put(std::move(entry));
-        slider(slide_id, body, {left + label_width, y, slide, 29}, low, high, value,
-               [this, set, step, field_id, low, high, publish, pull, live](auto v) {
+        // Keep the size caption, numeric field, slider and lock pinned as one property.
+        if (live && diameter)
+            property_key(key);
+        auto bar = diameter ? ui::Rect{left, y + 31, width - 34, 26} : ui::Rect{left + label_width, y, slide, 29};
+        slider(slide_id, body, bar, low, high, value,
+               [this, set, step, field_id, low, high, publish, pull, live, diameter, model](auto v) {
+                   if (diameter && keys.size_locked(options.tool, model->id))
+                       return;
                    const auto next = std::clamp(std::round(v / step) * step, low, high);
                    pull();
                    set(next);
@@ -388,8 +402,10 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
                        sync_text(field_id, number(next));
                    else
                        scene().set_text(field_id, number(next));
-               });
-        y += 35;
+               }, !locked);
+        if (diameter)
+            put(size_lock_button(live ? SizeLock : LibrarySizeLock, body, {left + width - 30, y + 31, 30, 28}, model->id));
+        y += diameter ? 61 : 35;
     };
     auto number_field = [&](std::string_view key, double Style::* member, double lo = 0, double hi = 100,
                             double factor = 100, double spacing = 1) {
@@ -401,9 +417,12 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
                       std::function<void(std::size_t)> set) {
         caption(key);
         const bool navigation = key == "brush.driver" || key == "brush.input" || key == "brush.taper_target";
+        const bool size_unit = main_size && key == "pen.unit";
         dropdown(
             id++, body, {left + label_width, y, field, 29}, std::move(names), current,
-            [this, view, model, set, publish, pull, navigation](auto n) {
+            [this, view, model, set, publish, pull, navigation, size_unit](auto n) {
+                if (size_unit && keys.size_locked(options.tool, model->id))
+                    return;
                 pull();
                 set(n);
                 if (!navigation) {
@@ -422,7 +441,7 @@ void App::brush_fields(const std::shared_ptr<BrushEditor>& model, unsigned page,
                 }
                 rebuild = true;
             },
-            true);
+            true, !(size_unit && size_locked));
         y += 35;
     };
     auto toggle = [&](std::string_view key, bool Style::* member) {

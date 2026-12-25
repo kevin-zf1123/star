@@ -65,6 +65,50 @@ ui::Rect App::arc_bounds(ui::Id view) const {
     auto r = g.radial(1) + 25;
     return {g.centre.x - r, g.centre.y - r, 2 * r, 2 * r};
 }
+bool App::brush_size_locked(Tool t) const {
+    // A routed preset owns the diameter even when the canvas reports its output tool.
+    return keys.size_locked(t == keys.target(options.tool) ? options.tool : t);
+}
+ui::Widget App::size_lock_button(ui::Id id, ui::Id parent, ui::Rect box, std::string_view slot, int z) {
+    const auto* item = keys.slot(slot);
+    const auto tool = item ? item->tool : options.tool;
+    const bool locked = keys.size_locked(tool, slot);
+    ui::Widget w{id, parent, ui::Kind::Button, box, z};
+    w.selected = locked;
+    w.plain = parent != 0;
+    w.radius = std::min(box.w, box.h) * .5f;
+    w.tip = w.accessible_name = tr(locked ? "pen.unlockSize" : "pen.lockSize");
+    w.paint = [this, locked](ui::Painter& p, ui::Rect b) {
+        const auto c = ui::palette(scene().theme());
+        glyph(p, b, locked ? Glyph::LayerLock : Glyph::LockOpen, locked ? c.on_accent : c.ink, 17);
+    };
+    w.on_event = [this, tool, key = std::string(slot), library = id == LibrarySizeLock](auto&, auto, const auto& e) {
+        if (e.type != ui::Input::Action || gesture || helper_drag || navigation == Navigation::Resize)
+            return;
+        if (library ? (!brush_editor || brush_editor->id != key)
+                    : (options.tool != tool || keys.current(tool) != key))
+            return;
+        if (!key.empty() && !keys.slot(key))
+            return;
+        keys.set_size_locked(tool, !keys.size_locked(tool, key), key);
+        size_steps = {};
+        queue_input_settings();
+        cursor_dirty = rebuild = true;
+    };
+    return w;
+}
+void App::size_slider(ui::Id id, ui::Rect b, double lo, double hi, double value, std::function<void(double)> change) {
+    const auto tool = options.tool;
+    const std::string key(keys.current(tool));
+    const auto right = b.x + b.w;
+    b.w = std::max(1.f, b.w - 34);
+    slider(id, PropertyBody, b, lo, hi, value,
+           [this, tool, key, change = std::move(change)](double v) {
+               if (options.tool == tool && keys.current(tool) == key && !keys.size_locked(tool))
+                   change(v);
+           }, !keys.size_locked(tool));
+    put(size_lock_button(SizeLock, PropertyBody, {right - 30, b.y + 1, 30, b.h + 2}, key));
+}
 double App::brush_width(Tool t, double scale) {
     if (!project.active_id())
         return 0;
@@ -84,7 +128,7 @@ double App::brush_width(Tool t, double scale) {
     return size ? size.at_dpi(owner_dpi()) : 0;
 }
 void App::set_brush_width(Tool t, double pixels, double scale) {
-    if (!std::isfinite(pixels) || !project.active_id())
+    if (!std::isfinite(pixels) || !project.active_id() || brush_size_locked(t))
         return;
     auto dpi = owner_dpi();
     if (auto* slot = keys.routed(options.tool, t)) {
@@ -234,12 +278,29 @@ std::string App::width_caption(Tool tool, double pixels, double scale) {
     std::snprintf(caption, sizeof(caption), unit ? "%.2f %s" : style ? "%.1f %s" : "%.0f %s", pixels, units[unit]);
     return caption;
 }
+ui::Rect App::arc_lock_bounds(ui::Id view) const {
+    const auto arcs = geometry(*this, view);
+    constexpr float side = 32;
+    const double extra = 36. / (2 * arcs.radial(0) * arcs.spread(0));
+    auto box = [&](double u) {
+        auto p = arcs.at(0, u);
+        return ui::Rect{p.x - side / 2, p.y - side / 2, side, side};
+    };
+    auto bounds = box(1 + extra);
+    auto safe = liquid.safe;
+    if (bounds.clipped(safe) != bounds)
+        bounds = box(-extra);
+    bounds.x = std::clamp(bounds.x, safe.x, safe.x + std::max(0.f, safe.w - side));
+    bounds.y = std::clamp(bounds.y, safe.y, safe.y + std::max(0.f, safe.h - side));
+    return bounds;
+}
 void App::pen_arcs(ui::Id view, int& z) {
     const auto scale = [this] {
         return paper.empty() ? 1. : double(paper.w) / project.active().document->data.base.width();
     };
     const bool diameter = brush_width(options.tool, scale()) > 0;
     const auto level = adjustable_level(*this);
+    const bool locked = diameter && keys.size_locked(options.tool);
     const unsigned rows = unsigned(diameter) + unsigned(level != Level::None);
     if (!rows)
         return;
@@ -278,7 +339,7 @@ void App::pen_arcs(ui::Id view, int& z) {
         auto per = size.metric ? owner_dpi() / 25.4 : 1.;
         return std::pair{size.step() * per, size.maximum() * per};
     };
-    w.paint = [this, view, scale, limits, rows, diameter, level, hot, valid](ui::Painter& p, ui::Rect) {
+    w.paint = [this, view, scale, limits, rows, diameter, level, hot, valid, locked](ui::Painter& p, ui::Rect) {
         if (!valid() || (liquid.ring && liquid.ring->view == view))
             return;
         auto arcs = geometry(*this, view);
@@ -298,10 +359,11 @@ void App::pen_arcs(ui::Id view, int& z) {
             } else
                 p.shape(path, c.panel, c.edge, 1);
             p.shape(arcs.track(row, 2.5f), c.secondary);
+            const auto color = size && locked ? c.secondary : c.accent;
             if (q > 0)
-                p.shape(arcs.track(row, 2.5f, q), c.accent);
+                p.shape(arcs.track(row, 2.5f, q), color);
             auto pt = arcs.at(row, q);
-            p.box({pt.x - 8, pt.y - 8, 16, 16}, c.accent, 8, c.ink, 1.1);
+            p.box({pt.x - 8, pt.y - 8, 16, 16}, color, 8, c.ink, 1.1);
             if (liquid.adjusting ? liquid.adjusting->first == view && liquid.adjusting->second == row : *hot == row) {
                 auto caption = size ? width_caption(options.tool, width, scale())
                                     : std::to_string(std::lround(opacity * 100)) + "%";
@@ -336,8 +398,11 @@ void App::pen_arcs(ui::Id view, int& z) {
             }
         }
         if (e.type == Down) {
-            if (auto picked = arcs.row(e.position); picked && *picked < rows)
+            if (auto picked = arcs.row(e.position); picked && *picked < rows) {
+                if (diameter && *picked == 0 && keys.size_locked(options.tool))
+                    return;
                 liquid.adjusting = std::pair{view, *picked};
+            }
         }
         if (!liquid.adjusting || liquid.adjusting->first != view || (e.type != Down && e.type != Move && e.type != Up))
             return;
@@ -358,5 +423,10 @@ void App::pen_arcs(ui::Id view, int& z) {
         s.invalidate(id);
     };
     put(std::move(w));
+    if (diameter && !liquid.ring) {
+        const auto lock = dynamic_id++;
+        liquid.arc_locks[view] = lock;
+        put(size_lock_button(lock, 0, arc_lock_bounds(view), slot_id, z++));
+    }
 }
 }  // namespace retas::studio

@@ -177,7 +177,8 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
     // Sample it in the same active-cel space as the other underlays.
     const auto& owner = paper_owner();
     const auto& page = owner.document->data.base;
-    const auto to_cel = project.paging_transform(owner.id).inverse();
+    const auto to_cel = projected_canvas ? projected_canvas->active.placement().inverse()
+                                         : project.paging_transform(owner.id, light_registration()).inverse();
     // The preview cache stores the complement against white. Deposit into
     // remaining coverage, from the nearest movie to the farthest.
     for (const auto& t : tracks | std::views::reverse) {
@@ -189,7 +190,8 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
         auto it = video_frame->pictures.find(t.id);
         if (it == video_frame->pictures.end())
             continue;
-        const auto exposure = display_stage().video_sample(t, frame, page.width(), page.height(), false);
+        const auto exposure = projected_canvas ? projected_canvas->space.video(display_stage(), t, frame)
+                                               : display_stage().video_sample(t, frame, page.width(), page.height(), false);
         const auto opacity = unsigned(std::lround(255 * exposure.opacity * style.opacity / 100.));
         PreviewReferenceOptions mapping;
         mapping.mode = style.mode;
@@ -214,7 +216,9 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
     }
 }
 void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homography& placement, float opacity,
-                          int width, int height) {
+                          int width, int height, const PaperPlacement* space) {
+    const auto& paper = space ? space->paper : this->paper;
+    const auto& paper_transform = space ? space->transform : this->paper_transform;
     if (!image || opacity <= 0 || paper.empty())
         return;
     auto sheet = p.clipped(paper_transform.bounds(paper));
@@ -254,7 +258,9 @@ void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homogr
                            paper_transform.x.y * scale, paper_transform.y.y * scale, start.y, 0, 0, 1}};
     sheet.projected_image(image, (view * placement).m, opacity);
 }
-void App::paint_footage(ui::Painter& p, int width, int height) {
+void App::paint_footage(ui::Painter& p, int width, int height, const ProjectedCanvas* workspace) {
+    const auto& paper = workspace ? workspace->view.paper : this->paper;
+    const auto& paper_transform = workspace ? workspace->view.transform : this->paper_transform;
     const auto color = paper_background(project);
     const auto background = color.value_or(PreviewPixel{255, 255, 255, 255});
     const bool translucent = background.a < 255;
@@ -292,7 +298,9 @@ void App::paint_footage(ui::Painter& p, int width, int height) {
         int w = project.active_id() ? project.active().document->data.base.width() : width;
         int h = project.active_id() ? project.active().document->data.base.height() : height;
         const auto& stage = display_stage();
-        auto pose = stage.video_sample(t, visible_motion_frame.value_or(motion_frame), w, h);
+        const auto at = workspace ? frame : visible_motion_frame.value_or(motion_frame);
+        const auto* logical = workspace ? &workspace->space : clip.paper ? &*clip.paper : nullptr;
+        auto pose = logical ? logical->video(stage, t, at) : stage.video_sample(t, at, w, h);
         auto [ix, iy] = pose.inset;
         auto area = paper;
         area.x += ix * paper.w / width;
@@ -300,7 +308,8 @@ void App::paint_footage(ui::Painter& p, int width, int height) {
         area.w -= 2 * ix * paper.w / width;
         area.h -= 2 * iy * paper.h / height;
         auto clipped = p.clipped(paper_transform.bounds(area));
-        paint_placement(clipped, it->second, pose.placement, float(style.opacity * .01 * pose.opacity), width, height);
+        paint_placement(clipped, it->second, pose.placement, float(style.opacity * .01 * pose.opacity), width, height,
+                        workspace ? &workspace->view : nullptr);
     }
 }
 }  // namespace retas::studio

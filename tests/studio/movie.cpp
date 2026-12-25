@@ -149,20 +149,41 @@ void camera_exports(const fs::path& root, const fs::path& worker) {
             "camera motion reused a stationary cel or lost the gate");
     auto shot = queue.submit(std::move(plan), {root / "shot.mp4"}, worker, 2);
     auto duplicate = queue.submit(capture(), {root / "shot-repeat.mp4"}, worker, 2);
+    MoviePreferences display;
+    display.timeline = true;
+    auto shared = MoviePlan::capture(p, tracks, 0, 5, display, cache, {}, {}, &stage);
+    const auto& frames = shared.artwork.result;
+    require(frames.paper && frames.width == 320 && frames.height == 180 && frames.paper->gate == Rect{80, 45, 160, 90},
+            "a camera replaced the logical workspace paper");
+    require(frames.unique[0].samples[0].inverse[2] == -80 && frames.unique[5].samples[0].inverse[2] == 80,
+            "the gate followed the moving source");
+    auto workspace = queue.submit(std::move(shared), {root / "workspace.mp4"}, worker, 2);
+    auto repeated = queue.submit(MoviePlan::capture(p, tracks, 0, 5, display, cache, {}, {}, &stage),
+                                 {root / "workspace-repeat.mp4"}, worker, 2);
     camera.motion[PositionX].set({5, 80});
     p.set_stage(stage);
     auto parked = capture();
     require(parked.keys.size() == 1, "static camera recomposed an unchanged hold");
     auto still = queue.submit(std::move(parked), {root / "locked.mp4"}, worker, 2);
     drain(queue);
-    for (auto& result : {shot, duplicate, still})
+    for (auto& result : {shot, duplicate, still, workspace, repeated})
         finished(*result);
+    require(repeated->reused == 6, "workspace export did not reuse the six logical exposures");
     require(duplicate->reused == 6 && still->reused == 1, "per-frame camera cache did not reuse equal transforms");
 #ifdef __APPLE__
     auto decoder = media::open(shot->file);
+    auto workspace_decoder = media::open(workspace->file);
     for (int frame : {0, 3, 5}) {
         auto pixels = decoder->video((frame + .25) / 24.);
         require(pixels && pixels->width == 160 && pixels->height == 90, "encoded camera gate");
+        auto preview = workspace_decoder->video((frame + .25) / 24.);
+        require(preview && preview->width == 160 && preview->height == 90, "workspace export lost camera crop");
+        for (auto x : {24, 130}) {
+            const auto i = 4 * (160 * 43 + x);
+            require(std::abs(int(pixels->rgba[i]) - int(preview->rgba[i])) < 10 &&
+                        std::abs(int(pixels->rgba[i + 1]) - int(preview->rgba[i + 1])) < 10,
+                    "workspace exposure and camera export disagree inside the crop");
+        }
         auto red = [&](int x) {
             auto px = pixels->rgba.data() + 4 * (pixels->width * 43 + x);
             return px[0] > px[1] + 70;
@@ -201,6 +222,14 @@ void independent_cameras() {
     require(sample(pose(bg, 1)).r == 60 && sample(pose(a, 0)).r == 20 && sample(pose(b, 0)).r == 100 &&
                 sample(pose(a, 2)).r == 60 && pose(bg, 0) == pose(bg, 2) && pose(b, 0) == pose(b, 2),
             "nested cameras moved another branch or stationary background");
+    const ExposurePaper workspace{8, 4, {2, 0, 4, 4}};
+    auto placed = [&](StageId id, int frame) {
+        return workspace.sample(stage, stage.find(id), frame, 8, 4).placement().map({4, 2});
+    };
+    require(placed(bg, 0) == ContinuousViewPoint{4, 2} && placed(bg, 2) == placed(bg, 0) &&
+                placed(a, 0) == ContinuousViewPoint{6, 2} && placed(a, 2) == ContinuousViewPoint{4, 2} &&
+                placed(b, 0) == ContinuousViewPoint{2, 2} && placed(b, 2) == placed(b, 0),
+            "workspace camera moved the gate or a separate track");
     stage.find(first)->value(PositionX, 0, .5, false);
     require(std::abs(int(sample(pose(a, 2)).r) - 50) <= 1, "bicubic half-pixel interpolation of a linear ramp");
     stage.find(c2)->value(Angle, 0, 90, false);

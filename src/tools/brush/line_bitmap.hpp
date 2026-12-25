@@ -110,6 +110,12 @@ class LineBitmap {
 
 public:
     const int pitch;
+    static constexpr unsigned threshold(int x, int y, int pitch) {
+        unsigned rank{};
+        for (int bit = 1; bit < pitch; bit *= 2)
+            rank = 4 * rank + 2 * (((x ^ y) & bit) != 0) + ((y & bit) != 0);
+        return (2 * rank + 1) * 255 / (2 * pitch * pitch);
+    }
     LineBitmap(const Layer& owner, const Raster& target, const RegionSelection& selection, int scale, Stroke& line)
         : before_(target), pitch(scale) {
         if (selection.active() && selection.state != SelectionLayerState::FullPlane) {
@@ -125,12 +131,8 @@ public:
         // A stable ordered mask preserves partial opacity on the native
         // subpixel grid without introducing frame-dependent noise.
         for (int y = 0; y < pitch; ++y)
-            for (int x = 0; x < pitch; ++x) {
-                unsigned rank{};
-                for (int bit = 1; bit < pitch; bit *= 2)
-                    rank = 4 * rank + 2 * (((x ^ y) & bit) != 0) + ((y & bit) != 0);
-                ranks_[y * pitch + x] = (2 * rank + 1) * 255 / (2 * pitch * pitch);
-            }
+            for (int x = 0; x < pitch; ++x)
+                ranks_[y * pitch + x] = threshold(x, y, pitch);
         line.style->validate();
         auto style = scaled(*line.style, pitch);
         erasing_ = style->blend == Composite::Erase || style->blend == Composite::CompareErase;

@@ -363,9 +363,9 @@ void App::update_previews() {
             if (std::ranges::find(visible, id, &Reference::id) == visible.end())
                 visible.push_back({id, 0, false});
     if (alignment && alignment->four && !alignment->choosing)
-        for (auto id : alignment->refs)
-            if (std::ranges::find(visible, id, &Reference::id) == visible.end())
-                visible.push_back({id, 0, false});
+        for (auto row : alignment->refs)
+            if (std::ranges::find(visible, row.drawing, &Reference::id) == visible.end())
+                visible.push_back({row.drawing, 0, false});
     for (auto& [view, pos] : documents)
         if (view != active_view && pos.serial == project_serial && pos.drawing && !pos.sheet &&
             std::ranges::find(visible, pos.drawing, &Reference::id) == visible.end() &&

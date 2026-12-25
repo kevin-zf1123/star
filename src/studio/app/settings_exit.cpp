@@ -58,7 +58,7 @@ auto environment_fields(auto& p) {
                     p.live_antialias, p.auto_shadow, p.shadow_tool, p.canvas_antialias, p.cache_policy, p.film_cache,
                     p.gpu_exposures, p.exposure_cache, p.four_point, p.drag_align, p.skip_align_preview, p.direct_half,
                     p.inbetween.values, p.extra_onions, p.keep_all_previews, p.saved_minimum_width, p.light, p.vertical,
-                    p.vsync, p.glass, p.appearance);
+                    p.vsync, p.glass, p.appearance, p.paper_alignment);
 }
 auto compact_fields(auto& p) {
     auto& l = p.liquid;
@@ -287,6 +287,7 @@ bool App::finish_environment(Choice choice) {
     }
     environment_edit.reset();
     if (choice != Choice::Discard) {
+        apply_paper_alignment();
         configure_history();
         if (remember)
             remember();

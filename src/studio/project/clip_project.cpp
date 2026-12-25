@@ -1,6 +1,7 @@
 #include "retas/studio/project.hpp"
 #include "../media/clip_layout.hpp"
 #include "../media/spider.hpp"
+#include "../media/psd_preview.hpp"
 #include "../media/bake.hpp"
 #include "../media/clip_source.hpp"
 #include "package.hpp"
@@ -69,24 +70,50 @@ std::vector<MediaClip> native_media(const std::vector<MediaClip>& inputs) {
 
 std::shared_ptr<const PictureEdit> cut_io::picture_snapshot(const PictureEdit& before, DocumentData data,
                                                             NativePreferenceEncoding code, const ColorProfile& color) {
-    if (ascii_lower(utf8(before.file.extension())) == ".spider") {
+    auto next = std::make_shared<PictureEdit>();
+    next->file = before.file;
+    next->still_properties = before.still_properties;
+    const auto type = ascii_lower(utf8(before.file.extension()));
+    if (type == ".psd" || type == ".psb") {
+        if (!before.bytes)
+            throw std::invalid_argument("picture.invalidEdit");
+        next->bytes = std::make_shared<const Bytes>(media::write_psd(data, *before.bytes, code));
+        return next;
+    }
+    if (type == ".spider") {
         media::SpiderInfo meta;
         meta.encoding = code;
         meta.name = utf8(before.file.stem());
         meta.profile = color;
-        auto file = std::make_shared<const media::SpiderFile>(media::encode_spider(data, meta, before.spider.get()));
-        return std::make_shared<const PictureEdit>(PictureEdit{before.file, file->bytes, {}, {}, std::move(file)});
+        if (auto& props = before.still_properties) {
+            meta.paper = props->paper;
+            meta.expression = props->expression;
+            meta.frames = props->frames_on_paper;
+            meta.work_time_ms = props->work_time_ms;
+            meta.light = props->light_table;
+            if (before.spider)
+                meta.profile = props->color;
+        }
+        next->spider = std::make_shared<const media::SpiderFile>(media::encode_spider(data, meta, before.spider.get()));
+        next->bytes = next->spider->bytes;
+        return next;
     }
+    if (type != ".clip")
+        throw std::invalid_argument("picture.invalidEdit");
     ImportedAnimation book;
+    if (before.still_properties)
+        book = *before.still_properties;
+    else
+        book.color = color;
     book.name = utf8(before.file.stem());
-    book.color = color;
     book.still = std::move(data);
     auto layout = std::make_shared<media::ClipLayout>();
     auto bytes = before.bytes && before.layout
                      ? media::update_clip(*before.bytes, book, code, *before.layout, *layout, false)
                      : media::encode_clip(book, code, layout.get());
-    return std::make_shared<const PictureEdit>(
-        PictureEdit{before.file, std::make_shared<const Bytes>(std::move(bytes)), std::move(layout)});
+    next->bytes = std::make_shared<const Bytes>(std::move(bytes));
+    next->layout = std::move(layout);
+    return next;
 }
 std::optional<Project> Project::open_clip(const fs::path& input, const OpenOptions& options) {
     auto original = std::make_shared<const Bytes>(read_file(input));

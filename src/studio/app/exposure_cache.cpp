@@ -25,13 +25,22 @@ App::ExposureScope App::exposure_scope(bool playback) {
                                    return t.info.video() && stage_video(t.id) && t.view == MediaView::Underlay &&
                                           t.opacity > 0 && (t.visible || video_appearance(t).visible.value_or(false));
                                });
+    const auto& on_paper = stage_listing().space;
+    if (on_paper) {
+        // Still, playback and workspace export share one full resolution exposure.
+        // Camera and cel transforms precede the display zoom and the export crop.
+        scope.bounds.width = on_paper->width;
+        scope.bounds.height = on_paper->height;
+        scope.bounds.transparent = true;
+    }
     scope.bounds.show_shadow = preferences_.motion_shadow;
     scope.first = playback ? playback_first() : range_begin;
     scope.last = playback ? playback_last() : range_end;
     collect_playback_layers(scope, motion_selection, playback && playing_preset ? &*playing_preset : nullptr);
     if (scope.tracks.empty())
         throw std::invalid_argument(tr("motion.select_at_least_one_track"));
-    if (!playback && preferences_.exposure_cache == 1) {
+    if (!playback && preferences_.exposure_cache == 1 && track < layers(sheet.data(), bank).size() &&
+        !layers(sheet.data(), bank)[track].cells.empty()) {
         // Include the nearest distinct holds rather than merely f-1 / f+1.
         const auto& cells = layers(sheet.data(), bank).at(track).cells;
         auto i = std::min(frame, cells.size() - 1);
@@ -43,6 +52,9 @@ App::ExposureScope App::exposure_scope(bool playback) {
             ++i;
         scope.last = std::min(i + 1, cells.size() - 1);
     }
+    if (!playback && on_paper &&
+        (background_paused || !preferences_.exposure_cache || frame < scope.first || frame > scope.last))
+        scope.first = scope.last = frame;
     return scope;
 }
 void App::collect_playback_layers(PlaybackLayers& scope, const MotionSelection& selection,
@@ -77,6 +89,7 @@ void App::clear_exposures() {
     if (warming.valid())
         motion_cancel.request_stop();
     exposure_request.reset();
+    canvas_exposure.reset();
     queued_sources.clear();
     warmed.reset();
     motion_reused.reset();
@@ -106,7 +119,9 @@ void App::use_motion_cache() {
     rebuild = true;
 }
 void App::prefetch_motion(bool playback) {
-    if (!project.sheet() || (!playback && (background_paused || !preferences_.exposure_cache || !project.active_id())))
+    if (!project.sheet() || (!playback && ((background_paused || !preferences_.exposure_cache) && !project_to_canvas())))
+        return;
+    if (!playback && !project.active_id())
         return;
     if (!diagnostic_exposure) {
         diagnostics::note("exposures.begin");
@@ -158,6 +173,13 @@ void App::prefetch_motion(bool playback) {
     exposure_hits = motion_total - missing.size();
     motion_ready = std::make_shared<std::atomic_size_t>(exposure_hits);
     motion_reused = std::make_shared<std::atomic_size_t>(0);
+    if (!playback && result.paper && frame >= result.first && frame - result.first < result.frames.size()) {
+        auto& key = next.keys.at(result.frames[frame - result.first]);
+        canvas_exposure = CanvasExposure{frame, key, result.unique.at(result.frames[frame - result.first])};
+        frames->prefetch(std::array{key});
+        if (scene().contains(Canvas))
+            scene().invalidate(Canvas);
+    }
     if (missing.empty()) {
         diagnostics::note("exposures.ready.cached");
         next.clip = std::move(result);
@@ -185,6 +207,7 @@ void App::refill_mixture(std::size_t index) {
     MotionPlan source;
     source.result.width = clip.width;
     source.result.height = clip.height;
+    source.result.paper = clip.paper;
     source.result.sheet_generation = clip.sheet_generation;
     source.result.stage_version = clip.stage_version;
     source.result.sources = motion_keys.at(index).inputs;
@@ -231,6 +254,8 @@ void App::queue_mixtures(MotionPlan jobs, std::optional<ReadyMotion> next, std::
                         img->color_space = 1;
                         std::ranges::copy(raw.rgba, img->rgba.begin());
                         store->publish(keys[render[index]], std::move(img));
+                        if (index == 0 && next && next->clip.paper && wake)
+                            wake();
                     });
                 if (next) {
                     next->clip.gpu_exposures = assembled.gpu_exposures;
@@ -301,6 +326,8 @@ void App::finish_exposures() {
         if (!result || motion_cancel.stop_requested() || !exposure_current())
             return;
         warmed = std::move(result);
+        if (!motion && warmed->clip.paper && scene().contains(Canvas))
+            scene().invalidate(Canvas);
         diagnostics::note(warmed->clip.gpu_exposures ? "exposures.ready.gpu" : "exposures.ready.cpu");
         if (motion && exposure_request == exposure_scope(true))
             use_motion_cache();

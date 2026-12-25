@@ -473,12 +473,27 @@ std::vector<Reference> Project::light_rows(ReferenceScope scope) const {
     return list;
 }
 
-void Project::reference(std::span<const DrawingId> ids, ReferenceScope scope) {
+void Project::align_new_reference(Reference& ref, DrawingId owner) const {
+    if (!owner || owner == ref.id)
+        return;
+    const auto& page = drawing(owner).document->data.base;
+    const auto& paper = drawing(ref.id).document->data.base;
+    const auto offset = paper_offset(paper_alignment_.light, page.width(), page.height(), paper.width(), paper.height());
+    ref.pose.x = offset[0];
+    ref.pose.y = offset[1];
+}
+std::uint32_t Project::allocate_registration() {
+    if (next_registration_ >= 0x80000000u)
+        throw std::length_error("light.invalid");
+    return next_registration_++;
+}
+std::vector<Reference> Project::reference(std::span<const DrawingId> ids, ReferenceScope scope) {
     const bool local = scope == ReferenceScope::Drawing;
     if (local && (!active_ || blank_))
         throw std::logic_error("light.need_drawing");
     auto& entries = local ? local_[active_] : manual_;
-    auto next = entries;
+    std::vector<Reference> added;
+    added.reserve(ids.size());
     bool pair = ids.size() == 2 && ids[0] != ids[1];
     if (pair) {
         const auto& a = drawing(ids[0]);
@@ -491,25 +506,23 @@ void Project::reference(std::span<const DrawingId> ids, ReferenceScope scope) {
         const auto& d = drawing(id);
         if (local && id == active_)
             throw std::invalid_argument("light.same");
-        if (auto it = std::ranges::find(next, id, &Reference::id); it != next.end()) {
-            it->tracked = false;
-            it->visible = true;
-            continue;
-        }
         unsigned opacity = 100;
         if (pair)
             opacity =
                 drawing_number(d.number) < drawing_number(drawing(ids[0] == id ? ids[1] : ids[0]).number) ? 30 : 50;
-        next.push_back({id, opacity, false, true, scope});
+        auto& row = added.emplace_back(Reference{id, opacity, false, true, scope});
+        row.registration = allocate_registration();
+        align_new_reference(row, active_);
     }
-    if (next != entries) {
-        entries.swap(next);
+    if (!added.empty()) {
+        entries.insert(entries.end(), added.begin(), added.end());
         ++light_revision_;
     }
+    return added;
 }
-Reference* Project::find_reference(DrawingId id, std::optional<ReferenceScope> scope) {
+Reference* Project::find_reference(ReferenceKey id, std::optional<ReferenceScope> scope) {
     auto find = [&](auto& list) -> Reference* {
-        auto it = std::ranges::find(list, id, &Reference::id);
+        auto it = std::ranges::find_if(list, [=](const Reference& row) { return row.matches(id); });
         return it == list.end() ? nullptr : &*it;
     };
     if (scope != ReferenceScope::Shared && local_.contains(active_))
@@ -517,7 +530,7 @@ Reference* Project::find_reference(DrawingId id, std::optional<ReferenceScope> s
             return ref;
     return scope == ReferenceScope::Drawing ? nullptr : find(manual_);
 }
-bool Project::set_reference_opacity(DrawingId id, unsigned percent, std::optional<ReferenceScope> scope) {
+bool Project::set_reference_opacity(ReferenceKey id, unsigned percent, std::optional<ReferenceScope> scope) {
     if (percent > 100)
         throw std::out_of_range("Reference opacity must be between 0 and 100");
     auto* ref = find_reference(id, scope);
@@ -529,7 +542,7 @@ bool Project::set_reference_opacity(DrawingId id, unsigned percent, std::optiona
     ++light_revision_;
     return true;
 }
-bool Project::set_reference_visible(DrawingId id, bool visible, ReferenceScope scope) {
+bool Project::set_reference_visible(ReferenceKey id, bool visible, ReferenceScope scope) {
     auto* ref = find_reference(id, scope);
     if (!ref || ref->visible == visible)
         return false;
@@ -546,9 +559,9 @@ bool Project::table_opacity(unsigned n) {
     ++light_revision_;
     return true;
 }
-std::optional<Reference> Project::reference_info(DrawingId id, std::optional<ReferenceScope> scope) const {
+std::optional<Reference> Project::reference_info(ReferenceKey id, std::optional<ReferenceScope> scope) const {
     const auto& list = scope ? references(*scope) : references();
-    auto it = std::ranges::find(list, id, &Reference::id);
+    auto it = std::ranges::find_if(list, [=](const Reference& row) { return row.matches(id); });
     if (it == list.end())
         return {};
     return *it;
@@ -557,7 +570,7 @@ bool Project::configure_references(std::span<const Reference> values) {
     std::vector<Reference*> rows;
     rows.reserve(values.size());
     for (const auto& next : values) {
-        auto* row = find_reference(next.id, next.scope);
+        auto* row = find_reference(next.key(), next.scope);
         if (!row || std::ranges::find(rows, row) != rows.end() || next.opacity > 100 || next.tint > 0xffffff ||
             next.mode > PreviewReferenceMode::Halftone)
             throw std::invalid_argument("light.invalid");
@@ -568,28 +581,28 @@ bool Project::configure_references(std::span<const Reference> values) {
     bool changed = false;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         changed |= *rows[i] != values[i];
+        const auto registration = rows[i]->registration;
         *rows[i] = values[i];
+        rows[i]->registration = registration;
     }
     if (changed)
         ++light_revision_;
     return changed;
 }
 bool Project::configure_reference(const Reference& next) {
-    auto* row = find_reference(next.id, next.scope);
+    auto* row = find_reference(next.key(), next.scope);
     if (!row || *row == next)
         return false;
     return configure_references(std::span(&next, 1));
 }
-bool Project::replace_reference(DrawingId from, DrawingId to, ReferenceScope scope) {
+bool Project::replace_reference(ReferenceKey from, DrawingId to, ReferenceScope scope) {
     auto* entry = find_reference(from, scope);
-    if (!entry || from == to)
+    if (!entry || from.drawing == to)
         return false;
-    auto& before = drawing(from);
+    auto& before = drawing(from.drawing);
     auto& after = drawing(to);
     if (before.bank != after.bank || before.track != after.track || after.pinned || to == active_)
         throw std::invalid_argument("light.invalid");
-    if (find_reference(to, scope))
-        throw std::invalid_argument("light.duplicate");
     entry->id = to;
     entry->tracked = false;
     ++light_revision_;
@@ -643,13 +656,13 @@ bool Project::restore_cleared_references() {
     ++light_revision_;
     return true;
 }
-bool Project::move_reference(DrawingId id, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above) {
+bool Project::move_reference(ReferenceKey id, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above) {
     if ((from == ReferenceScope::Drawing || to == ReferenceScope::Drawing) && (!active_ || blank_))
         throw std::invalid_argument("light.need_drawing");
-    if (to == ReferenceScope::Drawing && active_ == id)
+    if (to == ReferenceScope::Drawing && active_ == id.drawing)
         throw std::invalid_argument("light.same");
     auto source = references(from);
-    auto it = std::ranges::find(source, id, &Reference::id);
+    auto it = std::ranges::find_if(source, [=](const Reference& r) { return r.matches(id); });
     if (it == source.end())
         throw std::invalid_argument("light.invalid");
     const auto index = std::size_t(it - source.begin());
@@ -670,8 +683,6 @@ bool Project::move_reference(DrawingId id, ReferenceScope from, ReferenceScope t
         auto target = references(to);
         if (gap > target.size())
             throw std::invalid_argument("light.invalid");
-        if (std::ranges::find(target, id, &Reference::id) != target.end())
-            throw std::invalid_argument("light.duplicate");
         moved.scope = to;
         moved.tracked = false;
         target.insert(target.begin() + gap, moved);
@@ -686,7 +697,7 @@ bool Project::move_reference(DrawingId id, ReferenceScope from, ReferenceScope t
     ++light_revision_;
     return true;
 }
-void Project::unreference(DrawingId id, std::optional<ReferenceScope> scope) {
+void Project::unreference(ReferenceKey id, std::optional<ReferenceScope> scope) {
     auto* ref = find_reference(id, scope);
     if (!ref)
         return;
@@ -698,7 +709,7 @@ void Project::unreference(DrawingId id, std::optional<ReferenceScope> scope) {
             set_working_sheet(active_, sheet);
         }
     }
-    std::erase_if(list, [&](auto& r) { return r.id == id; });
+    list.erase(list.begin() + (ref - list.data()));
     ++light_revision_;
 }
 DrawingId Project::insert_reference(Version version, DocumentData data, std::string name, DrawingId owner,
@@ -723,22 +734,13 @@ DrawingId Project::insert_reference(Version version, DocumentData data, std::str
         id = d.id;
     } else
         id = found->id;
-    auto it = std::ranges::find(list, id, &Reference::id);
     Reference added{id, opacity, false, true, scope};
+    added.registration = allocate_registration();
+    align_new_reference(added, owner);
     auto sheet = working_sheet(owner);
-    const auto was_above =
-        scope == ReferenceScope::Drawing && it != list.end() && std::size_t(it - list.begin()) < sheet.above;
-    const auto now_above = scope == ReferenceScope::Drawing && (gap < sheet.above || (gap == sheet.above && above));
-    if (it != list.end()) {
-        if (std::size_t(it - list.begin()) < gap)
-            --gap;
-        added = *it;
-        added.visible = true;
-        list.erase(it);
-    }
     list.insert(list.begin() + gap, added);
-    if (was_above != now_above) {
-        sheet.above = sheet.above - was_above + now_above;
+    if (scope == ReferenceScope::Drawing && (gap < sheet.above || (gap == sheet.above && above))) {
+        ++sheet.above;
         set_working_sheet(owner, sheet);
     }
     ++light_revision_;
@@ -763,6 +765,8 @@ DrawingId Project::pin(Version version, fs::path local_source) {
     d.pinned = std::move(version);
     d.watched_file = std::move(path);
     manual_.push_back({d.id, 100, false});
+    manual_.back().registration = allocate_registration();
+    align_new_reference(manual_.back(), active_);
     ++light_revision_;
     return d.id;
 }
@@ -849,14 +853,17 @@ void Project::track_original(std::optional<DrawingId> original) {
                         : Reference{0, original_opacity_.value_or(100), true, true, ReferenceScope::Drawing};
     if (!original || *original == active_ || std::ranges::find(list, *original, &Reference::id) != list.end()) {
         if (tracked != list.end())
-            unreference(tracked->id, ReferenceScope::Drawing);
+            unreference(tracked->key(), ReferenceScope::Drawing);
         return;
     }
     previous.id = *original;
     if (tracked != list.end())
         *tracked = previous;
-    else
+    else {
+        previous.registration = allocate_registration();
+        align_new_reference(previous, active_);
         list.insert(list.begin() + working_sheet().above, previous);
+    }
     ++light_revision_;
 }
 void Project::follow_original(bool on) {
@@ -892,18 +899,18 @@ std::vector<Reference> Project::references() const {
     // Commands and navigation prefer explicitly registered sheets. Canvas
     // compositing uses references_for() directly to respect panel order.
     auto refs = references_for(blank_ ? 0 : active_);
-    if (auto it = std::ranges::find_if(refs, &Reference::tracked); it != refs.end()) {
-        if (auto assigned = std::ranges::find(manual_, it->id, &Reference::id);
-            assigned != manual_.end() && assigned->visible)
-            *it = *assigned;
+    if (auto it = std::ranges::find_if(refs, &Reference::tracked); it != refs.end())
         std::rotate(it, std::next(it), refs.end());
-    }
     return refs;
 }
 std::vector<Reference> Project::references_for(DrawingId owner) const {
     std::vector<Reference> result;
     auto add = [&](const Reference& ref) {
-        if (ref.visible && std::ranges::find(result, ref.id, &Reference::id) == result.end())
+        // A background follow request must not darken an explicitly placed
+        // original. Every manual placement, including repeated ones, draws.
+        if (ref.visible && !(ref.tracked && std::ranges::any_of(manual_, [&](const Reference& r) {
+                                 return r.visible && r.id == ref.id;
+                             })))
             result.push_back(ref);
     };
     const auto it = local_.find(owner);
@@ -914,13 +921,15 @@ std::vector<Reference> Project::references_for(DrawingId owner) const {
         add(ref);
     return result;
 }
-Homography Project::paging_transform(DrawingId owner) const {
+Homography Project::paging_transform(DrawingId owner, std::uint32_t registration) const {
     if (!owner || !active_ || active_ == owner || blank_)
         return {};
     // Use the same local-before-shared priority as references_for(). The
     // table belongs to the starting drawing, even while editing another one.
     auto lookup = [&](const auto& list) -> const Reference* {
-        auto it = std::ranges::find_if(list, [&](const auto& ref) { return ref.id == active_ && ref.visible; });
+        auto it = std::ranges::find_if(list, [&](const auto& ref) {
+            return ref.matches({active_, registration}) && ref.visible;
+        });
         return it == list.end() ? nullptr : &*it;
     };
     const auto local = local_.find(owner);
@@ -933,14 +942,17 @@ Homography Project::paging_transform(DrawingId owner) const {
     return ref->matrix() * Homography::translate(ref->flip_x ? base.width() : 0, ref->flip_y ? base.height() : 0) *
            Homography::scale(ref->flip_x ? -1 : 1, ref->flip_y ? -1 : 1);
 }
-std::vector<Reference> Project::paging_references(DrawingId owner, unsigned owner_opacity) const {
+std::vector<Reference> Project::paging_references(DrawingId owner, unsigned owner_opacity,
+                                                   std::uint32_t registration) const {
     if (!display_.show_all || display_.hidden || !active_ || blank_ || !owner)
         return {};
     auto rows = references_for(owner);
     // The preview and its live stroke tiles are composited in active-cel
     // pixels. Placing the result on the table cancels this inverse exactly.
-    const auto to_current = paging_transform(owner).inverse();
-    std::erase_if(rows, [&](const auto& ref) { return ref.id == active_; });
+    const auto to_current = paging_transform(owner, registration).inverse();
+    auto picked = std::ranges::find_if(rows, [&](const auto& ref) { return ref.matches({active_, registration}); });
+    if (picked != rows.end())
+        rows.erase(picked);
     if (active_ != owner && std::ranges::find(rows, owner, &Reference::id) == rows.end())
         rows.push_back({owner, std::min(100u, owner_opacity)});
     for (auto& r : rows)

@@ -208,6 +208,7 @@ void put(Json& root, const LightSnapshot& snapshot) {
         const auto& r = item.reference;
         Json row{{"owner", item.owner},
                  {"film", item.file},
+                 {"registration", r.registration},
                  {"visible", r.visible},
                  {"opacity", r.opacity},
                  {"mode", unsigned(r.mode)},
@@ -284,6 +285,9 @@ LightSnapshot read(const Json& root) {
                 if (opacity < 0 || opacity > 100 || file.empty() || owner == file)
                     continue;
                 Reference r;
+                if (auto slot = raw.find("registration"); slot != raw.end() && slot->is_number_unsigned() &&
+                    slot->get<std::uint64_t>() < 0x80000000u)
+                    r.registration = slot->get<std::uint32_t>();
                 r.scope = owner.empty() ? ReferenceScope::Shared : ReferenceScope::Drawing;
                 r.tracked = !owner.empty() && out.following && raw.value("tracked", false);
                 r.follow_opacity_override = r.tracked && raw.value("customFollowOpacity", false);
@@ -555,7 +559,7 @@ void Project::restore_light(const LightSnapshot& view, std::map<std::string, Dra
     }
     std::vector<Reference> global;
     std::map<DrawingId, std::vector<Reference>> locals;
-    std::set<std::pair<DrawingId, DrawingId>> added;
+    std::set<std::uint32_t> assigned;
     std::set<DrawingId> following;
     for (const auto& item : view.items) {
         const auto src = ids.find(item.file);
@@ -565,8 +569,15 @@ void Project::restore_light(const LightSnapshot& view, std::map<std::string, Dra
         auto r = item.reference;
         r.id = src->second;
         const auto owner = dest == ids.end() ? 0 : dest->second;
-        if (owner == r.id || !added.emplace(owner, r.id).second || (r.tracked && !following.insert(owner).second))
+        if (owner == r.id || (r.tracked && !following.insert(owner).second))
             continue;
+        // Older files have no placement key. Keep every row and repair
+        // collisions locally without ever dropping a repeated drawing.
+        if (!r.registration || r.registration >= 0x40000000u || !assigned.insert(r.registration).second) {
+            r.registration = allocate_registration();
+            assigned.insert(r.registration);
+        } else
+            next_registration_ = std::max(next_registration_, r.registration + 1);
         (owner ? locals[owner] : global).push_back(r);
     }
     auto restore_tracks = [&](std::size_t i, const auto& snapshot, std::vector<DraftLane>& drafts) {

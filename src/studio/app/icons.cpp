@@ -419,6 +419,13 @@ struct Icon : symbols::Ink {
                 for (auto y : {5, 19})
                     rect(x - 2, y - 2, 4, 4, .5f);
             break;
+        case LockOpen:
+            rect(4, 10, 15, 11, 2);
+            edge({8, 10}, {8, 6});
+            arc(12.5, 6, 4.5, 180, 360);
+            dot(11.5, 15, 3);
+            edge({11.5, 16}, {11.5, 18}, 1.4f);
+            break;
         case LayerLock:
         case AlphaLock:
             rect(4, 10, 15, 11, 2);

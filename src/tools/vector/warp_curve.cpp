@@ -20,6 +20,14 @@ V snap(V p) {
         throw std::invalid_argument("brush.target");
     return {x, y};
 }
+// Rounding a short bend can put its control on the chord beyond an
+// endpoint. Opposing collinear legs give the quadratic a zero derivative
+// inside the span. A control on an endpoint is a valid straight segment.
+bool reverses(V a, V c, V b) {
+    const double ax = c.x - a.x, ay = c.y - a.y;
+    const double bx = b.x - c.x, by = b.y - c.y;
+    return ax * by == ay * bx && ax * bx + ay * by < 0;
+}
 double norm2(V a, V b) {
     auto x = a.x - b.x, y = a.y - b.y;
     return x * x + y * y;
@@ -203,6 +211,8 @@ bool WarpedCurve::fit_interval(double first, double last, FittedArc& out) const 
     // Reserve one Q8 displacement increment for locating the shoulder.
     const auto limit = detail_ * (1. - 1. / 16.);
     auto valid = [&](V c, bool linear) {
+        if (!linear && reverses(a, c, b))
+            return false;
         for (auto it = std::next(low); it != high; ++it) {
             double t = (it->first - first) * inv;
             if (norm2(point(a, c, b, linear, t), it->second.point) > limit * limit)
@@ -211,6 +221,10 @@ bool WarpedCurve::fit_interval(double first, double last, FittedArc& out) const 
         out = {first, last, a, c, b, linear};
         return true;
     };
+    // With coincident snapped endpoints only a point can survive projection.
+    // Subdivide if the actual excursion exceeds the requested tolerance.
+    if (a == b)
+        return valid(a, false);
     if (first == 0 && last == 1 && a == source_.start && b == source_.end && valid(source_.control, source_.linear))
         return true;
     // The serialized line model has a single linear flag. Once it
@@ -261,7 +275,18 @@ bool WarpedCurve::fit_interval(double first, double last, FittedArc& out) const 
             l = std::max(l, (y - h) / k);
             r = std::min(r, (y + h) / k);
         }
-        if (std::ceil(l) <= std::floor(r) && valid({x, std::round(std::clamp(yy / den, l, r))}, false))
+        // On a vertical chord the admissible part of this column is the
+        // segment itself. Otherwise at most one integer y can reverse it.
+        if (x == a.x && x == b.x) {
+            l = std::max(l, std::min(a.y, b.y));
+            r = std::min(r, std::max(a.y, b.y));
+        }
+        l = std::ceil(l);
+        r = std::floor(r);
+        if (l > r)
+            continue;
+        const auto y = std::clamp(std::round(yy / den), l, r);
+        if (valid({x, y}, false) || (y > l && valid({x, y - 1}, false)) || (y < r && valid({x, y + 1}, false)))
             return true;
     }
     return false;

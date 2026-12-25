@@ -383,6 +383,8 @@ void App::set_transform_box(const TransformBox& next) {
         }
     }
     const bool changed = session.box.content != next.content;
+    if (changed)
+        session.aligned_to.reset();
     session.box = next;
     if (session.lighting()) {
         if (changed && session.material_frame)
@@ -406,7 +408,8 @@ void App::cancel_transform() {
         }
         const auto& session = *free_transform;
         if (!session.placement && session.serial == project_serial && session.drawing.id == project.active_id() &&
-            session.light == project.light_revision() && session.placed == session.lights)
+            session.light == project.light_revision() &&
+            session.placed == (session.initial_lights.empty() ? session.lights : session.initial_lights))
             light_hidden = session.was_hidden;
         composition.clear();
     }
@@ -867,7 +870,7 @@ void App::paint_transform(ui::Painter& p) {
             if (it == cache.end() || !it->second.picture || !project.current(it->second.key))
                 continue;
             auto opacity = legacy_rt_mul_div(row.opacity, project.table_opacity(), 100).value();
-            auto& slot = state.textures[row.id];
+            auto& slot = state.textures[row.key()];
             if (!slot.prepared || slot.key != it->second.key)
                 slot = {it->second.key, light_pixels(it->second, row, table, opacity)};
             if (!slot.prepared)

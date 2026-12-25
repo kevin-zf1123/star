@@ -92,6 +92,7 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"qualityTransform", "light.quality"},
                                                           {"includeOriginal", "light.interleave"},
                                                           {"throughOnFlip", "pager.through_setting"},
+                                                          {"paperAlignment", "placement.defaults"},
                                                           {"pickAlignmentLandmarks", "align.pick_four"},
                                                           {"liveRegistration", "align.fast"},
                                                           {"skipAlignmentPreview", "align.skip"},
@@ -198,6 +199,8 @@ Area area_of(std::string_view root, std::string_view field) {
 std::string describe(const std::string& path, const Json& value) {
     if (value.is_null())
         return tr(path == "/savedMinimumLineWidth" ? "dialogs.match_file_otherwise_off" : "backup.absent");
+    if (path.starts_with("/paperAlignment/") && value.is_number_integer() && value >= 0 && value < 9)
+        return tr(anchor_names[value.get<unsigned>()]);
     if (path == "/light")
         return tr(value.get<bool>() ? "dialogs.light" : "dialogs.dark");
     if (path == "/vertical")
@@ -434,6 +437,9 @@ void Comparison::preferences(const App& app, bool separate_groups) {
                 }
             } else {
                 auto title = caption(field);
+                if (root == "paperAlignment")
+                    title = tr(field == "light" ? "placement.newLight" : field == "image" ? "placement.newImage" :
+                               field == "video" ? "placement.newVideo" : "placement.track");
                 if (path == "/print/margin")
                     title = tr("print.margin");
                 if (path == "/print/paper")

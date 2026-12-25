@@ -258,7 +258,30 @@ void layer_references(std::span<PreviewPixel> pixels, Rect region, std::span<con
     }
     if (!refs.empty() && refs.front().track) {
         const auto end = std::ranges::find_if(refs, [](const ReferenceView& v) { return !v.track; });
-        exposure_groups::mix(pixels, region, refs.first(std::size_t(end - refs.begin())));
+        const auto tracks = refs.first(std::size_t(end - refs.begin()));
+        if (region.width && region.height && std::ranges::any_of(tracks, [](const auto& v) {
+                return !v.pixels.empty() && v.warp != Homography{};
+            })) {
+            auto placed = std::vector<ReferenceView>(tracks.begin(), tracks.end());
+            std::vector<std::vector<PreviewPixel>> scratch;
+            for (auto& row : placed) {
+                if (row.pixels.empty() || row.warp == Homography{})
+                    continue;
+                auto map = row.warp.inverse() * Homography::translate(region.x - double(row.offset_x),
+                                                                    region.y - double(row.offset_y));
+                StageSample sample;
+                std::copy_n(map.m.begin(), 6, sample.inverse.begin());
+                auto& tile = scratch.emplace_back(pixels.size());
+                resample_exposure(row.pixels, row.width, row.height, tile, region.width, region.height, sample);
+                row.width = region.width;
+                row.height = region.height;
+                row.offset_x = region.x;
+                row.offset_y = region.y;
+                row.pixels = tile;
+            }
+            exposure_groups::mix(pixels, region, std::span<const ReferenceView>(placed));
+        } else
+            exposure_groups::mix(pixels, region, tracks);
         refs = refs.subspan(std::size_t(end - refs.begin()));
     }
     for (auto& ref : refs) {

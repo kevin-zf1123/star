@@ -41,9 +41,22 @@
 D=build/studio
 cmake --build "$D" --target retas_studio_workbench
 out=$(mktemp -d)
-mkdir "$out/controls" "$out/orbs"
-"$D/retas_studio_workbench" "$D/retas_render_worker" --controls "$out/controls"
-"$D/retas_studio_workbench" "$D/retas_render_worker" --orbs "$out/orbs"
+for case_name in controls orbs paths files stage-ui desk
+do
+    mkdir "$out/$case_name"
+    "$D/retas_studio_workbench" "$D/retas_render_worker" "--$case_name" "$out/$case_name" || exit 1
+done
 ```
 
-[工作台测试程序](../../../tests/studio/workbench.cpp)的 `--controls` 检查图层控件、两种翻页器和时间轴抓手。`--orbs` 覆盖精简模式快捷键、滑动手势、贴边位置和展开的控件。设备和绘制检查见[验证指南](../verification.zh.md)。
+根据要验证的操作选择[工作台用例](../../../tests/studio/workbench.cpp)。
+
+| 用例 | 检查内容 |
+| --- | --- |
+| `--controls` | 尺寸锁、输入焦点、翻页器、透光台翻页绘制和时间轴抓手 |
+| `--orbs` | 精简模式快捷键、滑动手势、贴边位置和展开的控件 |
+| `--paths` | 平面与图层菜单、笔刷路径和参考对位 |
+| `--files` | 根目录图片、文件操作、CLIP 和压缩包编辑 |
+| `--stage-ui` | 摄像机与轨道投影、落笔坐标、工作区顺序和画面预览 |
+| `--desk` | 停靠面板、透光台位置、重复拖入胶片和图库导航 |
+
+设备和绘制检查见[验证指南](../verification.zh.md)。

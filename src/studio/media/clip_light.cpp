@@ -160,6 +160,8 @@ unsigned density(unsigned value) {
 Reference registration(const Fields& f, double cx, double cy) {
     Reference ref;
     ref.opacity = percent(f.integer("opacity", 256));
+    if (auto slot = f.integer("starregistration"); slot < 0x80000000u)
+        ref.registration = std::uint32_t(slot);
     ref.visible = f.integer("visible", 1);
     ref.tracked = f.integer("startracked");
     ref.follow_opacity_override = f.integer("starcustomopacity");
@@ -256,7 +258,6 @@ void read_light_table(ReaderState& state, ImportedAnimation& out) {
         if ((l.light_table || l.type == 10016) && !l.uuid.empty())
             proxies.emplace(l.uuid, id);
     std::map<std::string, std::pair<double, double>> pins;
-    std::set<std::pair<std::string, std::string>> resolved;
     auto budget = max_canvas_pixels;
     auto total = max_info;
     Query columns(state.db, "SELECT * FROM Layer LIMIT 0");
@@ -327,12 +328,11 @@ void read_light_table(ReaderState& state, ImportedAnimation& out) {
                             std::tie(cx, cy) = pins.at(target);
                         }
                     }
-                    if (target == owner || resolved.contains({owner, target}))
+                    if (target == owner)
                         continue;
                     auto row = registration(f, cx, cy);
                     row.scope = owner.empty() ? ReferenceScope::Shared : ReferenceScope::Drawing;
                     view.items.push_back({owner, target, row});
-                    resolved.emplace(owner, target);
                     if (!owner.empty())
                         ++above;
                 }
@@ -370,6 +370,8 @@ Fields record(const Reference& ref, std::string_view link, std::string_view prox
     f.scalar("centerx", center.x);
     f.scalar("centery", center.y);
     if (!self) {
+        if (ref.registration)
+            f.number("starregistration", ref.registration);
         f.number("maincolorred", ((ref.tint >> 16) & 255) * 0x01010101u);
         f.number("maincolorgreen", ((ref.tint >> 8) & 255) * 0x01010101u);
         f.number("maincolorblue", (ref.tint & 255) * 0x01010101u);
@@ -396,14 +398,11 @@ auto key(const Fields& f) {
 bool equivalent(const Table& original, const Table& next, double cx, double cy) {
     if (original.header.entries != next.header.entries)
         return false;
-    std::set<std::tuple<bool, bool, std::string>> seen;
     std::size_t row = 0;
     for (auto it = original.rows.rbegin(); it != original.rows.rend(); ++it) {
         const auto id = key(*it);
         if (next.rows.empty() && std::get<1>(id) && it->integer("visible", 1) && it->integer("opacity", 256) == 256 &&
             !it->integer("halfcolor"))
-            continue;
-        if (!seen.insert(id).second)
             continue;
         if (row >= next.rows.size() || key(next.rows[row]) != id)
             return false;
@@ -418,31 +417,43 @@ bool equivalent(const Table& original, const Table& next, double cx, double cy) 
             std::abs(a.pose.x - b.pose.x) > 1e-7 || std::abs(a.pose.y - b.pose.y) > 1e-7)
             return false;
         a.pose = b.pose;
+        // A native list can predate STAR's placement keys. Merely loading
+        // it must not make an otherwise unchanged native blob dirty.
+        if (!a.registration)
+            a.registration = b.registration;
         if (a != b)
             return false;
     }
     return row == next.rows.size();
 }
-void retain_native_variants(const Table& original, Table& next) {
-    // STAR edits one placement per reference. Extra placements made in
-    // CSP remain next to the reference until the user removes that row.
-    std::map<decltype(key(original.header)), std::vector<const Fields*>> variants;
-    for (auto it = original.rows.rbegin(); it != original.rows.rend(); ++it)
-        variants[key(*it)].push_back(&*it);
+void retain_native_fields(const Table& original, Table& next) {
     for (const auto& [k, v] : original.header.entries)
         if (!k.starts_with("star"))
             next.header.entries.try_emplace(k, v);
-    std::vector<Fields> rows;
+
+    // Preserve each native proxy and pivot at most once. Untagged CSP rows
+    // are matched in panel order. Removed placements must not be resurrected.
+    using Key = decltype(key(original.header));
+    std::map<std::pair<Key, std::uint64_t>, const Fields*> tagged;
+    std::map<Key, std::vector<const Fields*>> native;
+    for (auto& old : original.rows)
+        if (auto id = old.integer("starregistration"))
+            tagged.try_emplace(std::pair{key(old), id}, &old);
+        else
+            native[key(old)].push_back(&old);
     for (auto& row : next.rows) {
-        auto found = variants.find(key(row));
-        if (found == variants.end()) {
-            rows.push_back(std::move(row));
-            continue;
+        const auto k = key(row);
+        const Fields* prior{};
+        if (auto hit = tagged.find({k, row.integer("starregistration")}); hit != tagged.end()) {
+            prior = hit->second;
+            tagged.erase(hit);
+        } else if (auto it = native.find(k); it != native.end() && !it->second.empty()) {
+            prior = it->second.back();
+            it->second.pop_back();
         }
-        const auto& prior = found->second;
-        // The cache ID and pivot can belong to an offscreen snapshot that
-        // the file still owns. Its identity survives a reposition or tint.
-        for (auto& [name, value] : prior.front()->entries) {
+        if (!prior)
+            continue;
+        for (auto& [name, value] : prior->entries) {
             if (name.starts_with("star"))
                 continue;
             if (name == "referlayerid" || name == "linkfilepath" || name == "clearonregist" ||
@@ -451,11 +462,7 @@ void retain_native_variants(const Table& original, Table& next) {
             else
                 row.entries.try_emplace(name, value);
         }
-        rows.push_back(std::move(row));
-        for (std::size_t i = 1; i < prior.size(); ++i)
-            rows.push_back(*prior[i]);
     }
-    next.rows = std::move(rows);
 }
 struct Target {
     std::string uuid, proxy;
@@ -621,7 +628,7 @@ void LightWriter::write() {
                     const Table original(bytes);
                     if (equivalent(original, table, w * .5, h * .5))
                         return;
-                    retain_native_variants(original, table);
+                    retain_native_fields(original, table);
                 } catch (const std::bad_alloc&) {
                     throw;
                 } catch (const std::exception&) {

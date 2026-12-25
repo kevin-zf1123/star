@@ -515,14 +515,14 @@ void App::process_options(Tool group, float w, float& y) {
                 return label + "   " + std::to_string(int(std::lround(px))) + " px";
             };
             label(25491, PropertyBody, {13, y, w, 22}, text(width), 13);
-            slider(25492, PropertyBody, {12, y + 21, w, 25}, .1, std::max(2048., width), width,
+            size_slider(25492, {12, y + 21, w, 25}, .1, std::max(2048., width), width,
                    [this, group, scale, text](double px) {
                        set_brush_width(group, px, scale);
                        sync_text(25491, text(brush_width(group, scale)));
                        rebuild = true;
                    });
             y += 50;
-            if (slot->material_size > 0) {
+            if (slot->material_size > 0 && !slot->size_locked) {
                 button(25565, PropertyBody, {12, y, w, 31}, tr("studioTools.resetSize"), [this, key] {
                     if (auto* s = keys.edit_slot(key))
                         if (auto* source = keys.slot(s->material); source && source->options.ink_style) {
@@ -544,7 +544,7 @@ void App::process_options(Tool group, float w, float& y) {
         auto title = tr("studioTools.radius") + "    ";
         auto width = [metric](ProcessSettings& p) { return ToolSize{&p.diameter, &p.millimeters, metric, 2048, 260}; };
         auto change = [this, key, width, title](double n, int direction = 0) {
-            if (auto* item = keys.edit_slot(key)) {
+            if (auto* item = keys.edit_slot(key); item && !item->size_locked) {
                 auto size = width(item->options.process);
                 size.set(direction ? next_width(size, direction > 0) : n);
                 queue_input_settings();
@@ -555,11 +555,11 @@ void App::process_options(Tool group, float w, float& y) {
             }
         };
         auto size = width(cfg);
-        label(25491, PropertyBody, {13, y, std::max(1.f, w - 68), 24}, title + size.text(), 13);
-        button(25495, PropertyBody, {w - 52, y, 30, 24}, "−", [change] { change(0, -1); });
-        button(25496, PropertyBody, {w - 20, y, 30, 24}, "+", [change] { change(0, 1); });
-        slider(25492, PropertyBody, {12, y + 25, w, 25}, size.step(), size.maximum(), size.value(),
-               [change](double n) { change(n); });
+        label(25491, PropertyBody, {13, y, std::max(1.f, w - 68), 26}, title + size.text(), 13);
+        button(25495, PropertyBody, {w - 52, y, 30, 24}, "−", [change] { change(0, -1); }, false, !slot->size_locked);
+        button(25496, PropertyBody, {w - 20, y, 30, 24}, "+", [change] { change(0, 1); }, false, !slot->size_locked);
+        size_slider(25492, {12, y + 25, w, 25}, size.step(), size.maximum(), size.value(),
+                    [change](double n) { change(n); });
         y += 56;
     }
     if (tool == Tool::Pen || tool == Tool::Brush || tool == Tool::Eraser || route == Output::RedrawWidth)

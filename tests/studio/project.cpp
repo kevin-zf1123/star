@@ -132,6 +132,93 @@ void drawing_sheet_dpi() {
                 pages.back().slip,
             "DGA timing images or cut slip not discovered");
 }
+void repeated_light_placements() {
+    const auto local = ReferenceScope::Drawing, shared = ReferenceScope::Shared;
+    auto p = Project::create(72, 62, 144, 3, false);
+    const auto owner = p.active_id(), source = p.drawings()[1].id, next = p.drawings()[2].id;
+    auto r = p.reference(std::array{source, source}, local);
+    require(r.size() == 2 && r[0].registration && r[1].registration && r[0].key() != r[1].key(),
+            "same cel did not get two independent placements");
+    r[0].pose.x = 10;
+    r[0].multiply = true;
+    r[1].pose.x = 25;
+    r[1].multiply = false;
+    require(p.configure_references(r) && p.set_reference_opacity(r[1].key(), 18, local), "edit duplicate placements");
+    require(p.set_reference_visible(r[0].key(), false, local) && p.references().size() == 1 &&
+                p.references()[0].opacity == 18 && !*p.references()[0].multiply, "eye affected the other copy");
+    p.set_reference_visible(r[0].key(), true, local);
+    require(p.move_reference(r[1].key(), local, local, 0, true) && p.working_sheet().above == 1 &&
+                p.light_rows(local)[0].key() == r[1].key(), "second placement cannot be moved above the current page");
+    p.light_display().show_all = true;
+    p.activate(source);
+    auto back = p.paging_references(owner, 40, r[1].registration);
+    require(p.paging_transform(owner, r[1].registration).map({2, 4}).x == 27 &&
+                p.paging_transform(owner, r[0].registration).map({2, 4}).x == 12 &&
+                back.size() == 2 && back[0].key() == r[0].key() && back[0].matrix().map({0, 0}).x == -15,
+            "paging used the pose of another placement");
+    p.activate(owner);
+    require(p.move_reference(r[1].key(), local, shared, 0) && !p.working_sheet().above &&
+                p.references().size() == 2 && p.references(local).front().pose.x == 10, "move across scopes");
+    auto other = p.reference(std::array{next}, shared).front();
+    require(p.replace_reference(other.key(), source, shared), "replacement with an already registered source");
+    p.unreference(r[1].key(), shared);
+    require(p.references().size() == 2 && p.references(shared).front().registration == other.registration &&
+                !p.set_reference_opacity(r[1].key(), 67, shared), "stale reference addressed a sibling");
+    require(p.clear_all_references() && p.restore_cleared_references() && p.references().size() == 2,
+            "restore lost a repeated light placement");
+}
+void mixed_size_alignment(const fs::path& worker) {
+    auto project = Project::create(64, 48, 144, 2, false);
+    const auto small = project.drawings().back().id;
+    auto& second = project.drawing(small).document->data;
+    second = make_document(45, 31, 32, 144);
+    second.active_plane()->raster->set_pixel(0, 0, Pixel::rgba8(255, 0, 0));
+    second.active_plane()->pixels_changed = true;
+    const auto generation = project.sheet()->state_generation();
+    const std::array input{MotionTrack{ScoreBank::Derived, 0}};
+    for (unsigned i = 0; i < 9; ++i) {
+        PaperAlignment prefs;
+        prefs.light = prefs.track = PaperAnchor(i);
+        project.set_paper_alignment(prefs);
+        const auto x = int(i % 3) * 19 / 2, y = int(i / 3) * 17 / 2;
+        project.reference(std::array{small});
+        auto ref = project.reference_info(small);
+        require(ref && ref->pose == ReferencePose{1, 0, double(x), double(y)}, "new table registration misaligned");
+        ref->pose.x = 5.5;
+        ref->flip_x = true;
+        project.configure_reference(*ref);
+        auto repeat = project.reference(std::array{small}).front();
+        require(project.reference_info(small) == ref && repeat.key() != ref->key() && !repeat.flip_x &&
+                    repeat.pose.x == x && repeat.pose.y == y, "new placement inherited another row's transform");
+        project.unreference(repeat.key());
+        require(project.reference_info(small) == ref, "removing the second placement changed the first");
+        project.unreference(small);
+        auto plan = MotionPlan::capture(project, input, 0, 1, true, MotionSource::Display);
+        std::atomic_size_t ready{};
+        auto movie = std::move(plan).render(worker, 1, {64, 48, true}, {}, ready);
+        const auto& image = movie.images.at(movie.frames.at(1));
+        const auto at = (y * 64 + x) * 4;
+        require(ready == 2 && image.width == 64 && image.height == 48 && image.rgba[at] == 255 &&
+                    image.rgba[at + 1] == 0 && image.rgba[at + 2] == 0,
+                "playback did not preserve the registered pixel");
+    }
+    require(project.sheet()->state_generation() == generation, "changing alignment edited the sheet");
+    // The active paper is narrower than one track and taller than another.
+    // The same source pixel must land on the same row in a full or partial repaint.
+    const PreviewPixel red{255, 0, 0, 255};
+    std::array<PreviewPixel, 18> source{};
+    source[1] = red;
+    ReferenceView view{6, 3, source};
+    view.track = ExposureStyle{ScoreBank::Primary};
+    view.offset_x = -1;
+    view.offset_y = 2;
+    std::array<PreviewPixel, 24> all{};
+    std::array<PreviewPixel, 6> tile{};
+    layer_references(all, {0, 0, 4, 6}, std::span(&view, 1));
+    layer_references(tile, {0, 1, 2, 3}, std::span(&view, 1));
+    require(all[8] == red && tile[2] == red && std::ranges::count(all, red) == 1 && std::ranges::count(tile, red) == 1,
+            "live patch misaligned a clipped track");
+}
 void motion_planes(const fs::path& worker) {
     CutSpec spec;
     spec.frames = 4;
@@ -813,6 +900,8 @@ int main(int argc, char** argv) {
             reference_cut(argv[1], argv[2]);
         pipeline(fs::absolute(argv[1]));
         drawing_sheet_dpi();
+        repeated_light_placements();
+        mixed_size_alignment(fs::absolute(argv[1]));
         motion_planes(fs::absolute(argv[1]));
         motion_plane_inks(fs::absolute(argv[1]));
         recurring_motion_sources(fs::absolute(argv[1]));

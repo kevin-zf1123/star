@@ -145,7 +145,7 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
     if (selected)
         unmatched = *selected;
     for (const auto& d : drawings_) {
-        if (d.pinned)
+        if (d.pinned || (d.root_picture() && !updating))
             continue;
         if (selected) {
             const FilmTrack track{d.bank, d.track};

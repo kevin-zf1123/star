@@ -715,6 +715,105 @@ Project Project::read_input(const fs::path& selected, OpenOptions options, std::
     out.load_light();
     return out;
 }
+std::optional<RootPicture> Project::root_picture(const fs::path& file) const {
+    if (root_.empty() || file.parent_path() != root_ || !media::image_extension(file) ||
+        ext(file) == ".cel" || ext(file) == ".dga" || !std::ranges::binary_search(image_files_, file))
+        return {};
+    // Consult the same in-project association as a registered scan. Resolve
+    // both directions, so opening the companion never creates a second tab.
+    for (const auto& [from, to] : metadata_.picture_edits_) {
+        const auto source = root_ / path_of(from), target = root_ / path_of(to);
+        if ((source != file && target != file) || source.parent_path() != root_ || target.parent_path() != root_ ||
+            !media::editable_image(source) || (ext(target) != ".spider" && ext(target) != ".clip") ||
+            !std::ranges::binary_search(image_files_, source) || !std::ranges::binary_search(image_files_, target))
+            continue;
+        return RootPicture{source, target};
+    }
+    return RootPicture{file, file};
+}
+
+Project Project::read_root_picture(const RootPicture& paths, OpenOptions options, std::stop_token stop) {
+    if (paths.source.parent_path() != paths.working.parent_path() ||
+        !fs::is_regular_file(fs::symlink_status(paths.source)) ||
+        !fs::is_regular_file(fs::symlink_status(paths.working)))
+        throw std::invalid_argument("files.changed");
+    auto result = open(paths.working, options, stop);
+    if (result.sheet()) {
+        if (paths.source != paths.working)
+            throw std::invalid_argument("picture.invalidEdit");
+        return result;
+    }
+    if (!result.editable())
+        throw std::invalid_argument("picture.invalidEdit");
+    auto& drawing = *std::ranges::find(result.drawings_, result.active_id(), &Drawing::id);
+    auto& doc = *drawing.document;
+    PictureEdit edit;
+    edit.file = paths.working;
+    auto properties = std::make_shared<ImportedAnimation>();
+    if (result.clip_file() || result.spider_file()) {
+        *properties = result.clip_book(ScoreBank::Derived);
+        properties->still.reset();
+        edit.layout = result.clip_layout_;
+        edit.spider = result.spider_;
+        edit.bytes = result.spider_ ? result.spider_->bytes : result.clip_bytes_;
+    } else if (result.psd_bytes_)
+        edit.bytes = result.psd_bytes_;
+    else if (!media::editable_image(paths.working))
+        throw std::invalid_argument("picture.invalidEdit");
+    drawing.source_image = paths.source == paths.working && edit.bytes
+                               ? edit.bytes
+                               : std::make_shared<const Bytes>(read_file(paths.source));
+    if (result.clip_copy_required_) {
+        edit.bytes.reset();
+        edit.layout.reset();
+        result.simplified_picture_ = true;
+    }
+    if (!edit.bytes)
+        edit.file.replace_extension(".spider");
+    edit.still_properties = std::move(properties);
+    doc.path = paths.source;
+    drawing.name = utf8(paths.source.filename());
+    drawing.picture = std::make_shared<const PictureEdit>(std::move(edit));
+    drawing.track.clear();
+    drawing.number.clear();
+    drawing.bank.reset();
+    drawing.position = 0;
+    drawing.registration.reset();
+    drawing.pending_registration = false;
+    return result;
+}
+
+DrawingId Project::attach_root_picture(Project&& single) {
+    if (single.sheet() || !single.active_id() || !single.active().root_picture())
+        throw std::invalid_argument("picture.invalidEdit");
+    auto& item = *std::ranges::find(single.drawings_, single.active_id(), &Drawing::id);
+    const auto& path = item.document->path;
+    const auto location = root_picture(path);
+    if (!location || location->source != path || item.picture->file.parent_path() != root_)
+        throw std::invalid_argument("files.changed");
+    auto known = std::ranges::find_if(drawings_, [&](const auto& d) { return d.document->path == path; });
+    if (known != drawings_.end() && !known->reference_only)
+        return known->id;
+    if (!item.picture->bytes) {
+        auto working = std::make_shared<PictureEdit>(*item.picture);
+        // A same-stem file belongs to this scan only when explicitly linked.
+        for (unsigned n = 2; std::ranges::binary_search(image_files_, working->file) ||
+                             std::ranges::any_of(drawings_, [&](const Drawing& d) {
+                                 return d.picture && d.picture->file == working->file;
+                             }); ++n)
+            working->file = root_ / path_of(utf8(path.stem()) + "-" + std::to_string(n) + ".spider");
+        item.picture = std::move(working);
+    }
+    if (known != drawings_.end()) {
+        if (known->bank || known->registration || known->pinned || known->document->modified())
+            throw std::invalid_argument("files.changed");
+        item.id = known->id;
+        *known = std::move(item);
+        return known->id;
+    }
+    drawings_.push_back(std::move(item));
+    return drawings_.back().id;
+}
 bool Project::edit_picture(DrawingId id) {
     auto it = std::ranges::find(drawings_, id, &Drawing::id);
     if (it == drawings_.end() || !it->reference_only || !it->source_image || it->pinned || root_.empty())
@@ -868,6 +967,8 @@ bool Project::finish_save(WrittenDrawing result) {
         const bool clean = it->document->accept_saved_snapshot(result.key.generation, {}, {});
         it->document->path = path;
         it->picture = std::move(result.picture);
+        if (it->picture->file == path)
+            it->source_image = it->picture->bytes;
         note_file(it->picture->file);
         return clean;
     }

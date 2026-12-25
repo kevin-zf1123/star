@@ -107,8 +107,15 @@ void App::update_pin(DrawingId id) {
     scene().clear();
     if (subview == id)
         subview = next;
-    if (reference_to_move == id)
-        reference_to_move = next;
+    if (reference_to_move.drawing == id)
+        reference_to_move.drawing = next;
+    std::set<LightKey> moved;
+    for (auto [scope, row] : checked_lights) {
+        if (row.drawing == id)
+            row.drawing = next;
+        moved.emplace(scope, row);
+    }
+    checked_lights.swap(moved);
     for (auto& [_, position] : documents)
         if (position.drawing == id)
             position.drawing = next;
@@ -174,7 +181,7 @@ void App::reference_panel(ui::Rect v) {
             auto id = dynamic_id++;
             label(base + 2, Dlg, {97, y + 22, 48, 23}, std::to_string(ref.opacity) + "%", 12);
             slider(id, Dlg, {145, y + 22, std::max(1.f, w - 351), 23}, 0, 100, ref.opacity,
-                   [this, key = ref.id, base](double n) {
+                   [this, key = ref.key(), base](double n) {
                        auto percent = unsigned(std::round(n));
                        if (project.set_reference_opacity(key, percent)) {
                            scene().set_text(base + 2, std::to_string(percent) + "%");
@@ -188,17 +195,17 @@ void App::reference_panel(ui::Rect v) {
             button(
                 base + 3, Dlg, {w - 196, y + 5, 94, 33}, tr("align.move"),
                 [this, ref, close] {
-                    reference_to_move = ref.id;
+                    choose_reference(ref);
                     close();
                     select_tool(Tool::LightMove);
                 },
-                reference_to_move == ref.id, project.editable() && ref.id != project.active_id());
+                reference_to_move == ref.key(), project.editable() && ref.id != project.active_id());
         if (d.available)
             button(
                 base + 3, Dlg, {w - 196, y + 5, 94, 33},
                 tr("references.update_v") + std::to_string(d.available->revision),
                 [this, id = d.id] { update_pin(id); }, true, !checking.valid());
-        button(base + 4, Dlg, {w - 94, y + 5, 73, 33}, tr("references.remove"), [this, id = d.id, scope = ref.scope] {
+        button(base + 4, Dlg, {w - 94, y + 5, 73, 33}, tr("references.remove"), [this, id = ref.key(), scope = ref.scope] {
             project.unreference(id, scope);
             rebuild = true;
         });

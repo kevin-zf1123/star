@@ -426,6 +426,7 @@ const StageListing& App::stage_listing(bool edit) const {
         }
     };
     visit(visit, 0, 0);
+    listing.space = ExposurePaper::workspace(project, tree);
     if (listing.lines.empty())
         listing.lines.push_back({0, StageKind::Folder, {}, {}, 0, tr("stage.empty")});
     return listing;
@@ -539,6 +540,7 @@ void App::select_stage(Id id, ui::Point anchor, Id browser) {
         selector.apply_camera = browsers.at(browser).apply_camera;
     } else {
         selector.page = project.current_timeline();
+        selector.apply_camera = stage_options().project_canvas;
         selector.tree = stage_listing().tree;
         selector.roles = !project.clip_file();
         for (auto& n : selector.tree.nodes)
@@ -830,6 +832,7 @@ void App::stage_select_panel() {
             std::vector<StageId> ids(value.selection.begin(), value.selection.end());
             stage_group(ids, camera);
         } else {
+            stage_display[project.current_timeline()].project_canvas = value.apply_camera;
             set_stage_filter(std::move(value.selection));
             if (value.last_opened)
                 stage_display[project.current_timeline()].last_opened = value.last_opened;
@@ -844,18 +847,23 @@ void App::stage_select_panel() {
             [=] { done(true); }, false, !selected->empty());
     } else {
         button(StageAccept, StageSelect, {w - 110, h - 42, 101, 32}, tr("stage.apply"), [=] { done(false); }, true);
-        if (pop.browser)
+        const bool offer = pop.browser || pop.tree.animated();
+        const float camera_w = pop.browser ? std::min(205.f, w - 128) : w < 380 ? 53.f : 145.f;
+        if (offer)
             glass_toggle(
-                StageApplyCamera, StageSelect, {10, h - 42, std::min(205.f, w - 128), 32}, tr("stage.applyCamera"),
+                StageApplyCamera, StageSelect, {10, h - 42, camera_w, 32},
+                pop.browser ? tr("stage.applyCamera") : tr("stage.canvasCamera"),
                 pop.apply_camera,
                 [this] {
                     stage_selector->apply_camera = !stage_selector->apply_camera;
                     rebuild = true;
                 },
-                pop.tree.camera() != nullptr, {}, 0, Glyph::CinemaCamera);
-        else
+                pop.browser ? pop.tree.camera() != nullptr : pop.tree.animated(),
+                pop.browser ? tr("stage.applyCamera") : tr("stage.canvasCamera"), 0, Glyph::CinemaCamera);
+        if (!pop.browser) {
+            const float start = offer ? 17 + camera_w : 10;
             button(
-                StageGrouping, StageSelect, {10, h - 42, std::min(195.f, w - 128), 32}, tr("stage.selectGroup"),
+                StageGrouping, StageSelect, {start, h - 42, std::min(195.f, w - start - 116), 32}, tr("stage.selectGroup"),
                 [this] {
                     auto& s = *stage_selector;
                     s.selection = stage_options().selection;
@@ -863,6 +871,7 @@ void App::stage_select_panel() {
                     rebuild = true;
                 },
                 false, timing_edit, tr("timeline.editHint"));
+        }
     }
 }
 }  // namespace retas::studio

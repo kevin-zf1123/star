@@ -1,3 +1,16 @@
+STAR 0.6.3
+
+- Lock the base size of a subtool beside its slider or compact arc. Pressure and tilt remain active.
+- Use white captions on dark title and status capsules and black captions on the light theme.
+- Keep the activating tablet tap out of the macOS canvas. Release interrupted mobile pen contacts so the next stroke can start.
+- Preserve tight vector bends during repeated Liquify strokes and when committing a preview.
+- Align light-table sheets, image materials and reference videos to nine paper positions at original size. Choose defaults under Settings > Light table, including alignment for mixed-size drawing tracks.
+- Draw through animated tracks and cameras on the full workspace paper. Stopped preview, motion check and motion check export share the exposure. The exported image uses the camera gate.
+- Keep loose root images in the current project and off the Xsheet. A CLIP with its own timeline opens as a separate project.
+- Right-click a drawing plane to delete it or merge it into the plane below using the lower color. Merge vector layers by plane type and color, or rasterize onto a lower bitmap. A bitmap cannot merge into a vector layer.
+- Place the same drawing or pinned image on the light table more than once. Each row keeps its position, visibility, opacity, tint and blend settings through paging and saving.
+- Fit filmstrip tabs, light-table actions, layer tools, color controls and timeline switches to narrow panels in both workspaces.
+
 STAR 0.6.2
 
 - In compact mode, an open panel stays visible while its orb docks or slides toward the edge. Once the orb retracts, the panel frees its space. Hover to bring the orb and panel back, then move into the panel to keep it open.

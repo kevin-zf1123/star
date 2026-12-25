@@ -856,6 +856,7 @@ Subtool read_slot(InputProfile& p, const Json& item, const StrokeOptions& opts) 
     slot.shelf_group = item.value("shelfGroup", std::string{});
     if (auto unit = item.find("sizeMetric"); unit != item.end())
         slot.size_metric = unit->get<bool>();
+    slot.size_locked = item.value("sizeLocked", false);
     if (auto quick = item.find("quick"); quick != item.end() && quick->is_object()) {
         for (auto prop = quick->begin(); prop != quick->end(); ++prop)
             if (prop->is_boolean())
@@ -1055,6 +1056,8 @@ Json slot_record(const Subtool& s) {
         row["toolbox"] = tool_code(*s.toolbox);
     if (s.size_metric)
         row["sizeMetric"] = *s.size_metric;
+    if (s.size_locked)
+        row["sizeLocked"] = true;
     if (!s.shelf_group.empty())
         row["shelfGroup"] = s.shelf_group;
     if (!s.quick.empty())
@@ -1109,6 +1112,11 @@ InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bo
         for (auto& [code, metric] : units->items())
             if (auto tool = native_tool(code))
                 p.native_units[*tool] = metric.get<bool>();
+    if (auto locks = j.find("nativeSizeLocks"); locks != j.end() && locks->is_array())
+        for (const auto& code : *locks)
+            if (code.is_string())
+                if (auto tool = native_tool(code.get<std::string>()))
+                    p.native_size_locks.insert(*tool);
     auto modifier = [&](const char* key, unsigned fallback) {
         auto n = j.contains(key) ? value(j.at(key)) : defaults.value(key, fallback);
         if (n != 0 && n != 1 && n != 2 && n != 4 && n != 32)
@@ -1510,6 +1518,9 @@ std::string InputProfile::encoded(const StrokeOptions& options) const {
     j.erase("nativeUnits");
     for (auto [tool, metric] : native_units)
         j["nativeUnits"][tool_code(tool)] = metric;
+    j.erase("nativeSizeLocks");
+    for (auto tool : native_size_locks)
+        j["nativeSizeLocks"].push_back(tool_code(tool));
     j["copyViewModifier"] = clone_mask;
     j["floatViewModifier"] = float_mask;
     j["selectionTools"] = {{"combine", wand.create_type},
@@ -1668,6 +1679,7 @@ Subtool* InputProfile::ensure_slot(Tool group, const StrokeOptions& o) {
     subtools.push_back({id, std::string(desc->title), group, std::move(base), id});
     init_correction(subtools.back(), group, o);
     subtools.back().size_metric = size_unit(group);
+    subtools.back().size_locked = native_size_locks.erase(group) != 0;
     tools.push_back({tool_code(group), 0, 0, {}, id});
     selected[group] = std::move(id);
     return &subtools.back();
@@ -1726,7 +1738,7 @@ bool InputProfile::remove_subtool(std::string_view value) {
     return true;
 }
 void ToolSize::set(double v) const {
-    if (!std::isfinite(v))
+    if (locked || !std::isfinite(v))
         return;
     v = std::clamp(std::round(v / step()) * step(), step(), maximum());
     if (metric)
@@ -1741,9 +1753,7 @@ std::string ToolSize::text() const {
     std::snprintf(text, sizeof(text), step_mm < .1 ? "%.2f mm" : "%.1f mm", *millimeters);
     return text;
 }
-ToolSize tool_size(Tool tool, StrokeOptions& o, InputProfile& profile) {
-    const auto group = tool == profile.target(o.tool) ? o.tool : tool;
-    const auto metric = profile.size_unit(group).value_or(o.physical_width);
+static ToolSize size_binding(Tool tool, StrokeOptions& o, InputProfile& profile, bool metric) {
     if (auto* source = profile.edit_slot(profile.current(o.tool));
         source && line_correction(source->target()) && (tool == source->target() || tool == o.tool)) {
         auto& state = source->options;
@@ -1805,6 +1815,30 @@ ToolSize tool_size(Tool tool, StrokeOptions& o, InputProfile& profile) {
         return {&profile.line.pen_width_px, &profile.line.pen_width_mm, metric};
     default:
         return {};
+    }
+}
+ToolSize tool_size(Tool tool, StrokeOptions& o, InputProfile& profile) {
+    const auto group = tool == profile.target(o.tool) ? o.tool : tool;
+    auto size = size_binding(tool, o, profile, profile.size_unit(group).value_or(o.physical_width));
+    size.locked = profile.size_locked(group);
+    return size;
+}
+bool InputProfile::size_locked(Tool group, std::string_view id) const {
+    if (auto* item = slot(id.empty() ? current(group) : id))
+        return item->size_locked;
+    return native_size_locks.contains(group);
+}
+void InputProfile::set_size_locked(Tool group, bool locked, std::string_view id) {
+    if (auto* item = edit_slot(id.empty() ? current(group) : id)) {
+        item->size_locked = locked;
+        // A tool that borrows an ink tip can otherwise resize when its source changes.
+        if (locked && !item->owns_tip() && !item->material.empty() && item->options.ink_style)
+            item->material_size = item->options.ink_style->size;
+    } else if (id.empty()) {
+        if (locked)
+            native_size_locks.insert(group);
+        else
+            native_size_locks.erase(group);
     }
 }
 void InputProfile::add_brush(const brush::Preset& item, StrokeOptions& options) {

@@ -47,6 +47,7 @@ void invalidate(App& a, const CanvasChange& change) {
     a.strokes.discard_prepared();
     a.paint_history.reset();
     a.clear_exposures();
+    a.stage_cache = a.workspace_cache = {};
     a.composition.clear();
     a.applied_transform.reset();
     for (auto id : change.drawings()) {

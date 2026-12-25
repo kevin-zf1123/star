@@ -47,6 +47,19 @@ An ordinary raster or selection layer has no additional plane type. The insertio
 
 The document keeps a flat `layers` array and a `groups` table. A layer's `appearance.group` identifies its parent. The [appearance codec](../../src/io/cel/layer_style.cpp) writes folder ID, parent, position (`gap`), name, blend mode, opacity and visibility. The extended folder record also stores labels, collapse and lock flags, clipping and masks. A folder can be empty without adding a drawing layer.
 
+## Merge down in the Layers panel
+
+Right-click the source row. A plane targets the next plane below it in the same drawing or correction layer. A layer targets the next sibling below it in the same folder. Hidden or locked targets cannot receive artwork. Undo restores the original objects and their selection.
+
+| Source and target | Result |
+| --- | --- |
+| Vector plane onto vector plane | The lower plane receives the curves and supplies their color. Material brushes retain their paths, pressure and tips. |
+| Vector layer onto vector layer | Each distinct pair of plane type and color gets a plane. Main lines and trace lines stay separate even if their colors match. The lower layer supplies the layer settings. |
+| Vector layer onto ordinary raster | The visible result becomes editable pixels. A bitmap cannot merge into a vector layer. |
+| Line art onto an 8× drawing or correction raster | For compatible sheets, STAR renders lines directly on the 1-bit subpixel grid and keeps colors on separate planes. A composite requiring full color uses ordinary pixels. |
+
+[`layer_merge`](../../src/tools/layer_merge.cpp) remaps line IDs before binding material paths. A mask or effect that cannot be transferred onto a vector destination disables the merge. [Layer tests](../../tests/studio/appearance.cpp) cover brush colors, offsets, undo and DGA reopening.
+
 ## Build or convert layers in code
 
 The [layer API](../../include/retas/layer_plane.hpp) exposes additional families. `new_layer_families(document)` filters its catalog by the file extension and existing owners. An existing frame excludes a second frame. An existing paint layer or a DGA path excludes all three paint families. A drawing layer also excludes them on unnamed and other-image paths. The STAR dialog uses its own choices above.

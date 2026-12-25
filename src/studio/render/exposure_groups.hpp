@@ -59,15 +59,25 @@ void mix(std::span<PreviewPixel> output, Rect region, std::span<const Layer> lay
                 continue;
             auto& group = style.bank == ScoreBank::Primary ? originals : animation;
             std::span<const PreviewPixel> line = live;
+            auto dest = std::span(group);
             if (!layer.pixels.empty()) {
-                if (region.x >= layer.width || region.y >= layer.height || y >= layer.height - region.y)
+                // Playback layers have already been placed. A live dirty tile
+                // still has paper coordinates and may straddle a source edge.
+                std::int64_t sx = region.x, sy = std::int64_t(region.y) + y;
+                if constexpr (requires { layer.offset_x; layer.offset_y; }) {
+                    sx -= layer.offset_x;
+                    sy -= layer.offset_y;
+                }
+                const auto begin = std::max<std::int64_t>(0, -sx);
+                const auto end = std::min<std::int64_t>(region.width, layer.width - sx);
+                if (begin >= end || sy < 0 || sy >= layer.height)
                     continue;
-                line = layer.pixels.subspan(std::size_t(region.y + y) * layer.width + region.x,
-                                            std::min(region.width, layer.width - region.x));
+                line = layer.pixels.subspan(std::size_t(sy * layer.width + sx + begin), std::size_t(end - begin));
+                dest = dest.subspan(std::size_t(begin), line.size());
             }
             for (std::size_t x = 0; x < line.size(); ++x)
-                if (line[x].a && group[x].a != 255)
-                    group[x] = preview_cache_behind(group[x], styled(line[x], style));
+                if (line[x].a && dest[x].a != 255)
+                    dest[x] = preview_cache_behind(dest[x], styled(line[x], style));
         }
         for (std::size_t x = 0; x < live.size(); ++x)
             live[x] = multiply(animation[x], originals[x]);

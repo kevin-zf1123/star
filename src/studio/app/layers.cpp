@@ -450,7 +450,7 @@ bool App::delete_available(const Document& doc, bool plane) {
     if (!d.active_plane() || doc.has_floating_selection() || !plane_properties_available(doc))
         return false;
     const auto& owner = d.layers.at(d.current_layer);
-    if (owner.common.flags[0])
+    if (owner.common.flags[0] || owner.appearance.group_locked)
         return false;
     if (plane)
         return !d.active_plane()->common.flags[0] && doc.can_delete_selected_planes();
@@ -465,6 +465,17 @@ void App::layer_command(std::string_view command) {
     if (data.current_layer < 0 || std::size_t(data.current_layer) >= data.layers.size())
         return;
     auto i = std::size_t(data.current_layer);
+    if (command == "STUDIO_MERGE_DOWN" || command == "STUDIO_MERGE_PLANE_DOWN") {
+        const auto action = command == "STUDIO_MERGE_DOWN" ? LayerAction::MergeDown : LayerAction::MergePlaneDown;
+        if (edit_layer(doc, action)) {
+            reset_art_checks();
+            mask_target = 0;
+            mask_effect = {};
+            resolve_tool();
+            refresh();
+        }
+        return;
+    }
     if (command == "STUDIO_NEW_SHADOW") {
         if (!data.dga || data.unrestored_external_content ||
             std::ranges::find(data.layers, 0x10040000u, &Layer::family) != data.layers.end())
@@ -753,7 +764,10 @@ void App::layer_panel(Box b) {
     else if (data.active_plane() && width >= 72)
         appearance_controls(width, y, edit);
     const bool roomy = width >= 196;
-    const float step = std::min(35.f, std::max(1.f, (width - 3) / (roomy ? 9 : 7)));
+    const bool order_arrows = width >= 237;
+    const bool wrap_actions = width < 185;
+    const int slots = wrap_actions ? 4 : order_arrows ? 9 : 7;
+    const float step = std::clamp((width - 4) / slots, 1.f, 35.f);
     float x = 4;
     auto action = [&](Id id, Glyph image, const char* text, const char* cmd, bool enabled = true) {
         icon(
@@ -782,10 +796,14 @@ void App::layer_panel(Box b) {
         },
         false, edit, 17);
     x += step;
+    if (wrap_actions) {
+        y += 33;
+        x = 4;
+    }
     action(15711, Glyph::Layers, "layers.properties", "STUDIO_LAYER");
     action(15712, Glyph::PlaneStack, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
     action(15713, Glyph::Duplicate, "layers.copy_plane", "STUDIO_COPY_PLANE", document.can_copy_current_plane());
-    if (roomy) {
+    if (order_arrows) {
         action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP",
                data.current_layer >= 0 && std::size_t(data.current_layer + 1) < data.layers.size());
         action(15715, Glyph::Down, "layers.down", "STUDIO_LAYER_DOWN", data.current_layer > 0);
@@ -815,17 +833,21 @@ void App::layer_panel(Box b) {
     // hidden. The visibility icon must stay under the pointer.
     if (data.dga || vectors ||
         std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
-        const auto span = std::max(1.f, width - 81);
+        const bool stack = width < 176;
+        const auto span = std::max(1.f, width - (stack ? 5 : 81));
         button(
             15724, 27200, {5, y, span, 29},
             tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
             [this] { request_shadow(true); }, false, edit && vectors && !shadows.contains(project.active_id()),
             tr("shadow.hint"));
+        if (stack)
+            y += 33;
+        const float start = stack ? 5 : span + 9;
         icon(
-            15725, 27200, {span + 9, y, 32, 29}, Glyph::ShadeAuto, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
+            15725, 27200, {start, y, 32, 29}, Glyph::ShadeAuto, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
             preferences_.auto_shadow, true, 16);
         icon(
-            15726, 27200, {span + 45, y, 32, 29}, Glyph::ShadowLayer, tr("shadow.new"),
+            15726, 27200, {start + 36, y, 32, 29}, Glyph::ShadowLayer, tr("shadow.new"),
             [this] { layer_command("STUDIO_NEW_SHADOW"); }, false,
             edit && data.dga && !data.unrestored_external_content &&
                 std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
@@ -1249,7 +1271,24 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 if (edit)
                     glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, active ? ink : c.secondary, 14);
             };
-            owner.on_event = [this, i, edit_layer](auto&, Id, const ui::Event& e) {
+            owner.context_menu = edit && !l.opaque && l.current_plane >= 0 && !l.planes.empty();
+            owner.on_event = [this, i, ready, edit_layer](auto& s, Id row, const ui::Event& e) {
+                if (e.type == ui::Input::Context && ready()) {
+                    cancel();
+                    edit_layer(false);
+                    const auto& doc = *project.active().document;
+                    s.context_menu(row, e.position,
+                                   {{tr("layers.properties"), "STUDIO_LAYER"},
+                                    {tr(merge_down_label(doc.data)), "STUDIO_MERGE_DOWN", {},
+                                     can_edit_layer(doc, LayerAction::MergeDown)},
+                                    {},
+                                    {tr("layers.delete"), "CEL_LAYER_DELETE", {}, delete_available(doc, false)}},
+                                   [this, i, ready](std::string_view command) {
+                                       if (ready() && project.active().document->data.current_layer == int(i))
+                                           layer_command(command);
+                                   });
+                    return;
+                }
                 if (e.type != ui::Input::Action)
                     return;
                 if (surface_modifiers(e.modifiers) & keys.select_mask)
@@ -1313,7 +1352,36 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     if (edit)
                         glyph(p, {r.x + r.w - 24, r.y, 24, r.h}, Glyph::Drag, fg, 14);
                 };
-                w.on_event = [this, i, j, view](auto&, Id, const auto& e) {
+                w.context_menu = edit && !l.opaque && !plane.opaque;
+                w.on_event = [this, i, j, view, ready](auto& s, Id row, const auto& e) {
+                    if (e.type == ui::Input::Context && ready()) {
+                        cancel();
+                        mask_target = 0;
+                        panels.layout.panels.at(view).editing_group = 0;
+                        select_art_plane(i, j);
+                        const auto& doc = *project.active().document;
+                        const auto& owner = doc.data.layers.at(i);
+                        const auto plane_id = owner.planes.at(j).common.runtime_identity;
+                        s.context_menu(row, e.position,
+                                       {{tr("layers.plane"), "STUDIO_PLANE", {}, plane_properties_available(doc)},
+                                        {tr("layers.copy_plane"), "STUDIO_COPY_PLANE", {},
+                                         !owner.appearance.group_locked && doc.can_copy_current_plane()},
+                                        {tr("layers.mergePlane"), "STUDIO_MERGE_PLANE_DOWN", {},
+                                         can_edit_layer(doc, LayerAction::MergePlaneDown)},
+                                        {},
+                                        {tr("layers.deletePlane"), "CEL_PLANE_DELETE", {}, delete_available(doc, true)}},
+                                       [this, i, j, plane_id, ready](std::string_view command) {
+                                           if (!ready())
+                                               return;
+                                           const auto& data = project.active().document->data;
+                                           if (data.current_layer != int(i) || !data.active_plane() ||
+                                               data.layers[i].current_plane != int(j) ||
+                                               data.active_plane()->common.runtime_identity != plane_id)
+                                               return;
+                                           layer_command(command);
+                                       });
+                        return;
+                    }
                     if (e.type == ui::Input::Action) {
                         if (surface_modifiers(e.modifiers) & keys.select_mask) {
                             toggle_art(i, j);

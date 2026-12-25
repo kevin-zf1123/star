@@ -201,6 +201,7 @@ void App::restore_projects(RestoredSession& restored) {
         restore_local_media(s.project);
         s.masks.inspect(s.project);
         s.project.set_light_defaults(preferences_.table.through_on_flip, preferences_.onion_steps);
+        s.project.set_paper_alignment(preferences_.paper_alignment);
         s.project.set_original_opacity(preferences_.table.original_opacity());
         s.profile = std::move(other.profile);
         s.recovery_key = other.key;

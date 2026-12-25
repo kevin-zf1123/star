@@ -592,6 +592,17 @@ Preferences config::decode_preferences(const Json& j) {
         o.original = it->value("includeOriginal", false);
         o.through_on_flip = it->value("throughOnFlip", false);
     }
+    if (auto anchors = j.find("paperAlignment"); anchors != j.end() && anchors->is_object()) {
+        auto read_anchor = [&](const char* key, PaperAnchor& anchor) {
+            auto value = anchors->find(key);
+            if (value != anchors->end() && value->is_number_integer() && *value >= 0 && *value < 9)
+                anchor = static_cast<PaperAnchor>(value->get<unsigned>());
+        };
+        read_anchor("light", prefs.paper_alignment.light);
+        read_anchor("video", prefs.paper_alignment.video);
+        read_anchor("image", prefs.paper_alignment.image);
+        read_anchor("track", prefs.paper_alignment.track);
+    }
     prefs.four_point = j.value("pickAlignmentLandmarks", false);
     prefs.drag_align = j.value("liveRegistration", true);
     prefs.skip_align_preview = j.value("skipRegistrationPreview", false);
@@ -906,6 +917,8 @@ Json config::encode_preferences(const Preferences& p, Json j) {
                        {"qualityTransform", p.table.quality},
                        {"includeOriginal", p.table.original},
                        {"throughOnFlip", p.table.through_on_flip}};
+    j["paperAlignment"] = {{"light", unsigned(p.paper_alignment.light)}, {"video", unsigned(p.paper_alignment.video)},
+                           {"image", unsigned(p.paper_alignment.image)}, {"track", unsigned(p.paper_alignment.track)}};
     j["pickAlignmentLandmarks"] = p.four_point;
     j["liveRegistration"] = p.drag_align;
     j["skipRegistrationPreview"] = p.skip_align_preview;

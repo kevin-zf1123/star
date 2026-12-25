@@ -123,11 +123,21 @@ struct Mix {
 };
 struct Background {
     Inputs inputs;
-    Bytes pixels;
+    Bytes pixels, crop;
     Rgba compose(const MoviePlan& plan, std::size_t frame, Rgba drawing, std::stop_token stop) {
+        const auto& view = plan.artwork.result;
+        const auto gate = view.paper ? view.paper->gate : Rect{0, 0, view.width, view.height};
+        const int w = gate.width, h = gate.height;
+        if (w != view.width || h != view.height) {
+            crop.resize(std::size_t(w) * h * 4);
+            for (int row = 0; row < h; ++row) {
+                const auto first = (std::size_t(gate.y + row) * view.width + gate.x) * 4;
+                std::copy_n(drawing.data() + first, std::size_t(w) * 4, crop.data() + std::size_t(row) * w * 4);
+            }
+            drawing = crop;
+        }
         if (!plan.needs_alpha())
             return drawing;
-        const auto w = plan.artwork.result.width, h = plan.artwork.result.height;
         pixels.assign(drawing.size(), 255);
         if (plan.paper != std::array<std::uint8_t, 3>{255, 255, 255})
             for (std::size_t i = 0; i < pixels.size(); i += 4)
@@ -139,7 +149,10 @@ struct Background {
             auto pic = inputs.get(track).video(*seconds);
             if (!pic)
                 throw std::runtime_error("media.decode");
-            const auto pose = plan.stage.video_sample(track, double(frame), plan.paper_width, plan.paper_height);
+            auto pose = view.paper ? view.paper->video(plan.stage, track, double(frame))
+                                   : plan.stage.video_sample(track, double(frame), plan.paper_width, plan.paper_height);
+            if (view.paper)
+                pose.placement = Homography::translate(-gate.x, -gate.y) * pose.placement;
             PreviewReferenceOptions mapping;
             if (const auto* node = plan.stage.video(track.id)) {
                 mapping.mode = node->look.mode;
@@ -268,7 +281,7 @@ MoviePlan MoviePlan::capture(const Project& p, std::span<const MotionTrack> trac
         job.sound.push_back(std::move(*native));
     if (options.sound && job.sound.empty())
         throw std::invalid_argument("movie.no_audio");
-    job.transparent_cache = job.needs_alpha();
+    job.transparent_cache = job.artwork.result.paper.has_value() || job.needs_alpha();
     auto& result = job.artwork.result;
     if (job.cache) {
         std::map<DrawingId, DrawingKey> keys;
@@ -296,7 +309,8 @@ fs::path MoviePlan::write(const MovieTarget& target, MovieStatus& status, const 
     auto& result = artwork.result;
     const auto first = result.first;
     const ThumbnailRequest full{result.width, result.height, true, false, needs_alpha(), show_shadow};
-    media::MovieSpec spec{result.width, result.height, fps, result.frames.size()};
+    const auto gate = result.paper ? result.paper->gate : Rect{0, 0, result.width, result.height};
+    media::MovieSpec spec{gate.width, gate.height, fps, result.frames.size()};
     spec.output = output;
     Mix mix;
     if (!media::animation(format) && !sound.empty())

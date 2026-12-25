@@ -127,6 +127,10 @@ double App::next_tip_size(const brush::Style& style, bool larger) {
     return next_material_size(style.size, style.unit, larger);
 }
 void App::option_command(std::string_view name) {
+    if ((name == "OPTION_SMALLER" || name == "OPTION_LARGER") && keys.size_locked(options.tool)) {
+        message(tr("pen.sizeLocked"));
+        return;
+    }
     auto& o = options;
     auto t = o.tool;
     if (auto* slot = keys.routed(t, t); slot && name != "OPTION_COLOR_PREVIOUS" && name != "OPTION_ERASE_POINT" &&

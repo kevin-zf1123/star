@@ -295,7 +295,7 @@ void App::open_canvas(BrowserItem item, CanvasTarget target, std::shared_ptr<voi
         }
     }
     const bool standalone = file_view.standalone;
-    open(std::move(item.file), std::move(lease), target, std::move(member));
+    open(std::move(item.file), std::move(lease), target, std::move(member), standalone ? 0 : item.serial);
     if (standalone)
         return_to_browser = opening.valid();
 }

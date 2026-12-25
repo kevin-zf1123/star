@@ -8,16 +8,16 @@ void App::add_reference(DrawingId id, ReferenceScope scope) {
         message(tr("light.same"));
         return;
     }
-    const bool registered = project.reference_info(id, scope).has_value();
-    project.reference(std::array{id}, scope);
-    if (!registered && scope == ReferenceScope::Drawing)
-        project.move_reference(id, scope, scope, project.working_sheet().above);
-    if (!registered && preferences_.table.automatic)
-        project.set_reference_opacity(id, preferences_.table.initial, scope);
+    const auto row = project.reference(std::array{id}, scope).front().key();
+    if (scope == ReferenceScope::Drawing)
+        project.move_reference(row, scope, scope, project.working_sheet().above);
+    if (preferences_.table.automatic)
+        project.set_reference_opacity(row, preferences_.table.initial, scope);
     request(id, true);
     composition.clear();
     light_hidden = false;
-    reference_to_move = id;
+    forget_light_checks();
+    reference_to_move = row;
     selected_light = scope;
     refresh();
 }

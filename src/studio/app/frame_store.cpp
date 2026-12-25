@@ -295,6 +295,9 @@ FrameToken FrameStore::exposure(std::span<const DrawingKey> layers, int width, i
             w.f64(sample.opacity);
             for (auto n : sample.inset)
                 w.i32(n);
+            if (sample.inset[0] || sample.inset[1])
+                for (auto n : sample.gate)
+                    w.i32(n);
         }
     }
     if (!styles.empty()) {

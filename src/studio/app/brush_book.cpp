@@ -424,6 +424,10 @@ void App::update_brush(const std::function<void(brush::Style&)>& edit, bool agai
         throw std::logic_error("brush.no_preset");
     auto style = std::make_shared<brush::Style>(*slot->options.ink_style);
     edit(*style);
+    if (slot->size_locked) {
+        style->size = slot->options.ink_style->size;
+        style->unit = slot->options.ink_style->unit;
+    }
     const bool resized = style->size != slot->options.ink_style->size;
     auto item = slot->as_preset();
     item.style = std::move(style);

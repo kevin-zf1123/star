@@ -336,6 +336,201 @@ void monochrome_planes() {
     check(opened.active().document->data);
     require(edit_layer(doc, A::Monochrome) && sample(d, 46) == PreviewPixel{255, 0, 0, 255}, "tint toggle lost source");
 }
+void merge_artwork() {
+    Temporary temp;
+    constexpr std::uint64_t red = 0xffff00000000ffffull, blue = 0xffffffff00000000ull;
+    auto ink = [](Project& p, std::size_t layer, std::size_t slot, double y, bool material) {
+        p.select_plane(layer, slot);
+        if (material) {
+            brush::Stroke line;
+            auto style = std::make_shared<brush::Style>();
+            style->size = 7;
+            line.style = style;
+            line.name = "Test material";
+            line.diameter = style->size;
+            brush::Contact contact(*p.active().document, line);
+            contact.append({8, y});
+            contact.append({30, y});
+            require(contact.finish({77, y}, "material"), "material stroke");
+        } else {
+            StylosPenSettings pen;
+            pen.sampling = false;
+            pen.width_px = 5;
+            std::vector<VectorBrushStrokeSample> samples;
+            for (double x = 9; x <= 79; x += 4)
+                samples.push_back({{x, y}, 1});
+            require(p.stroke(p.key(p.active_id()), pen, p.active().document->data.active_plane()->common.color,
+                             samples), "native stroke");
+        }
+    };
+    auto page = [&] {
+        auto p = Project::create(96, 80, 144, 1, true);
+        auto& d = p.active().document->data;
+        auto& l = d.layers.front();
+        l.planes = {make_plane(l, 0x21220001, {}, red), make_plane(l, 0x21210001, {}, blue)};
+        l.current_plane = 1;
+        l.planes[1].common.flags[2] = 1;
+        return p;
+    };
+    auto check_ink = [](const Layer& l, std::size_t slot, std::size_t count) {
+        auto& plane = l.planes.at(slot);
+        auto& material = plane.ink;
+        require(material && material->owner == l.common.runtime_identity &&
+                    material->plane == plane.common.runtime_identity && material->strokes.size() == count &&
+                    material->textured_lines.size() == count, "lost brush ownership during merge");
+        auto all = brush::drawing_strokes(l, slot);
+        const auto color = plane.common.color;
+        const Pixel pigment{std::uint16_t(color), std::uint16_t(color >> 16), std::uint16_t(color >> 32), 65535};
+        for (const auto& stroke : material->strokes) {
+            require(stroke->path && std::ranges::find(all, stroke->path->geometry) != all.end(), "merge path mismatch");
+            require(stroke->path->geometry.color == color, "merged material geometry ink");
+            require(stroke->color == pigment, "merged primary pigment");
+            require(stroke->secondary == pigment, "merged secondary pigment");
+        }
+    };
+    {
+        auto p = page();
+        auto& doc = *p.active().document;
+        auto& d = doc.data;
+        ink(p, 0, 0, 13, true);
+        ink(p, 0, 1, 32, true);
+        ink(p, 0, 1, 56, false);
+        auto original = d.layers[0].specific;
+        const auto id = d.layers[0].planes[0].common.runtime_identity;
+        d.layers[0].planes[0].common.flags[0] = 1;
+        require(!edit_layer(doc, A::MergePlaneDown), "merged into a locked plane");
+        d.layers[0].planes[0].common.flags[0] = 0;
+        require(edit_layer(doc, A::MergePlaneDown), "plane merge");
+        auto check = [&](const DocumentData& image) {
+            const auto& l = image.layers.front();
+            require(l.planes.size() == 1 && l.current_plane == 0 && l.planes[0].family == 0x21220001 &&
+                        l.planes[0].common.color == red, "plane merge lost lower role");
+            const auto paths = brush::drawing_strokes(l, 0);
+            require(paths.size() == 3 && std::ranges::all_of(paths, [=](auto& s) { return s.color == red; }),
+                    "merged plane retained a source pigment");
+            check_ink(l, 0, 2);
+            for (int y : {13, 32, 56})
+                require(read(image, 28, y) == PreviewPixel{255, 0, 0, 255}, "merged stroke used source color");
+        };
+        check(d);
+        require(d.active_plane()->common.runtime_identity == id && !can_edit_layer(doc, A::MergePlaneDown),
+                "selection did not land on the bottom plane");
+        doc.undo();
+        require(d.layers[0].planes.size() == 2 && d.layers[0].current_plane == 1 && original == d.layers[0].specific &&
+                    read(d, 28, 32) == PreviewPixel{0, 0, 255, 255}, "undo lost the original vector plane");
+        doc.redo();
+        check(d);
+        auto file = temp.path / "planes.dga";
+        p.save(p.active_id(), file);
+        auto opened = Project::open(file);
+        require(!opened.active().ink_mismatch, "merged plane material rejected on reopen");
+        check(opened.active().document->data);
+    }
+    {
+        auto p = page();
+        auto& doc = *p.active().document;
+        auto& d = doc.data;
+        auto upper = page().active().document->data.layers.front();
+        upper.family = 0x24400000;
+        upper.planes[1].common.color = red;
+        upper.planes.push_back(make_plane(upper, 0x21220001, {}, blue));
+        upper.common.name = ascii("Correction");
+        d.layers.push_back(std::move(upper));
+        ink(p, 0, 0, 12, true);
+        ink(p, 0, 1, 23, false);
+        ink(p, 1, 1, 37, false);
+        ink(p, 1, 2, 50, true);
+        ink(p, 1, 0, 67, true);
+        const auto target_id = d.layers[0].common.runtime_identity;
+        d.layers[1].common.x = 4;
+        auto original = d.layers[1].specific;
+        d.layers[0].common.flags[1] = 0;
+        require(!can_edit_layer(doc, A::MergeDown), "hidden lower vector layer accepted");
+        d.layers[0].common.flags[1] = 1;
+        const auto group = create_folder(doc, "group");
+        require(!edit_layer(doc, A::MergeDown), "crossed a folder boundary");
+        edit_folder(doc, group, FolderAction::Ungroup);
+        require(edit_layer(doc, A::MergeDown), "vector layer merge");
+        auto check = [&](const DocumentData& image) {
+            const auto& l = image.layers.front();
+            require(image.layers.size() == 1 && image.current_layer == 0 && l.family == 0x22100000 &&
+                        l.planes.size() == 4 && l.current_plane == 0, "merge lost a distinct type or color");
+            const unsigned families[]{0x21220001, 0x21210001, 0x21210001, 0x21220001};
+            const std::uint64_t colors[]{red, blue, red, blue};
+            for (int j = 0; j < 4; ++j)
+                require(l.planes[j].family == families[j] && l.planes[j].common.color == colors[j] &&
+                            brush::drawing_strokes(l, j).size() == (j == 0 ? 2 : 1), "vector track assigned a wrong plane");
+            check_ink(l, 0, 2);
+            check_ink(l, 3, 1);
+            require(l.planes[0].ink->strokes[1]->path->keys.front().x == 12 &&
+                        l.planes[3].ink->strokes[0]->path->keys.front().x == 12, "material offset lost");
+            for (int y : {12, 23, 37, 50, 67})
+                require(read(image, 29, y).a == 255, "line missing from merged drawing");
+        };
+        check(d);
+        require(d.layers[0].common.runtime_identity == target_id, "discarded merge target");
+        doc.undo();
+        require(d.layers.size() == 2 && d.current_layer == 1 && d.layers[1].specific == original &&
+                    d.layers[1].family == 0x24400000, "undo lost correction layer");
+        doc.redo();
+        check(d);
+        const auto file = temp.path / "merge.dga";
+        p.save(p.active_id(), file);
+        auto opened = Project::open(file);
+        require(!opened.active().ink_mismatch, "merged layer material rejected on reopen");
+        check(opened.active().document->data);
+    }
+    {
+        auto p = page();
+        auto& doc = *p.active().document;
+        auto& d = doc.data;
+        ink(p, 0, 0, 15, true);
+        ink(p, 0, 1, 38, false);
+        auto raster = make_layer(d.base, {});
+        raster.planes.front().raster->set_pixel(16, 55, Pixel::rgba8(25, 45, 101));
+        d.layers.push_back(std::move(raster));
+        p.select_plane(1, 0);
+        require(!edit_layer(doc, A::MergeDown) && !can_edit_layer(doc, A::TransferDown) && d.layers.size() == 2,
+                "raster was allowed to replace a vector");
+        std::swap(d.layers[0], d.layers[1]);
+        p.select_plane(1, 1);
+        require(edit_layer(doc, A::MergeDown), "vector to raster");
+        require(d.layers.size() == 1 && d.layers[0].family == 0x10000100 && d.active_plane()->raster &&
+                    read(d, 27, 15) == PreviewPixel{255, 0, 0, 255} && read(d, 27, 38) == PreviewPixel{0, 0, 255, 255} &&
+                    read(d, 16, 55) == PreviewPixel{25, 45, 101, 255}, "incorrect merge pixels");
+        doc.undo();
+        require(d.layers.size() == 2 && d.current_layer == 1 && d.active_plane()->family == 0x21210001,
+                "rasterization undo lost the original vectors");
+
+        auto& bitmap = d.layers[0];
+        bitmap.family = 0x14002000;
+        bitmap.common.depth = 1;
+        bitmap.planes = {make_plane(bitmap, 0x11210001, {}, blue)};
+        bitmap.planes[0].common.flags[2] = 1;
+        ink(p, 0, 0, 65, true);
+        p.select_plane(1, 1);
+        require(edit_layer(doc, A::MergeDown), "vector to 8x correction");
+        auto check = [&](const DocumentData& result) {
+            const auto& layer = result.layers.front();
+            require(layer.family == 0x14002000 && layer.planes.size() == 2 && layer.current_plane == 0 &&
+                        layer.planes[1].family == 0x11220001, "lost 8x correction or color separation");
+            for (const auto& plane : layer.planes)
+                require(plane.raster && plane.raster->depth == 1 && plane.raster->width == 96 * 8 &&
+                            plane.raster->height == 80 * 8 && !plane.ink, "incorrect line bitmap pitch");
+            for (int y : {15, 38, 65}) {
+                const auto pixel = read(result, 28, y);
+                require(pixel.a && (y == 15 ? pixel.r > pixel.b : pixel.b > pixel.r), "missing 8x ink");
+            }
+        };
+        check(d);
+        auto file = temp.path / "bitmap.dga";
+        p.save(p.active_id(), file);
+        auto opened = Project::open(file);
+        check(opened.active().document->data);
+        doc.undo();
+        require(d.layers.size() == 2 && d.active_plane()->family == 0x21210001, "8x undo lost vectors");
+    }
+}
 void compositing() {
     Temporary temp;
     auto p = page();
@@ -630,6 +825,7 @@ int main() try {
     lab_lightness();
     monochrome_planes();
     compositing();
+    merge_artwork();
     folder_tree();
     linked_masks();
     filter_masks();

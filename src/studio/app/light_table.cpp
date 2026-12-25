@@ -57,7 +57,7 @@ void App::forget_light_checks() {
 void App::check_light(const Reference& ref) {
     if (checked_owner != project.active_id())
         forget_light_checks();
-    const LightKey key{ref.scope, ref.id};
+    const LightKey key{ref.scope, ref.key()};
     if (!checked_lights.erase(key)) {
         checked_lights.insert(key);
         choose_reference(ref);
@@ -73,7 +73,7 @@ std::vector<Reference> App::reference_group() const {
     if (checked_owner == project.active_id() && !checked_lights.empty()) {
         for (auto scope : {local, shared}) {
             for (auto ref : project.references(scope)) {
-                if (ref.id != project.active_id() && checked_lights.contains({scope, ref.id}))
+                if (ref.id != project.active_id() && checked_lights.contains({scope, ref.key()}))
                     group.push_back(ref);
             }
         }
@@ -83,7 +83,7 @@ std::vector<Reference> App::reference_group() const {
             group.push_back(*ref);
     } else {
         const auto primary = std::ranges::find_if(
-            group, [this](const auto& ref) { return ref.id == reference_to_move && ref.scope == selected_light; });
+            group, [this](const auto& ref) { return ref.key() == reference_to_move && ref.scope == selected_light; });
         if (primary != group.end())
             std::rotate(group.begin(), primary, std::next(primary));
     }
@@ -100,7 +100,7 @@ void App::transform_lights(const Reference& anchor, double scale, double degrees
     const auto a = ratio * std::cos(delta), b = ratio * std::sin(delta);
     auto group = reference_group();
     if (std::ranges::none_of(group,
-                             [&](const Reference& ref) { return ref.id == anchor.id && ref.scope == anchor.scope; }))
+                             [&](const Reference& ref) { return ref.key() == anchor.key() && ref.scope == anchor.scope; }))
         group = {anchor};
     for (auto& ref : group) {
         auto old = ref.pose;
@@ -123,7 +123,7 @@ std::optional<Reference> App::selected_reference() const {
     return {};
 }
 void App::choose_reference(const Reference& ref) {
-    reference_to_move = ref.id;
+    reference_to_move = ref.key();
     selected_light = ref.scope;
     rebuild = true;
 }
@@ -163,7 +163,7 @@ void App::light_opacity(unsigned amount) {
     if (all_opacity)
         project.table_opacity(amount);
     else if (auto row = selected_reference())
-        project.set_reference_opacity(row->id, amount, row->scope);
+        project.set_reference_opacity(row->key(), amount, row->scope);
     else
         return;
     sync_text(opacity_text, std::to_string(amount) + "%");
@@ -174,11 +174,12 @@ void App::change_reference(DrawingId id) {
     auto ref = selected_reference();
     if (!ref || id == ref->id)
         return;
-    if (!project.replace_reference(ref->id, id, ref->scope))
+    if (!project.replace_reference(ref->key(), id, ref->scope))
         return;
-    if (checked_lights.erase({ref->scope, ref->id}))
-        checked_lights.insert({ref->scope, id});
+    const bool checked = checked_lights.erase({ref->scope, ref->key()});
     ref->id = id;
+    if (checked)
+        checked_lights.insert({ref->scope, ref->key()});
     choose_reference(*ref);
     request(id, true);
     refresh_light();
@@ -189,7 +190,7 @@ void App::step_light(int direction) {
         return;
     auto id = project.neighbor(ref->id, direction);
     while (id) {
-        if (*id != project.active_id() && !project.drawing(*id).pinned && !project.reference_info(*id, ref->scope))
+        if (*id != project.active_id() && !project.drawing(*id).pinned)
             break;
         id = project.neighbor(*id, direction);
     }
@@ -205,8 +206,9 @@ void App::remove_light(bool all) {
         reference_to_move = 0;
     } else if (auto ref = selected_reference()) {
         auto list = project.references(ref->scope);
-        auto n = std::size_t(std::ranges::find(list, ref->id, &Reference::id) - list.begin());
-        project.unreference(ref->id, ref->scope);
+        auto n = std::size_t(std::ranges::find(list, ref->key(), &Reference::key) - list.begin());
+        checked_lights.erase({ref->scope, ref->key()});
+        project.unreference(ref->key(), ref->scope);
         reference_to_move = 0;
         list = project.references(ref->scope);
         if (!list.empty())
@@ -247,7 +249,7 @@ void App::adjust_reference_opacity(ReferenceScope scope) {
         // ordered list of manually added references.
         if (ref.tracked)
             continue;
-        project.set_reference_opacity(ref.id, n, scope);
+        project.set_reference_opacity(ref.key(), n, scope);
         n = n > cfg.decrease ? n - cfg.decrease : 0u;
     }
 }
@@ -335,7 +337,7 @@ void App::register_neighbors() {
     if (cfg.clear)
         for (auto ref : project.references(local))
             if (!ref.tracked)
-                project.unreference(ref.id, local);
+                project.unreference(ref.key(), local);
     auto gap = project.working_sheet().above;
     for (auto [id, n] : cells) {
         auto existing = project.reference_info(id, local);
@@ -471,17 +473,20 @@ void App::light_preferences(Box area) {
         },
         true);
 }
-void App::light_toolbar(Box b) {
+float App::light_toolbar(Box b) {
     const auto view = panels.building;
     auto& v = panels.layout.panels.at(view);
     const auto active = selected_reference();
     const bool has = bool(active);
     if (has) {
-        reference_to_move = active->id;
+        reference_to_move = active->key();
         selected_light = active->scope;
     }
-    const auto w = std::max(150.f, b.w - 12);
-    float unit = std::min(30.f, w / 8.5f), pos = 6;
+    const auto w = std::max(140.f, b.w - 12);
+    const bool compact = panels.layout.liquid;
+    const float primary = std::min(w, 355.f);
+    float unit = std::min(35.f, (primary - 61) / 6);
+    float pos = 6 + (w - primary) * .5f;
     auto slot = [&](float width, float y = 2) {
         auto box = Box{pos, y, width, 29};
         pos += width;
@@ -490,9 +495,6 @@ void App::light_toolbar(Box b) {
     icon(
         20427, PanelScroll, slot(unit), light_hidden ? Glyph::EyeOff : Glyph::Eye, tr("light.toggle"),
         [this] { dispatch_shortcut("STUDIO_LIGHT_TOGGLE"); }, !light_hidden);
-    icon(
-        18457, PanelScroll, slot(unit), Glyph::FollowSheet, tr("light.original"), [this] { show_original(true); },
-        project.following(), bool(project.sheet()));
     pos += 3;
     switch_row(20401, PanelScroll, slot(unit * 2),
                {{20401, tr("light.single"),
@@ -509,8 +511,10 @@ void App::light_toolbar(Box b) {
                  Glyph::Layers}},
                all_opacity ? 1 : 0);
     auto value = all_opacity ? project.table_opacity() : has ? active->opacity : 100u;
-    ui::Widget scrub{opacity_text,           PanelScroll, ui::Kind::Button,
-                     slot(w - 7 * unit - 3), 0,           !has && !all_opacity ? "—" : std::to_string(value) + "%"};
+    pos += 5;
+    ui::Widget scrub{opacity_text, PanelScroll, ui::Kind::Button, slot(primary - 6 * unit - 11), 0,
+                     !has && !all_opacity ? "—" : std::to_string(value) + "%"};
+    scrub.font_size = 12;
     scrub.tip = tr("light.scrub");
     scrub.enabled = has || all_opacity;
     scrub.on_event = [this, value, down = std::make_shared<float>()](auto&, auto widget, const auto& e) {
@@ -523,6 +527,7 @@ void App::light_toolbar(Box b) {
             light_opacity(value);
     };
     put(std::move(scrub));
+    pos += 3;
     icon(
         20404, PanelScroll, slot(unit), Glyph::Opacity, tr("light.slider"),
         [this, view] {
@@ -552,9 +557,35 @@ void App::light_toolbar(Box b) {
     }
     const bool ready = project.active_id() && !project.blank() && !motion;
     const auto group = reference_group();
-    const auto half = (w - 6) / 2;
+    // The registration tools form one strip. Keep the toggle beside the
+    // flipper and give all five actions the same hit area on a narrow iPad.
+    const auto strip = std::min(w, 279.f);
+    const auto gap = strip >= 230 ? 9.f : 4.f;
+    const auto cell = (strip - 52 - 2 * gap) / 5;
+    pos = 6 + (w - strip) * .5f;
+    auto action = [&] {
+        auto r = Box{pos, y, cell, 41};
+        pos += cell;
+        return r;
+    };
+    auto divider = [&] {
+        ui::Widget rule{dynamic_id++, PanelScroll, ui::Kind::Label, {pos, y + 10, gap, 21}};
+        rule.paint = [this](ui::Painter& p, Box r) {
+            const float x = r.x + r.w / 2;
+            p.line({x, r.y}, {x, r.y + r.h}, ui::palette(scene().theme()).edge, 1);
+        };
+        put(std::move(rule));
+        pos += gap;
+    };
     icon(
-        18456, PanelScroll, {6 + std::max(0.f, (half - 52) * .5f), y, std::min(52.f, half), 42}, Glyph::AlignCels,
+        18457, PanelScroll, action(), Glyph::FollowSheet, tr("light.original"), [this] { show_original(true); },
+        project.following(), bool(project.sheet()), 18);
+    icon(
+        20418, PanelScroll, action(), Glyph::SelectCels, tr("pager.add_pair"), [this] { register_neighbors(); }, false,
+        ready, 19);
+    divider();
+    icon(
+        18456, PanelScroll, action(), Glyph::AlignCels,
         tr("light.align_action"),
         [this] {
             close_popup_panel();
@@ -562,22 +593,10 @@ void App::light_toolbar(Box b) {
         },
         false, ready, 22);
     icon(
-        20422, PanelScroll, {12 + half + std::max(0.f, (half - 52) * .5f), y, std::min(52.f, half), 42},
-        Glyph::LightMove, tr("light.pose_action"), [this] { select_tool(Tool::LightMove); },
+        20422, PanelScroll, action(), Glyph::LightMove, tr("light.pose_action"),
+        [this] { select_tool(Tool::LightMove); },
         free_transform && free_transform->lighting(), !motion && can_move_reference(), 22);
-    y += 47;
-    const bool compact = panels.layout.liquid;
-    const auto slot_width = (w - 12) / 3;
-    auto action = [&](unsigned i) {
-        return Box{6 + i * (slot_width + 6) + std::max(0.f, (slot_width - 52) * .5f), y, std::min(52.f, slot_width),
-                   34};
-    };
-    icon(
-        20418, PanelScroll, action(0), Glyph::SelectCels, tr("pager.add_pair"), [this] { register_neighbors(); }, false,
-        ready, 19);
-    glass_toggle(
-        20424, PanelScroll, {12 + slot_width, y, slot_width, 34}, tr("pager.through"), project.light_display().show_all,
-        [this] { toggle_page_others(); }, ready, tr("pager.through_hint"), view, Glyph::Layers);
+    divider();
     const auto pager = panels.layout.standard_pager;
     const bool shown = !compact && pager && panels.layout.orbs.at(pager).open &&
                        panels.layout.orbs.at(pager).role == OrbRole::LightPager;
@@ -592,14 +611,17 @@ void App::light_toolbar(Box b) {
         close_popup_panel();
         add_quick_orb(OrbRole::LightPager, center, parent);
     };
-    const Box pager_button = action(2);
     const bool pager_enabled = (ready || shown) && !xview.open && !file_view.open;
-    icon(20423, PanelScroll, pager_button, Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 19);
-    y += 39;
+    icon(20423, PanelScroll, action(), Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 19);
+    glass_toggle(
+        20424, PanelScroll, {pos, y + 6, 52, 29}, tr("pager.through"), project.light_display().show_all,
+        [this] { toggle_page_others(); }, ready, tr("pager.through_hint"), view, Glyph::Layers);
+    y += 45;
     if (!v.light_expanded)
-        return;
-    pos = 6;
-    unit = std::min(31.f, w / 8.0f);
+        return y;
+    const bool wrap = w < 256;
+    unit = wrap ? std::min(36.f, w / 5) : std::min(34.f, (w - 74) / 7);
+    pos = wrap ? 6 + (w - unit * 5) / 2 : 6;
     icon(
         18455, PanelScroll, slot(unit, y), Glyph::ImportIn, tr("light.file"), [this] { select_reference(); }, false,
         !checking.valid());
@@ -610,8 +632,18 @@ void App::light_toolbar(Box b) {
         20408, PanelScroll, slot(unit, y), Glyph::RemoveAll, tr("light.remove_all"), [this] { remove_light(true); },
         false, has);
     icon(20409, PanelScroll, slot(unit, y), Glyph::Settings, tr("light.settings"), [this] { open_light_settings(); });
+    auto manage = [&] {
+        icon(18452, PanelScroll, slot(unit, y), Glyph::More, tr("light.manage"), [this] {
+            close_popup_panel();
+            modal_references = rebuild = true;
+        });
+    };
+    if (wrap) {
+        manage();
+        y += 34;
+        pos = 6;
+    }
     icon(20410, PanelScroll, slot(unit, y), Glyph::Back, tr("light.prev"), [this] { step_light(-1); }, false, has);
-    icon(20411, PanelScroll, slot(unit, y), Glyph::Forward, tr("light.next"), [this] { step_light(1); }, false, has);
     std::vector<std::string> items{tr("light.pick")};
     std::vector<DrawingId> ids{0};
     std::size_t selected = 0;
@@ -626,14 +658,13 @@ void App::light_toolbar(Box b) {
                 ids.push_back(candidate.id);
             }
     }
-    dropdown(20412, PanelScroll, slot(w - 7 * unit, y), items, selected, [this, ids = std::move(ids)](auto n) {
+    dropdown(20412, PanelScroll, slot(w - (wrap ? 2 : 7) * unit, y), items, selected, [this, ids = std::move(ids)](auto n) {
         if (n)
             change_reference(ids.at(n));
     });
-    icon(18452, PanelScroll, slot(unit, y), Glyph::More, tr("light.manage"), [this] {
-        close_popup_panel();
-        modal_references = rebuild = true;
-    });
+    icon(20411, PanelScroll, slot(unit, y), Glyph::Forward, tr("light.next"), [this] { step_light(1); }, false, has);
+    if (!wrap)
+        manage();
     y += 34;
     pos = 6;
     unit = std::min(30.f, w / 8.f);
@@ -657,7 +688,9 @@ void App::light_toolbar(Box b) {
                 }
             },
             has && (i ? active->flip_y : active->flip_x), has);
-    auto available = w - 3 * unit;
+    const bool inline_pose = w >= 442;
+    const float color_width = inline_pose ? std::min(w - 215, 256.f) : w;
+    auto available = color_width - 3 * unit;
     dropdown(
         20417, PanelScroll, slot(available - unit - 4, y), {tr("light.full_color"), tr("light.mono"), tr("light.half")},
         has ? std::size_t(active->mode) : 0,
@@ -666,7 +699,7 @@ void App::light_toolbar(Box b) {
                 r->mode = PreviewReferenceMode(n);
                 project.configure_reference(*r);
                 if (free_transform)
-                    free_transform->textures.erase(r->id);
+                    free_transform->textures.erase(r->key());
                 refresh_light();
             }
         },
@@ -691,16 +724,18 @@ void App::light_toolbar(Box b) {
             open_light_tint(*active);
     };
     put(std::move(swatch));
-    y += 34;
+    if (!inline_pose)
+        y += 34;
     const auto pivot = group.empty() ? Reference{} : group.front();
     const auto scale = std::hypot(pivot.pose.a, pivot.pose.b);
     const auto angle = std::atan2(pivot.pose.b, pivot.pose.a) * 180 / std::numbers::pi;
-    const auto field_width = (w - 5) * .5f;
+    const auto pose_x = inline_pose ? color_width + 6 : 0.f;
+    const auto field_width = (w - pose_x - 5) * .5f;
     for (unsigned n = 0; n < 2; ++n) {
         auto caption = tr(n ? "align.scale" : "align.angle");
         auto format = [n](double value) { return pose_caption(n, value); };
         const auto initial = n ? 100 * scale : angle;
-        ui::Widget scrub{20420 + n, PanelScroll,    ui::Kind::Button, {6 + n * (field_width + 5), y, field_width, 28},
+        ui::Widget scrub{20420 + n, PanelScroll,    ui::Kind::Button, {6 + pose_x + n * (field_width + 5), y, field_width, 29},
                          0,         format(initial)};
         scrub.enabled = !group.empty();
         scrub.tip = tr("light.transform_scrub");
@@ -722,11 +757,11 @@ void App::light_toolbar(Box b) {
                     return;
                 if (e.type == ui::Input::Up && std::abs(dx) < 1 && std::abs(e.position.y - down->y) < 1) {
                     auto& expanded = panels.layout.panels.at(view).light_detail[pivot.scope == local ? 0 : 1];
-                    expanded = expanded == pivot.id ? 0 : pivot.id;
+                    expanded = expanded == pivot.registration ? 0 : pivot.registration;
                     rebuild = true;
                     return;
                 }
-                auto now = project.reference_info(pivot.id, pivot.scope);
+                auto now = project.reference_info(pivot.key(), pivot.scope);
                 if (!now)
                     return;
                 const auto value = n ? std::max(1., initial + dx) : std::remainder(initial + dx, 360.);
@@ -736,14 +771,14 @@ void App::light_toolbar(Box b) {
         };
         put(std::move(scrub));
     }
+    return y + 34;
 }
 void App::light_table_panel(ui::Rect b) {
     const auto view = panels.building;
     const auto ready = project.active_id() && !project.blank();
     const auto w = std::max(140.f, b.w - 12);
     auto& state = panels.layout.panels.at(view);
-    light_toolbar(b);
-    const float toolbar = 35 + 47 + 39 + (state.light_slider ? 27 : 0) + (state.light_expanded ? 102 : 0);
+    const float toolbar = light_toolbar(b);
     constexpr float folded_height = 34;
     const auto folded = state.light_folded;
     const auto sections = unsigned(!folded[0]) + unsigned(!folded[1]);
@@ -767,7 +802,7 @@ void App::light_table_panel(ui::Rect b) {
             close_deck();
             return;
         }
-        drag_reference(e, e.type == ui::Input::Up, ref.id, nullptr, {}, scope);
+        drag_reference(e, e.type == ui::Input::Up, ref.key(), nullptr, {}, scope);
     };
     rows->move = [this, serial = project_serial, owner = project.active_id(), rev = project.light_revision(),
                   view](PanelRows::Slot from, PanelRows::Slot to) {
@@ -788,14 +823,14 @@ void App::light_table_panel(ui::Rect b) {
         }
         const bool above = after == local && to.gap <= sheet.above;
         const auto gap = to.gap - (after == local && !above);
-        if (!project.move_reference(ref.id, before, after, gap, above))
+        if (!project.move_reference(ref.key(), before, after, gap, above))
             return;
-        if (checked_lights.erase({before, ref.id}))
-            checked_lights.insert({after, ref.id});
+        if (checked_lights.erase({before, ref.key()}))
+            checked_lights.insert({after, ref.key()});
         auto& expanded = panels.layout.panels.at(view).light_detail;
-        if (expanded[from.lane] == ref.id && from.lane != to.lane) {
+        if (expanded[from.lane] == ref.registration && from.lane != to.lane) {
             expanded[from.lane] = 0;
-            expanded[to.lane] = ref.id;
+            expanded[to.lane] = ref.registration;
         }
         ref.scope = after;
         choose_reference(ref);
@@ -848,7 +883,7 @@ void App::light_table_panel(ui::Rect b) {
         std::vector<DrawingId> ids{0};
         std::vector<std::string> items{tr("light.add_short")};
         for (auto& d : project.drawings()) {
-            if ((local && d.id == project.active_id()) || std::ranges::find(refs, d.id, &Reference::id) != refs.end())
+            if (local && d.id == project.active_id())
                 continue;
             ids.push_back(d.id);
             std::string role =
@@ -858,15 +893,16 @@ void App::light_table_panel(ui::Rect b) {
         icon(
             18470 + group, section, {w - 102, 1, 29, 29}, Glyph::AddLight, tr("light.from_selection"),
             [this, scope] {
-                std::vector<DrawingId> added;
-                if (scope == ReferenceScope::Drawing)
-                    for (auto id : selection)
-                        if (!project.reference_info(id, scope) && std::ranges::find(added, id) == added.end())
-                            added.push_back(id);
-                project.reference(selection, scope);
-                auto gap = project.working_sheet().above;
-                for (auto id : added)
-                    project.move_reference(id, scope, scope, gap++);
+                const auto added = project.reference(selection, scope);
+                if (scope == ReferenceScope::Drawing) {
+                    auto gap = project.working_sheet().above;
+                    for (const auto& row : added)
+                        project.move_reference(row.key(), scope, scope, gap++);
+                }
+                if (!added.empty()) {
+                    forget_light_checks();
+                    choose_reference(added.front());
+                }
                 adjust_reference_opacity(scope);
                 selection.clear();
                 composition.clear();
@@ -891,6 +927,9 @@ void App::light_table_panel(ui::Rect b) {
             label(18468 + group, body, {3, 0, line - 3, height - 35},
                   tr(local && !ready ? "light.need_drawing" : "light.drop"), 12, ui::Align::Center);
         }
+        std::map<DrawingId, std::size_t> copies, position;
+        for (const auto& ref : refs)
+            ++copies[ref.id];
         for (std::size_t i = 0; i < refs.size(); ++i) {
             lane.edges.push_back(y);
             auto ref = refs[i];
@@ -954,21 +993,22 @@ void App::light_table_panel(ui::Rect b) {
                 y += narrow ? 59.f : 44.f;
                 continue;
             }
-            bool expanded = state.light_detail[group] == ref.id;
+            const auto name_tag = copies[ref.id] > 1 ? std::to_string(++position[ref.id]) + " · " + d.name : d.name;
+            bool expanded = state.light_detail[group] == ref.registration;
             icon(
                 base, body, {1, y + 5, 25, 29}, ref.visible ? Glyph::Eye : Glyph::EyeOff,
                 tr(ref.visible ? "light.hide" : "light.show"),
                 [this, ref] {
-                    if (project.set_reference_visible(ref.id, !ref.visible, ref.scope))
+                    if (project.set_reference_visible(ref.key(), !ref.visible, ref.scope))
                         refresh_light(ref.id);
                 },
                 false, true, 15);
-            const bool checked = checked_owner == project.active_id() && checked_lights.contains({ref.scope, ref.id});
+            const bool checked = checked_owner == project.active_id() && checked_lights.contains({ref.scope, ref.key()});
             ui::Widget check{base + 13, body, ui::Kind::Button, {26, y + 3, 24, 34}};
             check.plain = true;
             check.selected = checked;
             check.enabled = ref.id != project.active_id();
-            check.accessible_name = check.tip = tr("light.select_group") + "  " + d.name;
+            check.accessible_name = check.tip = tr("light.select_group") + "  " + name_tag;
             check.paint = [this, checked](auto& painter, ui::Rect r) {
                 const auto colors = ui::palette(scene().theme());
                 const ui::Rect box{r.x + (r.w - 16) * .5f, r.y + (r.h - 16) * .5f, 16, 16};
@@ -985,7 +1025,7 @@ void App::light_table_panel(ui::Rect b) {
             const auto name_x = line >= 260 ? 99.f : 77.f;
             ui::Widget pic{base + 1, body, ui::Kind::Button, {51, y + 4, name_x - 55, 34}};
             pic.plain = true;
-            pic.selected = reference_to_move == ref.id && ref.scope == selected_light;
+            pic.selected = reference_to_move == ref.key() && ref.scope == selected_light;
             pic.tip = d.name + " · " + tr("light.drag");
             pic.accessible_name = d.name;
             pic.paint = [this, ref](auto& p, ui::Rect r) {
@@ -1012,11 +1052,11 @@ void App::light_table_panel(ui::Rect b) {
                             ui::Kind::Button,
                             {name_x, y, std::max(1.f, right - name_x - 52), 21},
                             0,
-                            (ref.tracked ? tr("light.auto") + " · " : "") + d.name};
+                            (ref.tracked ? tr("light.auto") + " · " : "") + name_tag};
             name.plain = true;
             name.font_size = 12;
             name.align = ui::Align::Left;
-            name.selected = ref.id == reference_to_move && ref.scope == selected_light;
+            name.selected = ref.key() == reference_to_move && ref.scope == selected_light;
             name.on_event = [this, ref](auto&, auto, const auto& e) {
                 if (e.type == ui::Input::Action)
                     choose_reference(ref);
@@ -1034,7 +1074,7 @@ void App::light_table_panel(ui::Rect b) {
                         refresh_light();
                 },
                 multiply, true, tr("light.rowMultiply"));
-            float sy = y + (compact_row ? 42.f : 19.f), sx = compact_row ? 4.f : name_x;
+            float sy = y + (compact_row ? 42.f : 23.f), sx = compact_row ? 4.f : name_x;
             const auto end = compact_row ? line - 28.f : right - 54.f;
             label(base + 3, body, {end - 43, sy, 43, 20}, std::to_string(ref.opacity) + "%", 11, ui::Align::Right);
             ui::Widget fade{base + 4, body, ui::Kind::Slider, {sx, sy - 2, std::max(18.f, end - sx - 44), 24}};
@@ -1045,9 +1085,9 @@ void App::light_table_panel(ui::Rect b) {
                 if (e.type != ui::Input::Change && e.type != ui::Input::Cancel)
                     return;
                 auto value = e.type == ui::Input::Cancel ? ref.opacity : unsigned(std::lround(scene.get(id).value));
-                if (project.set_reference_opacity(ref.id, value, ref.scope)) {
+                if (project.set_reference_opacity(ref.key(), value, ref.scope)) {
                     sync_text(base + 3, std::to_string(value) + "%");
-                    if (!all_opacity && reference_to_move == ref.id && selected_light == ref.scope) {
+                    if (!all_opacity && reference_to_move == ref.key() && selected_light == ref.scope) {
                         sync_text(opacity_text, std::to_string(value) + "%");
                         sync_value(opacity_slider, value);
                     }
@@ -1060,20 +1100,20 @@ void App::light_table_panel(ui::Rect b) {
                 [this, view, group, ref] {
                     choose_reference(ref);
                     auto& id = panels.layout.panels.at(view).light_detail[group];
-                    id = id == ref.id ? 0 : ref.id;
+                    id = id == ref.registration ? 0 : ref.registration;
                     rebuild = true;
                 },
                 expanded, true, 15);
             icon(
                 base + 6, body, {line - 25, y + 4, 26, 29}, Glyph::Close, tr("light.release"),
                 [this, ref] {
-                    checked_lights.erase({ref.scope, ref.id});
-                    project.unreference(ref.id, ref.scope);
+                    checked_lights.erase({ref.scope, ref.key()});
+                    project.unreference(ref.key(), ref.scope);
                     composition.clear();
                     refresh();
                 },
                 false, true, 14);
-            y += compact_row ? 70 : 43;
+            y += compact_row ? 70 : 46;
             if (!expanded)
                 continue;
             const auto transform = ref.pose;
@@ -1105,7 +1145,7 @@ void App::light_table_panel(ui::Rect b) {
                         message(tr("align.bad_pose"));
                         return;
                     }
-                    const auto current = project.reference_info(ref.id, ref.scope);
+                    const auto current = project.reference_info(ref.key(), ref.scope);
                     if (!current)
                         return;
                     const auto& pose = current->pose;
@@ -1136,7 +1176,7 @@ void App::light_table_panel(ui::Rect b) {
                     choose_reference(ref);
                     select_tool(Tool::LightMove);
                 },
-                keys.target(options.tool) == Tool::LightMove && reference_to_move == ref.id);
+                keys.target(options.tool) == Tool::LightMove && reference_to_move == ref.key());
             if (d.available)
                 button(base + 12, body, {8 + part, y, part, 26},
                        tr("references.update_v") + std::to_string(d.available->revision),

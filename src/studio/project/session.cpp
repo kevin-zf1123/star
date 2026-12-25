@@ -335,6 +335,8 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
                            {"reference", d.reference_only}});
         if (d.picture)
             entries.back()["pictureEdit"] = true;
+        if (d.root_picture())
+            entries.back()["rootPicture"] = true;
         if (d.loose_parent)
             entries.back()["looseParent"] = *d.loose_parent;
         if (clip_dirty && p.clip_layout_ && a.data) {
@@ -794,6 +796,17 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
                       : std::ranges::find_if(p.drawings_, [&](const Drawing& d) { return d.document->path == path; });
         if (embedded && !recover_clip && clip_index < p.drawings_.size())
             it = p.drawings_.begin() + clip_index++;
+        if (row.value("rootPicture", false) && (!changed || !row.contains("native"))) {
+            if (auto item = p.root_picture(path)) {
+                auto single = Project::read_root_picture(*item, p.options_);
+                if (!single.sheet()) {
+                    auto id = p.attach_root_picture(std::move(single));
+                    it = std::ranges::find(p.drawings_, id, &Drawing::id);
+                } else
+                    continue;
+            } else if (!row.contains("native"))
+                continue;
+        }
         if (row.contains("native")) {
             auto data = decode_cel(row.at("native").get_binary());
             Project::prepare_drawing(data);
@@ -976,11 +989,12 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
                     continue;
                 auto& list = owner ? p.local_[ids.at(owner)] : p.manual_;
                 auto opacity = raw.at("opacity").get<unsigned>();
-                if (opacity > 100 || owner == ref || std::ranges::find(list, ids.at(ref), &Reference::id) != list.end())
+                if (opacity > 100 || owner == ref)
                     continue;
                 list.push_back({ids.at(ref), opacity, owner && p.follow_ && raw.value("tracked", false),
                                 raw.value("visible", true), owner ? ReferenceScope::Drawing : ReferenceScope::Shared});
                 auto& r = list.back();
+                r.registration = p.allocate_registration();
                 // Older sessions registered automatic originals at 100%. Keep
                 // non-default values as deliberate edits when upgrading.
                 r.follow_opacity_override = r.tracked && raw.value("opacityOverride", opacity != 100);

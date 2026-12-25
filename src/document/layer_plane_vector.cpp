@@ -355,7 +355,7 @@ void merge_vector_planes(Layer& layer, std::size_t target, std::size_t source) {
     }
     a.publish(to);
 }
-void append_vector_layer(Layer& target, const Layer& source) {
+std::map<int, int> append_vector_layer(Layer& target, const Layer& source) {
     const auto original = target.common;
     const auto extent = merged_owner_bounds(target.common, source);
     expand_raster_layer(target, extent, true);
@@ -413,5 +413,6 @@ void append_vector_layer(Layer& target, const Layer& source) {
     auto graph = target;
     std::erase_if(graph.planes, [](const Plane& p) { return p.raster.has_value(); });
     vector_geometry_detail::validate(graph, allocation, work, {});
+    return std::move(m[5]);
 }
 }  // namespace retas::stack_detail

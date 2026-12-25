@@ -12,11 +12,13 @@
 - 在当前曝光对应的动画稿上，「透原画」登记一次匹配的原画。「跟随原画」会随浏览位置更新匹配，再点一次即可停止。匹配缺失或不唯一时，[面板](../../../src/studio/app/light_table.cpp)会显示提示。把跟随行移到通用透光台后，它会变成固定参考。
 - 「清空工程全部透光台」会清空通用和各张画稿的登记，并停止跟随。只要透光台修订号和画稿映射版本仍然匹配，「撤销清空透光台」就能恢复已保存的列表、本张位置和跟随状态。再次登记参考可能会让这次恢复失效。
 
-[工程模型](../../../src/studio/project/project.cpp)用分区和画稿 ID 识别一行。本张透光台要求有当前画稿，不能把当前画稿登记为自己的参考。跨分区移动时，如果目标已登记同一张画稿，移动会被拒绝。画布先取可见的本张参考，再取可见的通用参考，每个画稿 ID 只保留第一次出现的行。「本张」单独保存在 [`WorkingSheet`](../../../include/retas/studio/project.hpp) 中，其中记录它上方有多少行本张参考。
+可将一张画稿多次加入透光台，比较不同姿态，也可以把它放在本张的前后两侧。每一行可分别设置显隐、变换、不透明度、透色和乘算。调整位置时拖动已有行，移除单份参考时点该行的关闭按钮。
+
+[工程模型](../../../src/studio/project/project.cpp)按画稿 ID 共用图像数据。[`ReferenceKey`](../../../include/retas/studio/project.hpp)还包含登记编号。修改、移动或移除某一行时，使用 `row.key()` 返回的键。只传画稿 ID 时返回第一项匹配结果。本张不能登记为自己的参考。[`WorkingSheet`](../../../include/retas/studio/project.hpp)记录本张上方有多少行本地参考。画布先取可见的本张参考，再取可见的通用参考。自动跟随与手动登记指向同一原画时，优先显示手动登记的参考。
 
 [工程元数据](../../../src/studio/project/light_archive.cpp)把透光台保存在 `lightTable` 字段下。重开时按文件键查找工程内画稿。外部参考以固定版本随工程保存，不保留指向原工作站的链接。洋葱皮和翻页设置的临时预览不写入已保存的显示值。[会话测试](../../../tests/studio/session.cpp)在画稿 ID 变化后重开工程，比较登记和显示设置。
 
-[CLIP 适配器](../../../src/studio/media/clip_light.cpp)在画布记录上读写整体可见性和不透明度，用 `Layer.LightTableInfo` 保存登记信息。动画工程中，根节点保存通用透光台，对应的胶片节点保存本张透光台。[CLIP 测试](../../../tests/studio/clip.cpp)检查保存后顺序、本张位置和变换是否保留，以及异步保存期间发生的新编辑是否仍标记为待保存。
+[CLIP 适配器](../../../src/studio/media/clip_light.cpp)在画布记录上读写整体可见性和不透明度，用 `Layer.LightTableInfo` 分别保存每一行。多次放入同一张外部参考时，共用一份嵌入图像。动画工程中，根节点保存通用透光台，对应的胶片节点保存本张透光台。[CLIP 测试](../../../tests/studio/clip.cpp)检查保存后顺序、本张位置和变换是否保留，以及异步保存期间发生的新编辑是否仍标记为待保存。
 
 ## 移动参考与中割对位
 
@@ -30,7 +32,7 @@
 
 ## 合成 STAR 画布
 
-[`Reference::matrix()`](../../../include/retas/studio/project.hpp)先应用 `warp`，再应用位置变换 `(a*u - b*v + x, b*u + a*v + y)`。倍率为 `hypot(a,b)`，角度为 `atan2(b,a)`。`Project::configure_references` 会在修改整组前检查行是否存在、目标是否重复、不透明度和色值是否合法、矩阵能否求逆。实时变换每次更新时会检查工程、当前画稿和透光台修订号。
+[`Reference::matrix()`](../../../include/retas/studio/project.hpp)先应用 `warp`，再应用位置变换 `(a*u - b*v + x, b*u + a*v + y)`。倍率为 `hypot(a,b)`，角度为 `atan2(b,a)`。`Project::configure_references` 会在修改整组前检查行是否存在、登记键是否重复、不透明度和色值是否合法、矩阵能否求逆。实时变换每次更新时会检查工程、当前画稿和透光台修订号。
 
 [画布](../../../src/studio/app/canvas.cpp)通过 [`ReferenceView`](../../../include/retas/studio/render.hpp) 借用缓存像素。在 `layer_references` 返回前，调用方须保持这些像素有效。[合成器](../../../src/studio/render/service.cpp)把目标像素中心反向映射到源图，在源坐标中应用翻转，再根据质量选项使用最近邻或双线性采样。先由前向后合成下方参考，再逆序绘制「本张」上方的参考。正片叠底单独处理。[工作台测试](../../../tests/studio/workbench.cpp)覆盖拖放缩略图、着色、镜像变换、清空和恢复。
 

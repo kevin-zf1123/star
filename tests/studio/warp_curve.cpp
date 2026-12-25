@@ -1,5 +1,6 @@
 #include "../../src/tools/vector/warp_curve.hpp"
 #include "support.hpp"
+#include "retas/vector_render.hpp"
 #include <cmath>
 #include <chrono>
 #include <numeric>
@@ -23,6 +24,64 @@ double error(P a, P b) {
 }
 P scaled(P v, double s) {
     return {v.x * s, v.y * s};
+}
+void repeated_push(bool live) {
+    // A short bend whose legs nearly oppose each other in the 1/16 pixel grid.
+    VectorLineSpan source{};
+    source.start = {3201, 3207};
+    source.control = {3200, 3209};
+    source.end = {3200, 3205};
+    source.fixed_width = true;
+    source.half_width = 16;
+    std::vector<VectorLineSpan> spans{source};
+    ProcessSettings cfg;
+    cfg.output = Output::Push;
+    cfg.strength = 26;
+    cfg.diameter = 350;
+    cfg.hardness = 0;
+    cfg.pressure = false;
+    for (int round = 0; round < 12; ++round) {
+        std::vector<WarpedCurve> curves;
+        for (const auto& span : spans)
+            curves.emplace_back(span);
+        ToolPoint prior{200, 200};
+        std::vector<Deformation> stamps;
+        for (int i = 1; i <= 8; ++i) {
+            ToolPoint next{200. + i * 3., 200. + i * .5};
+            for (const auto& stamp : deformation_steps(cfg, prior, next, false, {0, 0, 512, 512})) {
+                stamps.push_back(stamp.local(0, 0, 16));
+                for (auto& curve : curves)
+                    curve.advance(stamps.back());
+            }
+            prior = next;
+            if (i != 8 && (!live || i % 2))
+                continue;
+            spans.clear();
+            for (auto& curve : curves)
+                for (const auto& arc : curve.fit()) {
+                    for (int j = 0; j <= 32; ++j) {
+                        double t = std::lerp(arc.first, arc.last, j / 32.);
+                        auto p = evaluate_span(curve.original(), t);
+                        for (const auto& step : stamps)
+                            p = step.push(p);
+                        require(error(p, arc.at(t)) <= 1., "a repeated push exceeded one native grid unit");
+                    }
+                    if (arc.a == arc.b)
+                        continue;
+                    auto span = source;
+                    span.start = arc.a;
+                    span.control = arc.c;
+                    span.end = arc.b;
+                    span.linear = arc.linear;
+                    spans.push_back(span);
+                }
+            require(!spans.empty(), "a repeated push erased the bend");
+            VectorLineGeometry geometry;
+            geometry.strokes.push_back({1, 0xffff000000000000ULL, spans});
+            require(can_render_vector_line_geometry(geometry, {512, 512}),
+                    "repeated push produced a curve that cannot be rendered");
+        }
+    }
 }
 struct Result {
     std::size_t pieces{}, probes{};
@@ -96,6 +155,8 @@ Result run(int w, int h, int tip, Output mode, bool line, bool live, int grid, u
 }
 }  // namespace
 int main(int argc, char**) try {
+    repeated_push(true);
+    repeated_push(false);
     bool full = argc > 1;
     std::cout << std::fixed << std::setprecision(6);
     std::cout << "width,height,tip,mode,straight,live,grid_unit,parts,probes,peak_px,rms_px,fit_ms,peak_parameter\n";

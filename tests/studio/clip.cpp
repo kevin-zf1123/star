@@ -2068,6 +2068,37 @@ void light_state(const fs::path& root) {
     auto check = Project::open(path);
     check.activate(check.drawings().front().id);
     require(check.references(local).front().opacity == 54, "ordinary save did not update native light table");
+    // One live film can have multiple placements in each list. Editing
+    // or deleting one must not affect the order or state of its siblings.
+    const auto duplicate = q.reference(std::array{row.id}, local).front();
+    auto changed = duplicate;
+    changed.pose = {1, 0, -11, 17};
+    changed.opacity = 32;
+    changed.multiply = true;
+    q.configure_reference(changed);
+    q.reference(std::array{row.id, row.id}, common);
+    require(q.references_for(owner).size() == 5, "manual placements were deduplicated on the canvas");
+    q.finish_cut(q.publish_clip(path, bank, true).get());
+    auto repeated = Project::open(path);
+    repeated.activate(repeated.drawings().front().id);
+    auto staged = repeated.references(local);
+    const auto others = repeated.references(common);
+    require(staged.size() == 3 && staged[0].id == staged[2].id && staged[0].registration != staged[2].registration &&
+                staged[0].opacity == 91 && staged[0].flip_y && staged[2].opacity == 32 && staged[2].multiply == true &&
+                staged[2].pose == changed.pose && others.size() == 3 && others[1].id == others[2].id &&
+                others[1].id == staged[0].id && repeated.working_sheet() == self && repeated.drawings().size() == 4,
+            "CLIP lost independent repeated film placements");
+    repeated.move_reference(staged[2].key(), local, local, 0, true);
+    repeated.unreference(staged[0].key(), local);
+    repeated.unreference(others[1].key(), common);
+    repeated.finish_cut(repeated.publish_clip(path, bank, true).get());
+    auto reduced = Project::open(path);
+    reduced.activate(reduced.drawings().front().id);
+    auto remaining = reduced.references(local);
+    require(remaining.size() == 2 && remaining[0].opacity == 32 && remaining[0].pose == changed.pose &&
+                reduced.working_sheet() == self && reduced.references(common).size() == 2,
+            "CLIP retained a removed placement or deleted all copies");
+    q = std::move(reduced);
     require(q.clear_all_references(), "nothing to clear");
     q.finish_cut(q.publish_clip(path, bank, true).get());
     auto empty = Project::open(path);
@@ -2080,7 +2111,9 @@ void light_state(const fs::path& root) {
     pin.active_plane()->raster->set_pixel(5, 6, Pixel::rgba8(0xec, 0x40, 0x33));
     pin.active_plane()->pixels_changed = true;
     Version v{"external/gallery/item", 1, std::make_shared<const Bytes>(encode_cel(pin))};
-    still.insert_reference(v, std::move(pin), "Imported", still.active_id(), local, 0, 87, true);
+    const auto first_pin = still.insert_reference(v, pin, "Imported", still.active_id(), local, 0, 87, true);
+    const auto next_pin = still.insert_reference(v, std::move(pin), "Imported", still.active_id(), local, 1, 24);
+    require(first_pin == next_pin && still.references(local).size() == 2, "pin data was duplicated or row replaced");
     const auto art = root / "pinned.clip";
     still.finish_cut(still.publish_clip(art, bank, true).get());
     still.table_opacity(88);
@@ -2093,7 +2126,8 @@ void light_state(const fs::path& root) {
     }
     auto reopened = Project::open(art);
     auto pinned = reopened.references(local);
-    require(pinned.size() == 1 && pinned.front().opacity == 87 && reopened.working_sheet().above == 1 &&
+    require(pinned.size() == 2 && pinned.front().opacity == 87 && pinned.back().opacity == 24 &&
+                pinned[0].id == pinned[1].id && pinned[0].key() != pinned[1].key() && reopened.working_sheet().above == 1 &&
                 reopened.drawing(pinned[0].id).pinned &&
                 reopened.drawing(pinned[0].id).document->data.active_plane()->raster->pixel(5, 6).r == 0xecec,
             "embedded pin snapshot or placement lost in still CLIP");

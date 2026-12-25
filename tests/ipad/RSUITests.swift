@@ -205,6 +205,36 @@ final class RSUITests: XCTestCase {
         XCTAssertTrue(item(.lockCanvasOrientation).wait(for: \.isSelected, toEqual: false, timeout: 5))
     }
 
+    func testCompactSizeLockAfterBackgrounding() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo", "--settings", ""]
+        app.launch()
+        ready(.paper)
+        func toggle(_ name: String) -> XCUIElement {
+            let result = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", name)).firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            XCTAssertTrue(result.isHittable)
+            return result
+        }
+        toggle("Lock tool size").tap()
+        XCTAssertTrue(toggle("Unlock tool size").isSelected)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let locked = toggle("Unlock tool size")
+        XCTAssertTrue(locked.isSelected)
+        locked.tap()
+        XCTAssertFalse(toggle("Lock tool size").isSelected)
+        ready(.lightOrb).tap()
+        let local = ready(.foldLocal)
+        let original = local.label
+        local.tap()
+        XCTAssertNotEqual(ready(.foldLocal).label, original)
+    }
+
     func testCompactModifierOrb() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -742,13 +772,17 @@ final class RSUITests: XCTestCase {
         origin.press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: -65, dy: -50)))
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertEqual(button.frame.width, width, accuracy: 1)
-        XCTAssertGreaterThan(item(.poseButton).frame.midX - button.frame.midX, spacing + 12)
+        XCTAssertEqual(item(.poseButton).frame.midX - button.frame.midX, spacing, accuracy: 2)
+        XCTAssertEqual(item(.poseButton).frame.midY, button.frame.midY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(item(.poseButton).frame.minX, button.frame.maxX - 1)
         ready(.lightOrb).tap()
         XCTAssertTrue(button.waitForNonExistence(timeout: 5))
         XCTAssertTrue(ready(.alignShortcut).isHittable)
         ready(.lightOrb).tap()
         XCTAssertEqual(ready(.alignButton).frame.width, width, accuracy: 1)
-        XCTAssertGreaterThan(item(.poseButton).frame.midX - button.frame.midX, spacing + 12)
+        XCTAssertEqual(item(.poseButton).frame.midX - button.frame.midX, spacing, accuracy: 2)
+        XCTAssertEqual(item(.poseButton).frame.midY, button.frame.midY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(item(.poseButton).frame.minX, button.frame.maxX - 1)
     }
 
     func testTimelineModesAndPaper() {

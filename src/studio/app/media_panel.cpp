@@ -202,6 +202,15 @@ void App::apply_media_draft() {
             media_selection = item.id;
         } else {
             item.timeline = project.current_timeline();
+            if (item.info.video() && project.active_id()) {
+                const auto& page = project.active().document->data.base;
+                const auto offset = paper_offset(project.paper_alignment().video, page.width(), page.height(),
+                                                 item.info.width, item.info.height);
+                item.width = item.info.width;
+                item.height = item.info.height;
+                item.x = offset[0];
+                item.y = offset[1];
+            }
             if (!item.embedded)
                 remember_local_media(item, nullptr);
             media_selection = timeline.add(item);

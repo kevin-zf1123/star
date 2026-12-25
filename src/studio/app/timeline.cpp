@@ -2195,7 +2195,7 @@ void App::track_display(Id parent, Box b) {
         20600, parent, {x, b.y, 26, b.h}, Glyph::Check, tr("work.toggle_tip"), [this] { mark_complete(); },
         done && done->complete, !motion && bank == ScoreBank::Derived && !busy(), 15);
     x += 29;
-    const auto label_width = b.w >= 254 ? 62.f : std::clamp(b.w - 62.f, 34.f, 49.f);
+    const auto label_width = std::clamp(b.w - 62.f, 36.f, 49.f);
     glass_toggle(
         20601, parent, {x, b.y, label_width, b.h}, tr(all ? "track.all" : "track.solo"), all,
         [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, !motion,

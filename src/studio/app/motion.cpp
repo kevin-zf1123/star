@@ -734,6 +734,8 @@ void App::motion_paint(ui::Painter& p, Box viewport) {
     if (playback_output.transparent)
         paint_footage(p, clip.width, clip.height);
     p.transformed_image(paper, pic, paper_transform);
+    if (clip.paper)
+        paint_camera_gate(p, *clip.paper, {paper, paper_transform, last_fit_scale});
     if (xview.show_cues)
         motion_cues(p, viewport, *visible_motion_frame);
     if (clip.unique.at(index).missing) {

@@ -41,9 +41,22 @@ Use a [Studio build](../../README.md#build-and-run-studio) with tests enabled. E
 D=build/studio
 cmake --build "$D" --target retas_studio_workbench
 out=$(mktemp -d)
-mkdir "$out/controls" "$out/orbs"
-"$D/retas_studio_workbench" "$D/retas_render_worker" --controls "$out/controls"
-"$D/retas_studio_workbench" "$D/retas_render_worker" --orbs "$out/orbs"
+for case_name in controls orbs paths files stage-ui desk
+do
+    mkdir "$out/$case_name"
+    "$D/retas_studio_workbench" "$D/retas_render_worker" "--$case_name" "$out/$case_name" || exit 1
+done
 ```
 
-The [workbench runner](../../tests/studio/workbench.cpp) exercises layer controls, both flippers and timeline panning under `--controls`. `--orbs` covers compact shortcuts, swipes, edge positions and expanded controls. See [Verification](../verification.md) for device and rendering checks.
+Choose a [workbench case](../../tests/studio/workbench.cpp) for the interaction under test.
+
+| Case | Coverage |
+| --- | --- |
+| `--controls` | Size locks, input focus, flippers, drawing through references and timeline panning |
+| `--orbs` | Compact shortcuts, swipes, edge positioning and expanded controls |
+| `--paths` | Plane and layer menus, brush paths and reference alignment |
+| `--files` | Root images, file operations, CLIP and archive editing |
+| `--stage-ui` | Camera and track projection, pen coordinates, workspace order and preview |
+| `--desk` | Docked panels, light-table placement, repeated film drops and gallery navigation |
+
+See [Verification](../verification.md) for device and rendering checks.

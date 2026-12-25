@@ -171,12 +171,64 @@ void App::finish_reference_transform() {
     scene().invalidate(Canvas);
     rebuild = true;
 }
+void App::align_reference(PaperAnchor anchor) {
+    if (!free_transform || !free_transform->lighting() || !transform_current() || free_transform->drag)
+        return;
+    auto& state = *free_transform;
+    const auto& page = project.active().document->data.base;
+    auto next = state.original;
+    if (state.placement) {
+        const auto& edit = *state.placement;
+        const auto* video = edit.material ? nullptr : project.media().find(edit.target.id);
+        if (!video && !edit.material)
+            return;
+        const int w = video ? int(video->info.width) : edit.material->source->width;
+        const int h = video ? int(video->info.height) : edit.material->source->height;
+        const auto [x, y] = paper_offset(anchor, page.width(), page.height(), w, h);
+        // The stored base can include a fit-to-paper scale or a projective
+        // warp. Replace the complete placement, keeping the original source.
+        next.content = Homography::translate(x, y) * Homography::scale(w, h) * edit.base.inverse();
+        if (state.material_frame)
+            next.pivot = {x + w * .5, y + h * .5};
+    } else {
+        // Several light-table sheets can have different sizes and transforms.
+        // Align each independently, then continue dragging them as one group.
+        auto placed = state.lights;
+        for (auto& row : placed) {
+            const auto& source = project.drawing(row.id).document->data.base;
+            const auto [x, y] = paper_offset(anchor, page.width(), page.height(), source.width(), source.height());
+            row.pose = {1, 0, double(x), double(y)};
+            row.warp = {};
+            row.flip_x = row.flip_y = false;
+        }
+        if (state.initial_lights.empty())
+            state.initial_lights = state.lights;
+        project.configure_references(placed);
+        state.light = project.light_revision();
+        state.lights = state.placed = std::move(placed);
+        sync_light_fields(state.placed);
+    }
+    state.flip_horizontal = state.flip_vertical = false;
+    state.frame_only = state.edit_points = state.ring_scale = false;
+    state.center_choice = state.fit_choice = 0;
+    set_transform_box(next);
+    state.aligned_to = anchor;
+    finish_reference_transform();
+}
 void App::reset_reference_transform() {
     if (!free_transform || !free_transform->lighting() || !transform_current())
         return;
     auto& state = *free_transform;
     state.frame_only = state.edit_points = state.ring_scale = false;
     state.center_choice = state.fit_choice = 0;
+    if (!state.initial_lights.empty()) {
+        project.configure_references(state.initial_lights);
+        state.light = project.light_revision();
+        state.lights = state.placed = std::move(state.initial_lights);
+        state.initial_lights.clear();
+        sync_light_fields(state.placed);
+    }
+    state.aligned_to.reset();
     state.reset_flips();
     set_transform_box(state.original);
     finish_reference_transform();

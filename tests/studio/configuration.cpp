@@ -38,6 +38,66 @@ void recent_paths(const fs::path& tmp) {
     fs::remove(dest / "new.clip");
     require(locate_recent(after.recent[0], {}).file.empty(), "a deleted recent resolved to a different file");
 }
+void size_locks() {
+    StrokeOptions state;
+    auto input = InputProfile::read({}, state);
+    for (const auto tool : {Tool::Pen, Tool::Pencil, Tool::Brush, Tool::Eraser, Tool::Liquify, Tool::Line,
+                            Tool::Curve, Tool::Polyline, Tool::Join, Tool::Smooth, Tool::Push, Tool::Dust}) {
+        state.tool = tool;
+        require(!input.size_locked(tool), "a tool without a size lock preference started locked");
+        auto field = tool_size(tool, state, input);
+        require(bool(field), "missing size control");
+        const double before = field.value();
+        const double next = before == field.maximum() ? field.step() : field.maximum();
+        input.set_size_locked(tool, true);
+        auto locked = tool_size(tool, state, input);
+        locked.set(next);
+        require(locked.locked && locked.value() == before && locked.at_dpi(144) == field.at_dpi(144),
+                "locked tool resized or lost its configured size");
+        input.set_size_locked(tool, false);
+        auto restored = tool_size(tool, state, input);
+        restored.set(next);
+        require(!restored.locked && restored.value() == next, "unlock did not enable size edits");
+        restored.set(before);
+    }
+    state.tool = Tool::Pen;
+    input.select("pen/pressure", state);
+    require(state.pen.pressure, "pressure fixture has no pressure");
+    input.set_size_locked(Tool::Pen, true);
+    input.select("pen/normal", state);
+    require(!input.size_locked(Tool::Pen), "size lock followed the tool class");
+    input.set_size_locked(Tool::Liquify, true);
+    input.set_size_locked(Tool::Curve, true);
+    StrokeOptions restored;
+    auto profile = InputProfile::decode(input.encoded(state), restored);
+    require(profile.size_locked(Tool::Pen, "pen/pressure") && !profile.size_locked(Tool::Pen, "pen/normal") &&
+                profile.size_locked(Tool::Curve) && profile.size_locked(Tool::Liquify),
+            "size locks did not survive a profile round trip");
+    profile.select("pen/pressure", restored);
+    require(restored.pen.pressure, "size lock disabled the pressure driver");
+    profile.set_size_locked(Tool::Pen, false);
+    profile.set_size_locked(Tool::Curve, false);
+    auto unlocked = InputProfile::decode(profile.encoded(restored), state);
+    require(!unlocked.size_locked(Tool::Curve) && !unlocked.size_locked(Tool::Pen, "pen/pressure") &&
+                unlocked.size_locked(Tool::Liquify),
+            "an unlocked size reappeared in a saved profile");
+}
+void alignment_defaults() {
+    Preferences settings;
+    require(settings.paper_alignment.track == PaperAnchor::Center, "mixed drawing sizes should start centered");
+    settings.paper_alignment = {PaperAnchor::Left, PaperAnchor::Top, PaperAnchor::BottomRight, PaperAnchor::TopLeft};
+    auto json = encode_preferences(settings);
+    auto other = decode_preferences(json);
+    require(other.paper_alignment == settings.paper_alignment, "independent paper alignments changed when reopened");
+    json["paperAlignment"]["image"] = 9;
+    json["paperAlignment"]["light"] = -1;
+    auto safe = decode_preferences(json);
+    require(safe.paper_alignment.image == PaperAnchor::Center && safe.paper_alignment.light == PaperAnchor::Center &&
+                safe.paper_alignment.video == PaperAnchor::Top && safe.paper_alignment.track == PaperAnchor::TopLeft,
+            "invalid anchor affected the other paper defaults");
+    other.restore(SettingsArea::Environment, Preferences{});
+    require(other.paper_alignment == PaperAlignment{}, "discarding alignment preferences left a changed anchor");
+}
 void tool_units() {
     StrokeOptions state;
     auto input = InputProfile::read({}, state);
@@ -521,6 +581,8 @@ int main(int argc, char** argv) {
         Temporary tmp;
         recent_paths(tmp.path);
         tool_units();
+        size_locks();
+        alignment_defaults();
         preview_filters();
         auto values = factory();
         if (argc == 4) {

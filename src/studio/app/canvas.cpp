@@ -160,7 +160,7 @@ std::vector<Reference> App::reference_targets() const {
     if (!id || project.blank() || light_hidden || motion)
         return {};
     if (in_light_page())
-        return project.paging_references(paper_owner().id, preferences_.table.initial);
+        return project.paging_references(paper_owner().id, preferences_.table.initial, light_registration());
     auto refs = project.references_for(id);
     if (auto previous = preferences_.held.find(SettingsArea::Light);
         previous != preferences_.held.end() && preferences_.table.automatic) {
@@ -181,8 +181,15 @@ std::vector<Reference> App::reference_targets() const {
         }
     }
     auto add = [&](std::optional<DrawingId> adjacent, unsigned opacity) {
-        if (adjacent && std::ranges::find(refs, *adjacent, &Reference::id) == refs.end())
-            refs.push_back({*adjacent, opacity, false});
+        if (adjacent && std::ranges::find(refs, *adjacent, &Reference::id) == refs.end()) {
+            auto& ref = refs.emplace_back(Reference{*adjacent, opacity, false});
+            const auto& page = project.active().document->data.base;
+            const auto& source = project.drawing(*adjacent).document->data.base;
+            auto offset = paper_offset(project.paper_alignment().light, page.width(), page.height(), source.width(),
+                                       source.height());
+            ref.pose.x = offset[0];
+            ref.pose.y = offset[1];
+        }
     };
     if (onion && !playing) {
         for (int step : onion_steps)
@@ -290,7 +297,16 @@ std::vector<ReferenceView> App::references() {
     const auto id = project.active_id();
     std::vector<ReferenceView> result;
     auto refs = reference_targets();
-    std::set<DrawingId> above;
+    auto align_track = [&](ReferenceView& view) {
+        if (!id || view.pixels.empty())
+            return;
+        const auto& page = project.active().document->data.base;
+        const auto offset = paper_offset(project.paper_alignment().track, page.width(), page.height(), view.width,
+                                         view.height);
+        view.offset_x = offset[0];
+        view.offset_y = offset[1];
+    };
+    std::set<ReferenceKey> above;
     if (id && !project.blank() && !light_hidden && !motion && !in_light_page()) {
         auto sheet = project.working_sheet();
         if (!sheet.visible || sheet.opacity != 100 || sheet.half) {
@@ -305,10 +321,12 @@ std::vector<ReferenceView> App::references() {
             const auto local = project.references(ReferenceScope::Drawing);
             for (std::size_t i = 0; i < sheet.above; ++i)
                 if (local[i].visible)
-                    above.insert(local[i].id);
+                    above.insert(local[i].key());
         }
     }
-    if (combined_canvas()) {
+    if (projected_canvas && project_to_canvas())
+        projected_references(result);
+    else if (combined_canvas()) {
         for (const auto& [source, style] : combined_exposures()) {
             ReferenceView view;
             if (source == id && !project.blank()) {
@@ -322,6 +340,7 @@ std::vector<ReferenceView> App::references() {
             }
             view.blend = ReferenceBlend::Under;
             view.track = style;
+            align_track(view);
             result.push_back(view);
         }
     } else
@@ -339,15 +358,17 @@ std::vector<ReferenceView> App::references() {
             view.options.monotone_color =
                 Pixel::rgba8(exposure.tint >> 16, (exposure.tint >> 8) & 255, exposure.tint & 255);
             view.blend = ReferenceBlend::Under;
+            align_track(view);
             result.push_back(view);
         }
-    if (auto bg = background_plate(); bg && std::ranges::find(refs, *bg, &Reference::id) == refs.end()) {
+    if (auto bg = background_plate(); bg && !projected_canvas && std::ranges::find(refs, *bg, &Reference::id) == refs.end()) {
         auto it = cache.find(*bg);
         if (it != cache.end() && it->second.picture && project.current(it->second.key)) {
             const auto& layer = it->second;
             ReferenceView view{int(layer.picture->width), int(layer.picture->height), layer.pixels, {}, layer.key};
             view.options.effective_opacity_percent = 100;
             view.blend = ReferenceBlend::Multiply;
+            align_track(view);
             result.push_back(view);
         }
     }
@@ -363,7 +384,7 @@ std::vector<ReferenceView> App::references() {
         if (free_transform && free_transform->includes(ref))
             continue;
         auto entry = cache.find(ref.id);
-        if (ref.id == id || entry == cache.end() || !entry->second.picture || !project.current(entry->second.key))
+        if ((ref.id == id && !in_light_page()) || entry == cache.end() || !entry->second.picture || !project.current(entry->second.key))
             continue;
         auto& c = entry->second;
         PreviewReferenceOptions opt;
@@ -380,7 +401,7 @@ std::vector<ReferenceView> App::references() {
             opt.mode = PreviewReferenceMode::Monotone;
             opt.monotone_color = Pixel::rgba8(ink >> 16, (ink >> 8) & 255, ink & 255);
         }
-        const auto on_top = above.contains(ref.id);
+        const auto on_top = above.contains(ref.key());
         const auto blend = ref.multiply.value_or(preferences_.table.multiply) ? ReferenceBlend::Multiply
                            : on_top                                           ? ReferenceBlend::Over
                                                                               : ReferenceBlend::Native;
@@ -431,16 +452,25 @@ PaperPlacement place_paper(ui::Rect view, int width, int height, double zoom, ui
     return {{center.x - w * .5f, center.y - h * .5f, w, h}, transform, scale};
 }
 void App::position_paper(ui::Rect viewport) {
+    projected_canvas.reset();
     const bool playback = motion && playing_picture && visible_motion_frame;
-    if (viewport.empty() || (!playback && (!project.active_id() || (project.blank() && other_exposures().empty() &&
-                                                                    !background_plate() && !media_underlay())))) {
+    const bool projected = !playback && project_to_canvas();
+    if (viewport.empty() || (!playback && (!project.active_id() ||
+            (!projected && project.blank() && other_exposures().empty() && !background_plate() && !media_underlay())))) {
         paper = {};
         return;
     }
     // Keep the table's viewport fixed even for a differently sized sheet.
     const auto* sheet = playback ? nullptr : &paper_owner();
-    const auto width = playback ? clip.width : sheet->document->data.base.width();
-    const auto height = playback ? clip.height : sheet->document->data.base.height();
+    if (projected) {
+        const auto& stage = display_stage();
+        const auto& source = sheet->document->data.base;
+        auto& shot = projected_canvas.emplace();
+        shot.space = *stage_listing().space;
+        shot.active = shot.space.sample(stage, stage.track(bank, timeline_row()), frame, source.width(), source.height());
+    }
+    const int width = playback ? clip.width : projected ? projected_canvas->space.width : sheet->document->data.base.width();
+    const int height = playback ? clip.height : projected ? projected_canvas->space.height : sheet->document->data.base.height();
     if (canvas_is_root) {
         const auto surface = scene().viewport();
         if (main_frame.window.empty())
@@ -448,18 +478,22 @@ void App::position_paper(ui::Rect viewport) {
         viewport = main_frame.mapped(surface, orientation_turns);
     }
     canvas_view = viewport;
+    if (!projected)
+        projected_sources.clear();
     const auto placed = place_paper(viewport, width, height, zoom, pan, angle, flip_x, flip_y, orientation_turns);
     paper = placed.paper;
     paper_transform = placed.transform;
     last_fit_scale = placed.fit_scale;
     const ui::Point center{paper.x + paper.w / 2, paper.y + paper.h / 2};
-    if (playback || sheet->id == project.active_id())
+    if (projected)
+        projected_canvas->view = placed;
+    if (playback || (!projected && sheet->id == project.active_id()))
         return;
 
     // This single map drives the full image, live ink, damage rectangles
     // and pointer unmapping. Keep zoom in paper.w so pen radii and snap
     // distances continue to be measured in the active cel's pixels.
-    const auto placement = project.paging_transform(sheet->id);
+    const auto placement = projected ? projected_canvas->active.placement() : project.paging_transform(sheet->id, light_registration());
     const auto& m = placement.m;
     if (m[6] || m[7] || m[8] <= 0)
         return;
@@ -548,7 +582,8 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     }
     const auto colors = ui::palette(scene().theme());
     const bool blank = project.blank();
-    if (!project.active_id() || (blank && other_exposures().empty() && !background_plate() && !media_underlay())) {
+    if (!project.active_id() ||
+        (blank && !project_to_canvas() && other_exposures().empty() && !background_plate() && !media_underlay())) {
         painter.text(
             viewport,
             project.active_id()
@@ -571,12 +606,16 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     // Present the previous complete exposure during an asynchronous jump.
     // Showing a new cel over the old footage, or a white sheet between the
     // two, both make flipping drawings unreliable.
-    if (!motion && !gesture && !helper_drag && assembled && assembled->width == unsigned(width) &&
+    if (!projected_canvas && !motion && !gesture && !helper_drag && assembled && assembled->width == unsigned(width) &&
         assembled->height == unsigned(height) && media_underlay() && video_frame &&
         matches_video(video_frame, video_frame->frame) && (waiting_drawing || !matches_video(video_frame, frame))) {
         painter.transformed_image(paper, assembled, paper_transform, {1, 1, 1, 1},
                                   !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest
                                                                            : ui::Sampling::Linear);
+        return;
+    }
+    if (waiting_drawing && projected_canvas) {
+        paint_projected_canvas(painter, references());
         return;
     }
     if (waiting_drawing) {
@@ -594,7 +633,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     const auto sample = !preferences_.canvas_antialias || s >= 1 ? ui::Sampling::Nearest : ui::Sampling::Linear;
     const bool flipping = paper_deck && paper_deck->slot.fan && !paper_deck->pages.empty() &&
                           paper_deck->slot.owner == current.id && paper_deck->serial == project_serial;
-    if (paper_transform.x.y == 0 && paper_transform.y.x == 0 && !flipping) {
+    if (!projected_canvas && paper_transform.x.y == 0 && paper_transform.y.x == 0 && !flipping) {
         // Leave a device pixel under the displayed sheet for fractional edge coverage.
         const auto edge = paper_transform.bounds(paper);
         const auto h = std::min(edge.h, 3.f + 1.f / painter.scale());
@@ -605,8 +644,8 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
     for (const auto& ref : refs)
         next.push_back({ref.owner, ref.options.effective_opacity_percent, ref.blend, ref.pose, ref.flip_x, ref.flip_y,
                         ref.high_quality, ref.options.mode, ref.options.monotone_color, ref.warp, ref.track,
-                        ref.options.see_through});
-    if (composition.sources != next) {
+                        ref.options.see_through, ref.offset_x, ref.offset_y});
+    if ((!projected_canvas || flipping) && composition.sources != next) {
         // Only an explicit visibility toggle admits a second image. The
         // ordered keys include the exact drawing revisions and transforms.
         // Timing, media, paper and rendering changes clear both entries.
@@ -651,7 +690,10 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         return;
     }
     auto filtered = filter_picture(current.id);
-    painter.transformed_image(paper, filtered ? filtered : assembled, paper_transform, {1, 1, 1, 1}, sample);
+    if (projected_canvas)
+        paint_projected_canvas(painter, refs);
+    if (!projected_canvas || filtered)
+        painter.transformed_image(paper, filtered ? filtered : assembled, paper_transform, {1, 1, 1, 1}, sample);
     if (blank) {
         if (free_transform && free_transform->placement)
             paint_transform(painter);
@@ -1104,6 +1146,10 @@ void App::pointer(const ui::Event& raw_event) {
         if (e.button == 2)
             navigation = Navigation::Pan;
         else if (effect == BrushSize && brush_width(effective_tool, scale) > 0) {
+            if (brush_size_locked(effective_tool)) {
+                message(tr("pen.sizeLocked"));
+                return;
+            }
             navigation = Navigation::Resize;
             start_width = preview_width = brush_width(effective_tool, scale);
             preview_brush_size();

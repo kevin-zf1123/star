@@ -87,6 +87,7 @@ struct Subtool {
     // Frozen registration, independent of the displayed name and shelf.
     std::shared_ptr<const Subtool> defaults;
     std::optional<bool> size_metric;
+    bool size_locked{};
     void register_defaults();
     void restore_defaults(const Subtool&);
     Tool shelf() const { return toolbox.value_or(tool); }
@@ -188,6 +189,9 @@ struct InputProfile {
     void select(std::string_view, StrokeOptions&);
     // Native tools without a registered slot keep their own override.
     std::map<Tool, bool> native_units;
+    std::set<Tool> native_size_locks;
+    bool size_locked(Tool group, std::string_view id = {}) const;
+    void set_size_locked(Tool group, bool locked, std::string_view id = {});
     std::optional<bool> size_unit(Tool, std::string_view id = {}) const;
     void contact(std::string_view, StrokeOptions&, std::optional<Tool> fallback = {}) const;
     void project(std::string_view, StrokeOptions&) const;
@@ -210,6 +214,7 @@ struct ToolSize {
     double* millimeters{};
     bool metric{};
     double max_px{200}, max_mm{20}, step_mm{.01};
+    bool locked{};
     explicit operator bool() const { return pixels && millimeters; }
     double value() const { return metric ? *millimeters : *pixels; }
     double maximum() const { return metric ? max_mm : max_px; }

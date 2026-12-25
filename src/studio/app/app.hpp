@@ -216,6 +216,7 @@ struct Preferences {
     bool paper_guides{true};
     HistoryOptions history;
     ReferenceControls reference_controls;
+    PaperAlignment paper_alignment;
     std::size_t modifier_scope{1};  // Open on the current tool until another scope is chosen.
     fs::path backup_folder;
     // Stylos VecselectType, point clipping or whole intersecting/contained lines.
@@ -428,6 +429,13 @@ struct ProjectSession {
     std::string work_notice;
     ui::Id work_view{};
     std::optional<ReadyMotion> warmed;
+    struct CanvasExposure {
+        std::size_t frame{};
+        FrameToken key;
+        MotionExposure layers;
+        ui::Picture image;
+    };
+    std::optional<CanvasExposure> canvas_exposure;
     // A single-exposure refill publishes into the existing playback store
     // and returns no replacement for the already active frame map.
     std::future<std::optional<ReadyMotion>> warming;
@@ -504,10 +512,10 @@ struct ProjectSession {
     std::set<DrawingId> closed_tabs;
     ReferenceScope selected_light{ReferenceScope::Drawing};
     bool all_opacity{};
-    using LightKey = std::pair<ReferenceScope, DrawingId>;
+    using LightKey = std::pair<ReferenceScope, ReferenceKey>;
     std::set<LightKey> checked_lights;
     DrawingId checked_owner{};
-    DrawingId reference_to_move{};
+    ReferenceKey reference_to_move{};
     double zoom{1};
     double last_fit_scale{};
     CanvasFrame main_frame;
@@ -1210,6 +1218,24 @@ struct App : ProjectSession {
     };
     std::optional<PlaybackPress> space_playback;
     ui::Affine paper_transform;
+    struct ProjectedCanvas {
+        ExposurePaper space;
+        PaperPlacement view;
+        StageSample active;
+    };
+    std::optional<ProjectedCanvas> projected_canvas;
+    bool project_to_canvas() const;
+    void update_canvas_exposure();
+    void projected_references(std::vector<ReferenceView>&) const;
+    struct ProjectedSource {
+        DrawingKey key;
+        PreviewReferenceMode mode{};
+        unsigned tint{};
+        ui::Picture texture;
+    };
+    std::map<DrawingId, ProjectedSource> projected_sources;
+    void paint_projected_canvas(ui::Painter&, std::span<const ReferenceView>);
+    void paint_camera_gate(ui::Painter&, const ExposurePaper&, PaperPlacement) const;
     std::optional<std::string> edit_draft;
     std::optional<DrawingId> paging_source, preview_source;
     std::optional<std::size_t> held_digit;
@@ -1535,13 +1561,13 @@ struct App : ProjectSession {
     std::map<ui::Id, std::function<std::size_t(ui::Point)>> table_gaps;
     std::deque<PendingPin> image_pins;
     std::future<ImagePin> pinning;
-    bool drag_reference(const ui::Event&, bool release, DrawingId, const BrowserItem* external = nullptr,
+    bool drag_reference(const ui::Event&, bool release, ReferenceKey, const BrowserItem* external = nullptr,
                         ui::Picture shown = {}, std::optional<ReferenceScope> origin = {},
                         std::shared_ptr<void> lease = {});
     std::optional<LightSlot> light_slot(ui::Point, ui::Id);
     bool accept_light_drop(const ui::DroppedFile&);
     void drop_picture(LightSlot, const BrowserItem&, ui::Picture, std::shared_ptr<void>);
-    void insert_film(const LightSlot&, DrawingId, std::optional<ReferenceScope>);
+    void insert_film(const LightSlot&, ReferenceKey, std::optional<ReferenceScope>);
     void deck_overlay(ui::Id);
     void paint_deck(ui::Painter&, ui::Rect);
     void close_deck(bool settle = false);
@@ -1574,12 +1600,13 @@ struct App : ProjectSession {
     void light_tint_dialog(ui::Rect);
     void preview_light_tint();
     void reference_color(Reference&) const;
-    void light_toolbar(ui::Rect);
+    float light_toolbar(ui::Rect);
     void light_table_panel(ui::Rect);
     void use_motion_cache();
     MotionFrames clip;
     std::vector<FrameToken> motion_keys;
-    std::vector<DrawingId> light_refs;
+    std::vector<ReferenceKey> light_refs;
+    std::uint32_t light_registration() const;
     std::size_t light_index{}, motion_scroll{};
     std::string motion_from, motion_to;
     unsigned active_modifiers{};
@@ -1658,6 +1685,10 @@ struct App : ProjectSession {
     double brush_width(Tool, double scale);
     std::string width_caption(Tool, double pixels, double scale);
     bool has_pen_arcs();
+    bool brush_size_locked(Tool) const;
+    ui::Widget size_lock_button(ui::Id, ui::Id, ui::Rect, std::string_view slot, int z = 0);
+    void size_slider(ui::Id, ui::Rect, double lo, double hi, double value, std::function<void(double)>);
+    ui::Rect arc_lock_bounds(ui::Id) const;
     void set_brush_width(Tool, double pixels, double scale);
     void pen_arcs(ui::Id, int& z);
     ui::Rect arc_bounds(ui::Id) const;
@@ -1787,7 +1818,8 @@ struct App : ProjectSession {
     bool placement_current(const PlacementEdit&) const;
     bool prepare_placement_preview(PlacementEdit&);
     void publish_placement();
-    void paint_placement(ui::Painter&, const ui::Picture&, const Homography&, float opacity, int width, int height);
+    void paint_placement(ui::Painter&, const ui::Picture&, const Homography&, float opacity, int width, int height,
+                         const PaperPlacement* space = nullptr);
     bool transform_current() const;
     void poll_transform();
     void accept_transform();
@@ -1863,6 +1895,7 @@ struct App : ProjectSession {
     bool modal_references{}, modal_previews{};
     std::future<Project> opening;
     CanvasTarget opening_target{CanvasTarget::Current};
+    std::uint64_t opening_owner{};
     Tool preferred_tool{Tool::Pen};
     std::size_t plugin_start{};
     ui::Id dynamic_id{};
@@ -2001,6 +2034,7 @@ struct App : ProjectSession {
         Homography warp{};
         std::optional<ExposureStyle> track;
         bool see_through{};
+        int offset_x{}, offset_y{};
         bool operator==(const CompositeSource&) const = default;
     };
     struct CanvasComposition {
@@ -2037,7 +2071,7 @@ struct App : ProjectSession {
     int run();
     void load(Project, bool recent_position = false);
     void open(fs::path, std::shared_ptr<void> lease = {}, CanvasTarget target = CanvasTarget::Current,
-              std::shared_ptr<StarPackage> member = {});
+              std::shared_ptr<StarPackage> member = {}, std::uint64_t owner = 0);
     void new_from_clipboard();
     void insert_picture_layer(DrawingId, const std::string&, const DocumentData&);
     void request(DrawingId, bool urgent, bool thumbnail_only = false);
@@ -2144,9 +2178,10 @@ struct App : ProjectSession {
     void label(ui::Id, ui::Id, ui::Rect, std::string, float size = 13, ui::Align align = ui::Align::Left);
     void button(ui::Id, ui::Id, ui::Rect, std::string, std::function<void()>, bool selected = false,
                 bool enabled = true, std::string tip = {});
-    void slider(ui::Id, ui::Id, ui::Rect, double lo, double hi, double value, std::function<void(double)>);
+    void slider(ui::Id, ui::Id, ui::Rect, double lo, double hi, double value, std::function<void(double)>,
+                bool enabled = true);
     void dropdown(ui::Id, ui::Id, ui::Rect, std::vector<std::string>, std::size_t, std::function<void(std::size_t)>,
-                  bool flip_choices = false);
+                  bool flip_choices = false, bool enabled = true);
     void timing_settings(ui::Rect);
     void time_grid(ui::Rect);
     bool panel_hand(unsigned modifiers) const;
@@ -2386,7 +2421,7 @@ struct App : ProjectSession {
     void media_tick();
     void apply_media(std::span<PreviewPixel>, Rect, std::span<const MediaClip> tracks);
     void apply_media(std::span<PreviewPixel> pixels, Rect region) { apply_media(pixels, region, preview_media()); }
-    void paint_footage(ui::Painter&, int width, int height);
+    void paint_footage(ui::Painter&, int width, int height, const ProjectedCanvas* workspace = nullptr);
     void motion_toggle();
     void start_clock();
     void pause_at(std::optional<std::size_t>);
@@ -2416,9 +2451,9 @@ struct App : ProjectSession {
     bool show_selection{true};
     struct Alignment {
         DrawingId target{};
-        std::array<DrawingId, 2> refs{};
+        std::array<ReferenceKey, 2> refs{};
         bool four{}, choosing{};
-        std::array<DrawingId, 2> chosen{};
+        std::array<ReferenceKey, 2> chosen{};
         bool ready() const { return !choosing && (!four || count == 4); }
         std::array<ContinuousViewPoint, 4> points{};
         std::array<ReferencePose, 2> poses{};
@@ -2440,6 +2475,10 @@ struct App : ProjectSession {
     std::optional<Alignment> alignment;
     void prepare_alignment();
     void alignment_settings(ui::Rect);
+    void apply_paper_alignment();
+    void anchor_grid(ui::Id first, ui::Id parent, ui::Rect, std::optional<PaperAnchor>, std::string_view,
+                     std::function<void(PaperAnchor)>);
+    void align_reference(PaperAnchor);
     void alignment_ratios(ui::Rect, bool quick);
     void alignment_choices(ui::Rect);
     void current_alignment(ui::Rect);
@@ -2448,7 +2487,7 @@ struct App : ProjectSession {
     void commit_alignment();
     void alignment_dialog(ui::Rect);
     void alignment_preview();
-    std::array<DrawingId, 2> alignment_pair() const;
+    std::array<ReferenceKey, 2> alignment_pair() const;
     std::optional<DrawingId> moving_reference;
     std::vector<Reference> drag_references;
     std::vector<Reference> reference_group() const;
@@ -2510,6 +2549,8 @@ enum : ui::Id {
     InspectorBody = 16,
     ToolsBody = 17,
     PropertyBody = 18,
+    SizeLock = 26818,
+    LibrarySizeLock = 26819,
     PropertyRoot = 19,
     Subview = 20,
     SubviewImage = 21,

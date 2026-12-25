@@ -203,6 +203,8 @@ float edge_fold(App& a, Id view, DropPose& pose, const OrbPlacement& orb, Clock:
         if (auto i = l.satellites.find(view);
             i != l.satellites.end() && pose.submerged < .28f && std::ranges::any_of(i->second, over))
             pose.stay_out = now + 240ms;
+        if (auto i = l.arc_locks.find(view); i != l.arc_locks.end() && pose.submerged < .28f && over(i->second))
+            pose.stay_out = now + 240ms;
         if (auto i = l.arcs.find(view); i != l.arcs.end() && pose.submerged < .28f && a.scene().contains(i->second) &&
                                         (a.scene().captured() == i->second || a.scene().hit(p) == i->second))
             pose.stay_out = now + 240ms;
@@ -245,6 +247,7 @@ bool App::edge_contact(const ui::Event& event) {
         }
         if ((l.handles.contains(view) && l.handles.at(view) == target) ||
             (l.arcs.contains(view) && l.arcs.at(view) == target) ||
+            (l.arc_locks.contains(view) && l.arc_locks.at(view) == target) ||
             (l.satellites.contains(view) &&
              std::ranges::find(l.satellites.at(view), target) != l.satellites.at(view).end()))
             return false;
@@ -855,6 +858,10 @@ void App::update_liquid(Clock::time_point now) {
                 scene().set_bounds(it->second, arc_bounds(view));
                 scene().invalidate(it->second);
             }
+            if (auto it = liquid.arc_locks.find(view); it != liquid.arc_locks.end() && scene().contains(it->second)) {
+                scene().set_visible(it->second, expand);
+                scene().set_bounds(it->second, arc_lock_bounds(view));
+            }
             if (auto it = liquid.satellites.find(view); it != liquid.satellites.end()) {
                 auto items = satellite_bounds(liquid.free, o, it->second.size(), pose.direction, &panels.layout, &liquid);
                 for (std::size_t i = 0; i < items.size(); ++i) {
@@ -1028,6 +1035,8 @@ void App::orb_input(Id view, Id id, const ui::Event& e) {
                 scene().set_bounds(it->second, arc_bounds(view));
                 scene().invalidate(it->second);
             }
+            if (auto it = liquid.arc_locks.find(view); it != liquid.arc_locks.end() && scene().contains(it->second))
+                scene().set_bounds(it->second, arc_lock_bounds(view));
             auto items = satellite_bounds(liquid.free, orb, liquid.satellites[view].size(), pose.direction, &desk, &liquid);
             for (std::size_t i = 0; i < items.size(); ++i)
                 scene().set_bounds(liquid.satellites[view][i], items[i]);
@@ -1338,8 +1347,6 @@ void App::place_compact_view(Id view, Box b, int z) {
                 : type == Panel::Tools                              ? ToolsBody
                                                                     : PanelScroll;
     const float pad = type == Panel::Timing ? 4 : 9;
-    put({body, frame, Kind::Group, {pad, pad, b.w - 2 * pad, b.h - 2 * pad}});
-    panel_contents(type, {0, 0, b.w - 2 * pad, b.h - 2 * pad});
     const auto& orb = panels.layout.orbs.at(view);
     bool left = orb.relative.x > .5f, above = orb.relative.y > .5f;
     if (type == Panel::Timing) {
@@ -1348,6 +1355,12 @@ void App::place_compact_view(Id view, Box b, int z) {
         else
             above = orb.edge == Edge::Below;
     }
+    // A docked timeline can put its triangular resize grip next to Play
+    // or More. Keep the entire control center outside that hit region.
+    const float reserve = type == Panel::Timing ? 13.f : 0.f;
+    const float inner = b.w - 2 * pad - reserve;
+    put({body, frame, Kind::Group, {pad + (left ? reserve : 0.f), pad, inner, b.h - 2 * pad}});
+    panel_contents(type, {0, 0, inner, b.h - 2 * pad});
     panel_sizer(view, frame, b, liquid.free, left, above);
     panels.building = 0;
 }
@@ -1651,6 +1664,8 @@ void App::liquid_workspace(Box screen) {
         }
         if (pose.submerged >= .25f || liquid.flights.contains(id)) {
             if (auto i = liquid.arcs.find(id); i != liquid.arcs.end())
+                scene().set_visible(i->second, false);
+            if (auto i = liquid.arc_locks.find(id); i != liquid.arc_locks.end())
                 scene().set_visible(i->second, false);
             if (auto i = liquid.satellites.find(id); i != liquid.satellites.end())
                 for (auto child : i->second)

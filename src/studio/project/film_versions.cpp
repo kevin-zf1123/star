@@ -274,7 +274,8 @@ std::string Project::new_correction(DrawingId owner, FilmStage stage) {
         item.bank = bank;
         item.position = last + 1;
         item.pending_registration = true;
-        local_[item.id].push_back({owner, 50, false, true, ReferenceScope::Drawing});
+        auto& ref = local_[item.id].emplace_back(Reference{owner, 50, false, true, ReferenceScope::Drawing});
+        ref.registration = allocate_registration();
         return bind_film(owner, item.id, stage);
     } catch (...) {
         local_.erase(item.id);

@@ -61,6 +61,42 @@ ReferenceControls App::reference_input() const {
     }
     return cfg;
 }
+void App::anchor_grid(Id first, Id parent, Rect box, std::optional<PaperAnchor> selected, std::string_view title,
+                      std::function<void(PaperAnchor)> choose) {
+    const float step = std::min(box.w, box.h) / 3;
+    for (unsigned i = 0; i < 9; ++i) {
+        const auto anchor = static_cast<PaperAnchor>(i);
+        const unsigned col = i % 3, row = i / 3;
+        Widget cell{first + i, parent, Kind::Button, {box.x + col * step, box.y + row * step, step, step}};
+        cell.tip = cell.accessible_name = std::string(title) + " · " + tr(anchor_names[i]);
+        cell.plain = true;
+        cell.selected = selected == anchor;
+        cell.radius = 6;
+        cell.paint = [this, row, col, on = cell.selected](ui::Painter& p, Rect b) {
+            const auto c = ui::palette(scene().theme());
+            const auto ink = on ? c.on_accent : c.ink;
+            const float x = b.x + b.w / 2, y = b.y + b.h / 2, r = b.w * .22f;
+            auto line = ink;
+            line.a = .55f;
+            if (col)
+                p.line({b.x, y}, {x - r, y}, line, 1);
+            if (col != 2)
+                p.line({x + r, y}, {b.x + b.w, y}, line, 1);
+            if (row)
+                p.line({x, b.y}, {x, y - r}, line, 1);
+            if (row != 2)
+                p.line({x, y + r}, {x, b.y + b.h}, line, 1);
+            p.box({x - r, y - r, r * 2, r * 2}, on ? ink : ui::Color{0, 0, 0, 0}, 2, ink, 1.5f);
+        };
+        cell.on_event = [choose, anchor](auto&, Id, const ui::Event& e) {
+            if (e.type == Input::Action)
+                choose(anchor);
+        };
+        if (parent == PropertyBody)
+            property_key("quickAlign");
+        put(std::move(cell));
+    }
+}
 void App::reference_options(float w, float& y) {
     const bool layer_mode = layer_move_tool();
     auto targets = placement_targets();
@@ -168,6 +204,19 @@ void App::reference_options(float w, float& y) {
             },
             i == 1 ? state->flip_horizontal : i == 2 && state->flip_vertical, true, 17);
     y += 35;
+    property_key("quickAlign", true, tr("placement.alignHint"));
+    const float side = std::min(w, 96.f);
+    if (w < 182) {
+        label(29550, PropertyBody, {left, y, w, 25}, tr("placement.quickAlign"), 12);
+        y += 25;
+    } else {
+        label(29550, PropertyBody, {left, y + side / 2 - 23, w - side - 3, 23}, tr("placement.quickAlign"), 12);
+        property_key("quickAlign");
+        label(29551, PropertyBody, {left, y + side / 2, w - side - 3, 23}, "100% · 0°", 11);
+    }
+    anchor_grid(29552, PropertyBody, {left + (w - side) * (w < 182 ? .5f : 1.f), y, side, side}, state->aligned_to,
+                tr("placement.alignHint"), [this](auto anchor) { align_reference(anchor); });
+    y += side + 6;
     const auto label_width = std::min(82.f, w * .40f);
     property_key("center");
     label(center_picker - 1, PropertyBody, {left, y, label_width, 30}, tr("placement.center"), 12);

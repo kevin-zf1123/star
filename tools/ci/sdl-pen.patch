@@ -545,7 +545,7 @@
  #include "../../core/android/SDL_android.h"
 
  #define ACTION_DOWN   0
-@@ -34,11 +36,14 @@
+@@ -34,16 +36,32 @@
  #define ACTION_HOVER_ENTER  9
  #define ACTION_HOVER_EXIT   10
 
@@ -555,13 +555,31 @@
      if (!window) {
          return;
      }
-+
+
 +    // STAR: all fields from one MotionEvent sample share one timestamp.
 +    const Uint64 timestamp = SDL_PenCounterNS(time_ns, SDL_GetTicksNS());
-
++
      // pointer index starts from zero.
      pen_id_in++;
-@@ -52,15 +57,17 @@
+
+     SDL_PenID pen = SDL_FindPenByHandle((void *) (size_t) pen_id_in);
++    // SDL keeps the tip bit across proximity changes. Android reuses
++    // pointer ids after a system gesture, sometimes without sending UP.
++    // Retire an interrupted contact without committing it as a stroke.
++    if (action == ACTION_CANCEL || (pen && (action == ACTION_DOWN || action == ACTION_POINTER_DOWN) &&
++                                    (SDL_GetPenStatus(pen, NULL, 0) & SDL_PEN_INPUT_DOWN))) {
++        if (pen) {
++            SDL_RemovePenDevice(timestamp, window, pen);
++            pen = 0;
++        }
++        if (action == ACTION_CANCEL) {
++            return;
++        }
++    }
+     if (!pen) {
+         // TODO: Query JNI for pen device info
+         SDL_PenInfo peninfo;
+@@ -52,15 +70,16 @@
          peninfo.num_buttons = 2;
          peninfo.subtype = SDL_PEN_TYPE_PEN;
          peninfo.device_type = device_type;
@@ -575,14 +593,13 @@
 
 -    SDL_SendPenMotion(0, pen, window, x, y);
 -    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, p);
-+    if (action != ACTION_CANCEL)
-+        STAR_PenBatch(window, pen, batch_size);
++    STAR_PenBatch(window, pen, batch_size);
 +    SDL_SendPenMotion(timestamp, pen, window, x, y);
 +    SDL_SendPenAxis(timestamp, pen, window, SDL_PEN_AXIS_PRESSURE, p);
      // TODO: add more axis
 
      SDL_PenInputFlags current = SDL_GetPenStatus(pen, NULL, 0);
-@@ -69,7 +76,7 @@
+@@ -69,7 +88,7 @@
          for (Uint8 i = 1; i <= 5; ++i) {
              Uint8 mask = (1 << i);
              if (diff & mask) {
@@ -591,7 +608,7 @@
              }
          }
      }
-@@ -78,22 +85,22 @@
+@@ -78,22 +97,21 @@
      // we don't compare tip flags above because MotionEvent.getButtonState doesn't return stylus tip/eraser state.
      switch (action) {
      case ACTION_HOVER_ENTER:
@@ -599,7 +616,7 @@
 +        SDL_SendPenProximity(timestamp, pen, window, true, true);
          break;
 
-     case ACTION_CANCEL:
+-    case ACTION_CANCEL:
      case ACTION_HOVER_EXIT:  // strictly speaking, this can mean both "proximity out" and "left the View" but close enough.
 -        SDL_SendPenProximity(0, pen, window, false, false);
 +        SDL_SendPenProximity(timestamp, pen, window, false, false);

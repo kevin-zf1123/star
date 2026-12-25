@@ -308,8 +308,17 @@ void App::initialize_window(ui::Window& win) {
         // when no editor control has focus after a layout change.
         if (shortcuts_open && key_capture(event))
             return true;
-        if (event.type == ui::Input::WindowBlur && liquid.picking)
-            toggle_auto_pick();
+        if (event.type == Input::WindowBlur || event.type == Input::WindowFocus) {
+            // The scene owns focus and pointer capture. Do not put a focus change
+            // behind deferred drawing work or give a modal picker a chance to eat it.
+            if (event.type == Input::WindowBlur) {
+                if (liquid.picking)
+                    toggle_auto_pick();
+                if (hover_picker)
+                    end_hover(false);
+            }
+            return false;
+        }
         if (hover_picker && event.device != ui::Device::Keyboard && hover_input(event))
             return true;
         if (alignment && event.type == ui::Input::KeyDown && event.key == ui::Key::Return && !scene().popup() &&
@@ -381,6 +390,7 @@ void App::load(Project incoming, bool recent_position) {
     std::size_t initial_track = 0, initial_frame = 0;
     auto initial_bank = ScoreBank::Derived;
     incoming.set_light_defaults(preferences_.table.through_on_flip, preferences_.onion_steps);
+    incoming.set_paper_alignment(preferences_.paper_alignment);
     incoming.set_original_opacity(preferences_.table.original_opacity());
     auto restored =
         recent_position && !opts.startup_check && opts.capture.empty() ? home.restore_drawing(incoming) : std::nullopt;
@@ -618,7 +628,8 @@ void App::load(Project incoming, bool recent_position) {
     remember_recent(true);
     rebuild = true;
 }
-void App::open(fs::path path, std::shared_ptr<void> lease, CanvasTarget target, std::shared_ptr<StarPackage> member) {
+void App::open(fs::path path, std::shared_ptr<void> lease, CanvasTarget target, std::shared_ptr<StarPackage> member,
+               std::uint64_t owner) {
     if (path.empty() || opening.valid())
         return;
     if (gesture || helper_drag || dragging || autosave.quit)
@@ -642,7 +653,11 @@ void App::open(fs::path path, std::shared_ptr<void> lease, CanvasTarget target, 
         pick_media(std::move(path));
         return;
     }
-    if (focus_existing(path, target)) {
+    std::optional<RootPicture> picture;
+    if (owner)
+        if (auto* host = session(owner))
+            picture = host->project.root_picture(path);
+    if (focus_existing(picture ? picture->source : path, target)) {
         home.visible = false;
         rebuild = true;
         return;
@@ -653,14 +668,15 @@ void App::open(fs::path path, std::shared_ptr<void> lease, CanvasTarget target, 
     playing = false;
     message(tr("app.opening_project"));
     opening_target = target;
+    opening_owner = picture ? owner : 0;
     opening = std::async(std::launch::async, [path = std::move(path), op = opts.open, lease = std::move(lease),
-                                              member = std::move(member)]() mutable {
+                                              member = std::move(member), picture = std::move(picture)]() mutable {
         std::error_code ec;
         const auto type = fs::status(path, ec);
         if (ec || (!fs::is_regular_file(type) && !fs::is_directory(type)))
             throw std::runtime_error("home.unavailable");
         op.allow_empty_folder = fs::is_directory(type);
-        auto document = Project::open(path, op);
+        auto document = picture ? Project::read_root_picture(*picture, op) : Project::open(path, op);
         if (member)
             document.bind_member(std::move(member));
         else if (lease)
@@ -940,6 +956,7 @@ void App::idle() {
         const auto creating = std::exchange(cut.creating, CutPage::None);
         const bool browser = std::exchange(return_to_browser, false);
         const auto target = std::exchange(opening_target, CanvasTarget::Current);
+        const auto owner = std::exchange(opening_owner, 0);
         const auto recent = std::exchange(home.relinking, {});
         try {
             auto incoming = opening.get();
@@ -955,6 +972,19 @@ void App::idle() {
             if (auto state = std::exchange(autosave.restoring, {})) {
                 load(std::move(incoming));
                 restore_view(std::move(*state));
+            } else if (owner && !incoming.sheet()) {
+                auto* host = session(owner);
+                if (!host)
+                    throw std::runtime_error("files.changed");
+                const auto id = host->project.attach_root_picture(std::move(incoming));
+                home.visible = false;
+                prepare_canvas(target);
+                focus_project(owner);
+                file_view.from_sheet = false;
+                file_view.open = xview.open = false;
+                closed_tabs.erase(id);
+                activate(id);
+                remember_document();
             } else {
                 // Create the destination only after a successful decode.
                 const bool first = !project_serial;
@@ -1051,10 +1081,12 @@ void App::idle() {
         layout();
     }
     if (!motion && !gesture && !dragging && !helper_drag && !opening.valid() && !scene().captured() && !rebuild &&
-        !opts.cache_bytes && opts.capture.empty() && !background_paused && preferences_.exposure_cache &&
-        project.sheet() && (scene().contains(Canvas) || xview.open)) {
+        project.sheet() && (scene().contains(Canvas) || xview.open) &&
+        (project_to_canvas() || (!opts.cache_bytes && opts.capture.empty() && !background_paused &&
+                                 preferences_.exposure_cache))) {
         try {
             prefetch_motion(false);
+            update_canvas_exposure();
         } catch (const std::exception& e) {
             exposure_error = tr(e.what());
         }

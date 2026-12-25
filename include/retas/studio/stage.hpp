@@ -100,6 +100,8 @@ struct StageSample {
     std::array<double, 6> inverse{1, 0, 0, 0, 1, 0};
     double opacity{1};
     std::array<int, 2> inset{};
+    // For a full-paper preview, letterbox insets are relative to this gate.
+    std::array<int, 4> gate{};
     Homography placement() const {
         Homography map;
         for (std::size_t i = 0; i < 6; ++i)

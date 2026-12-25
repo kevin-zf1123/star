@@ -23,6 +23,7 @@ struct StageDrop {
     bool edge() const { return kind == Before || kind == After; }
 };
 struct StageDisplay {
+    bool project_canvas{true};
     std::optional<std::set<StageId>> included, edit_included;
     auto& filter(bool edit) { return edit ? edit_included : included; }
     const auto& filter(bool edit) const { return edit ? edit_included : included; }
@@ -65,6 +66,7 @@ struct StageListing {
     std::set<StageId> paper, shown_paper;
     TrackMix appearances;
     std::vector<MediaClip> ordered_media;
+    std::optional<ExposurePaper> space;
     TimelineStage in_paint_order(bool front_first) const;
     bool matches(std::uint64_t id, std::uint64_t epoch, std::uint64_t revision, std::uint64_t movies,
                  std::uint64_t preview, std::size_t page, ScoreBank current, bool all) const {

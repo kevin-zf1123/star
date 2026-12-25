@@ -205,7 +205,7 @@ struct LiquidUI {
     }
     ui::Rect walls{};
     std::map<ui::Id, ui::Id> handles;
-    std::map<ui::Id, ui::Id> arcs;
+    std::map<ui::Id, ui::Id> arcs, arc_locks;
     std::optional<std::pair<ui::Id, unsigned>> adjusting;
     std::map<ui::Id, std::vector<ui::Id>> satellites;
     bool menu{}, settings{}, borderless{};

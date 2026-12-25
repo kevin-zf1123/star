@@ -53,6 +53,12 @@ void App::return_preview() {
     refresh();
     message(tr("shortcuts.returned_to") + project.active().name);
 }
+std::uint32_t App::light_registration() const {
+    const auto index = held_digit.value_or(light_index);
+    if (!in_light_page() || index >= light_refs.size() || light_refs[index].drawing != project.active_id())
+        return 0;
+    return light_refs[index].registration;
+}
 void App::light_page(std::size_t index, bool temporary) {
     if (!project.active_id() || project.blank() || gesture || helper_drag)
         return;
@@ -62,7 +68,7 @@ void App::light_page(std::size_t index, bool temporary) {
             if (ref.id != project.active_id()) {
                 if (preferences_.table.original && light_refs.size() > 1)
                     light_refs.push_back(project.active_id());
-                light_refs.push_back(ref.id);
+                light_refs.push_back(ref.key());
             }
     }
     if (index >= light_refs.size()) {
@@ -75,7 +81,7 @@ void App::light_page(std::size_t index, bool temporary) {
         held_digit = index;
     } else
         light_index = index;
-    activate_page(light_refs[index]);
+    activate_page(light_refs[index].drawing);
 }
 void App::cycle_reference(int step) {
     if (paging_source && !light_refs.empty()) {

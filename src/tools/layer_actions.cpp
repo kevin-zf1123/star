@@ -2,6 +2,7 @@
 #include "../document/layer_groups.hpp"
 #include <climits>
 #include "layer_actions.hpp"
+#include "layer_merge.hpp"
 #include "../canvas/layer_composite.hpp"
 #include "retas/layer_plane.hpp"
 #include <algorithm>
@@ -89,7 +90,13 @@ Layer flatten(const DocumentData& d, std::size_t first, std::size_t last) {
     auto result = make_layer(d.base, defaults);
     result.common.flags[2] = 1;
     result.appearance = prior.appearance;
+    result.common.runtime_identity = prior.common.runtime_identity;
     drop_mask(result.appearance);
+    // These effects are already present in the rendered pixels.
+    result.appearance.material.reset();
+    result.appearance.effects = {};
+    result.appearance.tone = {};
+    result.appearance.purpose = LayerAppearance::Purpose::Artwork;
     if (first == last)
         result.common.opacity = prior.common.opacity;
     else {
@@ -98,6 +105,7 @@ Layer flatten(const DocumentData& d, std::size_t first, std::size_t last) {
     }
     PreviewOptions preview;
     preview.drawing_vector_antialias = true;
+    preview.drawing_plane_inks = true;
     auto picture = PreviewScene(part, nullptr, {}, preview);
     auto& plane = result.planes.front();
     auto& image = *plane.raster;
@@ -151,6 +159,15 @@ std::optional<unsigned> plane_label(const Plane& p) {
                         ((p.common.color >> 40) & 255));
     return {};
 }
+const char* merge_down_label(const DocumentData& d) {
+    if (d.current_layer > 0 && std::size_t(d.current_layer) < d.layers.size()) {
+        const auto& lower = d.layers[d.current_layer - 1];
+        const auto& upper = d.layers[d.current_layer];
+        if ((upper.family == 0x22100000 || upper.family == 0x24400000) && (lower.family & 0x10000000))
+            return "layers.rasterizeDown";
+    }
+    return "layers.merge";
+}
 bool can_edit_layer(const Document& doc, LayerAction action) {
     const auto& d = doc.data;
     if (doc.has_floating_selection() || doc.has_floating_transform() || doc.has_text_preview() ||
@@ -178,10 +195,13 @@ bool can_edit_layer(const Document& doc, LayerAction action) {
         return a.mask && !a.mask_source && doc.region_selection.active();
     case ApplyMask:
         return a.mask && a.mask_enabled && !locked_child(l) && !a.lock_alpha && (raster_only(l) || can_collapse(d, l));
+    case MergePlaneDown:
+        return !d.unrestored_external_content && layer_merge::can_merge_plane(l);
     case MergeDown:
+        return layer_merge::mode(d) != layer_merge::Mode::Unsupported;
     case TransferDown:
-        return i && can_collapse(d, l) && can_collapse(d, d.layers[i - 1]) &&
-               l.appearance.group == d.layers[i - 1].appearance.group && (action != TransferDown || raster_only(l));
+        return raster_only(l) && layer_merge::mode(d) == layer_merge::Mode::Raster &&
+               d.layers[i - 1].family == 0x10000100;
     case GroupBlend:
     case GroupVisible:
     case GroupOpacity:
@@ -485,9 +505,9 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
                     value);
         return true;
     }
-    const bool reorder = action == MergeDown || action == TransferDown || action == ApplyMask;
+    const bool reorder = action == MergeDown || action == MergePlaneDown || action == TransferDown || action == ApplyMask;
     doc.transact(
-        "@layers.change",
+        action == MergePlaneDown ? "@layers.mergePlane" : action == MergeDown ? "@layers.merge" : "@layers.change",
         [&](DocumentData& d) {
             auto& l = d.layers[i];
             auto& a = l.appearance;
@@ -543,11 +563,19 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
             case GroupOpacity:
             case GroupVisible:
                 throw std::logic_error("layers.invalid_appearance");
+            case MergePlaneDown:
+                layer_merge::plane_down(l);
+                break;
             case TransferDown:
             case MergeDown: {
-                auto merged = flatten(d, i - 1, i);
+                auto& lower = d.layers.at(i - 1);
+                const auto mode = layer_merge::mode(d);
+                if (mode == layer_merge::Mode::Raster)
+                    lower = flatten(d, i - 1, i);
+                else
+                    layer_merge::layers_down(lower, l, mode);
                 if (action == TransferDown) {
-                    merged.common.flags[2] = 0;
+                    lower.common.flags[2] = 0;
                     auto& p = l.planes.front();
                     p.raster->tiles.clear();
                     p.ink.reset();
@@ -555,8 +583,13 @@ bool edit_layer(Document& doc, LayerAction action, std::uint32_t value) {
                 } else {
                     d.layers.erase(d.layers.begin() + i);
                     d.current_layer = int(i - 1);
+                    for (std::size_t j = 0; j < d.layers.size(); ++j)
+                        d.layers[j].common.flags[2] = int(j) == d.current_layer;
+                    for (auto& folder : d.groups)
+                        if (folder.gap > i)
+                            --folder.gap;
+                    folders::rebuild_effects(d);
                 }
-                d.layers[i - 1] = std::move(merged);
                 break;
             }
             }

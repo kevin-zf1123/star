@@ -28,6 +28,7 @@ struct PagerPage {
     std::optional<Placement> scope;
     std::optional<MotionTrack> restore_opened;
     bool select_group{};
+    std::uint32_t registration{};
 };
 struct PagerLane {
     FilmStage stage{};

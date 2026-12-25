@@ -827,6 +827,10 @@ bool attach_ink(DocumentData& data, std::span<const std::uint8_t> bytes) {
                 require(secondary.is_array() && secondary.size() == 4);
                 stroke->secondary = {secondary.at(0).get<std::uint16_t>(), secondary.at(1).get<std::uint16_t>(),
                                      secondary.at(2).get<std::uint16_t>(), secondary.at(3).get<std::uint16_t>()};
+            } else if (ink->vector && plane.common.flags[4]) {
+                // Dry samplers omit the second pigment. Fixed drawing planes
+                // still use the same ink for both ends of a material tip.
+                stroke->secondary = stroke->color;
             }
             const auto& b = s.at("clip");
             stroke->clip = {b.at(0).get<int>(), b.at(1).get<int>(), b.at(2).get<int>(), b.at(3).get<int>()};

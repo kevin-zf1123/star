@@ -223,7 +223,7 @@ void App::drawing_inspector(Box b, float& y) {
         button(
             dynamic_id++, InspectorBody, {12, y, w, 27}, draw.name + "  " + std::to_string(ref.opacity) + "%  ×",
             [this, ref] {
-                project.unreference(ref.id, ref.scope);
+                project.unreference(ref.key(), ref.scope);
                 rebuild = true;
             },
             false, true, tr("inspector.remove_reference"));
@@ -256,6 +256,7 @@ void App::swatches(float w, float& y) {
 void App::size_units(Tool group, float w, float& y) {
     const std::string key(keys.current(group));
     const auto setting = keys.size_unit(group);
+    const auto locked = keys.size_locked(group);
     property_key("pen.unit", true, "pen.unit_hint");
     const float pitch = (w + 4) / 3;
     for (int i = 0; i < 3; ++i) {
@@ -264,7 +265,7 @@ void App::size_units(Tool group, float w, float& y) {
             i == 2 ? 24892 : 24600 + i, PropertyBody, {12 + i * pitch, y, pitch - 4, 28},
             i == 2 ? tr("pen.inherit") : (i == 1 ? "mm" : "px"),
             [this, group, key, next] {
-                if (keys.current(group) != key || keys.size_unit(group) == next)
+                if (keys.current(group) != key || keys.size_locked(group) || keys.size_unit(group) == next)
                     return;
                 if (auto* slot = keys.edit_slot(key))
                     slot->size_metric = next;
@@ -276,7 +277,7 @@ void App::size_units(Tool group, float w, float& y) {
                 preview_brush_size();
                 save_correction_options();
             },
-            next == setting, true, tr(i == 2 ? "pen.inheritHint" : (i ? "pen.metric" : "pen.pixels")));
+            next == setting, !locked, tr(i == 2 ? "pen.inheritHint" : (i ? "pen.metric" : "pen.pixels")));
     }
     y += 34;
 }
@@ -400,8 +401,10 @@ void App::tool_options(Tool tool, float w, float& y) {
         y += 29;
     }
     auto size_field = [&](ToolSize size, ui::Id id, std::string caption) {
-        label(id, PropertyBody, {12, y, w - 68, 24}, caption + size.text());
+        label(id, PropertyBody, {12, y, w - 68, 26}, caption + size.text());
         auto change = [this, size, id, caption](double v) {
+            if (keys.size_locked(options.tool))
+                return;
             size.set(v);
             queue_input_settings();
             preview_brush_size();
@@ -409,10 +412,10 @@ void App::tool_options(Tool tool, float w, float& y) {
             sync_value(id + 1, size.value());
         };
         button(id + 10000, PropertyBody, {w - 52, y, 30, 24}, "−",
-               [this, size, change] { change(next_width(size, false)); });
+               [this, size, change] { change(next_width(size, false)); }, false, !size.locked);
         button(id + 11000, PropertyBody, {w - 20, y, 30, 24}, "+",
-               [this, size, change] { change(next_width(size, true)); });
-        slider(id + 1, PropertyBody, {12, y + 25, w, 24}, size.step(), size.maximum(), size.value(), change);
+               [this, size, change] { change(next_width(size, true)); }, false, !size.locked);
+        size_slider(id + 1, {12, y + 25, w, 24}, size.step(), size.maximum(), size.value(), change);
         y += 56;
     };
     property_group("shelf.render");

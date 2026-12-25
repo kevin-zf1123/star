@@ -64,6 +64,7 @@ add_library(retas_studio STATIC
   src/tools/vector/point_edit.cpp
   src/tools/vector/warp_curve.cpp
   src/tools/layer_actions.cpp
+  src/tools/layer_merge.cpp
   src/tools/layer_eraser.cpp
   src/tools/warp_stroke.cpp
   src/studio/render/warp_gpu.cpp
@@ -329,6 +330,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/cursor.cpp
   src/studio/app/paint_history.cpp
   src/studio/app/canvas.cpp
+  src/studio/app/canvas_exposure.cpp
   src/studio/app/display_layers.cpp
   src/studio/app/color_chart.cpp
   src/studio/app/batch_panel.cpp
@@ -393,8 +395,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.6.2" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "62" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.6.3" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "63" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

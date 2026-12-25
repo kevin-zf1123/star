@@ -61,19 +61,24 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
     };
     auto numeric = [&](Id id, const char* key, auto& field, double low, double high, int precision,
                        std::string unit = {}, bool enabled = true) {
+        const bool diameter = id == 24610 || id == 24650;
+        if (diameter && keys.size_locked(options.tool))
+            enabled = false;
         const float field_width = precision == 2 ? 65.f : 56.f;
         const float unit_width = unit.empty() ? 0.f : 25.f;
         const float value_x = left + w - field_width - unit_width;
         const float label_width = value_x - left - 4;
         const auto name = tr(key);
-        label(id, PropertyBody, {left, y, label_width, 25}, name, 12);
-        auto accept = [this, id, &field, low, high, precision](double value) {
+        label(id, PropertyBody, {left, y, label_width, diameter ? 26.f : 25.f}, name, 12);
+        auto accept = [this, id, &field, low, high, precision, diameter](double value) {
+            if (diameter && keys.size_locked(options.tool))
+                return;
             const auto steps = precision == 2 ? 100 : precision == 1 ? 10 : 1;
             auto accepted = std::round(std::clamp(value, low, high) * steps) / steps;
             field = static_cast<std::remove_reference_t<decltype(field)>>(accepted);
             sync_text(id + 2, number_text(accepted, precision));
             sync_value(id + 1, accepted);
-            if (id == 24610 || id == 24650)
+            if (diameter)
                 preview_brush_size();
             cursor_dirty = true;
         };
@@ -105,7 +110,7 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
         if (!unit.empty())
             label(id + 3, PropertyBody, {left + w - unit_width, y, unit_width, 25}, unit, 11, ui::Align::Center);
         const auto driver = join_control(id);
-        Widget slide{id + 1, PropertyBody, Kind::Slider, {left, y + 25, w - (driver ? 33.f : 0.f), 23}};
+        Widget slide{id + 1, PropertyBody, Kind::Slider, {left, y + 25, w - (driver || diameter ? 33.f : 0.f), 23}};
         slide.minimum = low;
         slide.maximum = high;
         slide.value = field;
@@ -121,7 +126,9 @@ void App::correction_options(Tool tool, float w, float& y, Subtool* slot) {
                 save();
         };
         put(std::move(slide));
-        y += 50;
+        if (diameter)
+            put(size_lock_button(SizeLock, PropertyBody, {left + w - 30, y + 27, 30, 26}, keys.current(options.tool)));
+        y += diameter ? 56 : 50;
         if (driver) {
             auto& pane = panels.layout.panels.at(panel);
             const auto key = 1u + unsigned(*driver);

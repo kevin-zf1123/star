@@ -32,9 +32,11 @@ enum class LayerAction {
     GroupBlend,
     GroupOpacity,
     GroupVisible,
+    MergePlaneDown,
     MergeDown,
     TransferDown
 };
+const char* merge_down_label(const DocumentData&);
 bool can_edit_layer(const Document&, LayerAction);
 bool edit_layer(Document&, LayerAction, std::uint32_t value = 0);
 bool set_layer_tone(Document&, ScreenTone);

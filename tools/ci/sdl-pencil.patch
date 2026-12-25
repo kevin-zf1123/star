@@ -45,7 +45,7 @@
 
      // zOffset is zero here; if you're here, you're touching.
      UIKit_HandlePenAxes(window, [pencil timestamp], 0.0f, &point, [pencil force], [pencil maximumPossibleForce], [pencil azimuthAngleInView:view], [pencil altitudeAngle], rollAngle);
-@@ -211,6 +212,31 @@
+@@ -211,6 +212,41 @@
      }
  }
 
@@ -54,9 +54,19 @@
 +// Predicted touches must never enter a saved stroke or an input-rate report.
 +void UIKit_HandlePencilBatch(SDL_uikitview *view, UITouch *touch, UIEvent *event, UITouchPhase phase)
 +{
++    SDL_Window *window = [view getSDLWindow];
++    // A system interruption ends the contact without an ink-producing Up.
++    // A fresh Began is also authoritative if UIKit omitted the cancellation.
++    if (apple_pencil_id && (phase == UITouchPhaseCancelled ||
++        (phase == UITouchPhaseBegan && (SDL_GetPenStatus(apple_pencil_id, NULL, 0) & SDL_PEN_INPUT_DOWN)))) {
++        SDL_RemovePenDevice(UIKit_GetEventTimestamp(touch.timestamp), window, apple_pencil_id);
++        apple_pencil_id = 0;
++    }
++    if (phase == UITouchPhaseCancelled) {
++        return;
++    }
 +    NSArray<UITouch *> *samples = [event coalescedTouchesForTouch:touch];
 +    const NSUInteger count = samples.count ? samples.count : 1;
-+    SDL_Window *window = [view getSDLWindow];
 +    const SDL_PenID pen = UIKit_AddPenIfNecesary(window);
 +    if (!pen) {
 +        return;
@@ -94,6 +104,15 @@
              if (touch.type == UITouchTypePencil) {
 -                [self pencilReleased:touch];
 +                UIKit_HandlePencilBatch(self, touch, event, UITouchPhaseEnded);
+                 continue;
+             }
+         }
+@@ -407,7 +407,7 @@
+ #if !defined(SDL_PLATFORM_TVOS)
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+-                [self pencilReleased:touch];
++                UIKit_HandlePencilBatch(self, touch, event, UITouchPhaseCancelled);
                  continue;
              }
          }

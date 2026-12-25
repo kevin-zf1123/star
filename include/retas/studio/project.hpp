@@ -4,6 +4,7 @@
 #include "stage.hpp"
 #include "review.hpp"
 #include "projection.hpp"
+#include "paper_anchor.hpp"
 #include "production.hpp"
 #include "retas/stylos_pen.hpp"
 #include "retas/pressure_setting.hpp"
@@ -52,12 +53,19 @@ struct FilmDisplay {
 };
 // An exposed scan retains its original CF06 identity. Its editable pixels
 // are saved separately, with the association in the project's metadata.
+struct ImportedAnimation;
+struct RootPicture {
+    std::filesystem::path source, working;
+};
 struct PictureEdit {
     std::filesystem::path file;
     std::shared_ptr<const Bytes> bytes;
     std::shared_ptr<const media::ClipLayout> layout;
     std::shared_ptr<const EncodedReference> scan;
     std::shared_ptr<const media::SpiderFile> spider;
+    // A root tab owns its original still-image metadata, independent of the
+    // host cut's paper, color profile, clock and animation timeline.
+    std::shared_ptr<const ImportedAnimation> still_properties;
 };
 struct Drawing {
     DrawingId id{};
@@ -85,6 +93,7 @@ struct Drawing {
     // Zero denotes the root. Empty means a normal registered film.
     std::optional<std::uint64_t> loose_parent{};
     std::shared_ptr<const PictureEdit> picture;
+    bool root_picture() const { return picture && picture->still_properties; }
 };
 // Film identity follows the actual drawing folder. A sheet column can be
 // renamed or can explicitly map one exposure to a different folder.
@@ -156,6 +165,16 @@ struct ReferencePose {
     ReferencePose inverse() const;
 };
 enum class ReferenceScope { Shared, Drawing };
+// DrawingId names the shared pixels. A nonzero registration addresses one
+// placement, even after rows have been reordered or moved to another table.
+// Passing only the drawing retains the first-match API for source navigation.
+struct ReferenceKey {
+    DrawingId drawing{};
+    std::uint32_t registration{};
+    constexpr ReferenceKey(DrawingId id = 0, std::uint32_t entry = 0) : drawing(id), registration(entry) {}
+    explicit operator bool() const { return drawing != 0; }
+    auto operator<=>(const ReferenceKey&) const = default;
+};
 struct Reference {
     DrawingId id{};
     unsigned opacity{};
@@ -173,6 +192,9 @@ struct Reference {
     bool follow_opacity_override{};
     // Unset follows the preference for newly registered light-table sheets.
     std::optional<bool> multiply;
+    std::uint32_t registration{};
+    ReferenceKey key() const { return {id, registration}; }
+    bool matches(ReferenceKey k) const { return id == k.drawing && (!k.registration || registration == k.registration); }
     Homography matrix() const { return pose.matrix() * warp; }
     Reference transformed(const Homography& delta) const;
     bool operator==(const Reference&) const = default;
@@ -544,7 +566,11 @@ class Project {
     std::optional<ClearedTables> cleared_tables_;
     unsigned table_opacity_{100};
     std::optional<unsigned> original_opacity_;
+    PaperAlignment paper_alignment_;
+    void align_new_reference(Reference&, DrawingId owner) const;
     std::uint64_t light_revision_{};
+    std::uint32_t next_registration_{1};
+    std::uint32_t allocate_registration();
     LightDisplay display_;
     struct LightPreview {
         LightDisplay before, preview;
@@ -559,7 +585,7 @@ class Project {
     void track_original(std::optional<DrawingId>);
     std::optional<DrawingId> resolve_binding(const Binding&) const;
     std::optional<DrawingId> registered_film(const Binding&) const;
-    Reference* find_reference(DrawingId, std::optional<ReferenceScope>);
+    Reference* find_reference(ReferenceKey, std::optional<ReferenceScope>);
     bool follow_{}, blank_{};
     static void prepare_drawing(DocumentData&);
     void append(DocumentData, std::filesystem::path, std::string name);
@@ -600,6 +626,9 @@ public:
     std::filesystem::path picture_target() const;
     bool edit_picture(DrawingId);
     bool edited_pictures() const;
+    std::optional<RootPicture> root_picture(const std::filesystem::path&) const;
+    static Project read_root_picture(const RootPicture&, OpenOptions, std::stop_token = {});
+    DrawingId attach_root_picture(Project&&);
     std::future<CutDelivery> publish_psd() const;
     bool folder_project() const { return packed() || (!root_.empty() && source_ == root_); }
     bool can_add_timeline() const { return sheet() || editable() || folder_project(); }
@@ -760,24 +789,24 @@ public:
     bool unlinked(ScoreBank, std::size_t track, std::size_t frame) const;
     void clear_mapping(ScoreBank, std::size_t track, std::size_t frame);
     bool seek(ScoreBank, std::size_t track, std::size_t frame);
-    void reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared);
+    std::vector<Reference> reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared);
     // Gap is measured before removing the source. Crossing to the shared
     // list turns a sheet-driven row into a fixed, explicitly registered one.
-    bool move_reference(DrawingId, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above = false);
+    bool move_reference(ReferenceKey, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above = false);
     WorkingSheet working_sheet(DrawingId owner = 0) const;
     bool set_working_sheet(DrawingId owner, WorkingSheet);
     std::vector<Reference> light_rows(ReferenceScope) const;
-    void unreference(DrawingId, std::optional<ReferenceScope> scope = {});
+    void unreference(ReferenceKey, std::optional<ReferenceScope> scope = {});
     std::vector<Reference> references(ReferenceScope) const;
-    bool set_reference_opacity(DrawingId, unsigned percent, std::optional<ReferenceScope> scope = {});
-    bool set_reference_visible(DrawingId, bool visible, ReferenceScope);
+    bool set_reference_opacity(ReferenceKey, unsigned percent, std::optional<ReferenceScope> scope = {});
+    bool set_reference_visible(ReferenceKey, bool visible, ReferenceScope);
     unsigned table_opacity() const { return table_opacity_; }
     bool table_opacity(unsigned);
-    std::optional<Reference> reference_info(DrawingId, std::optional<ReferenceScope> scope = {}) const;
+    std::optional<Reference> reference_info(ReferenceKey, std::optional<ReferenceScope> scope = {}) const;
     // Preflight all targets before publishing any member of a checked group.
     bool configure_references(std::span<const Reference>);
     bool configure_reference(const Reference&);
-    bool replace_reference(DrawingId from, DrawingId to, ReferenceScope);
+    bool replace_reference(ReferenceKey from, DrawingId to, ReferenceScope);
     void clear_references();
     bool has_light_tables() const;
     bool clear_all_references();
@@ -816,6 +845,9 @@ public:
     // Runtime preference for one original per drawing. Nullopt disables automatic
     // opacity on registration. It does not change the table-wide multiplier.
     void set_original_opacity(std::optional<unsigned> percent);
+    // Workspace defaults never rewrite registered light poses or timing data.
+    const PaperAlignment& paper_alignment() const { return paper_alignment_; }
+    void set_paper_alignment(PaperAlignment value) { paper_alignment_ = value; }
     void follow_original(bool);
     bool following() const { return follow_; }
     LightDisplay& light_display() { return display_; }
@@ -828,8 +860,9 @@ public:
     void set_light_defaults(bool show_all, const std::set<int>& steps);
     std::vector<Reference> references_for(DrawingId owner) const;
     // Active cel pixel edges to the starting sheet, even in single-sheet mode.
-    Homography paging_transform(DrawingId owner) const;
-    std::vector<Reference> paging_references(DrawingId owner, unsigned owner_opacity) const;
+    Homography paging_transform(DrawingId owner, std::uint32_t registration = 0) const;
+    std::vector<Reference> paging_references(DrawingId owner, unsigned owner_opacity,
+                                             std::uint32_t registration = 0) const;
     std::vector<Reference> references() const;
     // Serialize publication per destination. Finish on the editing thread.
     std::future<WrittenDrawing> save_async(DrawingId, const std::filesystem::path&,

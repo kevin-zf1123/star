@@ -68,9 +68,16 @@ void resample_exposure_window(std::span<const PreviewPixel> source, int sw, int 
     auto crop = [&] {
         if (!ix && !iy)
             return;
-        for (int y = 0; y < height; ++y) {
-            auto row = target.subspan(std::size_t(y) * width, width);
-            if (y < iy || y >= height - iy)
+        auto [left, top, w, h] = transform.gate;
+        if (!w && !h) {
+            w = width;
+            h = height;
+        }
+        if (left < 0 || top < 0 || w <= 0 || h <= 0 || left > width - w || top > height - h || ix > w || iy > h)
+            throw std::invalid_argument("stage.invalid");
+        for (int y = 0; y < h; ++y) {
+            auto row = target.subspan(std::size_t(top + y) * width + left, w);
+            if (y < iy || y >= h - iy)
                 std::ranges::fill(row, PreviewPixel{});
             else {
                 std::fill_n(row.begin(), ix, PreviewPixel{});

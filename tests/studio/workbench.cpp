@@ -4111,6 +4111,103 @@ struct Run {
         a.load(cut());
         layout();
     }
+    void camera_drawing() {
+        stage = "draw through a moving camera on the fixed workspace paper";
+        using enum StageAxis;
+        CutSpec spec;
+        spec.width = 320;
+        spec.height = 180;
+        spec.frames = 6;
+        spec.hold = 6;
+        spec.drawings = 1;
+        spec.vector = false;
+        auto cut = Project::create_cut(spec);
+        TimelineStage tree;
+        StageNode n;
+        n.title = "A";
+        const auto lane = tree.add(n);
+        auto lens = tree.group(std::array{lane}, "Camera", 160, 90);
+        auto& camera = *tree.find(lens);
+        camera.motion[PositionX].set({0, 110, Interpolation::Linear});
+        camera.motion[PositionX].set({5, 140, Interpolation::Linear});
+        camera.motion[PositionY].base = 80;
+        camera.motion[Scale].base = 50;
+        camera.motion[Angle].base = 90;
+        cut.set_stage(tree);
+        a.load(std::move(cut));
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.reset_view();
+        a.motion_selection = {};
+        a.select_tool(Tool::Brush);
+        a.options.brush.sampling_on = false;
+        a.options.brush.width_px = 5;
+        a.preferences_.all_tracks = true;
+        a.seek(0);
+        layout();
+        wait_for_drawings();
+        s().paint();
+        require(a.projected_canvas && a.projected_canvas->space.gate == Rect{80, 45, 160, 90},
+                "the camera replaced the full paper");
+        const auto begin = a.projected_canvas->view.paper;
+        const auto source = a.projected_canvas->active.placement().map({110, 80});
+        require(std::hypot(source.x - 160, source.y - 90) < .001, "first camera center did not reach the gate");
+        a.seek(5);
+        layout();
+        wait_for_drawings();
+        s().paint();
+        require(a.projected_canvas && a.projected_canvas->view.paper == begin &&
+                    a.projected_canvas->space.gate == Rect{80, 45, 160, 90},
+                "seeking an animated hold moved the logical paper or gate");
+        a.zoom = .85;
+        a.pan = {21, -12};
+        a.angle = -19;
+        s().invalidate(Canvas);
+        s().paint();
+        const auto view = a.projected_canvas->view;
+        auto position = [&](float x) {
+            const float unit = view.paper.w / 320;
+            return view.transform.map({view.paper.x + x * unit, view.paper.y + 90 * unit});
+        };
+        for (auto [event, x] : {std::pair{Input::Down, 140.f}, {Input::Move, 160.f}, {Input::Up, 180.f}})
+            pointer(event, Device::Pen, position(x), 33);
+        auto& doc = *a.project.active().document;
+        auto& pixels = *doc.data.active_plane()->raster;
+        require(doc.can_undo() && pixels.pixel(140, 76).a && pixels.pixel(140, 84).a && !pixels.pixel(160, 90).a,
+                "drawing used the camera or screen position as a source pixel");
+        wait_for_drawings();
+        a.prefetch_motion(false);
+        if (a.warming.valid())
+            a.warming.wait();
+        a.finish_exposures();
+        a.update_canvas_exposure();
+        require(a.canvas_exposure && a.canvas_exposure->image && a.canvas_exposure->image->width == 320,
+                "the stopped exposure did not reach the workspace");
+        auto stopped = a.canvas_exposure->key;
+        auto picture = a.canvas_exposure->image;
+        const auto& data = picture->rgba;
+        require(data[(90 * 320 + 160) * 4 + 3] != 0 && !data[(80 * 320 + 140) * 4 + 3],
+                "the stopped exposure did not project the stroke");
+        image("camera-workspace");
+        PlaybackLayers playback;
+        a.collect_playback_layers(playback, a.motion_selection, nullptr);
+        MoviePreferences opts;
+        opts.timeline = true;
+        opts.show_shadow = a.preferences_.motion_shadow;
+        auto job = MoviePlan::capture(a.project, playback.tracks, 5, 5, opts, a.frames, {}, playback.styles,
+                                      &a.display_stage());
+        require(job.keys.front() == stopped && job.artwork.result.paper == a.projected_canvas->space,
+                "export and stopped preview used different camera exposures");
+        a.motion_start(false);
+        wait_motion();
+        present_exposure(5);
+        require(a.playing_key == stopped && a.playing_picture->rgba == picture->rgba,
+                "playback and stopped preview did not share the same camera exposure");
+        a.motion_stop();
+        a.reset_view();
+        a.select_tool(Tool::Pen);
+        layout();
+    }
     void camera_controls() {
         a.set_timeline_edit(true);
         stage = "track grouping, camera handles, keyframe undo and preview filters";
@@ -4247,6 +4344,111 @@ struct Run {
         a.choose_layout(StudioLayout::standard());
         layout();
         wait_for_drawings();
+    }
+    void size_lock_and_focus() {
+        stage = "size locks in the properties panel and pen focus recovery";
+        a.set_compact(false);
+        a.hide_panels = false;
+        a.options = {};
+        a.keys = InputProfile::read({}, a.options);
+        for (const auto& preset : brush::builtins())
+            a.keys.add_brush(preset, a.options);
+        a.load(cut());
+        a.choose_tool(Tool::Pen, "pen/pressure");
+        StudioLayout desk;
+        const auto props = desk.make(Panel::Properties);
+        desk.dock.dock(props, ui::DockLayout::document, ui::DockEdge::Left, .24f);
+        a.choose_layout(std::move(desk));
+        layout();
+        wait_for_drawings();
+        auto ctl = [&](Id local) {
+            auto id = a.panels.control(props, local);
+            if (!id)
+                throw std::runtime_error("missing size control " + std::to_string(local));
+            return *id;
+        };
+        auto tap_lock = [&](Device device) {
+            const auto id = ctl(SizeLock);
+            const auto list = s().get(id).parent;
+            const auto viewport = s().bounds(list);
+            for (int i = 0; !viewport.contains(center(s().bounds(id))) && i < 40; ++i) {
+                ui::Event wheel{Input::Wheel, Device::Mouse};
+                wheel.position = center(viewport);
+                wheel.wheel.y = center(s().bounds(id)).y < viewport.y ? 1 : -1;
+                s().dispatch(wheel);
+            }
+            click(id, device);
+        };
+        const auto width = a.brush_width(Tool::Pen, 1);
+        require(a.options.pen.pressure && width > 0 && !s().get(ctl(SizeLock)).selected,
+                "pressure preset did not start unlocked");
+        const auto stale = s().get(ctl(147)).on_event;
+        tap_lock(Device::Mouse);
+        require(s().get(ctl(SizeLock)).selected && !s().get(ctl(147)).enabled && !s().get(ctl(10146)).enabled &&
+                    !s().get(ctl(11146)).enabled && !s().get(ctl(24601)).enabled && s().get(ctl(148)).enabled,
+                "size lock disabled unrelated settings or left a size entry enabled");
+        s().set_value(ctl(147), 77);
+        stale(s(), ctl(147), {Input::Change});
+        a.option_command("OPTION_LARGER");
+        a.set_brush_width(Tool::Pen, 80, 1);
+        require(a.brush_width(Tool::Pen, 1) == width && a.options.pen.pressure, "a locked pen changed size");
+        layout();
+        image("locked-pen");
+        auto& doc = *a.project.active().document;
+        auto area = a.paper;
+        auto p = P{area.x + .43f * area.w, area.y + .55f * area.h};
+        require(s().hit(p) == Canvas, "no paper for focus check");
+        const auto revision = doc.history_revision();
+        pointer(Input::Down, Device::Pen, p);
+        pointer(Input::Move, Device::Pen, {p.x + 20, p.y});
+        require(s().captured() == Canvas, "pen did not capture the canvas");
+        s().dispatch({Input::WindowBlur});
+        s().dispatch({Input::WindowFocus});
+        require(!s().contacts_active() && !a.gesture && !a.dragging && doc.history_revision() == revision,
+                "focus change stranded an interrupted pen contact");
+        tap_lock(Device::Touch);
+        require(!a.keys.size_locked(Tool::Pen), "a touch control was blocked after a pen interruption");
+        tap_lock(Device::Pen);
+        require(a.keys.size_locked(Tool::Pen), "a pen could not use the panel after activation");
+        stroke(Device::Pen, .45f);
+        wait_for_drawings();
+        const auto& layer = doc.data.layers.at(doc.data.current_layer);
+        auto lines = brush::drawing_strokes(layer, layer.current_plane);
+        require(doc.history_revision() == revision + 1 && !lines.empty() &&
+                    std::ranges::any_of(lines.back().spans, [](const auto& span) { return !span.fixed_width; }),
+                "locking the pen size disabled pressure or lost the first new stroke");
+        a.choose_tool(Tool::Pen, "pen/thin");
+        layout();
+        const auto thin = a.brush_width(Tool::Pen, 1);
+        a.option_command("OPTION_LARGER");
+        require(!a.keys.size_locked(Tool::Pen) && a.brush_width(Tool::Pen, 1) > thin,
+                "a sibling pen inherited the lock");
+        a.choose_tool(Tool::Pen, "pen/pressure");
+        layout();
+        require(a.brush_width(Tool::Pen, 1) == width && a.keys.size_locked(Tool::Pen), "lost the pen's size lock");
+        tap_lock(Device::Pen);
+        a.option_command("OPTION_SMALLER");
+        require(a.brush_width(Tool::Pen, 1) < width, "unlocked pen no longer accepts size keys");
+        a.choose_tool(Tool::Ink, "ink-pen");
+        layout();
+        const auto material = a.brush_width(Tool::Ink, 1);
+        tap_lock(Device::Mouse);
+        constexpr auto base = Id{1} << 43;
+        require(!s().get(ctl(base + 3)).enabled && !s().get(ctl(base + 4)).enabled,
+                "material pen size entry remained enabled");
+        a.option_command("OPTION_SMALLER");
+        a.set_brush_width(Tool::Ink, 55, 1);
+        require(a.brush_width(Tool::Ink, 1) == material, "locked material changed through shortcuts");
+        image("locked-material");
+        tap_lock(Device::Mouse);
+        a.select_tool(Tool::Liquify);
+        layout();
+        const auto radius = a.brush_width(Tool::Liquify, 1);
+        tap_lock(Device::Touch);
+        a.option_command("OPTION_LARGER");
+        require(!s().get(ctl(25492)).enabled && a.brush_width(Tool::Liquify, 1) == radius,
+                "liquify lock missed the process slider or size shortcut");
+        tap_lock(Device::Touch);
     }
     void interactive_controls() {
         stage = "live layer transparency, stable visibility and one-click shadow";
@@ -4449,13 +4651,25 @@ struct Run {
             pointer(Input::Down, Device::Touch, knob);
             pointer(Input::Up, Device::Touch, knob);
             require(a.width_caption(t, a.brush_width(t, 1), 1).ends_with(" mm"), "mobile drag changed width unit");
+            const auto previous = a.brush_width(t, 1);
+            click(a.liquid.arc_locks.at(host), Device::Touch);
+            require(a.keys.size_locked(t) && s().get(a.liquid.arc_locks.at(host)).selected,
+                    "the compact size lock did not latch");
+            const auto end = a.arc_point(host, 0, .9);
+            pointer(Input::Down, Device::Pen, end);
+            pointer(Input::Up, Device::Pen, end);
+            a.option_command("OPTION_LARGER");
+            require(a.brush_width(t, 1) == previous, "a locked compact size changed");
             if (t == Tool::Liquify) {
+                image("locked-arcs");
                 knob = a.arc_point(host, 1, .56);
                 pointer(Input::Down, Device::Touch, knob);
                 pointer(Input::Up, Device::Touch, knob);
                 require(std::abs(int(a.keys.slot(a.keys.current(t))->options.process.strength) - 56) < 2,
                         "liquify outer arc did not change power");
             }
+            click(a.liquid.arc_locks.at(host), Device::Pen);
+            require(!a.keys.size_locked(t), "compact size did not unlock");
         }
         a.select_tool(Tool::Pen);
         layout();
@@ -5755,8 +5969,15 @@ struct Run {
         image("split-light");
         auto page = s().bounds(Canvas);
         auto front = P{page.x + page.w * .6f, page.y + page.h * .92f};
+        const auto prior_placement = *a.project.reference_info(second, local);
         drag(1, front, CanvasView);
-        require(a.project.active_id() == owner && scoped(local, second) && scoped(shared, third) &&
+        const auto duplicates = a.project.references(local);
+        require(std::ranges::count(duplicates, second, &Reference::id) == 2 && a.selected_reference() &&
+                    a.selected_reference()->key() != prior_placement.key() &&
+                    a.project.reference_info(prior_placement.key(), local) == prior_placement,
+                "repeated film drop moved the original placement");
+        const auto repeated_placement = *a.selected_reference();
+        require(repeated_placement.id == second && a.project.active_id() == owner && scoped(local, second) && scoped(shared, third) &&
                     first == a.project.drawing(owner).document,
                 "canvas drop switched the active drawing");
         drag(0, center(page), CanvasView, Device::Touch);
@@ -5783,7 +6004,7 @@ struct Run {
         require(a.project.sheet()->data().derived_layers == before.derived_layers, "timeline drop undo failed");
         a.seek(0);
         layout();
-        auto selected = *a.project.reference_info(second, local);
+        auto selected = *a.project.reference_info(prior_placement.key(), local);
         selected.pose = {.75, .125, 10, -14};
         selected.flip_x = true;
         a.project.configure_reference(selected);
@@ -5794,12 +6015,15 @@ struct Run {
         auto loaded = SessionArchive::read(path);
         auto& project = loaded.project;
         project.seek(animation, 0, 0);
-        require(project.references(local).size() == 2 && project.references(shared).size() == 1 &&
-                    project.references(local).front().id == project.drawings()[1].id,
+        const auto staged = project.references(local);
+        const auto restored = project.reference_info({project.drawings()[1].id, selected.registration}, local);
+        const auto other = project.reference_info({project.drawings()[1].id, repeated_placement.registration}, local);
+        require(staged.size() == 3 && project.references(shared).size() == 1 && restored && other &&
+                    std::ranges::count(staged, project.drawings()[1].id, &Reference::id) == 2,
                 "lost scoped light references on recovery");
-        require(project.table_opacity() == 53 && project.references(local).front().pose == selected.pose &&
-                    project.references(local).front().flip_x && project.references(local).front().tint == 0x4cd079 &&
-                    project.references(local).front().mode == PreviewReferenceMode::Halftone,
+        require(project.table_opacity() == 53 && restored->pose == selected.pose && restored->flip_x &&
+                    restored->tint == 0x4cd079 && restored->mode == PreviewReferenceMode::Halftone &&
+                    other->pose == repeated_placement.pose && !other->flip_x && other->mode == repeated_placement.mode,
                 "lost light-table transforms or tint");
         a.remove_light(true);
         layout();
@@ -8213,6 +8437,8 @@ struct Run {
         source.finish_cut(source.publish_cut(folder, animation, true).get());
         (void)source.publish_clip(folder / "Board.clip", animation, false).get();
         auto page = make_document(64, 40);
+        auto still = Project::picture(page, "Still", false);
+        (void)still.publish_clip(folder / "Still.clip", animation, false).get();
         auto codecs = default_batch_image_codecs();
         const auto* jpeg = codecs.find("jpg");
         require(jpeg && jpeg->encode, "missing JPEG encoder");
@@ -8261,21 +8487,22 @@ struct Run {
             auto box = s().bounds(a.panels.control(film, ThumbStart).value());
             P hit{box.x + 97 + 94 * float(picture - loose->files.begin()), box.y + 30};
             press_at(hit);
-            require(a.opening.valid(), "clicking a loose photo did not open a separate drawing");
+            require(a.opening.valid(), "clicking a loose photo did not request a decode");
             a.opening.wait();
             a.idle();
             layout();
-            require(a.project_serial != original && a.project.editable() && !a.project.sheet(),
-                    "root photo unexpectedly became a timing sheet");
-            a.close_session();
-            a.focus_project(original);
+            require(a.project_serial == original && a.project.editable() && a.project.sheet() && a.unbound &&
+                        a.project.active().root_picture() && a.project.active().name == "Cover.JPG",
+                    "opening a root image replaced the cut or registered a track");
+            const auto photo = a.project.active_id();
+            a.activate(id);
             a.choose_layout(StudioLayout::standard());
             layout();
-            require(a.project.drawings().size() == original_count && a.project.stage() == original_stage &&
+            require(a.project.drawings().size() == original_count + 1 && a.project.stage() == original_stage &&
                         encode_score(a.project.sheet()->data()) == original_score,
                     "browsing a root image changed registrations or exposures");
             click(FileMode);
-            for (auto file : {"Cover.JPG", "Sketch.psd", "Board.clip"}) {
+            for (auto file : {"Cover.JPG", "Sketch.psd", "Still.clip", "Board.clip"}) {
                 const auto name = fs::path(file);
                 stage = "double-click " + utf8(path.filename() / name);
                 for (unsigned i = 0; i < 4 && (a.file_view.scan.valid() || a.file_view.dirty); ++i) {
@@ -8306,23 +8533,26 @@ struct Run {
                         require(!a.opening.valid() && a.file_view.selected == name, "single tap opened the file");
                     }
                 }
-                require(a.opening.valid(), "root double-click did not dispatch an open");
-                a.opening.wait();
-                a.idle();
+                if (a.opening.valid()) {
+                    a.opening.wait();
+                    a.idle();
+                }
                 layout();
-                if (a.project_serial == original)
-                    throw std::runtime_error("Root file failed to open: " + a.status);
                 wait_for_drawings();
                 require(!a.file_view.open && a.project.editable(), "root file was not editable in main canvas");
                 const bool clip = name.extension() == ".clip", layered = name.extension() == ".psd";
-                if (clip)
-                    require(a.project.clip_file() && a.project.sheet() && a.project.frame_count() == 93,
-                            "CLIP lost its timeline");
+                const bool timeline = name == "Board.clip";
+                if (timeline)
+                    require(a.project_serial != original && a.project.clip_file() && a.project.sheet() &&
+                                a.project.frame_count() == 93, "CLIP lost its independent timeline");
                 else {
                     const auto& data = a.project.active().document->data;
-                    require(!a.project.sheet() && data.active_plane()->raster &&
-                                data.active_plane()->raster->depth == 32 && data.base.width() == (layered ? 16 : 64),
-                            "root image decoded incorrectly");
+                    require(a.project_serial == original && a.project.sheet() && a.unbound &&
+                                a.project.active().root_picture() && a.project.active().document->path.filename() == name &&
+                                data.active_plane()->raster && data.active_plane()->raster->depth == 32 &&
+                                data.base.width() == (layered ? 16 : 64), "wrong root image or project");
+                    if (name == "Cover.JPG")
+                        require(a.project.active_id() == photo, "file browser reopened a second copy of the tab");
                 }
                 auto host = a.session(original)->project.root();
                 auto target = host / (clip || layered ? name : fs::path("Cover.spider"));
@@ -8336,24 +8566,27 @@ struct Run {
                         "pen could not mark a root image in its default workspace");
                 auto expected = render_retas_image_base(doc.data, 32);
                 if (packed) {
-                    // Restore with the child first as well as with the parent
-                    // open. The previous extraction tree must not be reused.
                     const auto session_file = tmp / "root-views.msgpack";
-                    std::vector<SessionMember> group{{std::string(32, 'a'), &a.project, {}},
-                                                     {std::string(32, 'b'), &a.session(original)->project, {}}};
-                    auto checkpoint =
-                        SessionArchive::save_group(std::move(group), session_file, false, {}, false).get();
+                    std::vector<SessionMember> group{{std::string(32, 'a'), &a.project, {}}};
+                    if (timeline)
+                        group.push_back({std::string(32, 'b'), &a.session(original)->project, {}});
+                    auto checkpoint = SessionArchive::save_group(std::move(group), session_file, false, {}, false).get();
                     require(checkpoint.published && checkpoint.error.empty(), "unable to checkpoint ZIP artwork");
                     auto session = SessionArchive::read(session_file, a.opts.open);
-                    const auto& resumed = session.project;
-                    require(!session.partial && session.others.size() == 1 && resumed.package_member() &&
-                                resumed.editable() && session.others[0].project.root() != host &&
-                                (clip ? resumed.source_path() : resumed.import_origin()) ==
-                                    session.others[0].project.root() / name,
-                            "session restored a private ZIP path or opened two copies of the same package");
-                    if (!clip)
-                        require(resumed.picture_target().filename() == target.filename(),
-                                "resumed PSD or photo forgot its native save target");
+                    auto& resumed = session.project;
+                    require(session.active != 0, "missing saved drawing selection");
+                    resumed.activate(session.active);
+                    if (timeline)
+                        require(!session.partial && session.others.size() == 1 && resumed.package_member() &&
+                                    resumed.editable() && session.others[0].project.root() != host &&
+                                    resumed.source_path() == session.others[0].project.root() / name,
+                                "session lost a separate CLIP member");
+                    else
+                        require(!session.partial && session.others.empty() && resumed.packed() &&
+                                    resumed.root() != host && resumed.editable() && resumed.active().root_picture() &&
+                                    resumed.active().document->modified() && resumed.active().document->path == resumed.root() / name &&
+                                    resumed.active().picture->file == resumed.root() / target.filename(),
+                                "restoring a root image lost its project, pending edit or save target");
                 }
                 a.save(false);
                 if (a.cut.job.valid()) {
@@ -8374,7 +8607,7 @@ struct Run {
                     require(read_file(location / name) != old, "did not update the original layered document");
                 auto copy = Project::open(location / target.filename(), a.opts.open);
                 require(copy.editable() && (layered || (clip ? copy.clip_file() : copy.spider_file())) &&
-                            (clip == bool(copy.sheet())),
+                            (timeline == bool(copy.sheet())),
                         "saved image could not be edited after reopening");
                 const auto actual = render_retas_image_base(copy.active().document->data, 32);
                 require(actual.width == expected.width && actual.height == expected.height &&
@@ -8385,11 +8618,34 @@ struct Run {
                     require(std::ranges::find(a.session(original)->project.image_files(), target) !=
                                 a.session(original)->project.image_files().end(),
                             "parent gallery did not discover the newly saved Spider file");
-                a.close_session();
-                a.focus_project(original);
+                if (!timeline) {
+                    auto reopened = Project::open(path, a.opts.open);
+                    const auto info = reopened.root_picture(reopened.root() / name);
+                    require(info && info->working.filename() == target.filename(), "lost the root image association");
+                    auto reopened_id = reopened.attach_root_picture(Project::read_root_picture(*info, a.opts.open));
+                    auto& item = reopened.drawing(reopened_id);
+                    const auto restored = render_retas_image_base(item.document->data, 32);
+                    require(item.root_picture() && !item.registration && !item.bank && item.track.empty() &&
+                                restored.same_pixels(actual) && encode_score(reopened.sheet()->data()) == original_score,
+                            "reopening the original path lost edits or registered a new track");
+                }
+                if (timeline) {
+                    a.close_session();
+                    a.focus_project(original);
+                } else {
+                    require(encode_score(a.project.sheet()->data()) == original_score && a.project.stage() == original_stage,
+                            "editing loose artwork added an exposure or a track");
+                    auto saved = a.project.active_id();
+                    a.activate(id);
+                    a.open_canvas({utf8(name), "project", target, 0, 0, {}, {}, original}, CanvasTarget::Main);
+                    require(a.project.active_id() == saved && !a.opening.valid() &&
+                                a.project.active().document->can_undo(), "reopening the image discarded its undo history");
+                    a.activate(id);
+                    a.show_files(true);
+                }
                 layout();
                 require(a.project_serial == original && a.project.active_id() == id && a.file_view.open,
-                        "closing the child did not return to the original file manager");
+                        "could not get back to the original file manager");
             }
             click(FileMode);
         }
@@ -8539,11 +8795,11 @@ struct Run {
         a.idle();
         layout();
         wait_for_drawings();
-        require(a.project_serial != serial_before && a.project.editable() && !a.file_view.open &&
-                    a.project.active().document->data.active_plane()->raster->pixel(20, 3) == Pixel::rgba8(255, 82, 61),
+        require(a.project_serial == serial_before && a.project.editable() && a.unbound && !a.file_view.open &&
+                    a.project.active().root_picture() && a.project.active().document->data.active_plane()->raster->pixel(20, 3) == Pixel::rgba8(255, 82, 61),
                 "root image did not open as editable RGB art");
-        a.close_session();
-        a.focus_project(serial_before);
+        a.activate(id);
+        a.show_files(true);
         layout();
         settle();
         require(a.project_serial == serial_before && a.file_view.open && a.project.key(selected) == selection,
@@ -11827,7 +12083,7 @@ struct Run {
         pick(15804, 1);
         image("align-pair");
         click(15812);
-        require(a.alignment && a.alignment->refs == std::array{first, extra[0]}, "wrong light table selection");
+        require(a.alignment && a.alignment->refs[0].drawing == first && a.alignment->refs[1].drawing == extra[0], "wrong light table selection");
         click(15816);
         require(!a.alignment && a.project.references().size() == 3 && a.project.reference_info(last)->pose.y == -4 &&
                     a.project.current(before),
@@ -12050,6 +12306,84 @@ struct Run {
         require(data.layers.at(data.current_layer).common.color == 0xffffffffffffcb20ull &&
                     data.layers.at(data.current_layer).common.flags[4],
                 "native DGA lost paper enable or color");
+    }
+    void plane_context_menu() {
+        stage = "delete exactly the plane under a secondary click";
+        a.set_compact(false);
+        a.load(cut());
+        StudioLayout layout_only;
+        const auto layers = layout_only.make(Panel::Layers);
+        layout_only.dock.dock(layers, ui::DockLayout::document, ui::DockEdge::Right, .29f);
+        a.choose_layout(std::move(layout_only));
+        layout();
+        wait_for_drawings();
+        auto& doc = *a.project.active().document;
+        auto& data = doc.data;
+        const auto owner = std::size_t(data.current_layer);
+        const auto count = data.layers.at(owner).planes.size();
+        const auto previous = data.active_plane()->common.runtime_identity;
+        auto open_menu = [&](std::size_t index, const char* key = "layers.deletePlane") {
+            const auto name = std::string_view(key) == "layers.merge"
+                                  ? a.layer_title(index)
+                                  : std::to_string(owner + 1) + "." + std::to_string(index + 1) + "  ";
+            Id target{};
+            for (auto [_, id] : a.panels.controls.at(layers))
+                if (s().contains(id) && s().get(id).context_menu && s().get(id).accessible_name.starts_with(name))
+                    target = id;
+            require(target != 0, "plane context menu has no row");
+            auto point = center(s().bounds(target));
+            require(s().hit(point) == target, "plane row blocked");
+            ui::Event e{Input::Down, Device::Mouse, 51};
+            e.button = 3;
+            e.position = point;
+            s().dispatch(e);
+            auto paint = s().paint();
+            auto option = std::ranges::find(paint.draws, tr(key), &ui::Draw::text);
+            require(s().popup() == target && option != paint.draws.end(), "missing plane or layer action");
+            return center(option->rect);
+        };
+        const auto index = data.layers.at(owner).current_plane == int(count - 1) ? count - 2 : count - 1;
+        const auto chosen = data.layers.at(owner).planes.at(index).common.runtime_identity;
+        auto remove = open_menu(index);
+        require(data.active_plane()->common.runtime_identity == chosen, "secondary click kept a different target");
+        press_at(remove);
+        layout();
+        auto has = [&](auto id) {
+            return std::ranges::any_of(data.layers.at(owner).planes, [id](const auto& p) {
+                return p.common.runtime_identity == id;
+            });
+        };
+        require(!has(chosen) && has(previous) && data.layers.at(owner).planes.size() == count - 1,
+                "secondary click removed the wrong plane");
+        require(a.command(RETAS_UNDO) == RETAS_OK && has(chosen) && has(previous), "undo lost the deleted plane");
+        data.layers.at(owner).planes.at(index).common.flags[0] = true;
+        layout();
+        press_at(open_menu(index));
+        s().dismiss();
+        require(has(chosen) && data.layers.at(owner).planes.size() == count, "deleted a locked plane");
+        data.layers.at(owner).planes.at(index).common.flags[0] = false;
+        stage = "merge the clicked plane or layer into the row below";
+        layout();
+        const auto lower = data.layers.at(owner).planes.at(count - 2).common.runtime_identity;
+        press_at(open_menu(count - 1, "layers.mergePlane"));
+        layout();
+        require(data.layers.at(owner).planes.size() == count - 1 && data.active_plane()->common.runtime_identity == lower,
+                "plane menu did not merge down");
+        require(a.command(RETAS_UNDO) == RETAS_OK && has(chosen) && has(previous), "undo lost merged plane");
+        auto upper = cut().active().document->data.layers.front();
+        upper.common.name = ascii("Top ink");
+        doc.insert_layer(owner + 1, std::move(upper), "add vector source");
+        const auto total = data.layers.size();
+        a.select_art_plane(owner, count - 1);
+        layout();
+        press_at(open_menu(owner + 1, "layers.merge"));
+        layout();
+        require(data.layers.size() == total - 1 && data.current_layer == int(owner) &&
+                    data.layers[owner].family == 0x22100000 && data.layers[owner].planes.size() == count,
+                "row merge flattened the drawing or kept the previous menu target");
+        require(a.command(RETAS_UNDO) == RETAS_OK && data.layers.size() == total, "undo lost merged layer");
+        a.choose_layout(StudioLayout::standard());
+        layout();
     }
     void add_plane() {
         stage = "new plane, registered colors and drawing history";
@@ -14399,6 +14733,29 @@ struct Run {
                 require(std::abs(a.free_transform->box.content.m[i] - before.m[i]) < 1e-6,
                         "mirror twice changed reference");
         }
+        const auto native_w = std::round(std::hypot(initial.corners[1].x - initial.corners[0].x,
+                                                   initial.corners[1].y - initial.corners[0].y) * 100 / initial.scale_x);
+        const auto native_h = std::round(std::hypot(initial.corners[3].x - initial.corners[0].x,
+                                                   initial.corners[3].y - initial.corners[0].y) * 100 / initial.scale_y);
+        for (int i = 0; i < 9; ++i) {
+            click(id(29512));
+            click(id(29513));
+            enter(29540, "31");
+            enter(29532, "78");
+            click(id(29552 + i), i % 3 == 0 ? Device::Touch : i % 3 == 1 ? Device::Pen : Device::Mouse);
+            const auto now = values();
+            const int x = (page.width() - int(native_w)) * (i % 3) / 2;
+            const int y = (page.height() - int(native_h)) * (i / 3) / 2;
+            require(!a.free_transform->flip_horizontal && !a.free_transform->flip_vertical &&
+                        std::abs(now.angle) < .001 && std::abs(now.scale_x - 100) < .001 &&
+                        std::abs(now.scale_y - 100) < .001 && std::abs(now.corners[0].x - x) < .001 &&
+                        std::abs(now.corners[0].y - y) < .001 && std::abs(now.corners[2].x - x - native_w) < .001 &&
+                        std::abs(now.corners[2].y - y - native_h) < .001 && s().get(id(29552 + i)).selected,
+                    "quick alignment retained a transform or misplaced a source corner");
+        }
+        image(layer_tool ? "aligned-material" : "aligned-reference");
+        click(id(29511));
+        require(values().corners == initial.corners, "reset lost the pose before quick alignment");
         choose(29519, 2);
         for (auto p : values().corners)
             require(p.x >= -.01 && p.y >= -.01 && p.x <= page.width() + .01 && p.y <= page.height() + .01,
@@ -14938,6 +15295,28 @@ struct Run {
             s().paint(1);
             return a.assembled;
         };
+        paint();
+        const auto beneath = project.references(local).front();
+        auto copy = project.reference(std::array{second}, local).front();
+        copy.multiply = false;
+        copy.pose.x = 18;
+        project.configure_reference(copy);
+        project.move_reference(copy.key(), local, local, 0, true);
+        a.choose_reference(copy);
+        layout();
+        const auto mixed = a.references();
+        require(mixed.size() == 2 && mixed[0].owner.id == second && mixed[1].owner.id == second &&
+                    mixed[0].pose.x == 0 && mixed[0].blend == ReferenceBlend::Multiply &&
+                    mixed[1].pose.x == 18 && mixed[1].blend == ReferenceBlend::Over && sample() == yellow,
+                "repeated placements lost transforms or their front/back order");
+        click(control(0, 0), Device::Pen);
+        require(sample() == green && project.reference_info(beneath.key(), local)->visible &&
+                    !project.reference_info(copy.key(), local)->visible,
+                "visibility change hid both copies");
+        click(control(0, 6));
+        require(project.references(local) == std::vector{beneath} && !project.working_sheet().above,
+                "delete removed another placement or left the working row behind");
+        layout();
         const auto original_green = paint();
         const auto compare = [&] {
             auto composed = paint();
@@ -15074,6 +15453,56 @@ struct Run {
         require(a.project.current(drawing) && a.project.references() == original, "light controls changed the drawing");
         a.choose_layout(StudioLayout::standard());
         layout();
+    }
+    void mixed_reference_alignment() {
+        stage = "align mixed-size sheets and a fitted movie";
+        auto project = Project::create(320, 200, 144, 3, false);
+        const auto small = project.drawings()[1].id, large = project.drawings()[2].id;
+        auto& other = project.drawing(small).document->data;
+        other = make_document(181, 93, 32, 144);
+        project.drawing(large).document->data = make_document(384, 235, 32, 144);
+        project.reference(std::array{small, large}, ReferenceScope::Drawing);
+        auto original = project.references(ReferenceScope::Drawing);
+        original[0].flip_x = true;
+        original[0].pose = {.75, .2, 15, 32};
+        original[1].flip_y = true;
+        original[1].warp = Homography::scale(1.5, 1.2);
+        project.configure_references(original);
+        a.load(std::move(project));
+        a.set_compact(false);
+        layout();
+        wait_for_drawings();
+        auto& cut = a.project;
+        a.checked_owner = cut.active_id();
+        a.checked_lights = {{ReferenceScope::Drawing, original[0].key()}, {ReferenceScope::Drawing, original[1].key()}};
+        a.select_tool(Tool::LightMove);
+        layout();
+        require(a.free_transform && a.free_transform->lights.size() == 2, "missing checked light-table sheets");
+        a.align_reference(PaperAnchor::BottomRight);
+        const auto list = cut.references(ReferenceScope::Drawing);
+        require(list[0].pose == ReferencePose{1, 0, 139, 107} && list[1].pose == ReferencePose{1, 0, -64, -35} &&
+                    !list[0].flip_x && !list[1].flip_y && list[1].warp == Homography{},
+                "each checked light needs its own original size and position");
+        a.reset_reference_transform();
+        require(cut.references(ReferenceScope::Drawing) == original, "reset lost a grouped registration");
+        a.select_tool(Tool::Pen);
+        a.checked_lights.clear();
+        MediaClip video;
+        video.file = tmp / "alignment.mov";
+        video.info = {2., 120, 61, false};
+        video.transform = Homography::rotate(.31, {154, 85});
+        auto id = cut.media().add(video);
+        a.media_selection = id;
+        a.begin_transform(true, ReferenceTarget{ReferenceTarget::Kind::Video, id});
+        require(a.free_transform && a.free_transform->placement, "missing video target");
+        a.align_reference(PaperAnchor::Right);
+        const auto& movie = *cut.media().find(id);
+        const auto transform = movie.placement(320, 200);
+        auto start = transform.map({0, 0}), end = transform.map({1, 1});
+        require(std::hypot(start.x - 200, start.y - 69) < .001 && std::hypot(end.x - 320, end.y - 130) < .001,
+                "video retained fit or rotation after aligning the right edge");
+        a.cancel_transform();
+        a.select_tool(Tool::Pen);
     }
     void material_layers() {
         stage = "changing the selected layer with the O tool active";
@@ -17417,6 +17846,25 @@ struct Run {
         require(target.can_undo() && pixels.pixel(44, 32).a && pixels.pixel(68, 32).a && !pixels.pixel(32, 68).a,
                 "raster stroke missed the registration before or after modifier release");
 
+        const bool original = a.preferences_.table.original;
+        a.preferences_.table.original = false;
+        auto duplicate = a.project.reference(std::array{ref}).front();
+        duplicate.pose = {1, 0, 5, 3};
+        a.project.configure_reference(duplicate);
+        auto pages = a.pager_lanes(true);
+        require(pages->size() == 1 && pages->front().frames.size() == 3 &&
+                    std::ranges::count(pages->front().frames, ref, &PagerPage::id) == 2,
+                "light pager collapsed duplicate placements");
+        a.light_page(2, true);
+        require(a.project.active_id() == ref && a.light_registration() == duplicate.registration,
+                "digit preview reused the first registration");
+        const auto sample = a.transform_view().map({24, 31});
+        const auto expected = view.map({29, 34});
+        require(std::hypot(sample.x - expected.x, sample.y - expected.y) < .01,
+                "digit preview mapped the duplicate through the wrong transform");
+        a.return_preview();
+        a.project.unreference(duplicate.key());
+        a.preferences_.table.original = original;
         // A small video marker below the drawing stays fixed on the table.
         MediaClip under;
         under.file = tmp / "table-mark.mov";
@@ -17913,13 +18361,20 @@ struct Run {
             wait_for_drawings();
             s().paint();
             auto local = a.project.references(ReferenceScope::Drawing);
-            require(a.project.active_id() == home && local.size() == 1 && local.front().id == ref &&
-                        !a.project.reference_info(ref, ReferenceScope::Shared) && !a.film_drop,
-                    "drop duplicated or switched the artwork");
+            require(a.project.active_id() == home && local.size() == (device == Device::Touch ? 1 : 2) &&
+                        local.front().id == ref && !a.project.reference_info(ref, ReferenceScope::Shared) && !a.film_drop,
+                    "touch or pen drop lost a placement or switched artwork");
             if (device == Device::Touch)
                 a.project.set_reference_opacity(ref, 27, ReferenceScope::Drawing);
-            else
-                require(local.front().opacity == 27, "repeated drop reset the reference opacity");
+            else {
+                require(local[0].id == local[1].id && local.front().key() != local.back().key() &&
+                            a.selected_reference()->key() == local[0].key() && local[1].opacity == 27,
+                        "repeated drop changed the first placement");
+                a.light_opacity(68);
+                require(a.project.reference_info(local[0].key())->opacity == 68 &&
+                            a.project.reference_info(local[1].key())->opacity == 27,
+                        "changing the second placement changed its sibling");
+            }
         }
         desk.orbs.at(film).open = false;
         layout();
@@ -21394,12 +21849,12 @@ struct Run {
         drag(center(s().bounds(field(row + 17))), to);
         auto both = a.project.references(ReferenceScope::Shared);
         require(both.size() == 2 && both.back().id == mapped[0].id && both.back().warp == mapped[0].warp &&
-                    a.checked_lights.contains({ReferenceScope::Shared, mapped[0].id}) &&
+                    a.checked_lights.contains({ReferenceScope::Shared, mapped[0].key()}) &&
                     a.project.references(ReferenceScope::Drawing).size() == 1,
                 "light table cross-list transfer");
         click(field(20422));
         require(a.free_transform && a.free_transform->lights.size() == 2, "light panel shortcut lost checked group");
-        a.panels.layout.panels.at(table).light_detail[1] = both.front().id;
+        a.panels.layout.panels.at(table).light_detail[1] = both.front().registration;
         layout();
         constexpr auto shared_row = (ui::Id{1} << 40) + (ui::Id{1} << 32);
         auto center_point = a.transform_handles()[10];
@@ -21813,6 +22268,8 @@ int main(int argc, char** argv) {
                 } else if (on_paths) {
                     r.positioned_input();
                     r.layer_motion();
+                    r.mixed_reference_alignment();
+                    r.plane_context_menu();
                     r.light_properties();
                     r.material_layers();
                 } else if (measure_filters) {
@@ -21850,6 +22307,7 @@ int main(int argc, char** argv) {
                     for (int i = 4; i < argc; ++i)
                         r.group_document(fs::absolute(path_of(argv[i])));
                     r.stage_drag();
+                    r.camera_drawing();
                     r.camera_controls();
                     r.browse_layered_reference();
                     r.dual_gallery(r.tmp / "subview.clip");
@@ -21885,6 +22343,7 @@ int main(int argc, char** argv) {
                     r.layout();
                     r.pen_diagnostics();
                     r.folders_and_mattes();
+                    r.size_lock_and_focus();
                     r.interactive_controls();
                     r.standard_flipper();
                     r.compact_flipper();

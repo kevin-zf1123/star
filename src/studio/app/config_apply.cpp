@@ -102,6 +102,7 @@ void App::apply_live_preferences(Preferences next) {
     if (next.timeline_solo != preferences_.timeline_solo)
         solo_track = next.timeline_solo;
     preferences_ = std::move(next);
+    apply_paper_alignment();
     if (adjust && !preferences_.held.contains(SettingsArea::Light)) {
         adjust_reference_opacity(ReferenceScope::Drawing);
         adjust_reference_opacity(ReferenceScope::Shared);

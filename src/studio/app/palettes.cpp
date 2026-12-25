@@ -226,7 +226,7 @@ ui::Picture App::channel_gradient(ColorModel m, unsigned index) {
 void App::open_light_tint(const Reference& ref) {
     if (!project.active_id() || motion || gesture || helper_drag || cut.visible() || opening.valid())
         return;
-    auto current = project.reference_info(ref.id, ref.scope);
+    auto current = project.reference_info(ref.key(), ref.scope);
     if (!current)
         return;
     close_popup_panel();
@@ -242,7 +242,7 @@ void App::open_light_tint(const Reference& ref) {
     rebuild = true;
 }
 void App::reference_color(Reference& ref) const {
-    if (cut.page != CutPage::LightTint || cut.drawing.id != project.active_id() || ref.id != cut.tint_preview.id ||
+    if (cut.page != CutPage::LightTint || cut.drawing.id != project.active_id() || ref.key() != cut.tint_preview.key() ||
         ref.scope != cut.tint_preview.scope)
         return;
     ref.mode = cut.tint_preview.mode;
@@ -253,7 +253,7 @@ void App::preview_light_tint() {
     // never see a colour that the user subsequently cancels.
     cut.tint_preview.tint = rgb(cut.plane_color);
     if (free_transform)
-        free_transform->textures.erase(cut.tint_preview.id);
+        free_transform->textures.erase(cut.tint_preview.key());
     composition.clear();
     if (scene().contains(Canvas))
         scene().invalidate(Canvas);
@@ -265,7 +265,7 @@ void App::light_tint_dialog(Box viewport) {
         refresh_light();
     };
     const auto& ref = cut.tint_preview;
-    if (cut.drawing.id != project.active_id() || !project.reference_info(ref.id, ref.scope)) {
+    if (cut.drawing.id != project.active_id() || !project.reference_info(ref.key(), ref.scope)) {
         close();
         return;
     }
@@ -300,7 +300,7 @@ void App::light_tint_dialog(Box viewport) {
     button(
         15608, Dlg, {w - 117, h - 47, 101, 36}, tr("key_manager.ok"),
         [this, close] {
-            auto current = project.reference_info(cut.tint_preview.id, cut.tint_preview.scope);
+            auto current = project.reference_info(cut.tint_preview.key(), cut.tint_preview.scope);
             if (current && project.active_id() == cut.drawing.id) {
                 reference_color(*current);
                 project.configure_reference(*current);
@@ -655,9 +655,13 @@ void App::plane_color_picker(Box b) {
         chip(15634 + i, {left + 32 + i * pitch, bottom, pitch - 1, 31}, colors[page * per_page + i]);
 }
 void App::color_wheel(Box b) {
-    auto side = std::max(1.f, std::min(b.w - 8, b.h - 7));
+    // A small wheel has no free corner for the favorite button. Move the
+    // circle down until the button and the hue ring have separate targets.
+    const float gap = b.w < 198 ? 31.f : 0.f;
+    const float bottom = gap && !preferences_.liquid.favorites.empty() ? 32.f : 5.f;
+    auto side = std::max(1.f, std::min(b.w - 8, b.h - gap - bottom - 2));
     put(hue_control(
-        ColorTarget, PanelScroll, {(b.w - side) * .5f, 2, side, side}, true, hue, [this] { return rgb(options.color); },
+        ColorTarget, PanelScroll, {(b.w - side) * .5f, 2 + gap, side, side}, true, hue, [this] { return rgb(options.color); },
         [this](unsigned n, bool remember) { set_color(n, remember); }, true));
     auto& favorites = preferences_.liquid.favorites;
     bool pinned = std::ranges::find(favorites, ink_colors[ink_index]) != favorites.end();
@@ -712,7 +716,7 @@ void App::color_channels(Box b) {
         auto info = fields[i];
         const auto base = channel_id(model, i);
         label(base + 8, PanelScroll, {26, y, 13, height}, std::string(1, info.name), 11, ui::Align::Center);
-        Widget slider{base, PanelScroll, Kind::Slider, {34, y, w - 85, height}};
+        Widget slider{base, PanelScroll, Kind::Slider, {39, y, std::max(20.f, w - 98), height}};
         slider.minimum = info.low;
         slider.maximum = info.high;
         slider.value = current[i];
@@ -842,8 +846,8 @@ void App::color_grid(Box b, bool history) {
         return;
     }
     const auto compact = panels.layout.panels.at(panels.building).compact;
-    const int cols =
-        std::max(1, history ? int((b.w - 20) / (compact ? 14 : 18)) : std::min(compact ? 12 : 8, int((b.w - 19) / 10)));
+    const int targets = std::max(1, int((b.w - 19) / (compact ? 18 : 23)));
+    const int cols = history ? targets : std::min(compact ? 12 : 8, targets);
     const auto step = (b.w - 19) / cols;
     for (std::size_t i = 0; i < swatches.size(); ++i) {
         auto c = swatches[i];
