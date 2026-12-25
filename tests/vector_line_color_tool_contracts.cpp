@@ -1,5 +1,6 @@
 #include "vector_load_expectations.hpp"
 #include "retas/line_color.hpp"
+#include "retas/capacity.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "vector_document_geometry_fixture.hpp"
 #include "vector_line_color_cut_numeric_fixture.hpp"
@@ -797,6 +798,21 @@ void partial_face_context_cases() {
                     !d.data.has_unrendered_content() && d.data.composite(depth).pixel(12, 13).a == 0,
                 "no-targetFace packet preserves real empty material and complete native pool state through CEL and RGBA");
         }
+    {
+        auto data = canonical_face_target(64);
+        auto& layer = data.layers[0];
+        auto candidate = decode_vector_paint_archive(layer);
+        std::uint64_t wire = capacity::section - 127, nodes = 14, refs = 23, storage{}, work{};
+        bool rejected = false;
+        try {
+            (void)vector_color_detail::cut_faces(candidate, layer, 0, 0x4321abcd23451234ull,
+                                                 vector_probe_detail::Scope::rectangle({160, 160, 320, 320}), wire,
+                                                 nodes, refs, storage, work, {});
+        } catch (const std::length_error&) {
+            rejected = true;
+        }
+        check(rejected && wire <= capacity::section, "face cut overflowed the shared wire count");
+    }
     for (unsigned alpha : {0u, 0x1234u, 0xffffu}) {
         auto data = canonical_face_target(64);
         auto& layer = data.layers[0];
@@ -816,16 +832,17 @@ void partial_face_context_cases() {
         Document d(canonical_face_target(64));
         d.data.layers[0].common.width = d.data.layers[0].common.height = 256;
         BinaryMask mask(256, 256);
-        for (int y = 2; y < 246; y += 10)
-            for (int x = 2; x < 246; x += 10)
+        // Six rows of six islands exceed one 32-slot Region page.
+        for (int y = 2; y < 62; y += 10)
+            for (int x = 2; x < 62; x += 10)
                 for (int dy = 0; dy < 7; ++dy)
                     for (int dx = 0; dx < 7; ++dx)
                         mask.set(x + dx, y + dy);
         const auto before = encode_cel(d.data);
         const auto r = execute_line_color_tool(d, Pixel::rgba8(0, 255, 0), {}, {}, &mask);
         check(!r.handled && !r.cancelled && !r.performed && !r.history_recorded && !r.storage_changed &&
-                  encode_cel(d.data) == before && !d.can_undo(),
-              "actual multi-contour sampler exceeding native bounded graph budget cannot publish any partial topology");
+                  r.error.find("cross-page") != std::string::npos && encode_cel(d.data) == before && !d.can_undo(),
+              "contours spanning multiple Region pages published partial topology or failed for another reason");
     }
 #if defined(__APPLE__)
     // Observe CPU time on the actual worker before requesting cancellation.

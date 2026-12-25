@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
             rejected(exe, input, output, options);
         rejected(exe, input, path("wrong.cel"));
         rejected(exe, input, path("wrong.eps.tmp"));
-        write_file_atomic(input, encode_cel(f::record_limit_source()));
+        write_file_atomic(input, encode_cel(f::with_unused_nodes(f::paint_source())));
         exported(exe, input, output, f::paint_expected());
         for (bool reverse : {false, true}) {
             write_file_atomic(input, encode_cel(f::null_start_source(reverse)));

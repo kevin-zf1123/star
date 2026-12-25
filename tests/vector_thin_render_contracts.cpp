@@ -372,12 +372,16 @@ int main() {
               "malformed destination tile cannot reach direct overwrite");
         check(!can_paint_vector_thin_line_geometry(Raster(32, 24, 8), colored),
               "thin mode1 backend requires editable32/64-bit target");
-        const auto unbounded_walk = geometry({span({-1073741800, 64}, {0, 64}, {1073741800, 64})}, true);
-        check(!can_paint_vector_thin_line_geometry(Raster(32, 24), unbounded_walk),
-              "off-clip native integer walks charge work before mask or candidate publication");
-        const auto excessive_samples = geometry({span({-1000000000, 64}, {0, 64}, {1000000000, 64})}, false);
-        check(!can_paint_vector_thin_line_geometry(Raster(32, 24), excessive_samples),
-              "quadratic subdivision count is capped before storing any native sample list");
+        constexpr double limit = 1073741824;
+        const auto wide = geometry({span({-limit, 64}, {0, 64}, {limit, 64})}, true);
+        check(can_paint_vector_thin_line_geometry(Raster(32, 24), wide, {}, VectorBounds{0, 0, 0, 0}),
+              "a valid span with an empty clip does not need a large integer walk");
+        const auto invalid_line = geometry({span({-limit - 1, 64}, {0, 64}, {32, 64})}, true);
+        check(!can_paint_vector_thin_line_geometry(Raster(32, 24), invalid_line),
+              "raw endpoint below the safe range reached the line walk");
+        const auto invalid_curve = geometry({span({16, 64}, {limit + 1, 64}, {32, 64})}, false);
+        check(!can_paint_vector_thin_line_geometry(Raster(32, 24), invalid_curve),
+              "invalid control point reached quadratic subdivision");
         const auto sampled_overflow = geometry({span({1073741824, 0}, {1073741824, 600}, {1073741824, 1200})}, false);
         check(!can_paint_vector_thin_line_geometry(Raster(32, 24, 32, 64), sampled_overflow),
               "actual quadratic samples beyond safe raw control bounds are checked before integer conversion");
@@ -385,8 +389,11 @@ int main() {
         const auto backing = std::make_shared<Bytes>(retained.tile_bytes());
         for (int i = 0; i < 2049; ++i)
             retained.tiles[{i % 65, i / 65}] = backing;
+        check(can_paint_vector_thin_line_geometry(retained, colored),
+              "valid retained aliases should fit the storage counter");
+        retained.tiles[{65, 31}] = backing;
         check(!can_paint_vector_thin_line_geometry(retained, colored),
-              "retained native tile storage is bounded even when backing pointers share bytes");
+              "a shared backing does not make an out-of-range tile valid");
         Raster source(32, 24);
         source.set_pixel(4, 4, blue);
         const auto preserved = source.tiles;
@@ -394,8 +401,10 @@ int main() {
         stop.request_stop();
         rejects([&] { paint_vector_thin_line_geometry(source, colored, {}, {}, nullptr, stop.get_token()); },
                 "pre-requested cancellation prevents a thin candidate result");
-        rejects([&] { paint_vector_thin_line_geometry(source, unbounded_walk); },
-                "work budget exhaustion fails atomically");
+        rejects([&] { paint_vector_thin_line_geometry(source, invalid_line); },
+                "raw coordinate failure must preserve the source");
+        rejects([&] { paint_vector_thin_line_geometry(source, invalid_curve); },
+                "curve validation must precede sample allocation");
         check(source.tiles == preserved && source.pixel(4, 4) == blue &&
                   colored.archive.models.front().value.flags == 3,
               "failed thin operations preserve source storage and original archive flags");

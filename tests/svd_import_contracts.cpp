@@ -1,6 +1,7 @@
 #include "svd_fixture.hpp"
 #include "retas/batch_image_codec.hpp"
 #include <iostream>
+#include <limits>
 
 namespace {
 using namespace retas;
@@ -103,15 +104,22 @@ int main() {
         check(same_plane.pixel(27, 23) == Pixel::rgba8(115, 0, 137, 128) &&
                   two_planes.pixel(27, 23) == Pixel::rgba8(115, 0, 137, 151),
               "per-plane alpha and direction composition");
-        auto oversized_settings = s;
-        oversized_settings.dpi = 12000;
-        bool oversized = false;
-        try {
-            (void)decode_svd(blank, oversized_settings);
-        } catch (const std::length_error&) {
-            oversized = true;
+        auto print = s;
+        print.dpi = 12000;
+        // The 3.048 cm page rounds down just below 14400 with WCEL's
+        // stored conversion factor. Probe the size without rendering it.
+        check(svd_image_size(blank, print) == std::array<int, 2>{14399, 14399},
+              "large WCEL size uses the same conversion as a small page");
+        for (double dpi : {std::numeric_limits<double>::infinity(), 2.e9}) {
+            print.dpi = dpi;
+            bool rejected = false;
+            try {
+                (void)decode_svd(blank, print);
+            } catch (const std::invalid_argument&) {
+                rejected = true;
+            }
+            check(rejected, "nonfinite or unrepresentable WCEL dimensions were accepted");
         }
-        check(oversized, "padded image and temporary plane checked before allocation");
         auto truncated = drawing;
         truncated.pop_back();
         bool failed = false;

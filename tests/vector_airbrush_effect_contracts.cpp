@@ -1,4 +1,5 @@
 #include "retas/vector_airbrush_effect.hpp"
+#include "retas/capacity.hpp"
 #include "retas/gradation_tool.hpp"
 #include "vector_airbrush_fixture.hpp"
 #include "../src/document/modal_document_guard.hpp"
@@ -329,17 +330,24 @@ void history_gate() {
     check(refreshed->paint_baseline() != nullptr, "same-owner Select baseline survives forced refresh");
 }
 void halo_budget() {
-    Raster source(8192, 8192, 32, 144);
-    std::uint64_t bytes{}, work{};
+    Raster source(7, 7, 32, 144);
+    // One output visits 7x7 samples, its center and seven column sums.
+    constexpr auto cost = 8u * (49 + 1 + 7);
+    auto run = [&](std::uint64_t& bytes, std::uint64_t& work) {
+        airbrush_texture_detail::mean(source, {}, 3, false, nullptr, {3, 3, 4, 4},
+                                      airbrush_texture_detail::MeanSource::Surface, {bytes, work}, {});
+    };
+    std::uint64_t bytes{}, work = capacity::counter - cost + 1;
     bool refused = false;
     try {
-        airbrush_texture_detail::mean(source, {}, 4096, false, nullptr, {4096, 4096, 4097, 4097},
-                                      airbrush_texture_detail::MeanSource::Surface, {bytes, work}, {});
+        run(bytes, work);
     } catch (const std::length_error&) {
         refused = true;
     }
-    check(refused && source.tiles.empty(),
-          "small W with page-sized halo is refused before pixel allocation or sampling");
+    check(refused && bytes == 0 && source.tiles.empty(), "halo work must be charged before storage or sampling");
+    work = capacity::counter - cost;
+    run(bytes, work);
+    check(work == capacity::counter && bytes > 0, "exact halo work allowance did not fit");
 }
 void dilation() {
     Raster source(7, 1, 32, 144);

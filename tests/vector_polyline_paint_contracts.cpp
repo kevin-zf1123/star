@@ -4,6 +4,8 @@
 #include "retas/vector_color_metadata.hpp"
 #include "retas/vector_face_archive.hpp"
 #include "retas/frame_move.hpp"
+#include "retas/capacity.hpp"
+#include "../src/vector/vector_polyline_paint.hpp"
 #include <cstdlib>
 #include <algorithm>
 #include <iostream>
@@ -196,7 +198,7 @@ void rejects() {
             settings.pen_width_mm = .5;
         }
         if (mode == 1)
-            d.data.layers[0].common.width = 100001;
+            d.data.layers[0].common.width = capacity::extent + 1;
         if (mode == 2)
             d.data.layers[0].planes[0].common.resolution += 1;
         if (mode == 3)
@@ -363,38 +365,43 @@ void ownership_and_atomicity() {
         stop.stop_requested() && stopped.cancelled && !stopped.performed && encode_cel(d.data) == before &&
             !d.can_undo() && d.can_redo() && d.region_selection == selected,
         "deterministic cancellation during real candidate allocations retains CEL, selection and existing redo history");
-    auto oversized = blank(64);
-    auto huge = decode_vector_paint_archive(oversized.layers[0]);
-    huge.outer_suffix.resize(8ull * 1024 * 1024);
-    oversized.layers[0].specific = encode_vector_paint_archive(huge);
-    const auto oversized_before = encode_cel(oversized);
-    forbidden_allocation = oversized.layers[0].specific.size();
+    auto padded = blank(64);
+    auto archive = decode_vector_paint_archive(padded.layers[0]);
+    archive.outer_suffix.resize(4099, 0x5a);
+    padded.layers[0].specific = encode_vector_paint_archive(archive);
+    const auto padded_before = encode_cel(padded);
+    const auto wire_size = padded.layers[0].specific.size();
+    forbidden_allocation = wire_size;
     forbidden_observed = false;
-    const auto denied = apply_polyline(oversized, fill_settings(), square, false);
+    const auto denied = apply_polyline(padded, fill_settings(), square, false);
     forbidden_allocation = 0;
-    check(!denied.handled && !denied.performed && !forbidden_observed && encode_cel(oversized) == oversized_before,
-          "oversized wire rejects before any whole-owner suffix clone or decode allocation");
-    Document oversized_session(oversized);
-    forbidden_allocation = oversized.layers[0].specific.size();
+    check(!denied.handled && !denied.performed && forbidden_observed && encode_cel(padded) == padded_before,
+          "failure cloning the owner must leave the document intact");
+    Document session_owner(padded);
+    forbidden_allocation = wire_size;
     forbidden_observed = false;
     bool capture_rejected{};
     try {
-        PolylineToolSession blocked(oversized_session, fill_settings(), false);
-    } catch (const std::length_error&) {
+        PolylineToolSession blocked(session_owner, fill_settings(), false);
+    } catch (const std::bad_alloc&) {
         capture_rejected = true;
     }
     forbidden_allocation = 0;
-    check(capture_rejected && !forbidden_observed && encode_cel(oversized_session.data) == oversized_before &&
-              !oversized_session.can_undo(),
-          "oversized public Session rejects before capture snapshot copies target wire");
-    auto budget = blank(64);
-    const auto budget_before = encode_cel(budget);
-    std::vector<PolylineRawPoint> many;
-    for (int i = 0; i < 1400; ++i)
-        many.push_back({i * 16, (i & 1) * 64});
-    const auto limited = apply_polyline(budget, fill_settings(), many, false);
-    check(!limited.handled && !limited.performed && encode_cel(budget) == budget_before,
-          "source graph record budget rejects atomically before typed clone allocation");
+    check(capture_rejected && forbidden_observed && encode_cel(session_owner.data) == padded_before &&
+              !session_owner.can_undo(),
+          "failed session capture must preserve the owner and history");
+    std::uint64_t storage = capacity::bytes - 1, work{};
+    bool overflow{};
+    try {
+        (void)vector_polyline_detail::prepare_paint_target(padded, storage, work, {});
+    } catch (const std::length_error&) {
+        overflow = true;
+    }
+    check(overflow && encode_cel(padded) == padded_before, "snapshot byte overflow modified the target");
+    const auto retry = apply_polyline(padded, fill_settings(), square, false);
+    check(retry.handled && retry.performed &&
+              decode_vector_paint_archive(padded.layers[0]).outer_suffix == archive.outer_suffix,
+          "retry must keep the unused owner suffix");
     auto modal = blank(64);
     Layer frame;
     frame.family = 0x40001000;

@@ -327,13 +327,21 @@ void failures() {
                   "deep source witness detects an untracked in-place backing mutation");
     }
     auto carrier = fresh();
-    carrier.set_region_selection(
-        {SelectionLayerState::Mask, {0, 0, 7, 7}, {}, std::make_shared<const BinaryMask>(16384, 16384)});
+    auto mask = std::make_shared<BinaryMask>(7, 7);
+    mask->set(3, 3);
+    carrier.set_region_selection({SelectionLayerState::Mask, {0, 0, 7, 7}, {}, mask});
     const auto cg = carrier.state_generation();
+    const auto sg = carrier.region_selection_generation();
+    hooks::fail = 0;
     const auto rejected = run(carrier);
+    hooks::fail = -1;
     check(!rejected.handled && !carrier.can_undo() && !carrier.modified() &&
-              !carrier.data.active_plane()->pixels_changed && carrier.state_generation() == cg,
-          "huge physical selection witness rejects within shared work budget before pixel scans or publication");
+              !carrier.data.active_plane()->pixels_changed && carrier.state_generation() == cg &&
+              carrier.region_selection_generation() == sg && carrier.region_selection.mask == mask &&
+              raw_pixel(*carrier.data.active_plane()->raster, 3, 3) == ink(32),
+          "failure preparing a masked edit published pixels, history or selection state");
+    const auto retry = run(carrier);
+    check(retry.handled && retry.performed && carrier.can_undo(), "a masked edit could not be retried");
     auto d = base;
     d.begin_text_preview(123);
     check(!run(d).handled && encode_cel(d.data) == encoded, "active text preview retains exclusive Document ownership");

@@ -59,7 +59,32 @@ inline DocumentData paint_source(int variant=0,int depth=32,unsigned alias=0x221
     if(variant==5){a.regions[0].value.outer.members.clear();a.regions[0].value.holes={0};a.loops[0].value.region=0;a.base.models[0].value.targets[1]=-1;}
     l.specific=encode_vector_paint_archive(a);return d;
 }
-inline DocumentData record_limit_source(){auto d=paint_source();auto a=decode_vector_paint_archive(d.layers[0]);a.gradnodes.clear();for(int id=0;id<100000;++id)a.gradnodes.push_back({id,{}, {}});a.face_high_water[3]=99999;d.layers[0].specific=encode_vector_paint_archive(a);return d;}
+inline DocumentData with_unused_nodes(DocumentData d) {
+    auto a = decode_vector_paint_archive(d.layers[0]);
+    a.gradnodes.clear();
+    for (int id = 0; id < 100000; ++id)
+        a.gradnodes.push_back({id, {}, {}});
+    a.face_high_water[3] = 99999;
+    d.layers[0].specific = encode_vector_paint_archive(a);
+    return d;
+}
+inline DocumentData repeated_line() {
+    auto d = line_source();
+    auto a = decode_vector_line_archive(d.layers[0]);
+    const auto original = a.subcurves.front();
+    for (int i = 1; i < 3; ++i) {
+        auto segment = original;
+        segment.index = i;
+        a.subcurves.push_back(segment);
+        a.models[0].value.subcurves.push_back(i);
+        a.vertices[0].value.subcurves.push_back(i);
+        a.vertices[1].value.subcurves.push_back(i);
+    }
+    a.high_water[2] = 2;
+    a.lines[0].value.members.assign(5, {0, 1});
+    d.layers[0].specific = encode_vector_line_archive(a);
+    return d;
+}
 
 inline DocumentData null_start_source(bool reverse){auto d=line_source(reverse?2:0);auto a=decode_vector_line_archive(d.layers[0]);if(reverse)a.subcurves[0].value.vertex_b=-1;else a.subcurves[0].value.vertex_a=-1;d.layers[0].specific=encode_vector_line_archive(a);return d;}
 

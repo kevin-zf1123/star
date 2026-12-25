@@ -248,10 +248,25 @@ int main() {
             check(encode_cel(d.data) == before, "shared Border Region rejection is atomic");
         }
         {
-            auto a = decode_vector_ruler_archive(decode_cel(vector_extension_fixture()).layers[0]);
-            a.rulers[0].suffix.resize(64U * 1024U * 1024U - 128);
-            rejects([&] { encode_vector_ruler_archive(a); },
-                    "Ruler total wire cap preflights inherited bytes plus extra suffix");
+            auto layer = decode_cel(vector_extension_fixture()).layers[0];
+            auto a = decode_vector_ruler_archive(layer);
+            const auto original = layer.specific.size();
+            constexpr std::size_t padding = 65537;
+            auto& suffix = a.rulers.front().suffix;
+            suffix.resize(suffix.size() + padding, 0x51);
+            layer.specific = encode_vector_ruler_archive(a);
+            check(layer.specific.size() == original + padding &&
+                      decode_vector_ruler_archive(layer).rulers.front().suffix == suffix,
+                  "Ruler framing includes both the inherited body and the full extension suffix");
+            // A four-byte declared length can exceed the remaining data by
+            // gigabytes. Reject the declaration without allocating that payload.
+            Writer record, pool;
+            record.i32(a.rulers.front().index);
+            record.u32(UINT32_MAX);
+            pool.section(record.data);
+            replace_extra_body(layer, pool.data);
+            rejects([&] { (void)decode_vector_ruler_archive(layer); },
+                    "Ruler accepted an extension length beyond its enclosing section");
         }
         for (bool shape : {false, true}) {
             Document d(decode_cel(vector_extension_fixture(shape)));

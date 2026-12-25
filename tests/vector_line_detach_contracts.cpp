@@ -1,4 +1,5 @@
 #include "vector_load_expectations.hpp"
+#include "retas/capacity.hpp"
 #include "../src/vector/edit/vector_line_detach.hpp"
 #include <iostream>
 using namespace retas;
@@ -299,7 +300,8 @@ int main() {
         }
         {
             auto s = fixture(false);
-            s.wire = 8ull * 1024 * 1024;
+            // One more line record needs 128 bytes in the 32-bit section.
+            s.wire = capacity::section - 127;
             const auto before = encode_cel(document(s));
             auto e = s.editor();
             bool rejected{};

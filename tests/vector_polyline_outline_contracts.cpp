@@ -14,6 +14,7 @@ using namespace retas;
 int checks{};
 std::stop_source* allocation_stop{};
 std::size_t watched_size{}, watched_count{}, stop_on_count{};
+std::size_t fail_allocation_size{};
 void check(bool yes, const char* reason) {
     ++checks;
     if (!yes)
@@ -632,11 +633,10 @@ void output_admission() {
                 const auto source_wire = original.layers[0].specific;
                 auto direct = original;
                 const auto r = apply_polyline(direct, settings(), points, false);
-                check(
-                    !r.handled && !r.performed && !r.error.empty() && encode_cel(direct) == bytes &&
-                        direct.layers[0].runtime_vector_high_water == high_water &&
-                        direct.layers[0].specific == source_wire,
-                    "actual current consumer output rejects unsupported fixed-point/work candidates before any persistent publication");
+                check(!r.handled && !r.performed && !r.error.empty() && encode_cel(direct) == bytes &&
+                          direct.layers[0].runtime_vector_high_water == high_water &&
+                          direct.layers[0].specific == source_wire,
+                      "a stroke outside the fixed-point render range must not change the owner");
                 Document d(original);
                 d.transact("old future", [](auto& data) { data.trailing = {0x31, 0x32}; });
                 const auto future = encode_cel(d.data);
@@ -661,18 +661,16 @@ void output_admission() {
             };
             rejected_case(resize_canvas(blank(depth, border), 32, 24), far);
             auto large = resize_canvas(blank(depth, border), 8192, 4096);
-            if (!border)
-                rejected_case(large, straight);
-            else {
-                const auto before = encode_cel(large);
-                const auto initial = large;
-                const auto r = apply_polyline(large, settings(), straight, false);
-                check(
-                    r.handled && r.performed && !large.has_unrendered_content(),
-                    "actual sparse full-Paint consumer admits legal large-canvas pure Line without ordinary dense fallback");
-                check(encode_cel(large) == encode_cel(expected(initial, true)),
-                      "large sparse pure Line retains complete independent native pool/material/H CEL literal");
-                const auto after = encode_cel(large);
+            const auto initial = large;
+            const auto r = apply_polyline(large, settings(), straight, false);
+            check(r.handled && r.performed, "a valid large canvas rejected a short stroke");
+            const auto after = encode_cel(large);
+            check(after == encode_cel(expected(initial, border)), "a large page changed the expected vector records");
+            if (border) {
+                // Exercise the sparse Paint rendering path without repeatedly
+                // compositing a full dense Line surface for a four-pixel mark.
+                check(!large.has_unrendered_content(), "the large Paint owner did not render");
+                const auto before = encode_cel(initial);
                 const auto reopened = decode_cel(after);
                 check(encode_cel(reopened) == retas_test::load_expectation::file(after) &&
                           reopened.composite_pixel(3, 4).a > 0 && reopened.composite_pixel(8000, 4000) == Pixel{},
@@ -781,21 +779,33 @@ void atomicity() {
         const auto bad = apply_polyline(malformed, s, square, false);
         check(!bad.handled && !bad.performed && encode_cel(malformed) == bytes,
               "malformed Paint ownership rejects before mask/source publication");
-        auto oversized = paint_blank(depth);
-        oversized.layers[0].specific.resize(9u * 1024 * 1024);
+        auto padded = paint_blank(depth);
+        auto archive = decode_vector_paint_archive(padded.layers[0]);
+        archive.outer_suffix.resize(4099, 0xa4);
+        padded.layers[0].specific = encode_vector_paint_archive(archive);
+        Document owner(std::move(padded));
+        const auto saved = encode_cel(owner.data);
+        fail_allocation_size = owner.data.layers[0].specific.size();
         bool rejected{};
         try {
-            Document huge(oversized);
-            PolylineToolSession capture(huge, s, false);
-        } catch (const std::length_error&) {
+            PolylineToolSession capture(owner, s, false);
+        } catch (const std::bad_alloc&) {
             rejected = true;
         }
-        check(rejected, "oversized vector Session wire rejects before capture clone");
+        fail_allocation_size = 0;
+        check(rejected && encode_cel(owner.data) == saved && !owner.can_undo(),
+              "failed outline capture must leave the live owner intact");
+        PolylineToolSession retry(owner, s, false);
+        check(encode_cel(owner.data) == saved, "retrying capture changed the source");
     }
 }
 
 }  // namespace
 void* operator new(std::size_t n) {
+    if (fail_allocation_size && n == fail_allocation_size) {
+        fail_allocation_size = 0;
+        throw std::bad_alloc();
+    }
     if (watched_size && n == watched_size && ++watched_count == stop_on_count && allocation_stop)
         allocation_stop->request_stop();
     if (auto* p = std::malloc(n ? n : 1))

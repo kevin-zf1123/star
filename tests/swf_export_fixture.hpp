@@ -46,5 +46,9 @@ Bytes many_stops_expected();
 inline DocumentData many_stops_source(int count=255){auto d=paint_source(1);auto a=decode_vector_paint_archive(d.layers[0]);auto g=decode_vector_gradation(a.gradations[0].value);g.stops.clear();a.gradnodes.clear();for(int id=0;id<count;++id){a.gradnodes.push_back({id,encode_vector_gradnode({0x1234c00080000100ull,0,{}}),{}});g.stops.push_back(id);}a.face_high_water[3]=count-1;a.gradations[0].value=encode_vector_gradation(g);d.layers[0].specific=encode_vector_paint_archive(a);return d;}
 }
 namespace swf_fixture {
-inline DocumentData expansion_source(){auto source=line_source();auto a=decode_vector_line_archive(source.layers[0]);const auto sc=a.subcurves[0];a.subcurves.clear();a.models[0].value.subcurves.clear();a.vertices[0].value.subcurves.clear();a.vertices[1].value.subcurves.clear();for(int i=0;i<2048;++i){auto s=sc;s.index=i;a.subcurves.push_back(s);a.models[0].value.subcurves.push_back(i);a.vertices[0].value.subcurves.push_back(i);a.vertices[1].value.subcurves.push_back(i);}a.high_water[2]=2047;a.lines[0].value.members.assign(20000,{0,1});source.layers[0].specific=encode_vector_line_archive(a);return source;}
+inline DocumentData expansion_source() {
+    auto source = eps_fixture::repeated_line();
+    stage(source);
+    return source;
+}
 }

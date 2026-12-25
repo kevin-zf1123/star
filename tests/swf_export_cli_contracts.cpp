@@ -140,9 +140,13 @@ int main(int argc, char** argv) {
                                    (unsigned(movie[7]) << 24)) &&
                   movie[movie.size() - 1] == 0 && movie[movie.size() - 2] == 0 && read_file(input) == expanded,
               "expanded SWF has an exact declared length and end tag and preserves the input");
-        auto many = eps_fixture::record_limit_source();
-        f::stage(many);
+        auto many = eps_fixture::with_unused_nodes(f::paint_source());
         write_file_atomic(input, encode_cel(many));
+        exported(exe, input, output, f::paint_expected());
+        // The EPS-only fixture has no outside region in its side loop.
+        auto incomplete = eps_fixture::paint_source();
+        f::stage(incomplete);
+        write_file_atomic(input, encode_cel(incomplete));
         rejected(exe, input, output);
         for (bool reverse : {false, true}) {
             write_file_atomic(input, encode_cel(eps_fixture::null_start_source(reverse)));

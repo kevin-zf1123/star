@@ -1,4 +1,5 @@
 #include "retas/document_geometry.hpp"
+#include "retas/capacity.hpp"
 #include "retas/floating.hpp"
 #include <algorithm>
 #include <array>
@@ -348,10 +349,24 @@ void failures() {
             break;
         }
     }
+    // An off-page source exercises the full page reservation without
+    // allocating a dense 400-million-pixel image.
+    if constexpr (capacity::pixels >= 400'000'000) {
+        auto large = fixture();
+        large.data.layers.front().common.x = -8;
+        const auto result = large.change_image_resolution(request(20000, 20000));
+        const auto& raster = *large.data.layers.front().planes.front().raster;
+        check(result.geometry_changed && raster.width == 20000 && raster.height == 20000 && raster.tiles.empty(),
+              "A representable page with a clipped-out source stays sparse");
+    }
     auto invalid = fixture();
-    for (auto packet : std::array<ImageResolutionRequest, 3>{request(0, 2), request(2, 2, 0), request(20000, 20000)})
-        rejects([&] { invalid.change_image_resolution(packet); }, "Invalid packet refuses before mutation");
+    history(invalid);
     const auto original = state(invalid);
+    for (auto packet :
+         {request(0, 2), request(2, 2, 0), request(capacity::extent + 1, 1), request(1, capacity::extent + 1)}) {
+        rejects([&] { invalid.change_image_resolution(packet); }, "Invalid packet was accepted");
+        check(same(state(invalid), original), "Invalid packet changed the document or history");
+    }
     rejects([&] { invalid.change_image_resolution(request(2, 2, std::numeric_limits<double>::denorm_min())); },
             "Positive finite DPI whose canonical page division overflows is refused");
     check(same(state(invalid), original), "Canonical page numeric rejection preserves all state");

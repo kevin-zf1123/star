@@ -1,4 +1,6 @@
 #include "retas/resolution_raster.hpp"
+#include "retas/capacity.hpp"
+#include "../src/canvas/raster/resolution_raster_internal.hpp"
 #include <array>
 #include <algorithm>
 #include <cstdlib>
@@ -34,11 +36,11 @@ void check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
-template <class Function> void rejects(Function function, const char* message) {
+template <class Error = std::exception, class Function> void rejects(Function function, const char* message) {
     bool rejected = false;
     try {
         function();
-    } catch (const std::exception&) {
+    } catch (const Error&) {
         rejected = true;
     }
     check(rejected, message);
@@ -410,22 +412,47 @@ void ownership_and_rejection() {
     invalid.tiles.emplace(TileCoord{1, 0}, std::make_shared<Bytes>(invalid.tile_bytes()));
     rejects([&] { (void)resolution_raster(invalid, {0, 0, 1, 1}, 1, 1, 144); }, "Out-of-range physical tile rejected");
     Raster tiny(1, 1);
-    rejects([&] { (void)resolution_raster(tiny, {0, 0, 1, 1}, 20000, 10000, 144); },
-            "Target padded backing/storage cap rejected before allocation");
-    // Highly elongated sparse images admit storage but exceed the number of
-    // source visits of the continuous-area table.
-    Raster work(100000, 1);
-    rejects([&] { (void)resolution_raster(work, {0, 0, 100000, 1}, 1, 100000, 144); },
-            "General repeated source visits bounded before raster writes");
-    check(tiny.tiles.empty() && work.tiles.empty(), "Admission failure preserves sparse inputs");
-    Raster excessive(32768, 4096, 64);
-    const auto shared_backing = std::make_shared<Bytes>(excessive.tile_bytes());
-    for (int i = 0; i < 1025; ++i)
-        excessive.tiles.emplace(TileCoord{i % 128, i / 128}, shared_backing);
-    rejects([&] { (void)resolution_raster(excessive, {0, 0, 32768, 4096}, 1, 1, 144); },
-            "Source physical backing storage admission counts all tiles");
-    check(excessive.tiles.size() == 1025 && excessive.tiles.begin()->second == shared_backing,
-          "Source storage rejection preserves tile aliases");
+    auto large = resolution_raster(tiny, {1, 0, 1, 1}, 20000, 10000, 144);
+    check(large.width == 20000 && large.height == 10000 && large.tiles.empty(),
+          "A large clipped-out result should not allocate pixel backing");
+
+    // Simulate the budget left after earlier planes. A one-pixel extension
+    // to the right requires a second physical tile, even for an empty crop.
+    using resolution_detail::Budget;
+    using resolution_detail::resample;
+    const auto one_tile = 2 * sizeof(Raster) + tiny.tile_bytes() + 128;
+    Budget fits{capacity::bytes - one_tile, 0, {}};
+    check(resample(tiny, {1, 0, 1, 1}, 256, 1, 144, fits).tiles.empty() && fits.bytes == capacity::bytes,
+          "An exactly representable padded surface was rejected");
+    Budget padded{capacity::bytes - one_tile, 0, {}};
+    rejects<std::length_error>([&] { (void)resample(tiny, {1, 0, 1, 1}, 257, 1, 144, padded); },
+                               "Padded output storage overflow was accepted");
+
+    // Each of four target rows visits all four source pixels and writes once.
+    Raster work(4, 1);
+    Budget exact{0, capacity::counter - 20, {}};
+    (void)resample(work, {0, 0, 4, 1}, 1, 4, 144, exact);
+    check(exact.work == capacity::counter, "General area work did not include repeated source visits");
+    Budget limited{0, capacity::counter - 19, {}};
+    rejects<std::length_error>([&] { (void)resample(work, {0, 0, 4, 1}, 1, 4, 144, limited); },
+                               "Repeated source visits overflowed the shared work counter");
+    Raster bits(65536, 1, 1);
+    rejects<std::overflow_error>([&] { (void)resolution_raster(bits, {0, 0, 65536, 1}, 32768, 1, 144); },
+                                 "Signed integer mapping overflow was accepted");
+    check(tiny.tiles.empty() && work.tiles.empty() && bits.tiles.empty(), "Failure mutated a sparse source");
+
+    Raster aliased(512, 256, 64);
+    const auto shared = std::make_shared<Bytes>(aliased.tile_bytes());
+    const auto two_tiles = 2 * (sizeof(Raster) + shared->size() + 128);
+    aliased.tiles.emplace(TileCoord{0, 0}, shared);
+    Budget single{capacity::bytes - two_tiles, 0, {}};
+    (void)resample(aliased, {512, 0, 1, 1}, 1, 1, 144, single);
+    aliased.tiles.emplace(TileCoord{1, 0}, shared);
+    Budget both{capacity::bytes - two_tiles, 0, {}};
+    rejects<std::length_error>([&] { (void)resample(aliased, {512, 0, 1, 1}, 1, 1, 144, both); },
+                               "Source accounting skipped a second tile sharing the same backing");
+    check(aliased.tiles.size() == 2 && aliased.tiles.at({0, 0}) == shared && aliased.tiles.at({1, 0}) == shared,
+          "Source storage rejection changed tile aliases");
 }
 }  // namespace
 int main() {

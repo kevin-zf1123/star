@@ -332,25 +332,32 @@ int main() {
         const auto outer_gate = geometry({span({-1, 128}, {-1, 128}, {-1, 128}, 0)});
         check(paint_vector_integer_line_geometry(Raster(32, 24), outer_gate).tiles.empty(),
               "native Line and Model zeroH bounds reject before wider SC gate and truncated center0");
-        const auto giant = geometry({span({-1073741800, 128}, {0, 128}, {1073741800, 128})});
-        check(!can_paint_vector_integer_line_geometry(Raster(32, 24), giant),
-              "off-clip accepted candidate walk is charged before raster allocation");
+        // Validate coordinates before attempting to walk a long off-page segment.
+        constexpr double limit = 1073741824;
+        const auto outside = geometry({span({-limit - 1, 128}, {0, 128}, {128, 128})});
+        check(!can_paint_vector_integer_line_geometry(Raster(32, 24), outside),
+              "raw coordinate outside the signed walk domain was accepted");
         Raster atomic(32, 24);
         atomic.set_pixel(8, 8, Pixel::rgba8(0, 0, 255));
         const auto before = atomic.tiles;
-        rejects([&] { paint_vector_integer_line_geometry(atomic, giant); },
-                "bounded work failure throws before publication");
+        rejects([&] { paint_vector_integer_line_geometry(atomic, outside); }, "invalid path was published");
+        std::stop_source stop;
+        stop.request_stop();
+        rejects([&] { paint_vector_integer_line_geometry(atomic, colored, {}, {}, nullptr, stop.get_token()); },
+                "a cancelled integer stroke was published");
         check(atomic.tiles == before && atomic.pixel(8, 8) == Pixel::rgba8(0, 0, 255),
-              "resource failure preserves source physical bytes");
-        const auto broad = geometry({span({128, 128}, {128, 128}, {128, 128}, 1048576)});
+              "coordinate rejection and cancellation preserve source physical bytes");
+        const auto broad = geometry({span({128, 128}, {128, 128}, {128, 128}, limit / 2)});
         check(!can_paint_vector_integer_line_geometry(Raster(32, 24), broad),
-              "huge circle coverage charges bounded work even on small clip");
+              "radius plus the outline padding exceeds the raw inflation range");
         Raster retained(16640, 8192);
         const auto backing = std::make_shared<Bytes>(retained.tile_bytes());
         for (int i = 0; i < 2049; ++i)
             retained.tiles[{i % 65, i / 65}] = backing;
+        check(can_paint_vector_integer_line_geometry(retained, colored), "valid shared tile aliases were rejected");
+        retained.tiles[{-1, 0}] = backing;
         check(!can_paint_vector_integer_line_geometry(retained, colored),
-              "logical source storage counts shared tile aliases");
+              "an invalid tile coordinate with shared storage was accepted");
         Raster malformed(32, 24);
         malformed.tiles[{0, 0}] = std::make_shared<Bytes>(1);
         check(!can_paint_vector_integer_line_geometry(malformed, colored), "malformed target tile rejects");

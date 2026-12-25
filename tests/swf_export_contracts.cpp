@@ -1,5 +1,6 @@
 #include "retas/swf_export.hpp"
 #include "swf_export_fixture.hpp"
+#include "../src/io/swf_movie.hpp"
 #include "../src/document/modal_document_guard.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -252,20 +253,22 @@ void failures() {
         d.layers[0].specific = encode_vector_paint_archive(a);
         reject([&] { encode_swf(d); }, "SWF rejects unsafe Paint side chains or consumed malformed material");
     }
-    auto huge = f::line_source();
-    huge.layers[0].specific.resize(8 * 1024 * 1024 + 1);
+    auto truncated = f::line_source();
+    truncated.layers[0].specific = {0xff, 0xff, 0xff, 0xff};
     allocation_watch::enabled = true;
     allocation_watch::hit = false;
-    reject([&] { encode_swf(huge); }, "SWF wire cap rejects before owning decode");
+    reject([&] { encode_swf(truncated); }, "SWF accepted a missing section payload");
     allocation_watch::enabled = false;
-    check(!allocation_watch::hit, "SWF wire admission avoided large allocation");
-    auto many = eps_fixture::record_limit_source();
-    f::stage(many);
+    check(!allocation_watch::hit, "unreadable section length triggered a large allocation");
+    const auto many = eps_fixture::with_unused_nodes(f::paint_source());
+    const auto pristine = modal_detail::frozen(many, {});
     allocation_watch::enabled = true;
     allocation_watch::hit = false;
-    reject([&] { encode_swf(many); }, "SWF aggregate live-record cap rejects before owning decode");
+    reject([&] { encode_swf(many); }, "injected SWF pool allocation failure was ignored");
     allocation_watch::enabled = false;
-    check(!allocation_watch::hit, "SWF record admission avoided large allocation");
+    check(allocation_watch::hit && modal_detail::data_same(many, pristine),
+          "pool allocation failure changed the SWF source");
+    exact(many, f::paint_expected());
     for (bool descriptor : {false, true}) {
         auto d = f::paint_source(1);
         auto a = decode_vector_paint_archive(d.layers[0]);
@@ -306,16 +309,23 @@ void failures() {
         allocation_watch::enabled = false;
         check(!allocation_watch::hit, "unsafe stop links reject before owning padded material allocation");
     }
-    auto expanded = f::expansion_source();
+    const auto expanded = f::expansion_source();
     const auto frozen = modal_detail::frozen(expanded, {});
+    const auto load = [&](std::size_t) { return expanded; };
+    swf_detail::Budget count{};
+    const auto complete = swf_detail::encode_sequence(1, load, count);
+    check(complete.frames == 1 && !complete.bytes.empty() && count.work > 1,
+          "a repeated model did not produce a complete movie");
+    swf_detail::Budget limited{};
+    limited.work = capacity::counter - count.work + 1;
     bool exhausted{};
     try {
-        encode_swf(expanded);
-    } catch (const std::length_error& e) {
-        exhausted = std::string_view(e.what()).find("work") != std::string_view::npos;
+        (void)swf_detail::encode_sequence(1, load, limited);
+    } catch (const std::length_error&) {
+        exhausted = true;
     }
     check(exhausted && modal_detail::data_same(expanded, frozen),
-          "SWF repeated path expansion exhausts shared work without source mutation");
+          "SWF repeated path expansion must reject work overflow without source mutation");
     std::stop_source stop;
     stop.request_stop();
     reject([&] { encode_swf(f::line_source(), stop.get_token()); }, "SWF pre-cancellation rejects");

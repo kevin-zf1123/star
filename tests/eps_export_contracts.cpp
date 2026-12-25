@@ -152,34 +152,12 @@ void order_and_width() {
     check(encode_eps(normalized).empty(),
           "native wrapping negative-origin normalization can yield a degenerate no-file page");
 }
-void expansion_budget() {
-    auto source = f::line_source();
-    auto a = decode_vector_line_archive(source.layers[0]);
-    const auto sc = a.subcurves[0];
-    a.subcurves.clear();
-    a.models[0].value.subcurves.clear();
-    a.vertices[0].value.subcurves.clear();
-    a.vertices[1].value.subcurves.clear();
-    for (int i = 0; i < 2048; ++i) {
-        auto s = sc;
-        s.index = i;
-        a.subcurves.push_back(s);
-        a.models[0].value.subcurves.push_back(i);
-        a.vertices[0].value.subcurves.push_back(i);
-        a.vertices[1].value.subcurves.push_back(i);
-    }
-    a.high_water[2] = 2047;
-    a.lines[0].value.members.assign(20000, {0, 1});
-    source.layers[0].specific = encode_vector_line_archive(a);
-    const auto before = modal_detail::frozen(source, {});
-    bool budget{};
-    try {
-        encode_eps(source);
-    } catch (const std::length_error& e) {
-        budget = std::string_view(e.what()).find("work") != std::string_view::npos;
-    }
-    check(budget && modal_detail::data_same(source, before),
-          "bounded repeated-member expansion exhausts shared work before output publication");
+void repeated_members() {
+    // Five references to a three-segment model emit fifteen path records.
+    auto expected = f::header() + "0.250 0.500 0.750 setrgbcolor\n2.000 setlinewidth\n0.000 3.000 moveto\n";
+    for (int i = 0; i < 15; ++i)
+        expected += "6.000 3.000 lineto\n";
+    exact(f::repeated_line(), f::bytes(expected + "stroke\n\n%%EOF\n"));
 }
 void failures() {
     const auto source = f::line_source();
@@ -209,35 +187,37 @@ void failures() {
         reject([&] { encode_eps(d); }, "invalid EPS metadata/framing/nonfinite/zero-count width rejects");
         check(modal_detail::data_same(d, before), "EPS failure preserves every source field");
     }
-    auto huge = source;
-    huge.layers[0].specific.resize(8 * 1024 * 1024 + 1);
+    auto truncated = source;
+    truncated.layers[0].specific = {0xff, 0xff, 0xff, 0xff};
     allocation_watch::enabled = true;
     allocation_watch::hit = false;
-    reject([&] { encode_eps(huge); }, "EPS oversized wire rejects before owning decode");
+    reject([&] { encode_eps(truncated); }, "EPS accepted a missing section payload");
     allocation_watch::enabled = false;
-    check(!allocation_watch::hit, "wire admission made no large owning allocation");
+    check(!allocation_watch::hit, "unreadable section length triggered a large allocation");
+
     auto many = source;
     Writer t, ll, p;
-    t.i32(100001);
-    for (int i = 0; i < 100001; ++i)
-        t.i32(0);
+    t.i32(INT32_MAX);
     t.i32(0);
     ll.i32(0);
     p.section(t.data);
     p.section(ll.data);
     many.active_plane()->specific = p.data;
-    allocation_watch::threshold = 100001 * sizeof(int);
     allocation_watch::enabled = true;
     allocation_watch::hit = false;
-    reject([&] { encode_eps(many); }, "EPS occurrence cap rejects before typed child reference allocation");
+    reject([&] { encode_eps(many); }, "EPS accepted a list longer than its section");
     allocation_watch::enabled = false;
-    check(!allocation_watch::hit, "oversized list admission avoided typed owning vector");
-    const auto records = f::record_limit_source();
+    check(!allocation_watch::hit, "invalid reference list triggered an owning allocation");
+
+    const auto records = f::with_unused_nodes(f::paint_source());
+    const auto before = modal_detail::frozen(records, {});
     allocation_watch::enabled = true;
     allocation_watch::hit = false;
-    reject([&] { encode_eps(records); }, "EPS aggregate live-record cap rejects before owning pool decode");
+    reject([&] { encode_eps(records); }, "injected EPS pool allocation failure was ignored");
     allocation_watch::enabled = false;
-    check(!allocation_watch::hit, "record admission avoids large typed pool allocation");
+    check(allocation_watch::hit && modal_detail::data_same(records, before),
+          "pool allocation failure changed the EPS source");
+    exact(records, f::paint_expected());
     for (bool reverse : {false, true}) {
         const auto null = f::null_start_source(reverse);
         reject([&] { encode_eps(null); }, "EPS rejects a NULL endpoint actually consumed by the initial moveto");
@@ -254,7 +234,7 @@ int main() {
         selection();
         order_and_width();
         failures();
-        expansion_budget();
+        repeated_members();
         std::cout << checks << " EPS export checks passed\n";
         return 0;
     } catch (const std::exception& e) {

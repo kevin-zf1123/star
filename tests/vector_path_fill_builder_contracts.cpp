@@ -301,19 +301,16 @@ int main() {
         nonfinite[0].x = .5;
         rejects<std::invalid_argument>([&] { build_vector_linear_path_centerline(nonfinite, true); },
                                        "noninteger normalized raw input rejects");
-        std::vector<VectorPoint> excessive(100001, {0, 0});
-        rejects<std::length_error>([&] { build_vector_linear_path_centerline(excessive, true); },
-                                   "count limit preflight before span construction");
-        auto model_limit = linear;
-        model_limit.archive.models.resize(50001);
-        rejects<std::length_error>([&] { build_vector_path_fill_geometry(model_limit, pigment); },
-                                   "two-loop face member storage/model limit preflight");
-        std::vector<VectorPoint> vertical;
-        for (int i = 0; i < 5000; ++i)
-            vertical.push_back({0, double(i * 16)});
-        const auto work = build_vector_linear_path_centerline(vertical, false);
-        rejects<std::length_error>([&] { build_vector_path_fill_geometry(work, pigment); },
-                                   "certification sweep work is bounded for overlapping control boxes");
+        const std::array<VectorPoint, 3> repeated{{{0, 0}, {16, 0}, {16, 0}}};
+        rejects<std::invalid_argument>([&] { build_vector_linear_path_centerline(repeated, true); },
+                                       "a collapsed edge cannot enter a closed contour");
+        auto invalid_model = linear;
+        invalid_model.archive.models.push_back(invalid_model.archive.models.front());
+        rejects<std::invalid_argument>([&] { build_vector_path_fill_geometry(invalid_model, pigment); },
+                                       "a duplicate model identity cannot enter a face");
+        const std::array<VectorPoint, 4> vertical{{{0, 0}, {0, 16}, {0, 32}, {0, 48}}};
+        const auto open = build_vector_linear_path_centerline(vertical, false);
+        check(!build_vector_path_fill_geometry(open, pigment), "a certified open line does not enclose a face");
         std::stop_source stop;
         stop.request_stop();
         rejects<std::runtime_error>([&] { build_vector_linear_path_centerline(square, true, stop.get_token()); },

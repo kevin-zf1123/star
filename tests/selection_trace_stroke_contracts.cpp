@@ -1,9 +1,11 @@
 #include "retas/selection_trace_stroke.hpp"
+#include "retas/capacity.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 int checks{};
@@ -198,9 +200,12 @@ int main() {
             }
         }
         check(success && failures >= 3, "allocation sweep exercises shared block and both mask vectors");
+        TraceStrokeSession boundary(16, 16, runtime());
+        check(boundary.begin({10'000'000, -10'000'000}).handled, "inclusive trace sample bounds were rejected");
         TraceStrokeSession hostile(16, 16, runtime());
         hostile.begin({1, 1});
-        for (Point point : {Point{1.5, 1}, Point{1000002, 1}, Point{std::numeric_limits<double>::infinity(), 1}}) {
+        for (Point point : {Point{1.5, 1}, Point{10'000'001, 1}, Point{1, -10'000'001},
+                            Point{std::numeric_limits<double>::infinity(), 1}}) {
             result = hostile.append(point);
             check(!result.handled && hostile.progress().input_samples == 1 && !hostile.mask().test(1, 1),
                   "fractional or hostile points fail before event publication");
@@ -239,13 +244,15 @@ int main() {
             }
             check(rejected, "unsupported trace parameter packet is rejected explicitly");
         }
-        bool oversized = false;
-        try {
-            TraceStrokeSession invalid(100000, 100000, runtime());
-        } catch (const std::invalid_argument&) {
-            oversized = true;
+        for (auto [w, h] : {std::pair{capacity::extent + 1, 1}, std::pair{1, capacity::extent + 1}}) {
+            bool oversized = false;
+            try {
+                TraceStrokeSession invalid(w, h, runtime());
+            } catch (const std::invalid_argument&) {
+                oversized = true;
+            }
+            check(oversized, "unrepresentable carrier extent was accepted");
         }
-        check(oversized, "hostile carrier dimensions are rejected before allocation");
         std::cout << checks << " selection trace stroke checks passed\n";
     } catch (const std::exception& e) {
         fail_after = -1;

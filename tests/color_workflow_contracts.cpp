@@ -1,4 +1,5 @@
 #include "retas/color_preferences.hpp"
+#include "retas/capacity.hpp"
 #include "retas/color_replace_transaction.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -487,11 +488,20 @@ void transactions() {
             "later malformed target rejects before processing any target");
     check(pixel(*a) == red && !a->can_undo(), "failed capture does not change earlier target");
     auto oversized = red_document();
-    oversized->data.active_plane()->raster->width = 100000;
-    oversized->data.active_plane()->raster->height = 100000;
-    owners = {oversized};
+    auto& surface = *oversized->data.active_plane()->raster;
+    owners = {a, oversized};
+    // Capture only. An otherwise sparse image may be very large on disk.
+    surface.width = 100000;
+    surface.height = 100000;
+    if constexpr (capacity::bytes > UINT32_MAX) {
+        ColorReplaceTransaction valid(owners, rules);
+        check(surface.tiles.size() == 1, "capture materialized missing tiles");
+    }
+    surface.width = capacity::extent + 1;
+    surface.height = 1;
     rejects([&] { ColorReplaceTransaction invalid(owners, rules); },
-            "oversized implicit materialization is rejected before allocation");
+            "out-of-range raster width must be rejected before allocation");
+    check(pixel(*a) == red && !a->can_undo(), "invalid raster size altered an earlier target");
 }
 void allocation_failures() {
     ColorChartDocument source;
