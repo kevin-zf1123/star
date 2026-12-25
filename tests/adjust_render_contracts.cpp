@@ -997,7 +997,9 @@ void live_helpers() {
               "safe Adjust Apply ignores actual mask coverage independently of the borrowed carrier area");
     }
     for (int entry = 0; entry < 3; ++entry) {
-        const auto base = source();
+        // Copies share a tile's first interleaved buffer, and encoding can expose it.
+        // Use an independent baseline and start every probe with a fresh planar tile.
+        const auto before = encode_cel(source().data);
         AdjustParameters p;
         p.settings = ContrastSettings{0, 20};
         long allocations{};
@@ -1012,7 +1014,7 @@ void live_helpers() {
                 doc.bind_adjust_plane(1, 0, stop);
         };
         {
-            auto doc = base;
+            auto doc = source();
             adjust_hooks::count = 0;
             adjust_hooks::counting = true;
             run(doc);
@@ -1020,8 +1022,7 @@ void live_helpers() {
             allocations = adjust_hooks::count;
         }
         for (long i = 0; i < allocations; ++i) {
-            auto doc = base;
-            const auto before = encode_cel(doc.data);
+            auto doc = source();
             adjust_hooks::fail = i;
             bool refused{};
             try {
@@ -1029,13 +1030,15 @@ void live_helpers() {
             } catch (...) {
                 refused = true;
             }
+            const bool injected = adjust_hooks::fail == -1;
             adjust_hooks::fail = -1;
-            check(refused && encode_cel(doc.data) == before && !doc.modified() && !doc.can_undo(),
+            check(injected && refused && encode_cel(doc.data) == before && !doc.modified() && !doc.can_undo() &&
+                      !doc.data.layers[1].planes[0].runtime_adjust_cache,
                   "every Adjust entry allocation failure precedes live publication");
         }
         if (entry != 1)
             for (long i = 0; i < allocations; ++i) {
-                auto doc = base;
+                auto doc = source();
                 std::stop_source stop;
                 adjust_hooks::context = &stop;
                 adjust_hooks::at = i;
@@ -1052,7 +1055,7 @@ void live_helpers() {
                       "cancellation at every preparation allocation including the last publishes nothing");
             }
         {
-            auto doc = base;
+            auto doc = source();
             adjust_hooks::at = allocations - 1;
             adjust_hooks::context = &doc;
             adjust_hooks::action = +[](void* p) {
