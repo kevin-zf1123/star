@@ -437,6 +437,7 @@ void move_layer_entry(Document& doc, std::uint64_t folder, std::size_t layer, st
                 throw std::invalid_argument("layers.copy_restricted");
             auto clone = l;
             clone.appearance.source_id = 0;
+            clone.provider_object.reset();
             clone.common.runtime_identity = next_element_identity();
             for (auto& plane : clone.planes) {
                 plane.common.runtime_identity = next_element_identity();

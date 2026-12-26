@@ -3,7 +3,7 @@
 
 namespace retas::studio {
 struct Plugins::State {};
-Plugins::Plugins(PluginActions, std::filesystem::path) {
+Plugins::Plugins(PluginActions, std::filesystem::path, bool) {
 }
 Plugins::~Plugins() = default;
 void Plugins::scan(const std::filesystem::path&) {
@@ -22,5 +22,15 @@ void Plugins::disable(std::string_view) {
 }
 int Plugins::activate(std::string_view, unsigned, double) {
     return RETAS_DENIED;
+}
+std::vector<Contribution> Plugins::contributions(std::string_view) const {
+    return {};
+}
+star::Result Plugins::invoke(const Contribution&, const star::Packet&, unsigned) {
+    return {RETAS_DENIED, {}};
+}
+const std::filesystem::path& Plugins::executable() const {
+    static const std::filesystem::path empty;
+    return empty;
 }
 }  // namespace retas::studio

@@ -1,0 +1,15 @@
+{
+  "abi":2,"id":"studio.sample.pipeline","title":"Drawing review","version":1,
+  "library":"$<TARGET_FILE_NAME:star_sample_pipeline>",
+  "capabilities":["services","document.read","timeline.read"],
+  "requires":[
+    {"plugin":"studio.sample.workbench","id":"stats","version":1},
+    {"plugin":"studio.optional.archive","id":"publish","version":1,"optional":true}
+  ],
+  "contributes":[
+    {"kind":"resource","id":"inks","title":"Review ink colors","public":true},
+    {"kind":"service","id":"report","title":"Read Drawing lab activity","public":true},
+    {"kind":"check","id":"exposures","title":"Check blank exposures","public":true},
+    {"kind":"workflow","id":"proof","title":"Suggest proofing steps","public":true}
+  ]
+}

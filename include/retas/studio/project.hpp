@@ -527,6 +527,7 @@ class Project {
     std::shared_ptr<ProjectMetadata> member_time(const std::filesystem::path&) const;
     void accept_time(std::shared_ptr<ProjectMetadata>);
     DrawingId active_{};
+    std::uint64_t view_epoch_{};
     struct Binding {
         ScoreBank bank;
         std::size_t track;
@@ -640,6 +641,7 @@ public:
     bool first_sheet_pending() const { return folder_project() && sheet() && sheet_path_.empty(); }
     bool clip_file() const { return bool(clip_bytes_); }
     bool spider_file() const { return bool(spider_); }
+    bool supports_plugin_objects() const;
     bool can_attach_spider() const;
     std::future<CutDelivery> publish_spider(const std::filesystem::path&, bool working,
                                             std::optional<ColorProfile> profile = {}, bool replace = false,
@@ -699,6 +701,7 @@ public:
     const Drawing& drawing(DrawingId) const;
     const Drawing& active() const { return drawing(active_); }
     DrawingId active_id() const { return active_; }
+    std::uint64_t view_epoch() const { return view_epoch_; }
     // Loose timing sheets may have neither a drawing nor a declared canvas.
     const BaseInfo* drawing_base() const {
         if (active_)
@@ -719,7 +722,10 @@ public:
     ProjectMetadata delivery_metadata() const;
     void save_profile(const std::filesystem::path&, const ColorProfile&);
     bool modified() const;
-    void hide_drawing() { blank_ = true; }
+    void hide_drawing() {
+        ++view_epoch_;
+        blank_ = true;
+    }
     void activate(DrawingId);
     void step(int direction);
     ScoreDocument* sheet() { return pages_.empty() ? nullptr : pages_[current_page_].score.get(); }
@@ -775,6 +781,7 @@ public:
     TimelineMove plan_move(ScoreBank, const std::set<TimelinePoint>&, TimelinePoint origin, TimelinePoint target,
                            bool copy) const;
     bool move_films(const TimelineMove&, bool replace = false);
+    bool timing_changes_drawings(bool redo) const;
     bool replay_timing(bool redo);
     const FilmDisplay* display_at(ScoreBank, std::size_t track, std::size_t frame) const;
     std::optional<DrawingId> displayed(ScoreBank, std::size_t track, std::size_t frame) const;

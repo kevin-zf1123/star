@@ -5,6 +5,7 @@
 #include "save_location.hpp"
 #include "clip_archive.hpp"
 #include "../media/spider.hpp"
+#include "../media/spider_plugins.hpp"
 #include "../media/image_types.hpp"
 #include "labels.hpp"
 #include "package.hpp"
@@ -518,6 +519,11 @@ std::future<Checkpoint> SessionArchive::save(const Project& p, SessionView view,
             }
             for (auto& a : art) {
                 auto& node = wire.at("art").at(a.index);
+                if (a.data) {
+                    auto table = media::spider::object_bytes(*a.data);
+                    if (!table.empty())
+                        node["pluginObjects"] = binary(table);
+                }
                 // Recovery restores editable layers and ink directly. Repainting
                 // two legacy file thumbnails per cel would stall a whole cut
                 // after just one pen stroke. Ordinary CEL/DGA saves still emit
@@ -827,6 +833,12 @@ RestoredSession SessionArchive::read_record(const fs::path& file, OpenOptions op
         if (row.contains("native")) {
             auto data = decode_cel(row.at("native").get_binary());
             Project::prepare_drawing(data);
+            if (row.contains("pluginObjects")) {
+                const auto& table = row.at("pluginObjects").get_binary();
+                if (table.size() > media::spider::object_table_limit)
+                    throw std::invalid_argument("session.unreadable");
+                media::spider::restore_objects(data, {table.begin(), table.end()});
+            }
             if (row.contains("ink") && !brush::attach_ink(data, row.at("ink").get_binary()))
                 throw std::runtime_error("brush.stale");
             lettering::prepare(data, p.encoding());

@@ -410,6 +410,10 @@ void App::poll_filters() {
     f->launch(*this);
 }
 ui::Picture App::filter_picture(DrawingId id) const {
+#ifndef RETAS_MOBILE
+    if (sdk_filter)
+        return sdk_filter_picture(id);
+#endif
     auto& f = filter_editor;
     return f && f->key.id == id && f->show && f->current(*this) ? f->picture : ui::Picture{};
 }

@@ -1,0 +1,10 @@
+{
+  "abi":2, "version":1,
+  "id":"studio.sample.media", "title":"Streaming media",
+  "library":"$<TARGET_FILE_NAME:star_sample_media>",
+  "capabilities":["formats"],
+  "contributes":[
+    {"kind":"codec","id":"wave","title":"PCM16 WAV","stream":true,"public":true},
+    {"kind":"container","id":"frames","title":"Straight RGBA sequence","stream":true,"public":true}
+  ]
+}

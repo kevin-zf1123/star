@@ -723,6 +723,12 @@ void Project::commit_timing(std::shared_ptr<TimingChange> step, std::optional<st
     sheet()->attach_edit(step, !changed);
     apply_timing(*step, true);
 }
+bool Project::timing_changes_drawings(bool redo) const {
+    if (!sheet() || !(redo ? sheet()->can_redo() : sheet()->can_undo()))
+        return false;
+    auto step = std::dynamic_pointer_cast<const TimingChange>(sheet()->attachment(redo));
+    return step && (!step->original.empty() || !step->moved.empty() || !step->copies.empty());
+}
 bool Project::replay_timing(bool redo) {
     if (!sheet() || !(redo ? sheet()->can_redo() : sheet()->can_undo()))
         return false;

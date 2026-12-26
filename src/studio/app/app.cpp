@@ -96,7 +96,15 @@ App::App(Options o)
                        request_shadow();
                    refresh();
                    return RETAS_OK;
-               }},
+               },
+#ifndef RETAS_MOBILE
+               [this](const PluginCaller& c, const star::Packet& p) { return sdk_request(c, p); },
+               [this](std::uint64_t activation) { sdk_unload(activation); }
+#else
+               {},
+               {}
+#endif
+              },
               opts.worker.parent_path() /
 #ifdef _WIN32
                   "retas_extension_host.exe"
@@ -104,6 +112,10 @@ App::App(Options o)
                   "retas_extension_host"
 #endif
       ) {
+#ifndef RETAS_MOBILE
+    if (opts.sdk_endpoint.port)
+        sdk_endpoint = std::make_unique<sdk::Endpoint>(std::move(opts.sdk_endpoint));
+#endif
     if (!opts.open.decode_reference)
         opts.open.decode_reference = media::reference_document;
     if (!opts.open.decode_picture)
@@ -184,9 +196,14 @@ App::App(Options o)
         vertical = panels.layout.panels.at(id).vertical;
     if (!opts.plugins.empty()) {
         plugins.scan(opts.plugins);
-        if (!opts.activate.empty())
-            plugins.enable(opts.activate, RETAS_UI | RETAS_COMMANDS | RETAS_DRAW,
+        if (!opts.activate.empty()) {
+            auto entries = plugins.entries();
+            auto found = std::ranges::find(entries, opts.activate, &PluginInfo::id);
+            if (found == entries.end())
+                throw std::invalid_argument("Unknown plugin");
+            plugins.enable(opts.activate, found->abi == RETAS_ABI_V1 ? 7u : opts.plugin_grants,
                            opts.trusted_plugin ? PluginMode::TrustedInProcess : PluginMode::SeparateProcess);
+        }
     }
 }
 void App::initialize_window(ui::Window& win) {
@@ -370,6 +387,11 @@ void App::initialize_window(ui::Window& win) {
     scene().set_glass(preferences_.glass);
 }
 void App::load(Project incoming, bool recent_position) {
+#ifndef RETAS_MOBILE
+    sdk_finish_filter(false);
+    sdk_timing.reset();
+    sdk_form.reset();
+#endif
     close_filters(false);
     image_export.reset();
     space_playback.reset();
@@ -558,6 +580,9 @@ void App::load(Project incoming, bool recent_position) {
     clone_anchors.clear();
     clone_origins.clear();
     project_serial = ++next_serial;
+#ifndef RETAS_MOBILE
+    sdk_session.reset();
+#endif
     placeholder = false;
     recovery_key = Production::new_id();
     draft.reset();
@@ -932,6 +957,9 @@ void App::idle() {
         poll_image_selection();
 #endif
     poll_background();
+#ifndef RETAS_MOBILE
+    sdk_poll();
+#endif
     poll_shelf_samples();
     if (!gesture && !scene().captured() && !shortcuts_open && !configuration)
         poll_brushes();
@@ -1100,6 +1128,11 @@ void App::idle() {
     if (rebuild && !gesture && !dragging && !helper_drag && !scene().captured() && !scene().popup()) {
         rebuild = false;
         layout();
+#ifndef RETAS_MOBILE
+        // Shortcut exit can be synchronous, but its modal survives until layout.
+        if (auto action = std::exchange(sdk_action_after_layout, {}))
+            action();
+#endif
     }
     if (!motion && !gesture && !dragging && !helper_drag && !opening.valid() && !scene().captured() && !rebuild &&
         project.sheet() && (scene().contains(Canvas) || xview.open) &&
@@ -1327,6 +1360,10 @@ void App::save(bool save_as) {
         message(tr(save_as ? "matte.busy" : "app.the_latest_revision_will_be_saved_next"));
         return;
     }
+#ifndef RETAS_MOBILE
+    if (!save_as && !gesture && !helper_drag && !dialog && !opening.valid() && project.editable())
+        sdk_checkpoint();
+#endif
     if (!save_as &&
         (project.packed() || project.clip_file() || project.spider_file() || !project.picture_target().empty() ||
          project.edited_pictures() || (project.editable() && project.active().picture) ||

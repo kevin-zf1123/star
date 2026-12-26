@@ -4,6 +4,8 @@
 
 The editor owns the open cut, its histories and publication of results. A native extension, an external program and a batch client use the same operations on that cut. The contracts here specify the design target. Discover the operations available on a particular host with `system.describe` and use the installed headers for binary compatibility.
 
+See [the installed methods](../../sdk/operations.md) for calls, grants and failure handling and [the provider reference](../../sdk/providers.md) for callback schemas and examples. The [remote drawing plugin](../../sdk/remote.md) consumes save events. It keeps transfer, branch history and merge decisions outside the editor.
+
 ## Where edits run
 
 ```text

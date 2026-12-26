@@ -177,9 +177,15 @@ CMakeUserPresets.json
 !sdk/
 !sdk/**/
 !sdk/**/*.h
+!sdk/**/*.hpp
+!sdk/**/*.py
 !sdk/**/*.cpp
 !sdk/**/*.c
 !sdk/**/CMakeLists.txt
 !sdk/**/*.cmake.in
 !sdk/**/*.json.in
 !sdk/README*.md
+!sdk/operations*.md
+!sdk/providers*.md
+!sdk/remote*.md
+/sdk/build/

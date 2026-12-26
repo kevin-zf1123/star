@@ -273,6 +273,16 @@ bool App::dispatch_shortcut(std::string_view name) {
         option_command(name);
         return true;
     }
+#ifndef RETAS_MOBILE
+    if (name.starts_with("SDK_TIMING/"))
+        return sdk_show_timing(name);
+    if (name.starts_with("SDK_IMPORT/") || name.starts_with("SDK_EXPORT/") || name.starts_with("SDK_FILTER/"))
+        return sdk_media(name);
+    if (name.starts_with("SDK/"))
+        return sdk_shortcut(name);
+    if (name.starts_with("SDK_TOOL/"))
+        return sdk_toggle_stage(name);
+#endif
     if (name.starts_with("AUTO_")) {
         execute_action(name);
         return true;

@@ -343,6 +343,14 @@ void App::header(Box b) {
     command_strip(BarTarget::Main, PanelScroll, {0, 0, b.w, b.h});
 }
 void App::tools(Box b) {
+#ifndef RETAS_MOBILE
+    if (sdk_replace("star.panel.tools")) {
+        float y = 4;
+        sdk_controls("star.panel.tools", ToolsBody, y, b.w);
+        scroll_panel(ToolsBody, y + 4);
+        return;
+    }
+#endif
     constexpr int count = 23;
     const float step =
         panels.layout.panels.at(panels.building).compact ? 28.f : std::clamp((b.h - 51) / float(count) - 1, 29.f, 36.f);
@@ -508,6 +516,9 @@ void App::tools(Box b) {
         });
         y += step;
     }
+#ifndef RETAS_MOBILE
+    sdk_controls("star.panel.tools", ToolsBody, y, b.w);
+#endif
     scroll_panel(ToolsBody, y + 5, step);
 }
 void App::document_panel(Box b) {
@@ -958,6 +969,14 @@ void App::layout() {
                 tr("save.target") + "  ·  " + utf8(target));
             x += span + gap;
         }
+#ifndef RETAS_MOBILE
+        for (auto& entry : plugins.contributions()) {
+            if (entry.slot != "star.workspace.statusbar" || entry.command.empty() || end - x < 170)
+                continue;
+            button(dynamic_id++, 0, {x, y + 2, 102, 25}, entry.title, [this, entry] { sdk_command(entry); });
+            x += 106;
+        }
+#endif
         if (end > x + 38) {
             const float span = std::min(522.f, end - x);
             const auto info = Box{x, y, span, h};
@@ -1102,6 +1121,14 @@ void App::layout() {
         settings_overlay(v);
     if (filter_editor)
         filter_panel(v);
+#ifndef RETAS_MOBILE
+    if (sdk_filter)
+        sdk_filter_panel(v);
+    else if (sdk_timing)
+        sdk_timing_panel(v);
+    else if (sdk_form)
+        sdk_form_panel(v);
+#endif
     if (choosing_color)
         color_chooser(v);
     if (image_chooser)

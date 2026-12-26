@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(RetasSDK VERSION 1.0.0 LANGUAGES C)
+project(RetasSDK VERSION 1.1.0 LANGUAGES C)
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 add_library(retas_sdk INTERFACE)
@@ -13,3 +13,9 @@ install(TARGETS retas_sdk EXPORT RetasSDK)
 install(EXPORT RetasSDK NAMESPACE RetasSDK:: FILE RetasSDKConfig.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/RetasSDK)
 write_basic_package_version_file(RetasSDKConfigVersion.cmake COMPATIBILITY SameMajorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RetasSDKConfigVersion.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/RetasSDK)
+install(DIRECTORY python/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/python FILES_MATCHING PATTERN "*.py")
+install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/examples
+  FILES_MATCHING PATTERN "*.c" PATTERN "*.cpp" PATTERN "*.json.in" PATTERN "CMakeLists.txt")
+install(FILES README.md README.zh.md operations.md operations.zh.md providers.md providers.zh.md
+  remote.md remote.zh.md DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/include)

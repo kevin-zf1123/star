@@ -36,6 +36,7 @@ enum class Panel {
     Subtools,
     Versions,
     ToolDetail,
+    Extension,
     PressureIR
 };
 constexpr bool property_panel(Panel kind) {
@@ -56,6 +57,8 @@ const PanelType& panel_type(Panel);
 struct WorkFilter {
     std::size_t track{}, owner{}, state{}, assign{}, completion{};
     std::set<std::string> selected;
+    std::map<std::string, std::pair<std::string, bool>> expected;
+    std::string assignment_id, assignment_project;
     bool people{}, statistics{}, note_panel{}, keys_only{}, focus{};
     std::string note, note_source, current_id, anchor;
     std::size_t location{}, role{};
@@ -65,6 +68,7 @@ struct WorkFilter {
 enum class SubviewMode { Drawing, Sheet, Picture, Video };
 struct PanelView {
     Panel kind{};
+    std::string plugin_owner, plugin_panel;
     ColorModel model{ColorModel::HSV};
     bool compact{}, vertical{}, keep_in_focus{};
     float scroll{};

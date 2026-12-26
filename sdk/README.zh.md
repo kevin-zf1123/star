@@ -1,62 +1,112 @@
-# RETAS Studio 扩展 SDK
+# STAR 桌面 SDK
 
-[English](README.md) · [ABI 头文件](include/retas/plugin.h) · [C 示例](examples/guides.c) · [清单模板](examples/pen-guide.json.in)
+[English](README.md) · [方法和数据格式](operations.zh.md) · [扩展接口](providers.zh.md) · [远程画卡](remote.zh.md) · [C ABI](include/retas/star.h) · [C++ 包装](include/retas/star.hpp) · [Python 客户端](python/star_sdk.py)
 
-桌面扩展由一个原生动态库和一份 UTF-8 清单组成，放在用户选择的目录中。宿主在扫描阶段读取清单，默认在启用时为模块启动独立进程并插入控件。用户显式选择信任后，本次启用才会在编辑器进程中加载该模块。ABI 使用 C 类型，开发扩展无需编辑器源码、窗口库或 Qt。
+安装的扩展由一个原生动态库和一份 UTF-8 清单组成，放在用户选择的目录。用户启动监听器后，其他应用也可以在本机调用 STAR。两条路径都操作当前聚焦的镜头。无界面程序 `star_sdk_host` 可以打开一个镜头执行自动化操作。
 
-## 独立构建示例
+## 构建示例
 
-在 SDK 目录下运行以下命令。需要 CMake 3.25 或更高版本、Ninja，以及面向编辑器目标平台和架构的 C11 编译器。
+在 SDK 源码目录下运行。需要 CMake 3.25 或更高版本、Ninja 和面向编辑器平台与架构的 C11 编译器。ABI 2 示例还需要 C++17 和 nlohmann_json 3.11 或更高版本的 CMake 包。找不到该包时只编译 C 钢笔示例。公开的 C 和 C++ 头文件本身无需 JSON 库。
 
 ```sh
 cmake -S . -B build/sdk -G Ninja -DCMAKE_INSTALL_PREFIX="$PWD/build/prefix"
 cmake --build build/sdk --target install
-cmake -S examples -B build/example -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
-cmake --build build/example
+cmake -S build/prefix/share/star-sdk/examples -B build/client -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+cmake --build build/client
 ```
 
-在编辑器中打开“扩展 > 选择目录”，选中 `build/example/plugins`，核对所需能力，在 **Pen guide** 旁点击“独立启用”。示例可切张，并在可编辑的 DGA 上提交水平线或垂直线。每条线都是一笔独立的钢笔操作。面板空间不足时，可通过“全部控件”访问完整列表。命令行入口为 `RetasStudio --plugins /path/to/plugins --enable-plugin studio.sample.guides`。
+依赖安装在其他位置时，将相应前缀用分号分隔加入 `CMAKE_PREFIX_PATH`。使用 `find_package(RetasSDK 1.1 CONFIG REQUIRED)`，为模块私有链接 `RetasSDK::Plugin` 并定义 `RETAS_PLUGIN_IMPLEMENTATION`。独立安装提供头文件、CMake 目标、示例和 Python 客户端。两个宿主程序来自桌面 STAR 构建。执行以下命令前将其 `bin` 目录放到 PATH 中。
 
-C++ 工程使用 `find_package(RetasSDK 1 CONFIG REQUIRED)`，为模块私有链接 `RetasSDK::Plugin`，编译入口时定义 `RETAS_PLUGIN_IMPLEMENTATION`。在定义函数前包含 `<retas/plugin.h>`，使用 C 链接方式导出以下入口。
+| 示例构建目录 | 模块 | 可验证的功能 |
+| --- | --- | --- |
+| `plugins` | [钢笔辅助线](examples/guides.c) | 使用 ABI 1 控件切张，在 DGA 上提交一条带压力的线。 |
+| `providers` | [画稿实验室](examples/workbench.cpp) | 查询画稿、改变不透明度、将压力处理器串入笔触、预览负片效果或往返读写示例 RGBA 文件。 |
+| `providers` | [摄影表检查器](examples/sheet.cpp) | 跳转曝光，检查延续格和空格，预览播放列表。 |
+| `providers` | [流媒体](examples/media.cpp) | 读写 PCM16 WAV 和无损 RGBA 帧序列。 |
+| `providers` | [审片](examples/pipeline.cpp) | 先启用画稿实验室，再浏览墨水色卡、定位空曝光并校验候选命令。 |
+| `providers` | [远程画卡任务](examples/remote.cpp) | 将资产绑定到个人分支，将检查点文件放入队列，供独立传输服务取用。 |
+
+可先检查目录，不加载代码。然后在桌面扩展管理器中选择目录，查看权限，在独立进程中启用。打开扩展面板选择插件提供的面板。注册命令可用于菜单、快捷键编辑器和自动动作。
+
+```sh
+star_sdk_host --plugins build/client/providers --check
+STAR --demo --plugins build/client/providers
+```
+
+启动时显式启用示例可传入 `--enable-plugin studio.sample.workbench` 和 `--plugin-grants ui,commands,document.read,document.write,production.read,events,tools,filters,formats,services,jobs,storage`。单独的启用记录无法给 ABI 2 模块增加权限。`--trusted-plugin` 仅在本次启用时申请进程内加载。两种模式都以相同的系统账号执行原生代码。独立进程可以隔离崩溃，不提供文件或网络沙箱。请只安装可信来源的代码。
+
+### 创建 C 模块
+
+[项目工具](python/star_plugin.py)生成一个含公开命令的 ABI 2 模块。安装后在 SDK 目录运行以下命令。源码目录和 ZIP 都要使用新名称。打包时调用 `star_sdk_host` 检查目录，只包含选择的动态库和清单。其他依赖和许可证请单独附上。
+
+```sh
+python3 python/star_plugin.py new build/my-plugin studio.example.inspect
+cmake -S build/my-plugin -B build/my-plugin-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+cmake --build build/my-plugin-build
+python3 python/star_plugin.py pack build/my-plugin-build/plugins/studio.example.inspect.retas-plugin.json build/inspect.zip
+```
+
+## 从其他应用调用 STAR
+
+示例使用内存中的镜头，包含 15 张画稿和重复曝光。Python 客户端在另一个进程运行，继承相同的环境变量。这段脚本启动本地子进程，查询后退出，不写工程文件。
+
+```sh
+export STAR_SDK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+star_sdk_host --demo --sdk-port 41972 --sdk-grants production.read,commands,events &
+host=$!
+python3 - <<'PY'
+import sys, time
+sys.path.insert(0, "build/prefix/share/star-sdk/python")
+from star_sdk import Client
+client = Client(41972, "sheet")
+for attempt in range(100):
+    try:
+        print(client.context())
+        break
+    except ConnectionRefusedError:
+        if attempt == 99:
+            raise
+        time.sleep(0.05)
+PY
+kill "$host"
+wait "$host"
+unset STAR_SDK_TOKEN
+```
+
+连接桌面编辑器时，用相同的 `--sdk-port` 和 `--sdk-grants` 启动 `STAR`，打开需要的工程。监听器只绑定 127.0.0.1。持有令牌的人共享已配置的权限。客户端名用于区分回执和回传来源。每次通过环境变量提供新的 32 到 4096 字节密钥。STAR 在启动子进程前将它从环境中移除。不传端口时监听器关闭。
+
+单次检查可以通过管道每行传一条请求。这个宿主会填入省略的会话字段。二进制响应在标准输出中只报告字节数。要取得数据请使用原生 ABI。
+
+```sh
+printf '%s\n' '{"method":"timeline.get","params":{"bank":"derived","track":0,"first":0,"count":6}}' |
+  star_sdk_host --demo --sdk-grants timeline.read
+```
+
+打开现有镜头时将 `--demo` 换为 `--project path`。制作任务写入已关联的 ATS。绘画编辑保留在内存，需要显式导出。命令行支持多次指定 `--enable-plugin`，共用一份 `--plugin-grants` 允许列表。每个模块只获得自己声明的权限。
+
+## ABI 2 所有权
+
+可选的 [C++17 适配器](include/retas/star_provider.hpp) 为带有调用方法的类处理消息复制、关闭和异常。各类型的数据见[扩展接口](providers.zh.md)。
+
+C 模块包含 `<retas/star.h>`，C++ 模块包含 `<retas/star.hpp>`。使用 C 链接导出入口。模块核对 ABI 和两张表的大小，填写结果表大小、ABI、状态指针、调用回调和可选的关闭回调。成功时返回 `RETAS_OK`。稳定的扩展项 ID 见[示例清单](examples/workbench.json.in)。
 
 ```cpp
+#include <retas/star.hpp>
+
 extern "C" RETAS_EXPORT int32_t RETAS_CALL
-retas_plugin_load(const retas_host_v1* host, retas_plugin_v1* result);
+star_plugin_load_v2(const star_host_v2* host, star_plugin_v2* result);
 ```
 
-## 发现与启用
+模块拥有自身状态，初始化失败时自行释放。宿主表借用到关闭回调结束。消息指针只在本次调用期间有效。成功时在返回前同步响应一次，失败时最多响应一次。异常必须在 C 边界内捕获。包装层把响应复制到 `star::Result`。仅在所属线程的调用回调期间访问宿主。关闭回调返回前结束模块自己的工作，解除所有回调。
 
-宿主扫描指定目录本层以 `.retas-plugin.json` 结尾的文件。示例根据目标系统生成实际库名。以下为 DLL 的清单示例。
+交互调用会占用编辑器响应时间。独立宿主对工具、自定义控件、叠加层和光标的同步调用设置 400 毫秒时限。加载和其他同步调用的时限为十秒。关闭时 STAR 短暂等待正常退出，随后终止卡住的子进程。进程内回调仍可能导致编辑器阻塞或崩溃。耗时计算使用 `job.start`。编辑中断时先核对目标再决定是否重试。
 
-```json
-{
-  "abi": 1,
-  "id": "studio.sample.guides",
-  "title": "Pen guide",
-  "library": "pen-guide.dll",
-  "capabilities": ["ui", "commands", "draw"]
-}
-```
+## ABI 1
 
-ID 非空，在目录中唯一，仅包含 ASCII 字母、数字、点、下划线或连字符。库必须是与清单同目录的普通文件。加载器拒绝带目录的名称、绝对路径和符号链接。重扫成功后，管理器关闭已载入的模块并替换列表。清单解析失败时，原列表和已启用的模块保持不变。
+[原版头文件](include/retas/plugin.h)与[清单](examples/pen-guide.json.in)使用 `retas_plugin_load`。扫描选中目录本层以 `.retas-plugin.json` 结尾的文件。ID 唯一。库必须是与清单同目录的普通文件。加载器拒绝带目录的库名和符号链接。扫描失败保留当前模块，扫描成功卸载当前模块。缺少独立宿主不会自动退回进程内。
 
-| 能力 | 入口 | 使用范围 |
-| --- | --- | --- |
-| `ui` | `add_control` | 加载阶段在工具面板或属性面板注册按钮、滑杆和下拉列表。 |
-| `commands` | `command` | 响应控件时请求上一张、下一张、撤销、重做或切换到受支持的工具。 |
-| `draw` | `get_context`、`pen` | 响应控件时查询当前目标，提交一笔包含压力的 DGA 钢笔笔触。 |
+- `ui` 在加载阶段注册按钮、滑杆和下拉列表。ID 非零且唯一。宿主复制标签、提示和菜单文字。滑杆端点必须有限且严格递增。下拉项从零计数。
+- `commands` 可在激活回调中请求上一张、下一张、撤销、重做、钢笔、橡皮擦或油漆桶。
+- `draw` 先设置上下文大小，取得当前画稿，再将原样的上下文和笔触一起传回。坐标单位为画稿像素，压力范围 [0,1]，宽度 1 到 100 像素。颜色从低位到高位依次为红绿蓝和 Alpha，各占 16 位。上下文过期时应重新开始手势。空曝和只读参考图没有可写目标。
 
-启用时，用户授予清单请求的能力。默认每个扩展启动一个 `retas_extension_host`。编辑器传入已核对的库路径和能力，子进程在加载代码前复查清单。宿主复制控件描述，通过本机通道传输命令、上下文值和笔触采样。编辑线程再次检查能力、画稿代次和目标平面。调用时检测到通道中断，编辑器会卸载该扩展的控件，不会自动重试已经发出的编辑。
-
-**进程内…** 要求用户显式信任本次启用。对应的启动参数为 `--trusted-plugin id`。独立宿主缺失时不会自动退回进程内。进程内扩展崩溃可能导致编辑器退出。进程分离可隔开扩展意外退出造成的影响，但两个进程仍使用同一系统账号，未提供文件或网络沙箱。请仅安装可信来源的代码。
-
-## 所有权与失败处理
-
-1. 访问表之前检查 `host->abi`、`host->size` 和 `result->size`。向 `result` 填写表大小、ABI、不透明状态指针、激活回调和可选的关闭回调。初始化失败时由扩展清理已分配的状态。
-2. 控件 ID 在模块内唯一且非零。注册时宿主复制标签、提示和菜单文字。滑杆上下界须有限且严格递增，初值在范围内。下拉列表传回从零开始的整数下标。回调参数仅在本次调用期间借用。宿主函数表可保留到关闭回调结束。
-3. ABI 回调在所选进程的所属线程同步执行。编辑器在窗口线程执行对应的应用动作，并等待本次调用结束。扩展自行捕获 C++ 异常，按接口返回 `retas_status`。阻塞的处理器会阻塞输入和呈现。管理器拒绝嵌套管理操作。
-4. 提交钢笔前设置 `retas_context_v1::size`，获取当前上下文并原样传回。宿主核对画张 ID、代次、图层和平面身份。切张、撤销和其他编辑可能使旧上下文失效。收到 `RETAS_STALE` 时丢弃旧手势，下次操作重新查询。空曝与只读参考图没有可写目标。
-5. 坐标单位为画稿像素。压力是 `[0, 1]` 内的有限值。笔宽遵照 Stylos 像素设置，范围为 1 至 100，四舍五入为整数。颜色为 64 位无符号数，从低位到高位依次是红、绿、蓝和 Alpha，每通道 16 位。`0xffff00000000ffff` 表示不透明红色。
-6. 关闭回调返回前，扩展需要结束自身工作，解除所有可能进入模块代码的外部回调。宿主释放控件并卸载库。编辑接口仅在激活回调期间可用。
-
-SDK 不跨 ABI 移交应用文档、窗口对象、GPU 句柄或需要 C++ 分配器管理的对象。具体校验和失败处理见[宿主实现](../src/studio/plugins/manager.cpp)与[行为测试](../tests/studio/plugins.cpp)。
+SDK 不传递编辑器拥有的 C++ 对象、控件指针或 GPU 资源。移动端不提供桌面原生模块或外部监听器。

@@ -14,6 +14,13 @@ using Box = ui::Rect;
 void App::inspector(Box b, bool sheet) {
     const auto w = std::max(176.f, b.w - 24);
     float y = 5;
+#ifndef RETAS_MOBILE
+    if (sdk_replace("star.panel.inspector")) {
+        sdk_controls("star.panel.inspector", InspectorBody, y, b.w);
+        scroll_panel(InspectorBody, y + 6);
+        return;
+    }
+#endif
     if (sheet && project.sheet())
         sheet_inspector(w, y);
     else if (sheet) {
@@ -27,6 +34,9 @@ void App::inspector(Box b, bool sheet) {
         y += 36;
     } else
         drawing_inspector({0, 0, w + 24, b.h}, y);
+#ifndef RETAS_MOBILE
+    sdk_controls("star.panel.inspector", InspectorBody, y, b.w);
+#endif
     scroll_panel(InspectorBody, y + 6);
 }
 void App::sheet_inspector(float w, float& y) {

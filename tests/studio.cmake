@@ -14,6 +14,55 @@ target_link_libraries(retas_studio_plugins PRIVATE retas_studio)
 add_dependencies(retas_studio_plugins retas_sample_plugin retas_extension_host retas_isolation_fixture)
 add_test(NAME retas_studio_plugins COMMAND retas_studio_plugins
   $<TARGET_FILE_DIR:retas_sample_plugin> $<TARGET_FILE:retas_extension_host> $<TARGET_FILE_DIR:retas_isolation_fixture>)
+add_library(star_sdk_observer MODULE tests/studio/sdk_observer.cpp)
+target_link_libraries(star_sdk_observer PRIVATE retas_sdk nlohmann_json::nlohmann_json Threads::Threads)
+target_compile_definitions(star_sdk_observer PRIVATE RETAS_PLUGIN_IMPLEMENTATION)
+set_target_properties(star_sdk_observer PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/sdk-observer")
+file(GENERATE OUTPUT "$<TARGET_FILE_DIR:star_sdk_observer>/observer.retas-plugin.json" CONTENT [=[
+{
+  "abi":2,"id":"test.observer","title":"Probe","library":"$<TARGET_FILE_NAME:star_sdk_observer>",
+  "capabilities":["commands","events","services","ui","ui.override","document.read","production.read","production.write","timeline.read","filters","formats","tools"],
+  "contributes":[
+    {"kind":"event","id":"work","topic":"production.changed","title":"Work"},
+    {"kind":"event","id":"receipt","topic":"production.receipt","title":"Receipt"},
+    {"kind":"widget","id":"widget","slot":"star.panel.inspector","replace":true,"title":"Failed paint"},
+    {"kind":"output","id":"second","title":"Another pen","public":true},
+    {"kind":"processor","id":"slow","title":"Slow interactive processor","public":true},
+    {"kind":"processor","id":"drop","title":"Disconnect during contact","public":true},
+    {"kind":"playback","id":"badPlayback","title":"Invalid range","public":true},
+    {"kind":"filter","id":"wrongSize","title":"Incomplete image","public":true},
+    {"kind":"thumbnail","id":"badThumb","title":"Bad dimensions","public":true},
+    {"kind":"command","id":"ping","title":"Ping"},
+    {"kind":"command","id":"pick","title":"Tag a choice","arguments":{"value":{"type":"integer"},"tag":{"type":"string","required":true}}},
+    {"kind":"dropdown","id":"choice","title":"Choice","slot":"star.panel.tools","command":"pick","items":["Left","Right"],"value":0},
+    {"kind":"shortcut","id":"key","command":"ping","key":"U","modifiers":7,"title":"Ping"},
+    {"kind":"service","id":"stats","title":"Stats","public":true},
+    {"kind":"service","id":"request","title":"Forward","public":true},
+    {"kind":"service","id":"hang","title":"Delay shutdown","public":true},
+    {"kind":"service","id":"duplicate","title":"Duplicate reply","public":true},
+    {"kind":"service","id":"forget","title":"Missing reply","public":true}
+  ]
+}
+]=])
+add_executable(star_sdk_desktop tests/studio/sdk_desktop.cpp)
+target_link_libraries(star_sdk_desktop PRIVATE retas_studio_frontend nlohmann_json::nlohmann_json)
+add_dependencies(star_sdk_desktop star_sample_remote star_sample_sheet star_sdk_observer star_sample_workbench retas_extension_host retas_render_worker)
+add_test(NAME star_sdk_desktop COMMAND star_sdk_desktop $<TARGET_FILE:retas_render_worker> $<TARGET_FILE_DIR:star_sample_workbench> $<TARGET_FILE_DIR:star_sdk_observer>)
+add_executable(star_sdk_contracts tests/studio/sdk.cpp)
+target_link_libraries(star_sdk_contracts PRIVATE retas_studio nlohmann_json::nlohmann_json)
+add_dependencies(star_sdk_contracts star_sample_media star_sample_sheet star_sdk_observer star_sample_workbench star_sample_remote retas_extension_host star_sdk_host)
+add_test(NAME star_sdk_contracts COMMAND star_sdk_contracts
+  $<TARGET_FILE_DIR:star_sample_workbench> $<TARGET_FILE:retas_extension_host> $<TARGET_FILE_DIR:star_sdk_observer>)
+add_executable(star_sdk_providers tests/studio/sdk_providers.cpp)
+target_link_libraries(star_sdk_providers PRIVATE retas_studio nlohmann_json::nlohmann_json)
+add_dependencies(star_sdk_providers star_sample_pipeline star_sample_media star_sample_sheet star_sample_workbench star_sdk_observer retas_extension_host)
+add_test(NAME star_sdk_providers COMMAND star_sdk_providers
+  $<TARGET_FILE_DIR:star_sample_workbench> $<TARGET_FILE:retas_extension_host> $<TARGET_FILE_DIR:star_sdk_observer>)
+add_test(NAME star_sdk_peer COMMAND "${STUDIO_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio/sdk_peer.py"
+  $<TARGET_FILE:star_sdk_host> "${CMAKE_CURRENT_SOURCE_DIR}/sdk/python" $<TARGET_FILE_DIR:star_sample_workbench>)
+add_test(NAME star_sdk_remote COMMAND "${STUDIO_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio/sdk_remote.py"
+  $<TARGET_FILE:star_sdk_host> "${CMAKE_CURRENT_SOURCE_DIR}/sdk/python" $<TARGET_FILE_DIR:star_sample_workbench>)
+set_tests_properties(star_sdk_desktop star_sdk_contracts star_sdk_providers star_sdk_peer star_sdk_remote PROPERTIES TIMEOUT 60)
 add_executable(retas_studio_exposure tests/studio/exposure.cpp)
 target_link_libraries(retas_studio_exposure PRIVATE retas_studio nlohmann_json::nlohmann_json)
 add_test(NAME retas_studio_exposure COMMAND retas_studio_exposure)
@@ -162,7 +211,7 @@ add_test(NAME retas_studio_configuration COMMAND retas_studio_configuration)
 add_executable(retas_studio_cache tests/studio/cache.cpp)
 target_link_libraries(retas_studio_cache PRIVATE retas_studio_frontend)
 add_test(NAME retas_studio_cache COMMAND retas_studio_cache)
-add_custom_target(retas_studio_tests DEPENDS retas_studio_output retas_studio_spider retas_studio_effects retas_studio_sut retas_studio_session retas_studio_cache retas_studio_configuration retas_studio_clip
+add_custom_target(retas_studio_tests DEPENDS star_sdk_desktop star_sdk_providers star_sdk_contracts retas_studio_output retas_studio_spider retas_studio_effects retas_studio_sut retas_studio_session retas_studio_cache retas_studio_configuration retas_studio_clip
   retas_studio_project retas_studio_package retas_studio_files retas_studio_finish retas_studio_plugins retas_studio_exposure retas_studio_save_location retas_studio_workbench
   retas_studio_production retas_studio_brush retas_studio_ink retas_studio_review
   retas_studio_warp_curve retas_studio_brush_cache retas_studio_appearance retas_studio_layered retas_studio_versions retas_studio_timeline_move retas_studio_processing retas_studio_gesture retas_studio_drawing_history retas_studio_projection retas_studio_desktop retas_studio_colors retas_studio_delivery retas_studio_media retas_studio_decoder retas_studio_print)

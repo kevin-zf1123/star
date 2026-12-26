@@ -273,6 +273,14 @@ struct LayerAppearance {
     }
     bool operator==(const LayerAppearance&) const = default;
 };
+// Plugin payload follows the layer through detached edits and history. The ordinary
+// raster plane is the portable appearance, even when the provider is absent.
+struct ProviderObject {
+    std::string owner, id, type, value;
+    std::uint32_t schema{};
+    int width{}, height{};
+    Bytes source;
+};
 struct Layer {
     std::uint32_t runtime_new_plane_type{};  // Native owner +FC; session state, never archived.
     bool opaque{};
@@ -300,6 +308,7 @@ struct Layer {
     // snapshots so a rapid second stroke cannot strand an outdated edge.
     bool runtime_shadow_pending{};
     LayerAppearance appearance;
+    std::shared_ptr<const ProviderObject> provider_object;
     const ImageMaterial* image_material() const {
         if (!appearance.material || !appearance.material->source || planes.size() != 1 || !planes[0].raster)
             return nullptr;

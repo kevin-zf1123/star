@@ -88,6 +88,8 @@ struct Endpoint {
 Endpoint inherited();
 enum class Role { Render, Plugin };
 class Process {
+    Role role_;
+
 public:
 #ifdef _WIN32
     Handle process, request, response;
@@ -102,5 +104,6 @@ public:
     Process& operator=(const Process&) = delete;
     ~Process();
     void interrupt() noexcept;
+    void terminate() noexcept;
 };
 }  // namespace retas::studio::transport

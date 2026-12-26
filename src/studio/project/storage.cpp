@@ -18,6 +18,7 @@
 #include "labels.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
+#include "plugin_objects.hpp"
 #include <algorithm>
 #include <bit>
 #include <map>
@@ -955,6 +956,7 @@ std::future<WrittenDrawing> Project::save_async(DrawingId id, const fs::path& fi
     if (drawing(id).reference_only)
         throw std::invalid_argument("Reference images are read-only");
     const auto& doc = *drawing(id).document;
+    check_flattened_target(std::span(&drawing(id), 1));
     if (ext(file) != (doc.data.dga ? ".dga" : ".cel"))
         throw std::invalid_argument("Save the drawing in its native format");
     if (doc.has_floating_selection() || doc.has_frame_move() || doc.has_vanishing_point_move() ||
@@ -1109,8 +1111,10 @@ std::future<WrittenProduction> Project::save_production_async(WorkEdits changes,
     if (path.empty() || !ats(path))
         throw std::invalid_argument("work.need_path");
     path = fs::absolute(path).lexically_normal();
-    if (production_ && !changes.drawings.empty()) {
+    if (production_ && (!changes.drawings.empty() || !changes.changes.empty())) {
         auto unmatched = changes.drawings;
+        for (const auto& [id, _] : changes.changes)
+            unmatched.insert(id);
         for (auto& t : production_->tasks(sheet()->data(), encoding()))
             if (t.matched)
                 unmatched.erase(t.drawing.id);

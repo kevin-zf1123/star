@@ -194,6 +194,11 @@ void App::reset_document_ui() {
 void App::park_current() {
     if (!project_serial)
         return;
+#ifndef RETAS_MOBILE
+    sdk_finish_filter(false);
+    sdk_timing.reset();
+    sdk_form.reset();
+#endif
     home.remember_drawing(*this);
     for (auto& [id, view] : panels.layout.panels)
         if (view.kind == Panel::Assignments)

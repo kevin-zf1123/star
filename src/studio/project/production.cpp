@@ -581,10 +581,25 @@ TransferHints Production::transfer_hints(std::size_t track) const {
     }
     return hints;
 }
+std::string Production::project_id() const {
+    const auto& root = data_->original;
+    if (!root.contains("ProjectId") || !root.at("ProjectId").is_string())
+        return {};
+    return optional_text(root, "ProjectId");
+}
 Bytes Production::apply(const WorkEdits& edits) const {
+    if (!edits.changes.empty() &&
+        (!edits.drawings.empty() || edits.assignee || edits.complete || !edits.new_sheet_cells.empty()))
+        throw std::invalid_argument("work.stale");
     if (edits.person && edits.remove_person)
         throw std::invalid_argument("work.bad_person");
     auto copy = data_->original;
+    if (edits.initial_project_id) {
+        if (edits.initial_project_id->empty() ||
+            (copy.contains("ProjectId") && !copy.at("ProjectId").is_null() && copy.at("ProjectId") != ""))
+            throw std::invalid_argument("work.conflict");
+        copy["ProjectId"] = *edits.initial_project_id;
+    }
     if (edits.note)
         copy["Note"] = *edits.note;
     for (auto [track, on] : edits.mouth_layers)
@@ -608,7 +623,9 @@ Bytes Production::apply(const WorkEdits& edits) const {
     }
     if (edits.assignee && !edits.assignee->empty() && find_person(*edits.assignee) == people.end())
         throw std::invalid_argument("work.bad_person");
-    for (auto& id : edits.drawings) {
+    const auto apply_task = [&](const std::string& id, const TaskChange& update) {
+        if (update.assignee && !update.assignee->empty() && find_person(*update.assignee) == people.end())
+            throw std::invalid_argument("work.bad_person");
         auto it = data_->drawings.find(id);
         if (it == data_->drawings.end())
             throw std::invalid_argument("work.stale");
@@ -616,11 +633,15 @@ Bytes Production::apply(const WorkEdits& edits) const {
         // ATS Locked pins the drawing number during conversion. Production
         // assignments and completion remain editable in both viewing modes.
         auto& target = copy.at("Layers").at(old.layer).at("Drawings").at(old.entry).at("Value");
-        if (edits.assignee)
-            target["Assignee"] = edits.assignee->empty() ? Json(nullptr) : Json(*edits.assignee);
-        if (edits.complete)
-            target["Complete"] = *edits.complete;
-    }
+        if (update.assignee)
+            target["Assignee"] = update.assignee->empty() ? Json(nullptr) : Json(*update.assignee);
+        if (update.complete)
+            target["Complete"] = *update.complete;
+    };
+    for (const auto& id : edits.drawings)
+        apply_task(id, {edits.assignee, edits.complete});
+    for (const auto& [id, update] : edits.changes)
+        apply_task(id, update);
     if (auto& id = edits.remove_person) {
         auto it = find_person(*id);
         if (it == people.end())

@@ -2537,6 +2537,10 @@ void App::timeline(Box b) {
         timeline_picker(TimelineChoice, PanelScroll, {5, top, b.w - 10, 27});
         top += 31;
     }
+#ifndef RETAS_MOBILE
+    if (b.h > top + 100)
+        sdk_controls("star.panel.timeline.header", PanelScroll, top, b.w);
+#endif
     const bool onions = portrait && b.h > 135 && b.w >= 117;
     if (onions)
         onion_controls({3, top + 3, 26, b.h - top - 11});

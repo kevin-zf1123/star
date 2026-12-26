@@ -45,6 +45,16 @@ Production API（制作管理）负责人员、任务和 ATS 修改。Synchroniz
 
 保存插件对象，停用模块后重新打开，渲染回退结果，再次保存，重装后恢复源和参数。核对其他扩展仍在。测试版本不兼容、依赖循环、缺失提供方、遗留任务和反复启用与禁用。
 
+## 行为测试
+
+| 范围 | 可执行程序或脚本 |
+| --- | --- |
+| 原生启用、权限、画稿操作、历史、对象和检查点投递 | [star_sdk_contracts](../../../tests/studio/sdk.cpp) |
+| 真实窗口、手势取消、辅助进程故障、命令表单、原生制作控件和镜头切换 | [star_sdk_desktop](../../../tests/studio/sdk_desktop.cpp) |
+| 算子、流、时序扩展和服务依赖 | [star_sdk_providers](../../../tests/studio/sdk_providers.cpp) |
+| JSON-RPC、高级律表场景、ATS 条件发布、重连、稳定存储和导出 | [star_sdk_peer](../../../tests/studio/sdk_peer.py) |
+| 独立本地仓库、重放、分支、合并和恢复 | [star_sdk_remote](../../../tests/studio/sdk_remote.py) |
+
 ## 集成边界
 
 SDK 为外部硬件、数位板变换、笔刷材质、色彩转换、打印、音视频编解码、扫描仪、字体与素材目录、远程存储、审核流程、模型推理、协作和业务系统提供契约。各适配器负责设备 SDK、模型、远程协议、授权编解码器或公司规则。宿主测试使用结果确定的本地扩展。第三方应用互通、特定系统的运行时沙箱、独立的 Rust/Lua/JavaScript 包和厂商硬件认证需另行验证。启用扩展不涉及自动网络发布、安装器或市场。

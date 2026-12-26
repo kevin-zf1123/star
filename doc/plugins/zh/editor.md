@@ -23,10 +23,19 @@
 | `storage.get`、`storage.set` | `scope,key`，写入另加 `schema,value` | 调用者命名空间内的数据。值为 null 时删除。 |
 | `file.import`、`file.export` | `plugin,id,version,path,options` | 探测有界输入或编码到新路径。需要 `formats`、文件权限和目标读写权限。 |
 | `events.read` | `cursor?,limit?` | 读取[事件日志](production.md)。扩展在发布后、原编辑结束时消费事件。 |
+| `project.drawings` | `offset?,limit?,revision?` | 核对修订的画张分页，包含未曝光的画稿。 |
+| `timeline.media`、`timeline.preview` | 查询范围和可选的扩展请求 | 提示信息、批注、采样值、参考帧或播放列表。 |
+| `timeline.plan`、`timeline.move`、`timeline.newDrawing` | 页、修订、表别和操作坐标 | 按完整曝光段移动。复制、迁移及相应的历史重放还要取得文档权限。 |
+| `image.start`、`image.apply` | 扩展标识、目标和矩形，之后使用任务 ID | 在独立进程计算，经过核验后一次性提交到绘画平面。 |
+| `file.probe`、`file.thumbnail` | 扩展标识、路径、可选配置和缩略图边界 | 签名置信度或有尺寸上限的 RGBA8 缩略图。 |
+| `stream.open`、`stream.read`、`stream.write`、`stream.apply`、`stream.close`、`stream.cancel` | 模式与参数，后续使用流标识和数据包参数 | 按有大小上限的视频帧或 PCM 采样块编解码。仅在成功关闭后发布新文件。 |
+| `services.call`、`resources.list`、`resources.read`、`checks.run`、`workflow.plan` | 带版本的扩展标识及输入 | 服务结果、带修订号的资源、检查项或命令建议。 |
+
+完整的请求和返回值见[扩展接口](../../../sdk/providers.zh.md)。
 
 ### 命令身份
 
-命令表示为 `{plugin,id,version}`。为原生命令保留插件 ID `star`，查找时不拼接插件 ID 和本地 ID。菜单、动作步骤、快捷键和录制均保留同一组三元信息。清单内的控件可简写为本地 ID，由扫描时解析。缺少对应版本时绑定不可用。命令描述用 `arguments` 将参数名映射到 `{type,required?,min?,max?,choices?,default?}`。类型为 `boolean,integer,number,string`。分派前检查默认值和给定值。拒绝未知字段、必填项缺失、范围非法和不支持的版本。上一张、下一张、撤销、重做、钢笔、橡皮和油漆桶使用空参数表。每个步骤都受调用者有效权限限制。
+命令表示为 `{plugin,id,version}`。为原生命令保留插件 ID `star`，查找时不拼接插件 ID 和本地 ID。菜单、动作步骤、快捷键和录制均保留同一组三元信息。清单内的控件可简写为本地 ID，由扫描时解析。缺少对应版本时绑定不可用。命令描述用 `arguments` 将参数名映射到 `{type,title?,required?,min?,max?,choices?,default?}`。类型为 `boolean,integer,number,string`。分派前检查默认值和给定值。拒绝未知字段、必填项缺失、范围非法和不支持的版本。上一张、下一张、撤销、重做、钢笔、橡皮和油漆桶使用空参数表。每个步骤都受调用者有效权限限制。桌面命令缺少必填参数时打开表单。API 调用方直接提供全部必填值。
 
 ### 画稿编辑
 
@@ -55,7 +64,7 @@
 
 ### 时间和身份
 
-时序令牌综合摄影表代次、映射、时序、页面和舞台修订。桌面舞台关键帧通过合成历史所有者（`App::commit_composition` 或等效操作）发布。`primary` 或 `derived` 表从零计数。一次最多查询 512 帧。延长曝光解析到源画张，空曝解析为 null。修改共享画稿影响所有引用。另行指定画张改变曝光。独立画张需通过工程所有者复制并分配新 ID。预览排序命令只改变工作区。实际编辑需要时间轴写权限和明确修订号。原生摄影表锁优先。预览叠加或插件轨道可以装饰摄影表而不改变曝光。
+时序令牌综合摄影表代次、映射、时序、页、媒体和舞台修订。桌面舞台关键帧通过合成历史所有者（`App::commit_composition` 或等效操作）发布。`primary` 或 `derived` 表从零计数。一次最多查询 512 帧。延长曝光解析到源画张，空曝解析为 null。修改共享画稿影响所有引用。另行指定画张改变曝光。独立画张需通过工程所有者复制并分配新 ID。预览排序命令只改变工作区。实际编辑需要时间轴写权限和明确修订号。原生摄影表锁优先。预览叠加或插件轨道可以装饰摄影表而不改变曝光。
 
 ## 扩展项
 
@@ -67,8 +76,8 @@
 | `output`、`brush`、`selection`、`vector`，需要 `tools` | 处理后的点、笔刷参数和目标 | 候选笔触、区域、路径或编辑。宿主在应用前重新核对原目标。 |
 | `overlay`、`cursor`、`widget`，需要 `ui` | 范围、比例、状态及可选命中或拖动 | 本地或画稿坐标下有界的绘制图元和命名动作。 |
 | `filter`、`generator`、`blend`、`renderer`，需要 `filters` | RGBA8 图块、绝对原点、尺寸、参数及可选帧号和邻域 | 指定范围的输出图块。输入不变。预览、应用或导出前核对字节数。 |
-| `format`、`codec`、`thumbnail`、`export`，需要 `formats` | `operation,media,options` 和数据 | 探测置信度、解码后的元数据与字节，或已编码的字节。格式负责容器结构，编解码器处理样本。 |
-| `track`、`column`、`interpolation`、`playback`，需要 `timeline.read` | 帧范围、时序、可选关键帧和播放时间 | 标记、投影单元格、采样值或帧序列。时序发布另走有校验的操作。 |
+| `format`、`codec`、`container`、`thumbnail`、`export`，需要 `formats` | `operation,media,options` 和数据 | 探测置信度、解码后的元数据与字节，或已编码的字节。格式负责容器结构，编解码器处理样本。 |
+| `track`、`column`、`interpolation`、`playback`、`cue`、`review`、`onion`、`inbetween`，需要 `timeline.read` | 查询窗口内的实际单元格和解析结果、选项以及适用的提示信息 | 标记、采样值、播放列表、参考画张或曝光建议。时序发布另走有校验的操作。 |
 | `resource`、`service`、`check`、`workflow`，需要 `services` | 提供方操作、查询、页码和版本 | 资源记录、服务结果、检查项或建议步骤。消费方决定是否提交。 |
 | `command`，需要 `commands` | 类型化参数和上下文 | 结果或诊断。快捷键、动作步骤和批处理使用同一 ID。 |
 | `event`，需要 `events` | 匹配声明主题且有权读取的日志项 | 确认。编辑留到后续用户命令，并抑制自身回传。 |
@@ -77,7 +86,9 @@
 
 通过 `tools.run {session,target,phase,chain,points,modifiers,parameters,color,width}` 处理一次交互。合成交互需要 `tools` 和文档读写权限。按调用者和会话单独捕获，与实际输入隔离。链是按顺序排列的版本化引用数组，末尾为输出或 `{plugin:"star",id:"pen",version:1}`。开始时捕获一个目标和不可变的链，更新和结束沿用同一绑定。取消、捕获丢失、模块停用或目标不匹配时丢弃。点为有序 `[x,y,pressure]` 三元组。处理器返回 `{points}`。终端输出提交候选 `{points,color,width}` 或 `{operations}` 和画张编辑数据。拒绝混合响应。手势累计最多 8192 点，每条链最多 16 个阶段。交互预览可丢弃，每个采样只应用一次。
 
-用 `document.capture {session,timeline,revision,sources}` 在具备 `document.read` 和 `timeline.read` 权限时捕获最多八个输入。每项为 `{bank,track,frame,x,y,width,height,halo}`，邻域宽度为非负像素值。所属线程解析实际曝光并连同邻域捕获当前栅格平面。拒绝空曝、不可用平面、越界扩边和总大小超过二进制上限的情况。按请求顺序返回紧密排列的图块、由 `{target,offset,bytes,width,height}` 组成的 `sources` 数组和原时序修订。所属线程将快照传给任务，任务无需回调宿主。使用这些来源生成的编辑提供 `inputs:{timeline,revision,sources}`，沿用原始描述。发布前检查时序修订和每个输入的画张代次、图层、平面、选区标识。依赖缺失或过期时拒绝整个结果。
+实时和合成工具链都可用 `selection` 或 `vector` 作为终端。可选的 `axes` 与点一一对应。选区终端可以返回 `{selection:{op:"rectangle",x,y,width,height}}`。矢量终端可以返回笔触或 `{vector:{line,dx?,dy?,width?}}`。工作台按画稿坐标显示候选结果，沿用原生钢笔的视图变换。抬笔时通过原生所有者提交。
+
+用 `document.capture {session,timeline,revision,sources}` 在具备 `document.read` 和 `timeline.read` 权限时捕获最多八个输入。每项为 `{bank,track,frame,x,y,width,height,halo,surface?}`，邻域宽度为非负像素值。所属线程解析实际曝光并连同邻域捕获当前栅格平面。拒绝空曝、不可用平面、越界扩边和总大小超过二进制上限的情况。按请求顺序返回紧密排列的图块、由 `{target,offset,bytes,width,height,surface}` 组成的 `sources` 数组和原时序修订。所属线程将快照传给任务，任务无需回调宿主。使用这些来源生成的编辑提供 `inputs:{timeline,revision,sources}`，沿用原始描述。发布前检查时序修订和每个输入的画张代次、图层、平面、选区标识。依赖缺失或过期时拒绝整个结果。指定 `composite` 可读取含矢量墨线的合成画面。
 
 图像扩展可使用 PhotoSpider 或自行实现内核。STAR 内嵌[选定的 PhotoSpider 组件](../../../cmake/PhotoSpider.cmake)。外部内核通过消息边界工作，避免在编辑器里装第二套编译器或注册表。跨帧操作显式按帧接收输入，以源修订为缓存依据，编辑时使依赖的预览失效。视频、音频、打印和采集适配器可使用 `open,read,write,close` 流操作，提供方拥有句柄，携带时间戳并限制每个数据块大小。取消和卸载时关闭句柄。
 
@@ -100,7 +111,7 @@ UI 扩展使用语义位置。工作区隐藏位置时仍可通过扩展浏览�
 
 ## 存储与降级
 
-按所有者、作用域和本地键定位数据。接受 `scope:"session"` 或 `scope:"user"` 和本地 ID 键。持久所有者使用 `scope:{kind,owner}` 及显式绑定的稳定 ID。未绑定的作用域返回不支持。会话数据随镜头关闭而失效。用户和工作区偏好在工程外保存。工程、画张、图层、时间轴和帧数据需要持久身份和明确模式。源格式缺少稳定身份时需要显式绑定，拒绝使用运行时顺序作为持久身份。其他插件不能直接读取私有数据。插件读取旧模式后仅迁移自己的记录。
+按调用方、作用域与本地键保存数据。`scope:"session"` 随镜头关闭失效，`scope:"user"` 存储本地偏好。使用 `scope:{kind,project,owner}` 时，要求 `production.read` 和当前关联的 ATS 工程 ID。`project` 作用域的所有者为同一 ID。`person` 或 `task` 作用域要求存在指定 ID 的人员或唯一匹配的任务，显示画号可以重复。值保存在调用方的本地偏好目录中，独立于 ATS 文件。每个持久值都携带模式编号。未绑定的作用域及运行时序号无法标识持久数据。图层专有数据使用 Spider 对象。
 
 在 [SpiderFile](../../../src/studio/media/spider.hpp) 中保留带版本的应用扩展，按命名空间保存对象映射。逐字节保留其他扩展和未知载荷。第三方对象或效果保存已生成的回退图层和原参数。原图或可逆源与回退结果分开保留。插件缺席时显示回退结果，标记参数不可编辑。显式栅格化可解除绑定。转换到其他容器前报告无法保留的内容。插件停用后重新打开并再次保存，仍要保留载荷。
 

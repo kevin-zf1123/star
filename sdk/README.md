@@ -1,62 +1,112 @@
-# RETAS Studio extension SDK
+# STAR desktop SDK
 
-[中文](README.zh.md) · [ABI header](include/retas/plugin.h) · [C example](examples/guides.c) · [Manifest template](examples/pen-guide.json.in)
+[中文](README.zh.md) · [Methods and payloads](operations.md) · [Providers](providers.md) · [Remote tasks](remote.md) · [C ABI](include/retas/star.h) · [C++ wrapper](include/retas/star.hpp) · [Python client](python/star_sdk.py)
 
-A desktop extension is a native shared library and a UTF-8 manifest in a directory chosen by the user. The host reads manifests during discovery. Enabling a module starts a dedicated extension process and inserts its controls. A separate, explicit trust choice loads it in the editor for the current activation. The ABI uses C types so extensions can be built without the editor sources, the window library or Qt.
+An installed extension is a native library and a UTF-8 manifest in a directory chosen by the user. STAR also accepts local calls from a separate application when the user starts a listener. Both paths operate on the same focused cut. The headless program `star_sdk_host` opens one cut for automation.
 
-## Build the sample outside the editor
+## Build the examples
 
-Run these commands in the SDK directory with CMake 3.25 or newer, Ninja and a C11 compiler targeting the same platform and architecture as the editor.
+From the source SDK directory, use CMake 3.25 or later, Ninja and a C11 compiler for the editor's platform and architecture. The ABI 2 examples also use C++17 and the CMake package for nlohmann_json 3.11 or later. Without that package the examples build only the C pen guide. The public C and C++ headers have no JSON dependency.
 
 ```sh
 cmake -S . -B build/sdk -G Ninja -DCMAKE_INSTALL_PREFIX="$PWD/build/prefix"
 cmake --build build/sdk --target install
-cmake -S examples -B build/example -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
-cmake --build build/example
+cmake -S build/prefix/share/star-sdk/examples -B build/client -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+cmake --build build/client
 ```
 
-In the editor choose **扩展 > 选择目录**, select `build/example/plugins`, review the capabilities and choose **独立启用** for **Pen guide**. The example can switch drawings and commit a horizontal or vertical line to an editable DGA. Each line is an ordinary pen transaction. **全部控件** lists controls that do not fit in the visible panels. The command-line equivalent is `RetasStudio --plugins /path/to/plugins --enable-plugin studio.sample.guides`.
+If dependencies are installed elsewhere, add their prefixes to `CMAKE_PREFIX_PATH` separated by semicolons. Use `find_package(RetasSDK 1.1 CONFIG REQUIRED)`, link `RetasSDK::Plugin` privately and define `RETAS_PLUGIN_IMPLEMENTATION` for the module. The standalone install provides headers, CMake targets, examples and the Python client. The two host executables come from a desktop STAR build. Put its `bin` directory on PATH for the commands below.
 
-For a C++ project use `find_package(RetasSDK 1 CONFIG REQUIRED)`, link your module privately to `RetasSDK::Plugin` and define `RETAS_PLUGIN_IMPLEMENTATION` while compiling its entry point. Include `<retas/plugin.h>` before the definition. Export exactly this function with C linkage.
+| Directory in the client build | Module | What to try |
+| --- | --- | --- |
+| `plugins` | [Pen guide](examples/guides.c) | Change drawings and commit a pressure-bearing DGA line with the ABI 1 controls. |
+| `providers` | [Drawing lab](examples/workbench.cpp) | Inspect a drawing, change opacity, route the pressure processor to a pen, preview a negative or round-trip the sample RGBA file. |
+| `providers` | [Sheet inspector](examples/sheet.cpp) | Navigate exposures, review holds and blanks or preview a playback list. |
+| `providers` | [Streaming media](examples/media.cpp) | Read and write PCM16 WAV or a lossless RGBA sequence. |
+| `providers` | [Drawing review](examples/pipeline.cpp) | Enable Drawing lab first. Browse ink colors, locate blank exposures and validate suggested commands. |
+| `providers` | [Remote drawing tasks](examples/remote.cpp) | Bind an asset to a personal branch and queue checkpoint files for a separate transfer service. |
+
+Check a directory without loading code. In the desktop extension manager choose the directory, review the requested grants and enable the module in its own process. Open the extension panel to select a contributed panel. Registered commands are available through the menu, shortcut editor and automatic actions.
+
+```sh
+star_sdk_host --plugins build/client/providers --check
+STAR --demo --plugins build/client/providers
+```
+
+For explicit startup activation pass `--enable-plugin studio.sample.workbench` and `--plugin-grants ui,commands,document.read,document.write,production.read,events,tools,filters,formats,services,jobs,storage`. A saved enablement flag alone cannot grant an ABI 2 module more authority. `--trusted-plugin` requests in-process loading for the current activation. Either mode runs native code under the same OS account. A separate process isolates a crash but provides no file or network sandbox. Install code only from trusted sources.
+
+### Start a C module
+
+The [project tool](python/star_plugin.py) generates a small ABI 2 module with one public command. Run these commands from the SDK directory after installing. The destination source directory and ZIP must be new. Packaging checks the catalog with `star_sdk_host` and stores only the selected library and manifest. Ship additional dependencies and licenses separately.
+
+```sh
+python3 python/star_plugin.py new build/my-plugin studio.example.inspect
+cmake -S build/my-plugin -B build/my-plugin-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+cmake --build build/my-plugin-build
+python3 python/star_plugin.py pack build/my-plugin-build/plugins/studio.example.inspect.retas-plugin.json build/inspect.zip
+```
+
+## Call STAR from another application
+
+This example uses an in-memory cut with 15 drawings and a repeated exposure. Start the Python client in another process with the same environment variable. This shell example starts a private local child, queries it and closes it. It writes no project file.
+
+```sh
+export STAR_SDK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+star_sdk_host --demo --sdk-port 41972 --sdk-grants production.read,commands,events &
+host=$!
+python3 - <<'PY'
+import sys, time
+sys.path.insert(0, "build/prefix/share/star-sdk/python")
+from star_sdk import Client
+client = Client(41972, "sheet")
+for attempt in range(100):
+    try:
+        print(client.context())
+        break
+    except ConnectionRefusedError:
+        if attempt == 99:
+            raise
+        time.sleep(0.05)
+PY
+kill "$host"
+wait "$host"
+unset STAR_SDK_TOKEN
+```
+
+For a running editor, start `STAR` with the same `--sdk-port` and `--sdk-grants` options and open the desired project. The listener binds only 127.0.0.1. Every holder of the token has the configured authority. Client names separate receipts and echoes. Use a fresh secret of 32 to 4096 bytes, supplied through the environment. STAR removes it from the environment before starting helpers. Omit the port to keep the listener off.
+
+For a one-shot check, pipe one request per line. This host fills in the session when omitted. A binary response reports its byte count on standard output. Use the native ABI to consume the data.
+
+```sh
+printf '%s\n' '{"method":"timeline.get","params":{"bank":"derived","track":0,"first":0,"count":6}}' |
+  star_sdk_host --demo --sdk-grants timeline.read
+```
+
+Use `--project path` instead of `--demo` to open an existing cut. Production writes affect the attached ATS. Drawing edits remain in memory until explicitly exported. The CLI supports repeated `--enable-plugin` options and a shared `--plugin-grants` allowlist. Each enabled module receives only its declared grants.
+
+## ABI 2 ownership
+
+The optional [C++17 provider adapter](include/retas/star_provider.hpp) implements packet copying, shutdown and exception handling for a class with an invocation method. See [provider contracts](providers.md) for the data passed to each kind.
+
+Include `<retas/star.h>` for a C module or `<retas/star.hpp>` for C++. Export the entry with C linkage. A module checks the ABI and both table sizes, sets the result size, ABI, state pointer, invoke and optional shutdown callbacks, and returns `RETAS_OK` on success. See [the example manifest](examples/workbench.json.in) for stable contribution IDs.
 
 ```cpp
+#include <retas/star.hpp>
+
 extern "C" RETAS_EXPORT int32_t RETAS_CALL
-retas_plugin_load(const retas_host_v1* host, retas_plugin_v1* result);
+star_plugin_load_v2(const star_host_v2* host, star_plugin_v2* result);
 ```
 
-## Discovery and activation
+The module owns its state and releases partial initialization on failure. The host lends the function table through shutdown. Packet pointers are valid only for the current call. Reply synchronously exactly once on success and at most once on failure. Catch exceptions before returning across C. The wrapper copies the response into a `star::Result`. Call the host only from an invocation on the owner thread. Finish module-owned work and detach callbacks before shutdown returns.
 
-The host scans direct children ending in `.retas-plugin.json`. The example generates the actual library name for the target OS. A manifest for a DLL can look like this.
+Interactive calls share the editor's latency budget. The helper allows 400 ms for synchronous tool, widget, overlay and cursor calls. Loading and other synchronous invocations have a ten-second deadline. At shutdown STAR allows a brief graceful exit and then terminates a stuck helper. In-process callbacks can block or crash the editor. Use `job.start` for detached computation. Never retry an interrupted edit before reconciling the target.
 
-```json
-{
-  "abi": 1,
-  "id": "studio.sample.guides",
-  "title": "Pen guide",
-  "library": "pen-guide.dll",
-  "capabilities": ["ui", "commands", "draw"]
-}
-```
+## ABI 1
 
-IDs are nonempty, unique within the chosen directory and use ASCII letters, digits, dots, underscores or hyphens. The library must be a regular file beside the manifest. The loader rejects path components, absolute paths and symbolic links. A successful rescan shuts down loaded modules and replaces the catalog. A malformed manifest rejects the scan and leaves the active catalog intact.
+[The original header](include/retas/plugin.h) and [manifest](examples/pen-guide.json.in) use `retas_plugin_load`. Scan direct children ending in `.retas-plugin.json`. Each ID is unique. Libraries are regular files beside their manifests. The loader rejects path components and symlinks. A failed scan retains the active catalog. A successful scan unloads it. Missing helpers never trigger in-process fallback.
 
-| Capability | Entry points | Lifetime |
-| --- | --- | --- |
-| `ui` | `add_control` | During load, register buttons, sliders and dropdowns in the tool panel or inspector. |
-| `commands` | `command` | During activation, request next, previous, undo, redo or a supported tool change. |
-| `draw` | `get_context`, `pen` | During activation, query the current target and send one pressure-bearing DGA stroke. |
+- With `ui`, register buttons, sliders and dropdowns during load. Use unique nonzero IDs. The host copies labels, tips and menu strings. Slider limits are finite and increasing. Dropdown indices start at zero.
+- With `commands`, request previous, next, undo, redo, pen, eraser or bucket from an activation.
+- With `draw`, initialize the context size, query the current drawing and pass the unchanged context back with a stroke. Use document pixels, pressure in [0,1] and a width of 1 to 100 pixels. Pack 16-bit red, green, blue and alpha in ascending order from the low bits. A stale context requires a fresh gesture. Blank exposures and reference-only drawings have no writable target.
 
-The user grants the declared capabilities when enabling a module. The default path starts one `retas_extension_host` per extension. The editor passes a checked library path and capabilities, and the child rechecks the catalog before loading code. The host copies control descriptions and serializes commands, context values and pen samples over a local channel. It checks permissions, drawing generation and plane identities again on the editing thread. When a call detects a broken channel the editor removes that module and its controls. It never automatically retries the interrupted edit.
-
-**进程内…** asks for explicit trust for the current activation. The corresponding startup option is `--trusted-plugin id`. A missing helper never triggers an automatic switch to this mode. An in-process failure can bring down the editor. Process separation protects against a module exiting unexpectedly, but the two processes run as the same OS user. It provides no filesystem or network sandbox. Install code only from sources you trust.
-
-## Ownership and failure handling
-
-1. Check `host->abi`, `host->size` and `result->size` before reading or filling the tables. Populate `result` with its size, ABI, an opaque state pointer, an activation callback and an optional shutdown callback. Release partial state yourself on initialization failure.
-2. Use nonzero control IDs unique within the module. The host copies labels, tips and menu strings during registration. A slider needs finite ordered endpoints and an in-range initial value. A dropdown sends zero-based integer indices. Callback arguments are borrowed for that call. Keep the host table only through shutdown.
-3. ABI callbacks are synchronous on the owning thread of the selected process. The editor runs the corresponding application actions on its window thread and waits for activation to finish. Return a `retas_status` value at every boundary. Catch C++ exceptions inside the module. A blocked handler stalls input and presentation. The manager rejects nested management operations.
-4. Before a pen call, initialize `retas_context_v1::size` and obtain the current context. Pass it back unchanged. The host checks the drawing ID, generation, layer and plane identities. A switch, undo or edit can invalidate an old context. On `RETAS_STALE`, discard that gesture and query the current target for the next action. Blank exposures and read-only images have no writable target.
-5. Sample coordinates are document pixels. Pressure is finite in `[0, 1]`. Width follows the Stylos pixel setting, rounded to an integer from 1 through 100. Color is an unsigned 64-bit value with 16 bits each of red, green, blue and alpha, from least to most significant. `0xffff00000000ffff` is opaque red.
-6. Before returning from shutdown, stop work owned by the module and remove every external callback that could enter its code. The host releases its controls and unloads the library. Calls back into editing APIs outside an active callback are denied.
-
-The SDK does not transfer ownership of application documents, window objects, GPU handles or allocator-managed C++ objects across the ABI. The [host implementation](../src/studio/plugins/manager.cpp) and [behavior tests](../tests/studio/plugins.cpp) show the validation and rollback paths.
+The SDK passes neither editor-owned C++ objects nor pointers to widgets or GPU resources. Mobile builds omit desktop native modules and the external listener.

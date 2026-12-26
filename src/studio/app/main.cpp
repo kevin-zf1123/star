@@ -121,9 +121,14 @@ int App::run() {
     };
     cb.idle = [this](auto&) { idle(); };
     cb.next_tick = [this] {
-        return motion && playing && visible_motion_frame && *visible_motion_frame == motion_frame
-                   ? std::min(playback_due, paper_loop.next)
-                   : Clock::time_point::max();
+        auto due = motion && playing && visible_motion_frame && *visible_motion_frame == motion_frame
+                       ? std::min(playback_due, paper_loop.next)
+                       : Clock::time_point::max();
+#ifndef RETAS_MOBILE
+        if (sdk_endpoint || sdk_session)
+            due = std::min(due, Clock::now() + std::chrono::milliseconds(25));
+#endif
+        return due;
     };
     cb.key = [this](auto&, const auto& e) {
         try {
@@ -259,6 +264,9 @@ int benchmark_effects(std::string_view);
 int start(std::span<const std::string> args) {
     bool flat_panels = false, foreground = false, isolated = false;
     Options o;
+#ifndef RETAS_MOBILE
+    auto sdk_token = sdk::take_token();
+#endif
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     o.recycle = trash_file;
 #endif
@@ -305,7 +313,8 @@ int start(std::span<const std::string> args) {
                    "[--vertical] [--light] [--combined] [--vulkan] [--no-vsync] [--threads N] "
                    "[--stylos-platform win32|mac-i386] [--settings file] [--code-page N] [--history N] "
                    "[--preview-bytes N] [--table N] [--plugins "
-                   "directory] [--enable-plugin id | --trusted-plugin id] [--capture file.ppm]\n";
+                   "directory] [--enable-plugin id | --trusted-plugin id] [--plugin-grants list] "
+                   "[--sdk-port N --sdk-grants list] [--capture file.ppm]\n";
             return 0;
         }
         if (arg == "--diagnostics") {
@@ -362,6 +371,16 @@ int start(std::span<const std::string> args) {
             o.vulkan = true;
         else if (arg == "--no-vsync")
             o.no_vsync = true;
+#ifndef RETAS_MOBILE
+        else if (arg == "--sdk-port") {
+            o.sdk_endpoint.port = parse<unsigned>(value());
+            if (!o.sdk_endpoint.port || o.sdk_endpoint.port > 65535)
+                throw std::invalid_argument("Invalid SDK port");
+        } else if (arg == "--sdk-grants")
+            o.sdk_endpoint.grants = sdk::grant_list(value());
+        else if (arg == "--plugin-grants")
+            o.plugin_grants = sdk::grant_list(value());
+#endif
         else if (arg == "--plugins")
             o.plugins = path_of(value());
         else if (arg == "--enable-plugin" || arg == "--trusted-plugin") {
@@ -478,6 +497,10 @@ int start(std::span<const std::string> args) {
             o.brushes = library;
     }
     diagnostics::note("profile.lookup.done");
+#ifndef RETAS_MOBILE
+    if (o.sdk_endpoint.port)
+        o.sdk_endpoint.token = std::move(sdk_token);
+#endif
     App app(std::move(o));
     if (flat_panels) {
         diagnostics::note("glass.disabled");

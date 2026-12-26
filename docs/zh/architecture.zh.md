@@ -58,7 +58,7 @@ static_assert(requested != DrawingKey{18, 4});
 | [studio/app](../../src/studio/app) | 工作区布局、命令可用性、输入映射、时间轴方向、胶片条、预览驻留、对话框和显示 |
 | [studio/media](../../src/studio/media) | 画稿编解码、CLIP 附加数据、渲染交付副本、视频与图像编码、图库快照、显示时间戳和声音输出 |
 | [studio/render](../../src/studio/render) | 任务队列、进程寿命、共享内存、CPU 并行绘制、SIMD 显示转换与可选的 GPU 曝光合成 |
-| [SDK](../../sdk/README.zh.md) 与[扩展宿主](../../src/studio/plugins) | 发现扩展、协商 ABI、插入控件、同步处理命令和钢笔请求 |
+| [SDK](../../sdk/README.zh.md) 与[扩展宿主](../../src/studio/plugins) | 发现扩展、协商权限、编辑器操作、插件回调、本地客户端和独立任务 |
 | [document](../../src/document) | 图层、平面、选区、浮动内容、修订和[分类撤销](reference/vector-paint.zh.md) |
 | [tools](../../src/tools) | 工具约束、采样解释与编辑操作，包括 [Stylos 钢笔](stylos-vector-pen.zh.md) |
 | [canvas](../../src/canvas) | 稀疏光栅、视图变换、辅助线、预览、透光台合成和图像输出 |
@@ -67,7 +67,11 @@ static_assert(requested != DrawingKey{18, 4});
 | [io](../../src/io) 与 [platform](../../src/platform) | 文件与图像编解码、原生偏好格式、系统路径和字体 |
 | [cli](../../src/cli) | 调用内核的无界面检查、转换与工作流命令 |
 
-[构建配置](../../cmake/Studio.cmake)将安装好的 `spiderUI::spiderUI` 链接到前端。只有前端负责将控件 ID 和输入事件转为应用动作。编辑与渲染共用 `retas_core`。插件 SDK 使用 C ABI，控件描述会被复制，调用参数在调用期间借用。工程数据对象和控件指针不跨越该 ABI。
+[构建配置](../../cmake/Studio.cmake)将安装好的 `spiderUI::spiderUI` 链接到前端。只有前端负责将控件 ID 和输入事件转为应用动作。编辑与渲染共用 `retas_core`。[插件契约](../../doc/plugins/zh/README.md)将应用对象和窗口指针保留在编辑器内。ABI 1 提供控件、命令和 DGA 钢笔。ABI 2 通过 C 函数表传递有大小上限的 JSON 和字节片段。显式开启的回环端点与无界面宿主使用同一[分派器](../../src/studio/plugins/session.cpp)。
+
+每个打开的镜头持有独立的会话令牌、事件日志、任务归属和制作回执。编辑器在所属线程核对调用模块、发起者权限和操作，再发布编辑。独立计算取得脱离文档的数据，返回结果供显式应用。工具、滤镜或文件对话框结束后，工作台再次核对目标。插件对象把源数据和版本化参数绑定到已生成外观的 Spider 图层。本地恢复保存这些数据。共享给其他模块的只读快照只包含可见画稿。
+
+[远程任务示例](../../sdk/examples/remote.cpp)将保存意图绑定到个人分支，在编辑器之外排队等待传输检查点。提交为独立请求。STAR 负责捕获并交给插件。[本地参考端](../../sdk/remote.zh.md)使用 SQLite 保存不可变快照，按预期分支头更新分支。具体接入方负责网络、认证和合并策略。
 
 [PhotoSpider](../../cmake/PhotoSpider.cmake) 提供存储和部分图像算子。首次检出后，先运行 `git submodule update --init -- external/photospider`，再配置构建。STAR 按明确列出的源文件生成静态库。[画布适配器](../../src/canvas/process.cpp)调用分配器、混合与变换基础函数、洪水填充、闭缝、蒙版形态学和欧氏距离变换。[等高线填充](../../src/tools/gradient.cpp)分别统计每个连通区域的边界颜色。计算两组距离时复用同一块内存来查找最近点。新增算子时需把实现依赖加入该目标。应用无需枚举完整算子目录。
 
@@ -155,7 +159,7 @@ static_assert(requested != DrawingKey{18, 4});
 
 [律表参照](../../src/studio/app/sheet_images.cpp)在当前工程的多个视图之间共用已解码的页面，每处独立保存页码和视图变换。[图片浏览器](../../src/studio/app/picture_browser.cpp)按画张 ID 复用胶片预览，对独立图片则按需解码可见缩略图和已打开的图片。切换工程前，应用先从预览队列解绑这些视图。迟到的图片结果必须同时匹配当前工程和仍可见的请求。个人文件夹与图片记录保存在应用支持目录的[图库索引](../../src/studio/media/gallery.cpp)中。
 
-[ScoreDocument](../../include/retas/score.hpp)持有原画栏与动画栏。横排与竖排时间轴读取相同的单元格。两栏分别保留 XDTS 导出模板。成功导入一栏时，曝光和模板进入同一步撤销。模板字节独立于 SXF 文件。[ATS 适配器](../../src/studio/project/production.cpp)用不可变的源文档解析分工，作画任务管理面板异步保存人员、任务状态和备注，写入前核对锁定项及目标文件版本。
+[ScoreDocument](../../include/retas/score.hpp)持有原画栏与动画栏。横排与竖排时间轴读取相同的单元格。两栏分别保留 XDTS 导出模板。成功导入一栏时，曝光和模板进入同一步撤销。模板字节独立于 SXF 文件。[ATS 适配器](../../src/studio/project/production.cpp)用不可变的源文档解析分工，作画任务管理面板异步保存人员、任务状态和备注。编辑器在发布前检查待提交分配草稿涉及的字段和目标文件修订。编号锁允许修改分配与完成状态。发生字段冲突时拒绝整个批次。[外部修改](../../doc/plugins/zh/production.md)使用同一写入队列，完成后更新原生控件。
 
 [时间轴编辑器](../../src/studio/project/timeline_edit.cpp)按移动前的曝光段规划拖放。它检查来源和目标轨的锁定状态，分配空号。若还有别的曝光引用原画张，就保留原件。律表历史同时记录文件与登记项的变化。保存时，[写入程序](../../src/studio/project/timeline_save.cpp)核对当前文件，准备替换内容，再写入压缩包或工程目录。目录回滚只会替换与本次写入结果仍相符的文件。
 

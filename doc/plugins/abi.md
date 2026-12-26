@@ -70,6 +70,8 @@ A call sends `{"method":"project.get","params":{}}`. A provider receives `{"meth
 
 Scan the selected directory for `*.retas-plugin.json`. Each library is a regular file beside its manifest. Check paths again on enable. IDs are 1-128 ASCII letters, digits, dots, underscores or hyphens. The catalog key is the pair `(plugin,id)`. Within a plugin all contribution IDs are unique. Versions are positive integers, default 1. An optional `requires` array contains `{plugin,id,version,optional}` for services. The named provider must already be active at that exact interface version unless optional. The host leaves enablement and trust choices to the user. Unloading a provider makes subsequent calls unavailable until it returns. Reject cycles at dispatch.
 
+A `command` can set `requiresGrants` to a subset of its module's declared capabilities. The host requires that subset in addition to `commands` for discovery and execution. The same check applies to actions, service calls that delegate to a command and direct invocation. For example, a remote binding command can require file write permission even when its only editor request reads a document.
+
 Display all requested grants before enabling a module. An old settings entry containing only a module ID cannot grant ABI 2 access. Require explicit approval or a separately configured allowlist covering the entire current grant set, including on CLI activation and preference restore. Test a restored profile after adding a write grant.
 
 Validate the whole catalog before replacing it. A failed scan leaves active modules intact. During enable the helper checks the selected manifest against the parent's definition. The parent remains authoritative for contributions and capability checks. Publish only after a successful handshake. Remove contributions on disable, rescan or detected disconnection. Reject management calls during activation. Activation identities separate late results from a newly loaded copy.
@@ -95,6 +97,8 @@ On every host call, intersect the activation grants, the initiating caller's eff
 
 Each helper uses the private channel in [bridge.cpp](../../src/studio/plugins/bridge.cpp) with a bounded frame and separate payload bytes. A channel failure removes the affected module. Completed host requests retain their effects. Never replay a request implicitly. Trusted callbacks execute directly on the owning thread. Keep interactive callbacks short. Jobs carry detached data to a fresh helper with host requests disabled, so compute code can also run without a GUI.
 
+Synchronous tools, widgets, overlays and cursors have a 400 ms helper deadline. Other synchronous calls and loading have ten seconds. This bounds a stalled helper, not the duration of an editor operation the host has already begun. Detach a disconnected activation before notifying the UI. Abort its gesture and deliver cancellation to surviving stages. A stream gets a private helper for its lifetime, while each image job uses a new cancellable helper.
+
 | Method | Parameters | Reply |
 | --- | --- | --- |
 | `job.start` | `plugin,id,version,input` and optional binary input | `{job}` scoped to caller and session |
@@ -107,6 +111,8 @@ Bound outstanding work to four jobs per session, including retained results. Aft
 ## Subscriptions
 
 Declare `{kind:"event",id,title,topic}` for `production.changed`, `production.receipt`, `document.changed`, `timeline.changed`, `project.focus` or `job.finished`. The owner observes committed revisions, including native edits and undo, and journals changes after settlement. Include a cursor with document and timeline snapshots. Coalesced changes carry a reset. Deliver matching records on a later owner turn outside the originating stack. Check event and domain grants. A callback receives the journal payload in `input` and returns `{}`. Suppress self-origin changes for automatic delivery, while keeping them available to polling clients.
+
+The native `document.checkpoint` subscription requires `events` and `document.read`. It uses direct save callbacks outside the replay journal. At the save intent the editor synchronously sends `phase:"begin"` with the checkpoint ID, session, drawing, generation and cursor. Bind the request to these values before returning. STAR asynchronously encodes a frozen Spider snapshot and sends ordered `phase:"chunk"` callbacks with `offset,size,final` and at most 1 MiB of bytes each. An encoding failure includes `error`. Accept a snapshot only when every offset is contiguous and the final length matches the announced size. An interrupted delivery leaves no complete checkpoint. See [the plugin contract](../../sdk/operations.md) and [the reference outbox](../../sdk/remote.md).
 
 Cap delivery grants by the initiating effective authority. Test completion without another interaction, loss and resnapshot, and unloading before delivery. Deliver terminal job and production receipts, including failures, only to a matching initiating activation that subscribed. Keep parked completions on the owning cut until it regains focus. Drop delivery on session destruction or activation replacement. Private receipts remain queryable by their owner. Notification callbacks are read-only. A subsequent write or explicit job collection can run in a new user command invocation. The host never turns a notification result into an edit.
 

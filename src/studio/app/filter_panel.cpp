@@ -70,6 +70,15 @@ ui::MenuItem App::filter_menu(bool enabled) const {
     root.children.emplace_back();
     for (auto& group : catalog(enabled))
         root.children.push_back(std::move(group));
+#ifndef RETAS_MOBILE
+    for (auto& item : plugins.contributions()) {
+        if (item.grant == STAR_FILTERS)
+            root.children.push_back({item.title,
+                                     "SDK_FILTER/" + item.plugin + "/" + item.id + "/" + std::to_string(item.version),
+                                     {},
+                                     enabled});
+    }
+#endif
     return root;
 }
 void App::filter_scroll() {

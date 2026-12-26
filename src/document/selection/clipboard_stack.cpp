@@ -346,6 +346,7 @@ void append_stack(DocumentData& d, const SelectionCopyPacket& packet) {
     d.layers.reserve(base + added.size());
     for (std::size_t i = 0; i < added.size(); ++i) {
         auto& layer = added[i];
+        layer.provider_object.reset();
         layer.common.runtime_identity = next_element_identity();
         for (auto& p : layer.planes) {
             p.common.runtime_identity = next_element_identity();

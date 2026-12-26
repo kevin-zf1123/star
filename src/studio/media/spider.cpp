@@ -1,4 +1,5 @@
 #include "spider_blocks.hpp"
+#include "spider_plugins.hpp"
 #include "../project/light_archive.hpp"
 #include "../drawing_planes.hpp"
 #include "retas/brush/archive.hpp"
@@ -464,9 +465,19 @@ SpiderFile encode_spider(const DocumentData& d, const SpiderInfo& info, const Sp
         auto bytes = exchange::Json::to_msgpack(j);
         file.add(light, 0, 0, {bytes.begin(), bytes.end()});
     }
+    auto objects = object_bytes(d);
+    if (!objects.empty()) {
+        file.add(extra, 0, object_table, objects);
+        file.file.extensions.emplace(object_table, std::move(objects));
+    }
     if (previous)
         for (const auto& [key, b] : previous->extensions) {
             expect(key);
+            if (key == object_table) {
+                if (supported_objects(b))
+                    continue;
+                expect(!file.file.extensions.contains(object_table));
+            }
             file.add(extra, 0, key, b);
             file.file.extensions.emplace(key, b);
         }
@@ -532,6 +543,8 @@ SpiderDrawing decode_spider(std::shared_ptr<const Bytes> bytes, std::stop_token 
     for (auto id : file.list(0, extra, false)) {
         auto& r = file.consume(id);
         expect(r.index && file.file.extensions.emplace(r.index, r.content).second);
+        if (r.index == object_table && supported_objects(r.content))
+            restore_objects(d, r.content);
     }
     out.file = file.finish();
     return out;

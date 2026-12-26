@@ -1,5 +1,6 @@
 #include "retas/studio/project.hpp"
 #include "../media/spider.hpp"
+#include "../media/spider_plugins.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include "package.hpp"
 #include "labels.hpp"
@@ -7,6 +8,12 @@
 #include <algorithm>
 
 namespace retas::studio {
+bool Project::supports_plugin_objects() const {
+    if (!spider_)
+        return false;
+    auto it = spider_->extensions.find(media::spider::object_table);
+    return it == spider_->extensions.end() || media::spider::supported_objects(it->second);
+}
 bool Project::can_attach_spider() const {
     return active_ && !sheet() && !folder_project() && !production_ && !media_.incomplete() &&
            media_.all_tracks().empty() && sheet_images_.empty() && !active().pinned &&

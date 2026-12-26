@@ -341,6 +341,10 @@ void App::service_parked() {
     for (auto& [serial, s] : parked) {
         const auto busy = s.busy();
         try {
+#ifndef RETAS_MOBILE
+            if (s.sdk_session)
+                s.sdk_session->maintain();
+#endif
             if (ready(s.autosave.media))
                 s.poll_media_save(minimum);
             if (ready(s.autosave.score))
@@ -356,8 +360,21 @@ void App::service_parked() {
                     s.last_notice = s.recovery_notice() + "  " + s.save_error;
             }
             if (ready(s.work_job)) {
-                s.project.finish_production(s.work_job.get());
-                s.assignment_filters.clear();
+                try {
+                    s.project.finish_production(s.work_job.get());
+                } catch (const std::exception& e) {
+#ifndef RETAS_MOBILE
+                    if (s.sdk_session)
+                        s.sdk_session->published(s.project, e.what());
+#endif
+                    throw;
+                }
+#ifndef RETAS_MOBILE
+                if (s.sdk_session)
+                    s.sdk_session->published(s.project);
+#endif
+                if (s.work_view)
+                    s.assignment_filters.erase(s.work_view);
                 s.work_view = 0;
                 s.work_notice.clear();
                 s.last_notice = tr("work.saved") + utf8(s.project.production_path().filename());

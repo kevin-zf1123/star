@@ -215,6 +215,7 @@ bool divide(Document& doc, const StrokeOptions& op) {
                 if (role == Purpose::FrameBase)
                     continue;
                 auto clone = source;
+                clone.provider_object.reset();
                 clone.common.runtime_identity = next_element_identity();
                 clone.appearance.source_id = 0;
                 for (auto& p : clone.planes) {

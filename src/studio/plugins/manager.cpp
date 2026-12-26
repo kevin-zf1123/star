@@ -4,7 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include "../strict_json.hpp"
+#include "protocol.hpp"
+#include <atomic>
 #include "../paths.hpp"
 #include <thread>
 #ifdef _WIN32
@@ -18,6 +19,7 @@
 namespace retas::studio {
 namespace {
 namespace fs = std::filesystem;
+std::atomic_uint64_t next_activation{1};
 struct Library {
 #ifdef _WIN32
     HMODULE handle{};
@@ -25,12 +27,12 @@ struct Library {
         if (handle)
             FreeLibrary(handle);
     }
-    retas_load_v1 open(const fs::path& path) {
+    template <class T> T open(const fs::path& path, const char* symbol) {
         handle =
             LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!handle)
             throw std::system_error(GetLastError(), std::system_category(), "Cannot load extension");
-        return reinterpret_cast<retas_load_v1>(GetProcAddress(handle, "retas_plugin_load"));
+        return reinterpret_cast<T>(GetProcAddress(handle, symbol));
     }
 #else
     void* handle{};
@@ -38,11 +40,11 @@ struct Library {
         if (handle)
             dlclose(handle);
     }
-    retas_load_v1 open(const fs::path& path) {
+    template <class T> T open(const fs::path& path, const char* symbol) {
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle)
             throw std::runtime_error(dlerror());
-        return reinterpret_cast<retas_load_v1>(dlsym(handle, "retas_plugin_load"));
+        return reinterpret_cast<T>(dlsym(handle, symbol));
     }
 #endif
 };
@@ -66,10 +68,32 @@ struct Module {
     std::vector<Control> controls;
     retas_host_v1 host{};
     retas_plugin_v1 plugin{};
+    star_host_v2 host2{};
+    star_plugin_v2 plugin2{};
+    PluginCaller caller;
+    bool in_request{};
+    static int32_t RETAS_CALL request(void* ptr, const star_packet_v2* in, star_reply_v2 reply, void* opaque) noexcept {
+        auto& m = *static_cast<Module*>(ptr);
+        if (std::this_thread::get_id() != m.owner || !m.inside || m.in_request || m.loading || !m.actions.request)
+            return RETAS_DENIED;
+        if (!reply)
+            return RETAS_INVALID;
+        m.in_request = true;
+        auto answer = sdk::checked([&]() { return m.actions.request(m.caller, sdk::copy(in)); });
+        const auto code = answer.packet.send(reply, opaque);
+        m.in_request = false;
+        return code == RETAS_OK ? answer.status : code;
+    }
     std::unique_ptr<extension::Remote> remote;
     bool loading{true}, inside{}, started{};
     Module(PluginActions& a, std::string name) : actions(a), id(std::move(name)) {}
     ~Module() {
+        if (started && plugin2.shutdown) {
+            try {
+                plugin2.shutdown(plugin2.user);
+            } catch (...) {
+            }
+        }
         if (started && plugin.shutdown) {
             try {
                 plugin.shutdown(plugin.user);
@@ -177,10 +201,8 @@ void valid_path(const fs::path& root, const fs::path& file) {
         throw std::invalid_argument("Plugin must be a regular file in the selected directory");
 }
 PluginInfo read_manifest(const fs::path& root, const fs::path& path) {
-    auto bytes = read_file(path);
-    const auto manifest = exchange::parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-    if (!manifest.at("abi").is_number_integer() || manifest.at("abi") != RETAS_ABI_V1)
-        throw std::invalid_argument("Unsupported plugin ABI");
+    auto bytes = sdk::read_packet_file(path, STAR_JSON_LIMIT);
+    const auto manifest = sdk::parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
     PluginInfo item;
     item.id = manifest.at("id").get<std::string>();
     item.title = manifest.at("title").get<std::string>();
@@ -194,35 +216,38 @@ PluginInfo read_manifest(const fs::path& root, const fs::path& path) {
         throw std::invalid_argument("Invalid plugin name or filename");
     item.library = root / file;
     valid_path(root, item.library);
-    const auto& capabilities = manifest.at("capabilities");
-    if (!capabilities.is_array())
-        throw std::invalid_argument("Invalid plugin capabilities");
-    for (auto& cap : capabilities) {
-        if (cap == "ui")
-            item.capabilities |= RETAS_UI;
-        else if (cap == "commands")
-            item.capabilities |= RETAS_COMMANDS;
-        else if (cap == "draw")
-            item.capabilities |= RETAS_DRAW;
-        else
-            throw std::invalid_argument("Unknown plugin capability");
-    }
+    sdk::manifest(item, manifest);
     return item;
 }
 }  // namespace
+uint64_t sdk::activation_watermark() noexcept {
+    return next_activation.load() - 1;
+}
 struct Plugins::State {
-    bool busy{};
+    bool busy{}, helper{};
+    unsigned depth{};
+    void unloaded(const Module& m) {
+        if (actions.unloaded && m.caller.activation)
+            actions.unloaded(m.caller.activation);
+    }
     std::thread::id owner = std::this_thread::get_id();
     PluginActions actions;
     fs::path root, program;
     std::map<std::string, PluginInfo, std::less<>> catalog;
     std::map<std::string, std::unique_ptr<Module>, std::less<>> modules;
+    void retire(decltype(modules)::iterator it) {
+        // An unload listener can cancel a live pen and call the manager again.
+        // Detach the activation first, retaining its storage through notification.
+        auto node = modules.extract(it);
+        unloaded(*node.mapped());
+    }
     void check() const {
         if (owner != std::this_thread::get_id())
             throw std::logic_error("Plugin manager is UI-thread only");
     }
 };
-Plugins::Plugins(PluginActions a, fs::path host) : state_(std::make_unique<State>()) {
+Plugins::Plugins(PluginActions a, fs::path host, bool helper) : state_(std::make_unique<State>()) {
+    state_->helper = helper;
     state_->actions = std::move(a);
     if (!host.empty())
         state_->program = fs::absolute(host);
@@ -242,7 +267,9 @@ void Plugins::scan(const fs::path& folder) {
         if (!incoming.emplace(info.id, info).second)
             throw std::invalid_argument("Duplicate plugin identity");
     }
-    s.modules.clear();
+    auto retired = std::exchange(s.modules, {});
+    for (const auto& [_, module] : retired)
+        s.unloaded(*module);
     s.catalog.swap(incoming);
     s.root.swap(root);
 }
@@ -254,6 +281,9 @@ std::vector<PluginInfo> Plugins::entries() const {
         out.push_back(info);
         if (auto it = s.modules.find(id); it != s.modules.end()) {
             out.back().active = true;
+            out.back().activation = it->second->caller.activation;
+            for (auto& c : out.back().contributions)
+                c.activation = out.back().activation;
             out.back().mode = it->second->remote ? PluginMode::SeparateProcess : PluginMode::TrustedInProcess;
         }
     }
@@ -278,6 +308,10 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
         throw std::invalid_argument("Required capabilities not granted");
     valid_path(s.root, info.library);
     auto m = std::make_unique<Module>(s.actions, info.id);
+    m->caller = {"plugin:" + info.id, info.capabilities, next_activation.fetch_add(1)};
+    if (!s.helper)
+        sdk::dependencies(info, contributions());
+    m->host2 = {sizeof(star_host_v2), STAR_ABI_V2, info.capabilities, m.get(), Module::request};
     m->host = {sizeof(retas_host_v1), RETAS_ABI_V1,    info.capabilities, m.get(),
                Module::add,           Module::context, Module::command,   Module::pen};
     if (mode == PluginMode::SeparateProcess) {
@@ -285,7 +319,7 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
             throw std::runtime_error("An extension host executable is required");
         {
             Scope call(m->inside);
-            m->remote = std::make_unique<extension::Remote>(s.program, info, m->host);
+            m->remote = std::make_unique<extension::Remote>(s.program, info, m->host, &m->host2);
         }
         m->loading = false;
         s.modules.emplace(info.id, std::move(m));
@@ -293,7 +327,22 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
     }
     if (mode != PluginMode::TrustedInProcess)
         throw std::invalid_argument("Invalid plugin mode");
-    auto load = m->library.open(info.library);
+    if (info.abi == STAR_ABI_V2) {
+        auto load = m->library.open<star_load_v2>(info.library, "star_plugin_load_v2");
+        if (!load)
+            throw std::invalid_argument("Missing star_plugin_load_v2 export");
+        m->plugin2.size = sizeof(m->plugin2);
+        const int status = load(&m->host2, &m->plugin2);
+        if (status != RETAS_OK || m->plugin2.size < sizeof(star_plugin_v2) || m->plugin2.abi != STAR_ABI_V2)
+            throw std::runtime_error("Plugin ABI 2 negotiation failed");
+        m->started = true;
+        m->loading = false;
+        if (!m->plugin2.invoke)
+            throw std::runtime_error("Missing invocation callback");
+        s.modules.emplace(info.id, std::move(m));
+        return;
+    }
+    auto load = m->library.open<retas_load_v1>(info.library, "retas_plugin_load");
     if (!load)
         throw std::invalid_argument("Missing retas_plugin_load export");
     m->plugin.size = sizeof(m->plugin);
@@ -313,8 +362,15 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
 void Plugins::disable(std::string_view id) {
     auto& s = *state_;
     s.check();
-    Scope guard(s.busy);
-    s.modules.erase(std::string(id));
+    decltype(s.modules)::node_type retired;
+    {
+        Scope guard(s.busy);
+        if (auto it = s.modules.find(id); it != s.modules.end())
+            retired = s.modules.extract(it);
+    }
+    // Cancellation may now run through surviving processors in another module.
+    if (!retired.empty())
+        s.unloaded(*retired.mapped());
 }
 int Plugins::activate(std::string_view name, unsigned id, double value) {
     auto& s = *state_;
@@ -341,9 +397,79 @@ int Plugins::activate(std::string_view name, unsigned id, double value) {
         }
     }
     if (m.remote && !m.remote->running())
-        s.modules.erase(it);
+        s.retire(it);
     else if (status == RETAS_OK && control->kind != RETAS_BUTTON)
         control->value = value;
     return status;
+}
+const fs::path& Plugins::executable() const {
+    return state_->program;
+}
+std::vector<Contribution> Plugins::contributions(std::string_view kind) const {
+    auto& s = *state_;
+    s.check();
+    std::vector<Contribution> out;
+    for (const auto& [id, m] : s.modules) {
+        for (const auto& c : s.catalog.at(id).contributions) {
+            if (!kind.empty() && c.kind != kind)
+                continue;
+            out.push_back(c);
+            out.back().activation = m->caller.activation;
+        }
+    }
+    return out;
+}
+
+star::Result Plugins::invoke(const Contribution& descriptor, const star::Packet& input, unsigned grants) {
+    auto& s = *state_;
+    s.check();
+    auto it = s.modules.find(descriptor.plugin);
+    if (it == s.modules.end() || it->second->caller.activation != descriptor.activation)
+        return {RETAS_STALE, {}};
+    auto& m = *it->second;
+    if ((s.busy && !s.depth) || m.inside || s.depth >= 8)
+        return {STAR_BUSY, {}};
+    const auto& info = s.catalog.at(descriptor.plugin);
+    const auto& all = info.contributions;
+    auto at = std::ranges::find(all, descriptor.id, &Contribution::id);
+    if (at == all.end() || at->kind != descriptor.kind || at->version != descriptor.version)
+        return {STAR_UNSUPPORTED, {}};
+    if ((grants & at->grant) != at->grant && !s.helper && at->kind != "event")
+        return {RETAS_DENIED, {}};
+    const auto answer = sdk::checked([&]() -> star::Result {
+        sdk::require(input.data.size() <= STAR_DATA_LIMIT, "Input limit", STAR_LIMIT);
+        auto args = sdk::parse(input.json);
+        if (at->kind == "command")
+            args = sdk::arguments(*at, std::move(args));
+        struct Call {
+            State& state;
+            explicit Call(State& s) : state(s) {
+                ++s.depth;
+                s.busy = true;
+            }
+            ~Call() {
+                if (!--state.depth)
+                    state.busy = false;
+            }
+        } call(s);
+        Scope inside(m.inside);
+        m.caller.grants = grants & info.capabilities & sdk::phase_grants(at->kind);
+        star::Result result;
+        if (m.remote)
+            result = m.remote->invoke(*at, input, grants);
+        else {
+            const auto envelope =
+                sdk::Json{{"method", "invoke"},
+                          {"params", {{"id", at->id}, {"kind", at->kind}, {"input", std::move(args)}}}}
+                    .dump();
+            result = star::call(m.plugin2.invoke, m.plugin2.user, envelope, input.data);
+        }
+        (void)sdk::parse(result.packet.json);
+        return result;
+    });
+    if (m.remote && !m.remote->running()) {
+        s.retire(it);
+    }
+    return answer;
 }
 }  // namespace retas::studio

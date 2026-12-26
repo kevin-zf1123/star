@@ -188,8 +188,18 @@ else()
   add_subdirectory(sdk/examples)
   target_sources(retas_studio PRIVATE
     src/studio/process/channel.cpp src/studio/render/ipc.cpp src/studio/render/worker.cpp
-    src/studio/plugins/manager.cpp src/studio/plugins/bridge.cpp)
+    src/studio/plugins/manager.cpp src/studio/plugins/bridge.cpp src/studio/plugins/protocol.cpp
+    src/studio/plugins/session.cpp src/studio/plugins/production.cpp src/studio/plugins/endpoint.cpp
+    src/studio/plugins/document.cpp src/studio/plugins/artwork.cpp src/studio/plugins/extensions.cpp src/studio/plugins/timeline.cpp
+    src/studio/plugins/sequence.cpp src/studio/plugins/images.cpp src/studio/plugins/tools.cpp src/studio/plugins/files.cpp
+    src/studio/plugins/streams.cpp src/studio/plugins/services.cpp)
+  if(WIN32)
+    target_link_libraries(retas_studio PRIVATE ws2_32)
+  endif()
+  add_executable(star_sdk_host src/studio/plugins/batch.cpp)
+  target_link_libraries(star_sdk_host PRIVATE retas_studio nlohmann_json::nlohmann_json)
   add_executable(retas_extension_host src/studio/plugins/main.cpp)
+  add_dependencies(star_sdk_host retas_extension_host)
   target_link_libraries(retas_extension_host PRIVATE retas_studio)
 endif()
 
@@ -218,6 +228,11 @@ if(APPLE)
   enable_language(OBJCXX)
 endif()
 add_library(retas_studio_frontend STATIC
+  src/studio/app/sdk.cpp
+  src/studio/app/sdk_ui.cpp
+  src/studio/app/sdk_form.cpp
+  src/studio/app/sdk_media.cpp
+  src/studio/app/sdk_timing.cpp
   src/studio/app/file_view.cpp
   src/studio/app/clip_browser.cpp
   src/studio/app/file_rename.cpp
@@ -507,7 +522,7 @@ target_link_libraries(RetasStudio PRIVATE retas_studio_frontend)
 
 # Each delivered program has a different entry point. Let the linker keep
 # only the code reachable from it, even within a shared PhotoSpider object.
-foreach(binary IN ITEMS RetasStudio retas_render_worker retas_extension_host)
+foreach(binary IN ITEMS RetasStudio retas_render_worker retas_extension_host star_sdk_host)
   if(NOT TARGET ${binary})
     continue()
   endif()
@@ -618,7 +633,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   install(TARGETS RetasStudio BUNDLE DESTINATION .)
   return()
 endif()
-add_dependencies(RetasStudio retas_render_worker retas_extension_host)
+add_dependencies(RetasStudio retas_render_worker retas_extension_host star_sdk_host)
 if(WIN32)
   enable_language(RC)
   string(REPLACE "." "," studio_win_version "${RETAS_STUDIO_MARKETING_VERSION}")
@@ -635,7 +650,7 @@ if(WIN32)
 endif()
 install(FILES "${studio_ui_license}" DESTINATION share/licenses/STAR)
 install(FILES "${picker_license}" DESTINATION share/licenses/STAR/HoverPlanePicker)
-install(TARGETS RetasStudio retas_render_worker retas_extension_host RUNTIME DESTINATION bin)
+install(TARGETS RetasStudio retas_render_worker retas_extension_host star_sdk_host RUNTIME DESTINATION bin)
 
 # Keep the developer launcher in sync even when only a helper was rebuilt.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")

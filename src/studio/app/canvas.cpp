@@ -89,6 +89,9 @@ ui::Rect fit(ui::Rect region, float width, float height) {
     return {region.x + (region.w - width * s) / 2, region.y + (region.h - height * s) / 2, width * s, height * s};
 }
 void App::cancel(bool repaint) {
+#ifndef RETAS_MOBILE
+    sdk_cancel_contact();
+#endif
     discard_slider();
     if (inspection && inspection->drag)
         inspection.reset();
@@ -748,6 +751,9 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         auto p = color_sweep->last;
         painter.box({p.x - 16, p.y - 56, 32, 32}, ui::Color::rgb(color_sweep->tint), 16, colors.ink, 2);
     }
+#ifndef RETAS_MOBILE
+    sdk_overlay(painter, viewport);
+#endif
     if (hover_picker)
         paint_hover(painter);
     paint_cursor(painter);
@@ -921,7 +927,11 @@ void App::pointer(const ui::Event& raw_event) {
     }
     if (e.type == Cancel || e.type == Blur) {
         clear_cursor();
-        if (e.type == Cancel || gesture || dragging || helper_drag)
+        if (e.type == Cancel || gesture || dragging || helper_drag
+#ifndef RETAS_MOBILE
+            || sdk_contact
+#endif
+        )
             cancel();
         if (pending_return)
             return_preview();
@@ -1268,6 +1278,24 @@ void App::pointer(const ui::Event& raw_event) {
         inspect_pointer(e.type, {doc.x, doc.y}, scale);
         return;
     }
+#ifndef RETAS_MOBILE
+    if (sdk_contact && sdk_contact->proposal) {
+        if (e.type == Down) {
+            cancel();
+            return;
+        }
+        if (e.type == Move || e.type == Up || e.type == PenAxis) {
+            VectorBrushStrokeSample next{{doc.x, doc.y}, tablet ? tablet_pressure(e) : 1., false};
+            sdk_contact->pending.emplace_back(next, PenAxes{e.tilt_x, e.tilt_y, e.rotation, e.time_ns});
+            if (e.type == Up) {
+                if (sdk_input("end"))
+                    sdk_contact.reset();
+            } else if (sdk_contact->pending.size() >= 128)
+                sdk_input("update");
+        }
+        return;
+    }
+#endif
     if (!gesture && !helper_drag && e.type != Down) {
         if (point_path && e.type == Move)
             hover_points(doc);
@@ -1454,6 +1482,15 @@ void App::pointer(const ui::Event& raw_event) {
         computed_packets = 0;
         stamp_tiles = fixed_spans = moving_spans = 0;
         stamp_ms = inbox_ms = 0;
+#ifndef RETAS_MOBILE
+        if (!sdk_stages.empty() && (brush.tool == Tool::Pen || brush.tool == Tool::Pencil || brush.tool == Tool::Ink ||
+                                    brush.tool == Tool::Brush)) {
+            sdk_contact = std::make_shared<ExtensionContact>(
+                ExtensionContact{sdk_stages, {{sample, axes}}, e.modifiers, brush.color, brush.pen.width_px});
+            if (!sdk_input("begin", &sample, &brush) || !sdk_contact || sdk_contact->proposal)
+                return;
+        }
+#endif
         gesture = strokes.begin(project, brush, sample, axes,
                                 brush.tool == Tool::Ink ? brush.ink_title : tool_name(brush.tool), window->waker());
         reporting_pen = tablet;
@@ -1477,6 +1514,18 @@ void App::pointer(const ui::Event& raw_event) {
             stationary = StationaryBrush{sample, axes, Clock::now() + StationaryBrush::interval};
         return;
     }
+#ifndef RETAS_MOBILE
+    if (sdk_contact) {
+        sdk_contact->pending.emplace_back(sample, axes);
+        if (e.type == Up) {
+            stationary.reset();
+            if (sdk_input("end"))
+                sdk_contact.reset();
+        } else if (sdk_contact->pending.size() >= 128)
+            sdk_input("update");
+        return;
+    }
+#endif
     if (e.type == Up) {
         stationary.reset();
         gesture->end(sample, axes);
@@ -1517,9 +1566,17 @@ void App::paint_at_rest(Clock::time_point now) {
     ++submitted_packets;
 }
 void App::preview_gesture() {
+#ifndef RETAS_MOBILE
+    if (sdk_contact && sdk_contact->proposal && !sdk_contact->pending.empty())
+        sdk_input("update");
+#endif
     if (!gesture)
         return;
     try {
+#ifndef RETAS_MOBILE
+        if (sdk_contact && !sdk_contact->pending.empty() && !sdk_input("update"))
+            return;
+#endif
         paint_at_rest(Clock::now());
         auto before = project.key(project.active_id());
         if (auto result = gesture->poll(project))

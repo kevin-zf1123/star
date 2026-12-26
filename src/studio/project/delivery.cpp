@@ -1,6 +1,7 @@
 #include "retas/brush/archive.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
+#include "plugin_objects.hpp"
 #include "files.hpp"
 #include "labels.hpp"
 #include "retas/cut_folder_root.hpp"
@@ -106,6 +107,8 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
                                             std::optional<bool> minimum, std::optional<ColorProfile> colors,
                                             const FilmSelection* selected, std::span<const fs::path> names,
                                             bool replace_current) const {
+    if (working)
+        check_flattened_target(drawings_);
     if (working && !names.empty())
         throw std::invalid_argument("files.invalid_name");
     const bool packed = cut_io::project_archive(output);

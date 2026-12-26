@@ -974,6 +974,39 @@ void App::panel_contents(Panel type, Box local) {
     case Panel::Assignments:
         work_panel(local);
         break;
+    case Panel::Extension: {
+#ifndef RETAS_MOBILE
+        auto& current = panels.layout.panels.at(panels.building);
+        auto choices = plugins.contributions("panel");
+        if (choices.empty()) {
+            label(dynamic_id++, PanelScroll, {8, 5, local.w - 16, 28},
+                  tr("dialogs.no_valid_retas_plugin_json_found_here"));
+            break;
+        }
+        std::vector<std::string> titles;
+        size_t selected = 0;
+        for (auto& item : choices) {
+            if (item.plugin == current.plugin_owner && item.id == current.plugin_panel)
+                selected = titles.size();
+            titles.push_back(item.title);
+        }
+        const auto& picked = choices[selected];
+        current.plugin_owner = picked.plugin;
+        current.plugin_panel = picked.id;
+        float y = 4;
+        dropdown(dynamic_id++, PanelScroll, {8, y, local.w - 16, 28}, titles, selected,
+                 [this, id = panels.building, choices](size_t at) {
+                     auto& panel = panels.layout.panels.at(id);
+                     panel.plugin_owner = choices.at(at).plugin;
+                     panel.plugin_panel = choices.at(at).id;
+                     panels.changed = rebuild = true;
+                 });
+        y += 34;
+        sdk_controls(picked.id, PanelScroll, y, local.w, picked.plugin);
+        scroll_panel(PanelScroll, y + 4);
+#endif
+        break;
+    }
     case Panel::PressureIR:
 #ifdef STAR_DEVELOPER_TOOLS
         pressure_ir_panel(local);

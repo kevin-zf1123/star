@@ -24,6 +24,9 @@
 #include "retas/studio/session.hpp"
 #include "retas/studio/stroke_queue.hpp"
 #include "retas/studio/plugins.hpp"
+#ifndef RETAS_MOBILE
+#include "retas/studio/sdk.hpp"
+#endif
 #include "retas/studio/render.hpp"
 #include <spiderui/tablet.hpp>
 #include <spiderui/window.hpp>
@@ -263,6 +266,10 @@ struct Options {
     int width{1280}, height{828};
     bool explicit_window_size{};
     std::string activate, language;
+    unsigned plugin_grants{};
+#ifndef RETAS_MOBILE
+    sdk::EndpointOptions sdk_endpoint;
+#endif
     bool startup_check{}, compatibility{}, cpu_exposures{}, settings_unavailable{};
     bool trace_input{};
     unsigned check_playback{};
@@ -427,6 +434,9 @@ struct ProjectSession {
     };
     mutable WorkGrid progress;
     std::future<WrittenProduction> work_job;
+#ifndef RETAS_MOBILE
+    std::shared_ptr<sdk::Session> sdk_session;
+#endif
     std::string work_notice;
     ui::Id work_view{};
     std::optional<ReadyMotion> warmed;
@@ -1890,6 +1900,82 @@ struct App : ProjectSession {
     bool performance_editing{};
     RenderService renderer;
     Plugins plugins;
+#ifndef RETAS_MOBILE
+    std::unique_ptr<sdk::Endpoint> sdk_endpoint;
+    std::uint64_t sdk_focus{};
+    sdk::View sdk_view();
+    star::Result sdk_request(const PluginCaller&, const star::Packet&);
+    void sdk_unload(std::uint64_t);
+    void sdk_poll();
+    int sdk_history(bool redo);
+    void sdk_checkpoint();
+    std::map<std::pair<std::string, std::string>, double> sdk_values;
+    struct ExtensionContact {
+        std::vector<Contribution> stages;
+        std::vector<std::pair<VectorBrushStrokeSample, PenAxes>> pending;
+        unsigned modifiers{};
+        uint64_t color{};
+        int width{};
+        bool proposal{};
+        std::string target, session, interaction;
+        std::optional<ui::Rect> selection;
+        std::vector<ui::Point> path;
+    };
+    std::vector<Contribution> sdk_stages;
+    std::shared_ptr<ExtensionContact> sdk_contact;
+    struct ExtensionForm {
+        Contribution command, control;
+        DrawingKey key;
+        uint64_t serial{}, view{};
+        std::map<std::string, std::string> values;
+        std::map<std::string, ui::Id> fields;
+        ui::Id submit{};
+        std::string error;
+    };
+    std::shared_ptr<ExtensionForm> sdk_form;
+    std::function<void()> sdk_action_after_layout;
+    enum class PromptResult { Execute, Opened, Blocked };
+    PromptResult sdk_prompt(const Contribution&, const Contribution&, const std::string&);
+    void sdk_form_panel(ui::Rect);
+    void sdk_submit();
+    bool sdk_input(std::string_view phase, VectorBrushStrokeSample* first = nullptr, StrokeOptions* brush = nullptr);
+    void sdk_cancel_contact();
+    star::Result sdk_route_contact(const ExtensionContact&, std::string_view phase);
+    bool sdk_toggle_stage(std::string_view);
+    bool sdk_stage_selected(const Contribution&) const;
+    std::set<std::pair<uint64_t, std::string>> sdk_failed_slots;
+    std::map<uint64_t, std::vector<Binding>> sdk_default_keys;
+    void sdk_failed(const Contribution&);
+    struct TimingPreview {
+        Contribution item;
+        uint64_t serial{}, revision{};
+        std::string session;
+        size_t page{}, track{}, offset{}, position{};
+        ScoreBank bank{};
+        std::vector<std::pair<size_t, std::string>> rows;
+        bool play{};
+        std::chrono::steady_clock::time_point next{};
+    };
+    std::shared_ptr<TimingPreview> sdk_timing;
+    bool sdk_show_timing(std::string_view);
+    void sdk_poll_timing();
+    void sdk_timing_panel(ui::Rect);
+    bool sdk_timing_seek(size_t);
+    struct ProviderPreview;
+    std::shared_ptr<ProviderPreview> sdk_filter;
+    bool sdk_media(std::string_view);
+    void sdk_poll_filter();
+    void sdk_filter_panel(ui::Rect);
+    ui::Picture sdk_filter_picture(DrawingId) const;
+    void sdk_finish_filter(bool apply);
+    bool sdk_controls(std::string_view slot, ui::Id parent, float& y, float width, std::string_view owner = {});
+    bool sdk_replace(std::string_view slot) const;
+    bool sdk_shortcut(std::string_view);
+    void sdk_commands();
+    void sdk_command(const Contribution&, std::optional<double> value = {});
+    void sdk_widget(const Contribution&, ui::Id, ui::Rect);
+    void sdk_overlay(ui::Painter&, ui::Rect);
+#endif
     ui::Window* window{};
     SessionHistory history;
     fs::path session_path() const;

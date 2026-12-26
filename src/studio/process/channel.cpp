@@ -1,5 +1,7 @@
 #include "channel.hpp"
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #ifndef _WIN32
 #include <fcntl.h>
 #include <spawn.h>
@@ -13,7 +15,7 @@ extern char** environ;
 #endif
 namespace retas::studio::transport {
 #ifdef _WIN32
-Process::Process(const std::filesystem::path& program, Role role) {
+Process::Process(const std::filesystem::path& program, Role role) : role_(role) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE a{}, b{};
     if (!CreatePipe(&a, &b, &sa, 0))
@@ -61,15 +63,20 @@ Process::Process(const std::filesystem::path& program, Role role) {
     process.reset(pi.hProcess);
     CloseHandle(pi.hThread);
 }
+void Process::terminate() noexcept {
+    interrupt();
+}
 void Process::interrupt() noexcept {
     TerminateProcess(process.get(), 1);
 }
 Process::~Process() {
     request.reset();
+    if (role_ == Role::Plugin && WaitForSingleObject(process.get(), 250) == WAIT_TIMEOUT)
+        terminate();
     WaitForSingleObject(process.get(), INFINITE);
 }
 #else
-Process::Process(const std::filesystem::path& program, Role role) {
+Process::Process(const std::filesystem::path& program, Role role) : role_(role) {
     int fds[2];
     int type = SOCK_STREAM;
 #ifdef SOCK_CLOEXEC
@@ -111,6 +118,10 @@ Process::Process(const std::filesystem::path& program, Role role) {
     char* argv[] = {binary.data(), arg.data(), nullptr};
     checked(posix_spawn(&pid, binary.c_str(), &actions, &attr, argv, env));
 }
+void Process::terminate() noexcept {
+    if (pid > 0)
+        kill(pid, SIGKILL);
+}
 void Process::interrupt() noexcept {
     if (pid > 0)
         kill(pid, SIGTERM);
@@ -118,8 +129,21 @@ void Process::interrupt() noexcept {
 Process::~Process() {
     shutdown(socket.get(), SHUT_RDWR);
     socket.reset();
-    if (pid > 0)
-        retry([&] { return waitpid(pid, nullptr, 0); });
+    if (pid <= 0)
+        return;
+    if (role_ == Role::Plugin) {
+        // A plugin may return a result but never return from shutdown. Reap
+        // it here even if the job's cancellation callback has been removed.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        while (std::chrono::steady_clock::now() < until) {
+            auto done = retry([&] { return waitpid(pid, nullptr, WNOHANG); });
+            if (done != 0)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        terminate();
+    }
+    retry([&] { return waitpid(pid, nullptr, 0); });
 }
 #endif
 Endpoint inherited() {

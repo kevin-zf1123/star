@@ -6,6 +6,7 @@
 #include "../media/clip_source.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
+#include "plugin_objects.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include <algorithm>
 #include <memory>
@@ -140,6 +141,8 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
                                                std::optional<ColorProfile> profile, bool replace,
                                                bool replace_current) const {
     const auto path = fs::absolute(file).lexically_normal();
+    if (working)
+        check_flattened_target(drawings_);
     check_path(path);
     const bool existing = fs::exists(path);
     const bool original =

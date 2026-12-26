@@ -3359,6 +3359,7 @@ void Document::insert_layer_checked(std::size_t index, Layer layer, const std::s
     require_no_floating_transform();
     if (selection_command_budget_)
         selection_command_budget_->allocate(sizeof(Revision) + label.size());
+    layer.provider_object.reset();
     layer.common.runtime_identity = next_element_identity();
     for (auto& plane : layer.planes)
         plane.common.runtime_identity = next_element_identity();
@@ -5242,6 +5243,7 @@ void Document::finalize_foreign_floating(std::optional<RegionSelection> selected
     // One typed item per appended layer; do not use insert_layer's public
     // 100-entry trimming inside this single (potentially larger) compound.
     for (auto& layer : added) {
+        layer.provider_object.reset();
         layer.common.runtime_identity = next_element_identity();
         for (auto& plane : layer.planes)
             plane.common.runtime_identity = next_element_identity();

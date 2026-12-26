@@ -1047,6 +1047,10 @@ Json encode_layout(const StudioLayout& layout) {
                {"sliderLeft", v.slider_left},
                {"allTicks", v.all_ticks},
                {"scroll", v.scroll}};
+        if (v.kind == Panel::Extension) {
+            e["pluginOwner"] = v.plugin_owner;
+            e["pluginPanel"] = v.plugin_panel;
+        }
         if (v.kind == Panel::Subtools && !v.toolbox.empty())
             e["pinnedToolbox"] = v.toolbox;
         if (v.kind == Panel::ToolDetail && !v.detail_section.empty())
@@ -1199,6 +1203,11 @@ StudioLayout decode_layout(const Json& j) {
         auto it = std::ranges::find_if(known, [&](const auto& t) { return type == t.key; });
         check(it != known.end());
         PanelView view{it->kind};
+        if (view.kind == Panel::Extension) {
+            view.plugin_owner = p.value("pluginOwner", "");
+            view.plugin_panel = p.value("pluginPanel", "");
+            check(view.plugin_owner.size() <= 128 && view.plugin_panel.size() <= 128);
+        }
         view.keep_in_focus = p.value("keepInFocus", false);
         view.independent_document = view.kind == Panel::Document && p.value("independentDocument", false);
         view.compact = p.value("compact", false);

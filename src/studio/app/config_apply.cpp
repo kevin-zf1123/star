@@ -230,6 +230,9 @@ void apply_extensions(App& app, const Values& values) {
                 continue;
             // Only already-discovered local manifests can be activated.
             // An archive never grants in-process trust.
+            if (p.abi == STAR_ABI_V2 &&
+                (app.opts.activate != p.id || (p.capabilities & app.opts.plugin_grants) != p.capabilities))
+                continue;
             app.plugins.enable(p.id, p.capabilities, PluginMode::SeparateProcess);
             enabled.push_back(p.id);
         }

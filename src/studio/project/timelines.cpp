@@ -313,6 +313,7 @@ void Project::select_timeline(std::size_t index) {
     if (current_page_ == index)
         return;
     drafts_.swap(pages_[current_page_].drafts);
+    ++view_epoch_;
     current_page_ = index;
     media_.select_timeline(index);
     drafts_.swap(pages_[index].drafts);

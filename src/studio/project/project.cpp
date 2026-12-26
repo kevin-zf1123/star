@@ -130,6 +130,8 @@ bool Project::modified() const {
 void Project::activate(DrawingId id) {
     (void)drawing(id);
     if (active_ == id) {
+        if (blank_)
+            ++view_epoch_;
         blank_ = false;
         return;
     }
@@ -152,6 +154,7 @@ void Project::activate(DrawingId id) {
             previous.reference_only = true;
         }
     }
+    ++view_epoch_;
     active_ = id;
     blank_ = false;
 }
@@ -166,6 +169,8 @@ void Project::select_plane(std::size_t layer, std::size_t plane, bool reveal) {
         doc.has_vanishing_point_move() || doc.has_floating_selection() || doc.has_floating_transform())
         throw std::invalid_argument("Plane selection unavailable");
     const bool change_owner = int(layer) != data.current_layer;
+    if (change_owner || owner.current_plane != int(plane))
+        ++view_epoch_;
     if (change_owner) {
         for (auto& item : data.layers)
             item.common.flags[2] = 0;
@@ -428,6 +433,8 @@ bool Project::seek(ScoreBank bank, std::size_t track, std::size_t frame) {
     if (id)
         activate(*id);
     sheet()->set_cursor(int(frame), int(track));
+    if (!id && !blank_)
+        ++view_epoch_;
     blank_ = !id;
     if (tracking && (original.id || !production_))
         track_original(original.id);

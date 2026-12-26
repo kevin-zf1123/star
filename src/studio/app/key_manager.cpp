@@ -12,6 +12,8 @@ using ui::Widget;
 using Box = ui::Rect;
 constexpr Id body = 901, findKey = 905, recorder = 909, keyList = 910, feedback = 908, nextMatch = 958;
 std::string title(const InputProfile& keys, const Binding& b) {
+    if (b.name.starts_with("SDK/"))
+        return b.name.substr(4);
     if (toolbox_owner(b.name))
         return toolbox_title(b.name);
     if (auto item = keys.custom_classes.find(b.name); item != keys.custom_classes.end())

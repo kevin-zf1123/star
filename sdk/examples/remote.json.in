@@ -1,0 +1,22 @@
+{
+  "abi": 2, "version": 1,
+  "id": "studio.sample.remote",
+  "title": "Remote drawing tasks",
+  "library": "$<TARGET_FILE_NAME:star_sample_remote>",
+  "capabilities": ["ui","commands","document.read","events","file.read","file.write"],
+  "contributes": [
+    {"kind":"event","id":"save","title":"Queue saved drawing","topic":"document.checkpoint"},
+    {"kind":"event","id":"activity","title":"Track edits","topic":"document.changed"},
+    {"kind":"command","id":"bind","requiresGrants":["document.read","file.read","file.write"],"title":"Bind remote asset","public":true,
+     "arguments":{"asset":{"type":"string","title":"Asset ID","required":true},"branch":{"type":"string","title":"Personal branch","required":true},"base":{"type":"string","title":"Base revision","required":true}}},
+    {"kind":"command","id":"queue","requiresGrants":["document.read","file.read","file.write"],"title":"Queue drawing checkpoint","public":true},
+    {"kind":"command","id":"unbind","requiresGrants":["document.read","file.read","file.write"],"title":"Disconnect current drawing","public":true},
+    {"kind":"command","id":"commit","requiresGrants":["document.read","file.read","file.write"],"title":"Queue branch commit","public":true},
+    {"kind":"command","id":"status","requiresGrants":["document.read","file.read"],"title":"Inspect transfer queue","public":true},
+    {"kind":"panel","id":"remote","title":"Remote tasks"},
+    {"kind":"button","id":"bindButton","title":"Bind remote asset","slot":"remote","command":"bind"},
+    {"kind":"button","id":"queueButton","title":"Queue checkpoint","slot":"remote","command":"queue"},
+    {"kind":"button","id":"commitButton","title":"Queue branch commit","slot":"remote","command":"commit"},
+    {"kind":"button","id":"statusButton","title":"Inspect transfer queue","slot":"remote","command":"status"}
+  ]
+}

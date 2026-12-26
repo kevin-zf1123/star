@@ -32,7 +32,8 @@ bool action_allowed(std::string_view name) {
                                                     "EDIT_SELECTINVERT",
                                                     "EDIT_COPY",
                                                     "STUDIO_REGISTER_LIGHT"};
-    return std::ranges::find(commands, name) != std::end(commands) || name.starts_with("OPTION_");
+    return std::ranges::find(commands, name) != std::end(commands) || name.starts_with("OPTION_") ||
+           name.starts_with("SDK/");
 }
 void App::show_popup_panel(Panel type, std::optional<ui::Point> center) {
     if (gesture || helper_drag || dragging || dialog || scene().modal())
@@ -258,6 +259,22 @@ void App::execute_action(std::string_view id) {
             throw std::invalid_argument(tr("actions.this_command_cannot_be_added_to_an_action"));
     }
     if (shortcuts_open) {
+#ifndef RETAS_MOBILE
+        if (std::ranges::any_of(sequence.steps, [](auto& step) { return step.starts_with("SDK/"); })) {
+            auto run = [this, name = std::string(id), serial = project_serial, view = project.view_epoch()] {
+                if (serial != project_serial || view != project.view_epoch() || scene().modal() || home.visible) {
+                    message(tr("work.stale"));
+                    return;
+                }
+                execute_action(name);
+            };
+            exit_bindings([this, run = std::move(run)] {
+                sdk_action_after_layout = run;
+                rebuild = true;
+            });
+            return;
+        }
+#endif
         exit_bindings([this, name = std::string(id)] { execute_action(name); });
         return;
     }
@@ -271,6 +288,10 @@ void App::execute_action(std::string_view id) {
             return;
         if (modal_mapping || dialog || opening.valid())
             return;
+#ifndef RETAS_MOBILE
+        if (sdk_form)
+            return;
+#endif
     }
     message(tr("actions.ran") + display_title(sequence.title));
 }

@@ -1,0 +1,22 @@
+{
+  "abi": 2,
+  "id": "studio.sample.sheet",
+  "title": "Sheet inspector",
+  "version": 1,
+  "library": "$<TARGET_FILE_NAME:star_sample_sheet>",
+  "capabilities": ["ui", "commands", "timeline.read"],
+  "contributes": [
+    {"kind":"command","id":"inspect","title":"Inspect exposure","public":true},
+    {"kind":"command","id":"next","title":"Next exposure or blank","public":true},
+    {"kind":"button","slot":"star.panel.timeline.header","id":"summary","title":"Inspect exposure","command":"inspect"},
+    {"kind":"toolbar","id":"advance","title":"Next exposure or blank","command":"next"},
+    {"kind":"column","id":"holds","title":"Exposure lengths","public":true},
+    {"kind":"track","id":"keys","title":"Drawing changes","public":true},
+    {"kind":"review","id":"empty","title":"Check for missing drawings","public":true},
+    {"kind":"interpolation","id":"ease","title":"Ease in and out","public":true},
+    {"kind":"playback","id":"pingpong","title":"Play forwards and backwards","public":true},
+    {"kind":"onion","id":"ghosts","title":"Neighboring drawings","public":true},
+    {"kind":"inbetween","id":"fill","title":"Suggest gap fills","public":true},
+    {"kind":"cue","id":"dialogue","title":"Dialogue and sound starts","public":true}
+  ]
+}

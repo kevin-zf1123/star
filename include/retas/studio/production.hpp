@@ -68,6 +68,11 @@ struct TransferHints {
     std::optional<std::size_t> tail;
     bool mouth{};
 };
+struct TaskChange {
+    // No value preserves a field. An empty assignee removes the assignment.
+    std::optional<std::string> assignee;
+    std::optional<bool> complete;
+};
 struct WorkEdits {
     std::set<std::string> drawings;
     // Absence preserves this property. An empty person ID removes an assignment.
@@ -80,6 +85,8 @@ struct WorkEdits {
     // assigned by the worker once, after it captures the source timing.
     std::set<std::pair<std::size_t, std::size_t>> new_sheet_cells;
     std::optional<std::string> remove_person;
+    std::map<std::string, TaskChange> changes;
+    std::optional<std::string> initial_project_id;
 };
 // ATS data is an immutable source template. Exposure edits always occur in
 // ScoreDocument. Assignment copies address the original IDs, never the path.
@@ -94,6 +101,7 @@ public:
     static Production from_sheet(const ScoreData&, NativePreferenceEncoding, std::string name);
     AssignmentGrid progress(const ScoreData&, NativePreferenceEncoding) const;
     std::vector<DrawingTask> tasks(const ScoreData&, NativePreferenceEncoding) const;
+    std::string project_id() const;
     std::string note() const;
     std::string author() const;
     std::string native_track(std::size_t) const;

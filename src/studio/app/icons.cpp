@@ -20,10 +20,10 @@ Glyph symbol(Tool t) {
 }
 Glyph symbol(Panel t) {
     using enum Glyph;
-    constexpr Glyph list[] = {CommandBar,  Pen,        DropPalette, ColorChannels, Swatches, History,
-                              FilmGallery, Sliders,    Navigator,   File,          Sheet,    Layers,
-                              Film,        Timeline,   Light,       TaskList,      Check,    DocumentView,
-                              ColorChart,  BatchStack, BrushSet,    VersionTree,   Wrench,   PressureResponse};
+    constexpr Glyph list[] = {CommandBar,  Pen,       DropPalette, ColorChannels,   Swatches,   History,    FilmGallery,
+                              Sliders,     Navigator, File,        Sheet,           Layers,     Film,       Timeline,
+                              Light,       TaskList,  Check,       DocumentView,    ColorChart, BatchStack, BrushSet,
+                              VersionTree, Wrench,    Plugin,      PressureResponse};
     static_assert(std::size(list) == unsigned(Panel::PressureIR) + 1);
     return list[unsigned(t)];
 }

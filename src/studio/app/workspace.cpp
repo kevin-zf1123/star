@@ -32,6 +32,7 @@ constexpr PanelType types[] = {{Panel::Commands, "commands", "workspace.command_
                                {Panel::Subtools, "subtools", "shelf.title", {208, 154}},
                                {Panel::Versions, "versions", "versions.title", {252, 252}},
                                {Panel::ToolDetail, "tool-detail", "shelf.details", {248, 190}},
+                               {Panel::Extension, "extension", "dialogs.extensions", {180, 120}},
                                {Panel::PressureIR, "pressure-ir", "ir.title", {295, 260}}};
 }  // namespace
 std::string PanelType::title() const {

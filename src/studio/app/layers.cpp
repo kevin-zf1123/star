@@ -838,101 +838,113 @@ void App::layer_panel(Box b) {
     put({27200, PanelScroll, Kind::Group, {0, 0, b.w, b.h}});
     float y = 3;
     const auto width = std::max(1.f, b.w - 14.f);
-    if (state.editing_group)
-        layer_group_bar(b, view, y);
-    else if (data.active_plane() && width >= 72)
-        appearance_controls(width, y, edit);
-    const bool roomy = width >= 196;
-    const bool order_arrows = width >= 237;
-    const bool wrap_actions = width < 185;
-    const int slots = wrap_actions ? 4 : order_arrows ? 9 : 7;
-    const float step = std::clamp((width - 4) / slots, 1.f, 35.f);
-    float x = 4;
-    auto action = [&](Id id, Glyph image, const char* text, const char* cmd, bool enabled = true) {
+#ifndef RETAS_MOBILE
+    sdk_controls("star.panel.layers.header", 27200, y, b.w);
+    if (!sdk_replace("star.panel.layers.header")) {
+#endif
+        if (state.editing_group)
+            layer_group_bar(b, view, y);
+        else if (data.active_plane() && width >= 72)
+            appearance_controls(width, y, edit);
+#ifndef RETAS_MOBILE
+    }
+    if (!sdk_replace("star.panel.layers.footer")) {
+#endif
+        const bool roomy = width >= 196;
+        const bool order_arrows = width >= 237;
+        const bool wrap_actions = width < 185;
+        const int slots = wrap_actions ? 4 : order_arrows ? 9 : 7;
+        const float step = std::clamp((width - 4) / slots, 1.f, 35.f);
+        float x = 4;
+        auto action = [&](Id id, Glyph image, const char* text, const char* cmd, bool enabled = true) {
+            icon(
+                id, 27200, {x, y, std::max(1.f, step), 31}, image, tr(text), [this, cmd] { layer_command(cmd); }, false,
+                edit && enabled, 17);
+            x += step;
+        };
+        action(15710, Glyph::Add, "layers.new", "CEL_LAYER_NEW");
         icon(
-            id, 27200, {x, y, std::max(1.f, step), 31}, image, tr(text), [this, cmd] { layer_command(cmd); }, false,
-            edit && enabled, 17);
+            LayerImport, 27200, {x, y, step, 31}, Glyph::ImportIn, tr("picture.addLayer"),
+            [this] { pick_layer_images(); }, false, edit, 17);
         x += step;
-    };
-    action(15710, Glyph::Add, "layers.new", "CEL_LAYER_NEW");
-    icon(
-        LayerImport, 27200, {x, y, step, 31}, Glyph::ImportIn, tr("picture.addLayer"), [this] { pick_layer_images(); },
-        false, edit, 17);
-    x += step;
-    icon(
-        27205, 27200, {x, y, step, 31}, Glyph::Folder, tr("layers.empty_group"),
-        [this, view] {
-            if (!project.editable() || motion || gesture || helper_drag)
-                return;
-            auto& panel = panels.layout.panels.at(view);
-            auto& d = *project.active().document;
-            auto id = create_folder(d, {}, true, panel.editing_group);
-            panel.folded_groups.erase(panel.editing_group);
-            panel.editing_group = id;
-            panel.group_name = tr("layers.folder_name") + " " + std::to_string(id);
-            panel.layer_tools_scroll = 0;
-            refresh();
-        },
-        false, edit, 17);
-    x += step;
-    if (wrap_actions) {
-        y += 33;
-        x = 4;
-    }
-    action(15711, Glyph::Layers, "layers.properties", "STUDIO_LAYER");
-    action(15712, Glyph::PlaneStack, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
-    action(15713, Glyph::Duplicate, "layers.copy_plane", "STUDIO_COPY_PLANE", document.can_copy_current_plane());
-    if (order_arrows) {
-        action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP",
-               data.current_layer >= 0 && std::size_t(data.current_layer + 1) < data.layers.size());
-        action(15715, Glyph::Down, "layers.down", "STUDIO_LAYER_DOWN", data.current_layer > 0);
-    }
-    action(15717, Glyph::Remove, "layers.delete", "CEL_LAYER_DELETE", delete_available(document, false));
-    y += 34;
-    const bool guide = data.current_layer >= 0 && data.layers.at(data.current_layer).family == 0x40001000;
-    if (guide) {
-        label(15720, 27200, {5, y, std::max(1.f, width - 5), 25}, tr("layers.frame_help"), 12);
-        y += 28;
-    }
-    const auto half = roomy ? (width - 10) / 2 : std::max(1.f, width - 5);
-    const bool add_plane = edit && can_add_plane(document);
-    button(
-        15723, 27200, {5, y, half, 30}, tr("layers.new_plane"), [this] { layer_command("CEL_PLANE_NEW"); }, false,
-        add_plane, tr(add_plane ? "layers.plane_tip" : "layers.no_plane"));
-    if (!roomy)
-        y += 34;
-    button(
-        15719, 27200, {roomy ? half + 10 : 5, y, half, 30}, tr("layers.new_raster"),
-        [this] { layer_command("STUDIO_NEW_RASTER"); }, false, edit, tr("layers.raster_tip"));
-    y += 35;
-    const bool vectors = std::ranges::any_of(data.layers, [](const auto& layer) {
-        return layer.family == 0x22100000 && layer.common.flags[1] && !layer.opaque;
-    });
-    // Keep the header height fixed when the last visible line layer is
-    // hidden. The visibility icon must stay under the pointer.
-    if (data.dga || vectors ||
-        std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
-        const bool stack = width < 176;
-        const auto span = std::max(1.f, width - (stack ? 5 : 81));
-        button(
-            15724, 27200, {5, y, span, 29},
-            tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
-            [this] { request_shadow(true); }, false, edit && vectors && !shadows.contains(project.active_id()),
-            tr("shadow.hint"));
-        if (stack)
+        icon(
+            27205, 27200, {x, y, step, 31}, Glyph::Folder, tr("layers.empty_group"),
+            [this, view] {
+                if (!project.editable() || motion || gesture || helper_drag)
+                    return;
+                auto& panel = panels.layout.panels.at(view);
+                auto& d = *project.active().document;
+                auto id = create_folder(d, {}, true, panel.editing_group);
+                panel.folded_groups.erase(panel.editing_group);
+                panel.editing_group = id;
+                panel.group_name = tr("layers.folder_name") + " " + std::to_string(id);
+                panel.layer_tools_scroll = 0;
+                refresh();
+            },
+            false, edit, 17);
+        x += step;
+        if (wrap_actions) {
             y += 33;
-        const float start = stack ? 5 : span + 9;
-        icon(
-            15725, 27200, {start, y, 32, 29}, Glyph::ShadeAuto, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
-            preferences_.auto_shadow, true, 16);
-        icon(
-            15726, 27200, {start + 36, y, 32, 29}, Glyph::ShadowLayer, tr("shadow.new"),
-            [this] { layer_command("STUDIO_NEW_SHADOW"); }, false,
-            edit && data.dga && !data.unrestored_external_content &&
-                std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
-            16);
-        y += 33;
+            x = 4;
+        }
+        action(15711, Glyph::Layers, "layers.properties", "STUDIO_LAYER");
+        action(15712, Glyph::PlaneStack, "layers.plane", "STUDIO_PLANE", plane_properties_available(document));
+        action(15713, Glyph::Duplicate, "layers.copy_plane", "STUDIO_COPY_PLANE", document.can_copy_current_plane());
+        if (order_arrows) {
+            action(15714, Glyph::Up, "layers.up", "STUDIO_LAYER_UP",
+                   data.current_layer >= 0 && std::size_t(data.current_layer + 1) < data.layers.size());
+            action(15715, Glyph::Down, "layers.down", "STUDIO_LAYER_DOWN", data.current_layer > 0);
+        }
+        action(15717, Glyph::Remove, "layers.delete", "CEL_LAYER_DELETE", delete_available(document, false));
+        y += 34;
+        const bool guide = data.current_layer >= 0 && data.layers.at(data.current_layer).family == 0x40001000;
+        if (guide) {
+            label(15720, 27200, {5, y, std::max(1.f, width - 5), 25}, tr("layers.frame_help"), 12);
+            y += 28;
+        }
+        const auto half = roomy ? (width - 10) / 2 : std::max(1.f, width - 5);
+        const bool add_plane = edit && can_add_plane(document);
+        button(
+            15723, 27200, {5, y, half, 30}, tr("layers.new_plane"), [this] { layer_command("CEL_PLANE_NEW"); }, false,
+            add_plane, tr(add_plane ? "layers.plane_tip" : "layers.no_plane"));
+        if (!roomy)
+            y += 34;
+        button(
+            15719, 27200, {roomy ? half + 10 : 5, y, half, 30}, tr("layers.new_raster"),
+            [this] { layer_command("STUDIO_NEW_RASTER"); }, false, edit, tr("layers.raster_tip"));
+        y += 35;
+        const bool vectors = std::ranges::any_of(data.layers, [](const auto& layer) {
+            return layer.family == 0x22100000 && layer.common.flags[1] && !layer.opaque;
+        });
+        // Keep the header height fixed when the last visible line layer is
+        // hidden. The visibility icon must stay under the pointer.
+        if (data.dga || vectors ||
+            std::ranges::any_of(data.layers, [](const auto& layer) { return layer.family == 0x10040000; })) {
+            const bool stack = width < 176;
+            const auto span = std::max(1.f, width - (stack ? 5 : 81));
+            button(
+                15724, 27200, {5, y, span, 29},
+                tr(shadows.contains(project.active_id()) ? "shadow.pending" : "shadow.apply"),
+                [this] { request_shadow(true); }, false, edit && vectors && !shadows.contains(project.active_id()),
+                tr("shadow.hint"));
+            if (stack)
+                y += 33;
+            const float start = stack ? 5 : span + 9;
+            icon(
+                15725, 27200, {start, y, 32, 29}, Glyph::ShadeAuto, tr("shadow.auto"), [this] { toggle_shadow_sync(); },
+                preferences_.auto_shadow, true, 16);
+            icon(
+                15726, 27200, {start + 36, y, 32, 29}, Glyph::ShadowLayer, tr("shadow.new"),
+                [this] { layer_command("STUDIO_NEW_SHADOW"); }, false,
+                edit && data.dga && !data.unrestored_external_content &&
+                    std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end(),
+                16);
+            y += 33;
+        }
+#ifndef RETAS_MOBILE
     }
+    sdk_controls("star.panel.layers.footer", 27200, y, b.w);
+#endif
     const auto toolHeight = std::min(y + 3, std::max(49.f, b.h - 88));
     auto header = panels.control(view, 27200).value();
     scene().set_bounds(header, {0, 0, b.w, toolHeight});

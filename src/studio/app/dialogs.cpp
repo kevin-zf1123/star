@@ -99,7 +99,8 @@ void App::choose_plugins() {
 void App::extension_panel(Box v) {
     if (trust_request) {
         const auto item = *trust_request;
-        auto bounds = center(v, 514, 232);
+        const bool isolated = item.mode == PluginMode::SeparateProcess;
+        auto bounds = center(v, 514, item.abi == STAR_ABI_V2 ? 334 : 232);
         auto back = [this] {
             trust_request.reset();
             rebuild = true;
@@ -107,16 +108,36 @@ void App::extension_panel(Box v) {
         Widget panel{Dlg, 0, Kind::Modal, bounds, 22};
         panel.translucent = preferences_.placement != GlassPlacement::Off;
         settings_modal(std::move(panel), SettingsClose, back);
-        label(322, Dlg, {22, 15, bounds.w - 44, 37}, tr("dialogs.trust_and_run_inside_the_editor"), 19);
+        label(322, Dlg, {22, 15, bounds.w - 44, 37},
+              tr(isolated ? "dialogs.extensions" : "dialogs.trust_and_run_inside_the_editor"), 19);
         label(323, Dlg, {22, 58, bounds.w - 44, 24}, item.title + "  ·  " + item.id);
-        label(324, Dlg, {22, 93, bounds.w - 44, 22}, tr("dialogs.this_extension_can_access_editor_memory_a_crash"), 12);
-        label(325, Dlg, {22, 119, bounds.w - 44, 22}, tr("dialogs.applies_to_this_session_only_separate_processes_are"),
+        label(324, Dlg, {22, 93, bounds.w - 44, 22},
+              tr(isolated ? "dialogs.separate_processes_can_still_read_and_write_local"
+                          : "dialogs.this_extension_can_access_editor_memory_a_crash"),
               12);
-        button(326, Dlg, {bounds.w - 291, 173, 108, 35}, tr("dialogs.back"), back, true);
-        button(327, Dlg, {bounds.w - 171, 173, 147, 35}, tr("dialogs.trust_enable"), [this, item, back] {
-            plugins.enable(item.id, item.capabilities, PluginMode::TrustedInProcess);
-            back();
-        });
+        label(325, Dlg, {22, 119, bounds.w - 44, 22},
+              tr(isolated ? "sdk.grants" : "dialogs.applies_to_this_session_only_separate_processes_are"), 12);
+#ifndef RETAS_MOBILE
+        if (item.abi == STAR_ABI_V2) {
+            auto list = sdk::grant_names(item.capabilities);
+            std::string line;
+            unsigned row = 0;
+            for (auto& name : list) {
+                if (line.size() + name.size() > 55) {
+                    label(dynamic_id++, Dlg, {22, 146.f + row++ * 19, bounds.w - 44, 19}, line, 11);
+                    line.clear();
+                }
+                line += name + "   ";
+            }
+            label(dynamic_id++, Dlg, {22, 146.f + row * 19, bounds.w - 44, 19}, line, 11);
+        }
+#endif
+        button(326, Dlg, {bounds.w - 291, bounds.h - 59, 108, 35}, tr("dialogs.back"), back, true);
+        button(327, Dlg, {bounds.w - 171, bounds.h - 59, 147, 35},
+               tr(isolated ? "dialogs.isolate" : "dialogs.trust_enable"), [this, item, back] {
+                   plugins.enable(item.id, item.capabilities, item.mode);
+                   back();
+               });
         return;
     }
     auto all = plugins.entries();
@@ -148,19 +169,33 @@ void App::extension_panel(Box v) {
             caps += tr("dialogs.commands");
         if (p.capabilities & RETAS_DRAW)
             caps += tr("dialogs.drawing_access");
+#ifndef RETAS_MOBILE
+        if (p.abi == STAR_ABI_V2) {
+            caps.clear();
+            for (auto& name : sdk::grant_names(p.capabilities))
+                caps += name + "  ";
+        }
+#endif
         auto title = p.title;
         if (p.active)
             title += p.mode == PluginMode::SeparateProcess ? tr("dialogs.separate_process")
                                                            : tr("dialogs.trusted_in_process");
         label(ModalStart + 4 * n, Dlg, {23, y, w - (p.active ? 132 : 242), 24}, title, 14);
-        label(ModalStart + 4 * n + 1, Dlg, {23, y + 23, w - (p.active ? 132 : 242), 17}, p.id + "   ·   " + caps, 11);
+        Widget description{ModalStart + 4 * n + 1, Dlg, Kind::Label, {23, y + 23, w - (p.active ? 132 : 242), 17}, 0,
+                           p.id + "   ·   " + caps};
+        description.tip = description.accessible_name = description.text;
+        description.font_size = 11;
+        put(std::move(description));
         button(
             ModalStart + 4 * n + 2, Dlg, {w - 122, y + 3, 100, 33},
             p.active ? tr("dialogs.disable") : tr("dialogs.isolate"),
             [this, p] {
                 if (p.active)
                     plugins.disable(p.id);
-                else
+                else if (p.abi == STAR_ABI_V2) {
+                    trust_request = p;
+                    trust_request->mode = PluginMode::SeparateProcess;
+                } else
                     plugins.enable(p.id, p.capabilities);
                 rebuild = true;
             },
@@ -168,6 +203,7 @@ void App::extension_panel(Box v) {
         if (!p.active)
             button(ModalStart + 4 * n + 3, Dlg, {w - 215, y + 3, 86, 33}, tr("dialogs.in_process"), [this, p] {
                 trust_request = p;
+                trust_request->mode = PluginMode::TrustedInProcess;
                 rebuild = true;
             });
     }

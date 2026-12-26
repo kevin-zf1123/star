@@ -25,6 +25,29 @@ void select_person(WorkFilter& filter, const Person* p = nullptr) {
     filter.name = p ? p->name : "";
     filter.color = p ? p->color : "#5376CE";
 }
+bool draft_valid(const WorkFilter& f, std::span<const DrawingTask> tasks, const Production& source) {
+    if (f.assignment_project != source.project_id())
+        return false;
+    auto people = source.people();
+    if (f.assign > 1 && (f.assign - 2 >= people.size() || people[f.assign - 2].id != f.assignment_id))
+        return false;
+    size_t count = 0;
+    for (const auto& t : tasks) {
+        const auto& task = t.drawing;
+        if (!f.selected.contains(task.id))
+            continue;
+        ++count;
+        auto before = f.expected.find(task.id);
+        if (!t.matched || before == f.expected.end())
+            return false;
+        auto person = task.assignee.value_or("");
+        if (f.assign && person != before->second.first && person != f.assignment_id)
+            return false;
+        if (f.completion && task.complete != before->second.second && task.complete != (f.completion == 2))
+            return false;
+    }
+    return count == f.selected.size();
+}
 struct WorkRow {
     DrawingTask task;
     std::string owner;
@@ -304,13 +327,25 @@ void App::finish_work() {
         auto changed_people = result.previous && !std::ranges::equal(result.previous->people(), result.updated.people(),
                                                                      {}, &Person::id, &Person::id);
         project.finish_production(std::move(result));
+#ifndef RETAS_MOBILE
+        if (sdk_session)
+            sdk_session->published(project);
+#endif
         work_notice.clear();
         for (auto& [id, v] : panels.layout.panels) {
             if (v.kind != Panel::Assignments)
                 continue;
             auto& filter = v.work;
             if (changed_people) {
-                filter.owner = filter.assign = 0;
+                filter.owner = 0;
+                const auto roster = project.production()->people();
+                if (filter.assign >= 2 &&
+                    (filter.assign - 2 >= roster.size() || roster[filter.assign - 2].id != filter.assignment_id)) {
+                    filter.assign = filter.completion = 0;
+                    filter.selected.clear();
+                    filter.expected.clear();
+                    work_notice = tr("work.conflict");
+                }
                 if (filter.people && !filter.person.empty() &&
                     std::ranges::find(project.production()->people(), filter.person, &Person::id) ==
                         project.production()->people().end())
@@ -327,6 +362,10 @@ void App::finish_work() {
         }
         message(tr("work.saved") + utf8(project.production_path().filename()), work_view || !panels.layout.liquid);
     } catch (const std::exception& ex) {
+#ifndef RETAS_MOBILE
+        if (sdk_session)
+            sdk_session->published(project, ex.what());
+#endif
         work_notice = tr(ex.what());
         message(work_notice);
     }
@@ -590,22 +629,48 @@ void App::work_panel(Rect b) {
         return;
     }
     auto people = source->people();
+    if (f.assignment_project != source->project_id()) {
+        f.selected.clear();
+        f.expected.clear();
+        f.assign = f.completion = 0;
+        f.assignment_project = source->project_id();
+    }
     auto& score = sheet->data();
     if (f.track > score.derived_layers.size())
         f.track = 0;
     if (f.owner > people.size() + 1)
         f.owner = 0;
+    if (!f.selected.empty() && (f.assign || f.completion)) {
+        for (auto& t : tasks)
+            if (f.selected.contains(t.drawing.id))
+                f.expected.try_emplace(t.drawing.id, t.drawing.assignee.value_or(""), t.drawing.complete);
+        if (!draft_valid(f, tasks, *source)) {
+            f.selected.clear();
+            f.expected.clear();
+            f.assign = f.completion = 0;
+            work_notice = tr("work.conflict");
+        }
+    }
     if (f.assign > people.size() + 1)
         f.assign = 0;
     auto matches = std::make_shared<std::vector<WorkRow>>();
     std::set<std::string> selectable;
     std::size_t complete{}, assigned{};
+    auto hidden = [&](const DrawingTask& t) {
+        const auto& a = t.drawing;
+        return (f.track && t.track + 1 != f.track) || (f.owner == 1 && a.assignee) ||
+               (f.owner >= 2 && people[f.owner - 2].id != a.assignee) || (f.state == 1 && a.complete) ||
+               (f.state == 2 && !a.complete) || (f.state == 3 && !a.locked) || (f.state == 4 && t.matched) ||
+               (f.role && (f.role == 4 ? !t.redraw : unsigned(t.role) != f.role - 1));
+    };
+    // A disjoint change may move a draft row out of the current filter. Keep
+    // the full selection visible rather than silently publishing a subset.
+    if ((f.assign || f.completion) &&
+        std::ranges::any_of(tasks, [&](auto& t) { return f.selected.contains(t.drawing.id) && hidden(t); }))
+        f.owner = f.state = f.role = f.track = 0;
     for (auto& t : tasks) {
         auto& a = t.drawing;
-        if ((f.track && t.track + 1 != f.track) || (f.owner == 1 && a.assignee) ||
-            (f.owner >= 2 && people[f.owner - 2].id != a.assignee) || (f.state == 1 && a.complete) ||
-            (f.state == 2 && !a.complete) || (f.state == 3 && !a.locked) || (f.state == 4 && t.matched) ||
-            (f.role && (f.role == 4 ? !t.redraw : unsigned(t.role) != f.role - 1)))
+        if (hidden(t))
             continue;
         complete += a.complete;
         assigned += a.assignee.has_value();
@@ -616,6 +681,12 @@ void App::work_panel(Rect b) {
                             who == people.end() ? 0u : hex_color(who->color)});
     }
     std::erase_if(f.selected, [&](auto& id) { return !selectable.contains(id); });
+    std::erase_if(f.expected, [&](const auto& item) { return !f.selected.contains(item.first); });
+    for (const auto& row : *matches) {
+        const auto& task = row.task.drawing;
+        if (f.selected.contains(task.id))
+            f.expected.try_emplace(task.id, task.assignee.value_or(""), task.complete);
+    }
     const auto total = matches->size();
     const float cap = std::max(1.f, w - 103);
     label(20203, PanelScroll, {x, 3, cap, 25},
@@ -666,6 +737,10 @@ void App::work_panel(Rect b) {
         return [this, view, field, reset](std::size_t at) {
             auto& filter = panels.layout.panels.at(view).work;
             filter.*field = at;
+            if (field == &WorkFilter::assign) {
+                auto people = project.production()->people();
+                filter.assignment_id = at >= 2 && at - 2 < people.size() ? people[at - 2].id : "";
+            }
             if (reset) {
                 filter.selected.clear();
                 if (auto id = panels.control(view, list_host); id && scene().contains(*id))
@@ -720,10 +795,22 @@ void App::work_panel(Rect b) {
             const auto& f = panels.layout.panels.at(view).work;
             WorkEdits edits;
             edits.drawings = f.selected;
+            auto* prod = project.production();
+            if (!prod || !project.sheet())
+                return;
             if (f.assign)
-                edits.assignee = f.assign == 1 ? "" : project.production()->people()[f.assign - 2].id;
+                edits.assignee = f.assignment_id;
             if (f.completion)
                 edits.complete = f.completion == 2;
+            if (!draft_valid(f, prod->tasks(project.sheet()->data(), project.encoding()), *prod)) {
+                auto& filter = panels.layout.panels.at(view).work;
+                filter.selected.clear();
+                filter.expected.clear();
+                filter.assign = filter.completion = 0;
+                message(tr("work.conflict"));
+                rebuild = true;
+                return;
+            }
             write_work(view, std::move(edits));
         },
         true, free && !f.selected.empty() && (f.assign || f.completion), tr("work.save_hint"));
@@ -774,6 +861,9 @@ void App::work_panel(Rect b) {
     path.tip = work_notice.empty() ? utf8(project.production_path()) : notice;
     path.font_size = 11;
     put(path);
+#ifndef RETAS_MOBILE
+    sdk_controls("star.panel.assignments.footer", PanelScroll, bottom, b.w);
+#endif
     const float height = std::max(86.f, b.h - bottom);
     put({list_host, PanelScroll, Kind::Group, {x, bottom, w, height}});
     scroll_panel(PanelScroll, bottom + height);

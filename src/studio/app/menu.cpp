@@ -110,6 +110,18 @@ std::vector<ui::MenuItem> App::menu_contents() {
     divider();
     if (!home.visible)
         menu.back().children.push_back(export_menu(ready));
+#ifndef RETAS_MOBILE
+    for (auto& item : plugins.contributions()) {
+        if (item.kind != "format" && item.kind != "codec" && item.kind != "export")
+            continue;
+        if (item.streaming)
+            continue;
+        const auto suffix = item.plugin + "/" + item.id + "/" + std::to_string(item.version);
+        if (item.kind != "export")
+            add("SDK_IMPORT/" + suffix, item.title + " · " + tr("backup.import"), ready && drawing);
+        add("SDK_EXPORT/" + suffix, item.title + " · " + tr("backup.export"), ready && drawing);
+    }
+#endif
     divider();
     const bool printable = (grid || project.active_id()) && !printer.prepare.valid();
     add("FILE_PAGE_SETTING", tr("key_manager.page_setup"), printable);
@@ -219,6 +231,12 @@ std::vector<ui::MenuItem> App::menu_contents() {
     add("STUDIO_XSHEET", tr(xview.open ? "xsheet.to_paper" : "xsheet.on_canvas"), project.has_sheet_view(), xview.open);
     add("SCORE_SET_GENERAL", tr("xsheet.format"), sheet);
     add("STUDIO_CUES", tr("cue.title"), sheet && !busy() && !motion);
+#ifndef RETAS_MOBILE
+    for (auto& item : plugins.contributions())
+        if (item.grant == STAR_TIMELINE_READ)
+            add("SDK_TIMING/" + item.plugin + "/" + item.id + "/" + std::to_string(item.version), item.title,
+                sheet && ready && !motion && !sdk_filter && !sdk_timing);
+#endif
     add("STUDIO_FILL", tr("xsheet.batch"), sheet);
     add("STUDIO_BETWEEN", tr("xsheet.between"), sheet);
     add("STUDIO_REPEAT", tr("xsheet.repeat"), sheet);
@@ -342,6 +360,22 @@ std::vector<ui::MenuItem> App::menu_contents() {
     add("STUDIO_REPLACE", tr("reference.replace"), bool(project.active_id()) && ready);
     divider();
     add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
+#ifndef RETAS_MOBILE
+    if (!plugins.contributions("panel").empty())
+        add("SHOW/extension", tr("layout.extension_controls"));
+    for (auto& item : plugins.contributions()) {
+        if (item.grant == STAR_TOOLS)
+            add("SDK_TOOL/" + item.plugin + "/" + item.id + "/" + std::to_string(item.version), item.title,
+                ready && !gesture, sdk_stage_selected(item));
+    }
+    for (const auto& c : plugins.contributions("command")) {
+        auto title = c.title;
+        for (auto& entry : plugins.contributions("menu"))
+            if (entry.plugin == c.plugin && entry.command == c.id)
+                title = entry.title;
+        add("SDK/" + c.plugin + "/" + c.id + "/" + std::to_string(c.version), title, ready && !gesture);
+    }
+#endif
     if (developer_panels()) {
         heading("menu.develop");
         auto monitor = panels.target(Panel::PressureIR);

@@ -67,7 +67,9 @@ typedef struct retas_plugin_v1 {
 typedef int32_t(RETAS_CALL* retas_load_v1)(const retas_host_v1*, retas_plugin_v1*);
 // All calls are synchronous on the UI thread. Host table valid through shutdown.
 // Inputs borrowed only for the duration of the call. No exceptions across this ABI.
+#if !defined(RETAS_NO_LEGACY_ENTRY)
 RETAS_EXPORT int32_t RETAS_CALL retas_plugin_load(const retas_host_v1*, retas_plugin_v1*);
+#endif
 #ifdef __cplusplus
 }
 #endif
