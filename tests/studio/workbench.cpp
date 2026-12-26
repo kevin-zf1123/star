@@ -5354,6 +5354,18 @@ struct Run {
             require(std::ranges::any_of(a.command_ui.choices, [&](auto& entry) { return entry.category == i; }),
                     "missing command category");
         image("command-catalog");
+        auto wheel = [&](Id host, P delta, bool touchpad = false) {
+            ui::Event event{touchpad ? Input::Pan : Input::Wheel, touchpad ? Device::Trackpad : Device::Mouse};
+            event.position = center(s().bounds(host));
+            event.wheel = delta;
+            s().dispatch(event);
+        };
+        wheel(41124, {0, -1});
+        const auto offset = s().scroll_y(41124);
+        require(offset > 0, "wheel did not reach the command catalog");
+        wheel(41124, {0, 11}, true);
+        require(s().scroll_y(41124) == offset - 11 && contents() == original_main,
+                "trackpad did not scroll the catalog independently of the command bar");
         auto search_for = [&](std::string text) {
             s().set_text(41125, text);
             auto f = s().get(41125).on_event;
@@ -5441,12 +5453,6 @@ struct Run {
         a.panels.layout.bars.main = many;
         a.panels.layout.panels.at(view).scroll = 0;
         layout();
-        auto wheel = [&](Id host, P delta, bool touchpad = false) {
-            ui::Event event{touchpad ? Input::Pan : Input::Wheel, touchpad ? Device::Trackpad : Device::Mouse};
-            event.position = center(s().bounds(host));
-            event.wheel = delta;
-            s().dispatch(event);
-        };
         auto first = bar(main);
         require(first.limit > 0 && first.cells.size() == many.size() && !first.vertical && first.offset == 0,
                 "narrow command bar discarded actions");
@@ -10784,9 +10790,16 @@ struct Run {
                 if (c.updated_key == a.project.key(owner))
                     for (auto& part : c.updates) {
                         const auto r = part.area;
+                        // The renderer draws each update over the assembled
+                        // frame. A transparent sample retains the pixel below.
                         for (int y = 0; y < r.height; ++y)
-                            std::copy_n(part.image->rgba.data() + std::size_t(y) * r.width * 4, r.width * 4,
-                                        bytes.data() + 4 * (std::size_t(r.y + y) * w + r.x));
+                            for (int x = 0; x < r.width; ++x) {
+                                const auto src = part.image->rgba.data() + 4 * (std::size_t(y) * r.width + x);
+                                if (!src[3])
+                                    continue;
+                                require(src[3] == 255, "partial alpha in a replacement patch");
+                                std::copy_n(src, 4, bytes.data() + 4 * (std::size_t(r.y + y) * w + r.x + x));
+                            }
                     }
                 return bytes;
             };

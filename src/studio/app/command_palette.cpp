@@ -11,7 +11,7 @@ void App::open_command_bar(BarTarget target) {
         scene().dismiss();
     command_ui.group.reset();
     command_ui.drag.reset();
-    command_ui.editor.emplace().bar = target;
+    command_ui.editor = BarInteraction::Editor{.bar = target};
     command_editor_items();
     rebuild = true;
 }

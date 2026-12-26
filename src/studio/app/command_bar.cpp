@@ -808,16 +808,17 @@ void App::bar_event(BarTarget bar, State::Cell cell, BarItem value, Id id, const
     }
     if (e.type == Input::Down) {
         state.suppress = 0;
-        auto& d = drag.emplace();
-        d.widget = id;
-        d.surface = e.surface;
-        d.bar = bar;
-        d.index = cell.index;
-        d.color = cell.color;
-        d.value = std::move(value);
-        d.down = d.at = e.position;
-        d.press = Clock::now();
-        d.mobile = e.device == ui::Device::Touch;
+        drag = State::Drag{.widget = id,
+                           .surface = e.surface,
+                           .bar = bar,
+                           .index = cell.index,
+                           .color = cell.color,
+                           .value = std::move(value),
+                           .down = e.position,
+                           .at = e.position,
+                           .press = Clock::now(),
+                           .mobile = e.device == ui::Device::Touch};
+        auto& d = *drag;
 #ifdef RETAS_MOBILE
         d.mobile |= e.device == ui::Device::Pen || e.device == ui::Device::Eraser;
 #endif
@@ -1226,9 +1227,10 @@ void App::command_overlay(Box safe) {
     for (auto& rail : command_ui.rails)
         surfaces.insert(rail.surface);
     for (auto surface : surfaces) {
-        Widget layer{dynamic_id++, 0, Kind::Canvas, scene().viewport(surface), 45};
+        // A plain group paints the drag preview without claiming wheel
+        // events from scrollable panels anywhere on the same surface.
+        Widget layer{dynamic_id++, 0, Kind::Group, scene().viewport(surface), 45};
         layer.surface = surface;
-        layer.hit_test = [](auto, auto) { return false; };
         layer.paint = [this, surface](auto& p, Box) { bar_ghost(p, surface); };
         put(std::move(layer));
     }
