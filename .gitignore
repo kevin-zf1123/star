@@ -85,6 +85,11 @@
 !tests/fixtures/**/*.tga
 
 # Public documentation.
+!/doc/
+!/doc/plugins/
+!/doc/plugins/zh/
+!/doc/plugins/*.md
+!/doc/plugins/zh/*.md
 !docs/
 !docs/**/
 !docs/**/*.md
