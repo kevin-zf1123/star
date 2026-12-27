@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include "tool_palette.hpp"
 #include "filter_icons.hpp"
 #include <cstdio>
@@ -369,7 +370,7 @@ void App::bar_cell(State::Rail& rail, Id id, Id parent, Box rect, std::size_t i,
         value.action == "STUDIO_SHORTCUTS" ? tr("layout.shortcuts_modifiers") : choice.title;
     cell.context_menu = true;
     cell.plain = true;
-    cell.radius = std::min(rect.w, rect.h) * .46f;
+    cell.radius = ui::design::radius.pill(rect.w, rect.h);
     cell.selected = rail.group ? color == item.active : focused;
     const bool active = choice.enabled || editing;
     cell.enabled = active;
@@ -378,11 +379,11 @@ void App::bar_cell(State::Rail& rail, Id id, Id parent, Box rect, std::size_t i,
         auto c = ui::palette(scene().theme());
         auto ink = selected ? c.on_accent : c.ink;
         if (!active)
-            ink.a *= .34f;
+            ink.a *= ui::design::interaction.disabled_alpha;
         if (value.kind == BarKind::Divider)
             ink.a *= .58f;
         if (group) {
-            p.text({b.x + 39, b.y, b.w - 43, b.h}, title, ink, 13);
+            p.text({b.x + 39, b.y, b.w - 43, b.h}, title, ink, ui::design::type.body.size);
             b.w = 36;
         }
         bar_preview(p, b, value, ink, std::min(19.f, b.h - 4));
@@ -447,7 +448,7 @@ Id App::bar_scroller(State::Rail& rail, Id parent, Box b, float total) {
     bool column = rail.vertical;
     const float length = column ? b.h : b.w, height = column ? b.w : b.h;
     const bool overflow = total > length + .01f;
-    const float side = overflow ? std::clamp((length - 34.f) / 2, 0.f, 22.f) : 0.f;
+    const float side = overflow ? std::clamp((length - rail.step) / 2, 0.f, chrome::commands.arrow) : 0.f;
     const float extent = length - side * 2;
     auto viewport = dynamic_id++;
     Widget viewport_box{
@@ -527,7 +528,9 @@ void App::command_strip(BarTarget target, Id parent, Box b, bool preview) {
     index_bar_commands();
     const auto& entries = panels.layout.bars.get(target);
     const bool stock = live && !panels.layout.bars.main;
-    const float h = std::min(37.f, breadth), button_h = std::max(13.f, h - 6);
+    constexpr auto rail_style = chrome::commands;
+    const float h = std::min(rail_style.height, breadth);
+    const float button_h = std::max(ui::design::type.body.size, h - 2 * rail_style.cap);
     const Id root = dynamic_id++;
     const float inset = (breadth - h) * .5f;
     Widget strip{root,
@@ -543,30 +546,33 @@ void App::command_strip(BarTarget target, Id parent, Box b, bool preview) {
     State::Rail rail{target, 0, {}, preview, false};
     rail.view = view;
     rail.vertical = column;
-    const float end = preview ? length : length - 37;
+    const float end = preview ? length : std::max(0.f, length - rail_style.editor);
     const auto gaps = std::ranges::count(entries, BarKind::Divider, &BarItem::kind);
     const auto count = entries.size() - gaps;
-    const float step = std::clamp((end - 8.f - 16.f * gaps) / std::max<std::size_t>(1, count), 30.f, 34.f);
-    const float total = 8 + step * count + 16.f * gaps;
+    const float step = std::clamp((end - rail_style.length(0, gaps, 0)) / std::max<std::size_t>(1, count),
+                                  rail_style.step_min, rail_style.step_max);
+    const float total = rail_style.length(count, gaps, step);
     rail.step = step;
     if (preview && command_ui.editor && command_ui.editor->selected < entries.size()) {
         auto pos = command_ui.editor->selected;
-        float at = 4;
+        float at = rail_style.padding;
         for (std::size_t i = 0; i < pos; ++i)
-            at += entries[i].kind == BarKind::Divider ? 16 : step;
+            at += entries[i].kind == BarKind::Divider ? rail_style.divider : step;
         auto& offset = command_ui.offsets[2];
+        const float arrows = total > end ? std::clamp(end - step, 0.f, 2 * rail_style.arrow) : 0;
         if (at < offset)
-            offset = at - 4;
-        else if (at + step > end - 44 + offset)
-            offset = at + step + 4 - end + 44;
+            offset = at - rail_style.padding;
+        else if (at + step > end - arrows + offset)
+            offset = at + step + rail_style.padding - end + arrows;
     }
     const auto track = bar_scroller(rail, root, strip_box(column, 0, 0, end, h), total);
     static constexpr Id ids[]{107, 102, 103, 104, 116, 20305, 0, 105, 106, 15727, 0, 108, 117, 109, LiquidEnter, 118};
-    float x = 4;
+    float x = rail_style.padding;
     for (std::size_t i = 0; i < entries.size();) {
         if (entries[i].kind == BarKind::Divider) {
-            bar_cell(rail, dynamic_id++, track, strip_box(column, x, 3, 16, button_h), i++);
-            x += 16;
+            bar_cell(rail, dynamic_id++, track, strip_box(column, x, rail_style.cap, rail_style.divider, button_h),
+                     i++);
+            x += rail_style.divider;
             continue;
         }
         auto next = i + 1;
@@ -577,16 +583,17 @@ void App::command_strip(BarTarget target, Id parent, Box b, bool preview) {
         float left = x;
         if (live) {
             group = dynamic_id++;
-            Widget capsule{group, track, Kind::Panel, strip_box(column, x - 3, 0, span + 6, h)};
+            Widget capsule{group, track, Kind::Panel,
+                           strip_box(column, x - rail_style.cap, 0, span + 2 * rail_style.cap, h)};
             capsule.radius = h / 2;
             capsule.translucent = preferences_.placement == GlassPlacement::Panels;
             capsule.glass_on_background = !panels.floating && !panels.layout.liquid && !popup_view;
             put(std::move(capsule));
-            left = 3;
+            left = rail_style.cap;
         }
         for (; i < next; ++i) {
             const auto cell = stock ? ids[i] : dynamic_id++;
-            bar_cell(rail, cell, group, strip_box(column, left, 3, step, button_h), i);
+            bar_cell(rail, cell, group, strip_box(column, left, rail_style.cap, step, button_h), i);
             left += step;
             x += step;
         }
@@ -597,7 +604,7 @@ void App::command_strip(BarTarget target, Id parent, Box b, bool preview) {
     if (!preview) {
         Id gear = live ? 41120 : 41121;
         icon(
-            gear, root, strip_box(column, end, 2, 34, h - 4), Glyph::Sliders,
+            gear, root, strip_box(column, end, 2, chrome::controls.tool, h - 4), Glyph::Sliders,
             tr(main ? "bar.edit" : "bar.editSelection"), [this, target] { open_command_bar(target); },
             command_ui.editor && command_ui.editor->bar == target, true, 16);
     }
@@ -808,16 +815,17 @@ void App::bar_event(BarTarget bar, State::Cell cell, BarItem value, Id id, const
     }
     if (e.type == Input::Down) {
         state.suppress = 0;
-        auto& d = drag.emplace();
-        d.widget = id;
-        d.surface = e.surface;
-        d.bar = bar;
-        d.index = cell.index;
-        d.color = cell.color;
-        d.value = std::move(value);
-        d.down = d.at = e.position;
-        d.press = Clock::now();
-        d.mobile = e.device == ui::Device::Touch;
+        drag = State::Drag{.widget = id,
+                           .surface = e.surface,
+                           .bar = bar,
+                           .index = cell.index,
+                           .color = cell.color,
+                           .value = std::move(value),
+                           .down = e.position,
+                           .at = e.position,
+                           .press = Clock::now(),
+                           .mobile = e.device == ui::Device::Touch};
+        auto& d = *drag;
 #ifdef RETAS_MOBILE
         d.mobile |= e.device == ui::Device::Pen || e.device == ui::Device::Eraser;
 #endif
@@ -878,7 +886,6 @@ void App::bar_event(BarTarget bar, State::Cell cell, BarItem value, Id id, const
             if (d.armed)
                 invalidate_drag(scene(), d);
             drag.reset();
-            state.lift = 0;
         }
         return;
     }
@@ -920,12 +927,11 @@ void App::update_bar_controls(Clock::time_point now) {
     auto& d = *state.drag;
     if (scene().captured() != d.widget) {
         state.drag.reset();
-        state.lift = 0;
         return;
     }
-    if (d.mobile && d.index == none && !d.moved && now - d.press >= 300ms)
+    if (d.mobile && d.index == none && !d.moved && now - d.press >= chrome::commands.arm_palette)
         scene().claim_drag();
-    if (d.mobile && !d.armed && !d.cancelled && now - d.press >= 400ms) {
+    if (d.mobile && !d.armed && !d.cancelled && now - d.press >= chrome::commands.arm_reorder) {
         d.lifted = now;
         d.armed = true;
         scene().claim_drag();
@@ -943,7 +949,8 @@ void App::update_bar_controls(Clock::time_point now) {
                 continue;
             auto pos = rail.vertical ? d.at.y - r.y : d.at.x - r.x;
             const auto extent = rail.vertical ? r.h : r.w;
-            auto dir = std::min(pos - 16.f, 0.f) + std::max(pos + 16.f - extent, 0.f);
+            const auto zone = std::min(chrome::commands.edge_scroll, extent * .5f);
+            const auto dir = std::min(pos - zone, 0.f) + std::max(pos + zone - extent, 0.f);
             if (dir) {
                 invalidate_drag(scene(), d);
                 scroll_commands(rail.host, dt * dir * 15.f);
@@ -955,12 +962,12 @@ void App::update_bar_controls(Clock::time_point now) {
             break;
         }
     }
-    auto u = std::clamp(std::chrono::duration<float>(now - d.lifted).count() / .145f, 0.f, 1.f);
-    float size = preferences_.liquid.reduce_motion ? 1.f : 1 - (1 - u) * (1 - u) * (1 - u);
-    if (state.lift != size || !u) {
-        state.lift = size;
+    const bool started = !d.lift.target();
+    d.lift.target(1);
+    const auto elapsed = std::chrono::duration<float>(std::max(now, d.lifted) - d.lifted).count();
+    d.lifted = std::max(now, d.lifted);
+    if (d.lift.advance(elapsed, preferences_.liquid.reduce_motion) || started)
         invalidate_drag(scene(), d);
-    }
 }
 void App::bar_ghost(ui::Painter& p, Id surface) {
     const auto& drag = command_ui.drag;
@@ -978,17 +985,21 @@ void App::bar_ghost(ui::Painter& p, Id surface) {
         } else
             p.box(mark, c.accent, 1.5f);
     }
-    const float lift = command_ui.lift, side = 31 + 11 * lift;
+    const float lift = d.lift.value(), side = 31 + 11 * lift;
     Box b{d.at.x - side / 2, d.at.y - side / 2 - (d.mobile ? 32.f : 13.f) * lift, side, side};
-    auto shade = b.inset(-2);
-    shade.y += 4 * lift;
-    p.box(shade, ui::Color::rgb(0, .15f * lift), 14);
+    const auto roles = ui::design::colors(scene().theme());
+    auto shadow = roles.overlay;
+    auto shade = b.inset(-shadow.spread);
+    shade.y += shadow.y * lift;
+    shadow.color.a *= lift;
+    p.box(shade, shadow.color, ui::design::radius.dialog);
     p.capsule(b, c.elevated);
     bar_preview(p, b, d.value, c.ink, 18 + 6 * lift);
     if (!d.destination && d.moved && d.index != none) {
         Box badge{b.x + b.w - 12, b.y - 4, 18, 18};
-        p.box(badge, ui::Color::rgb(0xda4348), 9);
-        glyph(p, badge, Glyph::Close, ui::Color::rgb(0xffffff), 12);
+        p.box(badge, roles.danger, 9);
+        glyph(p, badge, Glyph::Close, ui::design::readable_ink(roles.danger, c.on_accent),
+              ui::design::type.caption.size);
     }
 }
 bool App::dismiss_command_ui() {
@@ -1135,9 +1146,9 @@ void App::selection_commands(Box safe) {
     if (canvas.w < 128 || canvas.h < 60)
         return;
     // Two outer margins, the settings button and the strip's two caps.
-    float width = 4 + 37 + 8;
+    float width = 4 + chrome::commands.editor + 2 * chrome::commands.padding;
     for (const auto& entry : panels.layout.bars.get(BarTarget::Selection))
-        width += entry.kind == BarKind::Divider ? 16.f : 34.f;
+        width += entry.kind == BarKind::Divider ? chrome::commands.divider : chrome::commands.step_max;
     width = std::clamp(width, 124.f, canvas.w);
     launcher.root = 41135;
     Widget host{launcher.root, 0, Kind::Group, {canvas.x, canvas.y, width, 53}, 10};
@@ -1226,9 +1237,10 @@ void App::command_overlay(Box safe) {
     for (auto& rail : command_ui.rails)
         surfaces.insert(rail.surface);
     for (auto surface : surfaces) {
-        Widget layer{dynamic_id++, 0, Kind::Canvas, scene().viewport(surface), 45};
+        // A plain group paints the drag preview without claiming wheel
+        // events from scrollable panels anywhere on the same surface.
+        Widget layer{dynamic_id++, 0, Kind::Group, scene().viewport(surface), 45};
         layer.surface = surface;
-        layer.hit_test = [](auto, auto) { return false; };
         layer.paint = [this, surface](auto& p, Box) { bar_ghost(p, surface); };
         put(std::move(layer));
     }

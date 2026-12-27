@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "preferences.hpp"
 #include "../media/spider.hpp"
 #include <algorithm>
 #include <utility>
@@ -366,6 +367,12 @@ star::Result Session::call(View& v, const PluginCaller& caller, const star::Pack
                  {"grants", grant_names(caller.grants)},
                  {"methods", available},
                  {"slots", v.desktop ? slots() : std::vector<std::string>{}},
+                 {"settings",
+                  {{"schema", 1},
+                   {"editor", v.desktop},
+                   {"bytes", preference_limit},
+                   {"controls",
+                    {"toggle", "slider", "number", "text", "select", "segments", "color", "file", "folder"}}}},
                  {"edits", {"layer", "pixels", "effect", "object"}},
                  {"layerActions",
                   {"select", "lock", "create", "delete", "move", "duplicate", "group", "mask.add", "mask.toggle",

@@ -70,7 +70,7 @@ void invert(Data& bytes) {
 }
 struct DrawingLab {
     star::Host host;
-    unsigned work{}, art{}, done{}, cancelled{};
+    unsigned work{}, art{}, done{}, cancelled{}, preference_changes{};
     explicit DrawingLab(const star_host_v2& table) : host(table) {}
     star::Result request(const std::string& method, const Json& params, const Data& data = {}) {
         return host.request(Json{{"method", method}, {"params", params}}.dump(), data);
@@ -78,7 +78,10 @@ struct DrawingLab {
     star::Result run(const Json& params, Data data) {
         auto id = params.at("id").get<std::string>();
         auto& arg = params.at("input");
+        const auto& settings = params.at("settings").at("values");
         if (params.at("kind") == "event") {
+            if (id == "preferences")
+                ++preference_changes;
             if (id == "work")
                 ++work;
             if (id == "art")
@@ -93,6 +96,7 @@ struct DrawingLab {
         }
         if (id == "stats")
             return reply({{"cancelled", cancelled},
+                          {"settingsChanges", preference_changes},
                           {"work", work},
                           {"art", art},
                           {"jobs", done},
@@ -118,10 +122,15 @@ struct DrawingLab {
             auto n = size_t(w) * h * 4;
             if (id == "checker") {
                 data.resize(n);
+                auto size = settings.at("squareSize").get<unsigned>();
+                const auto originX = arg.value("x", 0u), originY = arg.value("y", 0u);
+                auto light = std::stoul(settings.at("lightSquare").get<std::string>().substr(1), nullptr, 16);
                 for (size_t i = 0; i < n; i += 4) {
                     auto px = i / 4;
-                    auto gray = uint8_t((((px % w) / 8) ^ ((px / w) / 8)) & 1 ? 208 : 232);
-                    data[i] = data[i + 1] = data[i + 2] = gray;
+                    auto rgb = ((((originX + px % w) / size) ^ ((originY + px / w) / size)) & 1) ? 0xd0d0d0u : light;
+                    data[i] = uint8_t(rgb >> 16);
+                    data[i + 1] = uint8_t(rgb >> 8);
+                    data[i + 2] = uint8_t(rgb);
                     data[i + 3] = 255;
                 }
             } else if (id == "average") {
@@ -186,12 +195,20 @@ struct DrawingLab {
             auto points = arg.at("points");
             for (auto& point : points) {
                 auto p = point.at(2).get<double>();
-                point[2] = p * p;
+                if (settings.at("pressureEnabled") == true)
+                    point[2] = std::pow(p, settings.at("exponent").get<double>());
             }
             return reply({{"points", points}});
         }
-        if (id == "ink")
-            return reply({{"points", arg.at("points")}, {"color", arg.at("color")}, {"width", 1}});
+        if (id == "ink") {
+            auto color = arg.at("color").get<uint64_t>();
+            if (settings.at("inkMode") == "fixed") {
+                uint64_t rgb = std::stoul(settings.at("inkColor").get<std::string>().substr(1), nullptr, 16);
+                color = (color & 0xffff000000000000ull) | ((rgb >> 16) * 257) | (((rgb >> 8) & 255) * 257 << 16) |
+                        ((rgb & 255) * 257 << 32);
+            }
+            return reply({{"points", arg.at("points")}, {"color", color}, {"width", settings.at("inkWidth")}});
+        }
         auto project = request("project.get", Json::object());
         if (!project)
             return project;
@@ -202,10 +219,11 @@ struct DrawingLab {
         const auto d = Json::parse(document.packet.json);
         auto target = d.at("target");
         if (id == "inspect")
-            return reply({{"target", target},
-                          {"message", std::to_string(d.at("width").get<int>()) + " x " +
-                                          std::to_string(d.at("height").get<int>()) + " px, " +
-                                          std::to_string(d.at("layers").size()) + " layers"}});
+            return reply(
+                {{"target", target},
+                 {"message", settings.at("prefix").get<std::string>() + std::to_string(d.at("width").get<int>()) +
+                                 " x " + std::to_string(d.at("height").get<int>()) + " px, " +
+                                 std::to_string(d.at("layers").size()) + " layers"}});
         Json operation;
         if (id == "opacity")
             operation = {{"op", "layer"},

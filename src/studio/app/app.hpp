@@ -142,8 +142,10 @@ struct WorkspaceAppearance {
     std::string background, name;
     unsigned opacity{100};
     bool system_theme{}, lock_orientation{};
-    std::array<unsigned, 2> glass_rgb{0x24272e, 0xf6f7fa};
-    std::array<unsigned, 2> glass_alpha{53, 46};
+    static constexpr auto dark_material = ui::design::glass(ui::Theme::Dark);
+    static constexpr auto light_material = ui::design::glass(ui::Theme::Light);
+    std::array<unsigned, 2> glass_rgb{dark_material.rgb, light_material.rgb};
+    std::array<unsigned, 2> glass_alpha{dark_material.opacity, light_material.opacity};
     ui::Color glass_tint(ui::Theme theme) const {
         auto i = unsigned(theme == ui::Theme::Light);
         return ui::Color::rgb(glass_rgb[i], glass_alpha[i] / 100.f);
@@ -175,6 +177,7 @@ enum class SettingsArea {
 enum class SettingsChoice { Save, Session, Discard };
 struct Preferences {
     WorkspaceAppearance appearance;
+    PluginPreferences plugin_preferences;
     std::vector<unsigned> default_planes{0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff};
     std::vector<unsigned> trace_palette{0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff, 0x008000};
     std::string language{"zh-Hans"};
@@ -261,6 +264,7 @@ struct Preferences {
 };
 struct Options {
     fs::path worker, project, plugins, capture, settings, input, brushes;
+    bool discovered_plugins{};
     ProjectFiles::Recycle recycle{};
     bool compact{};
     int width{1280}, height{828};
@@ -968,6 +972,8 @@ struct App : ProjectSession {
     void toggle_top_menu();
     void liquid_settings(ui::Rect);
     void update_liquid(Clock::time_point now = Clock::now());
+    void position_drops(Clock::time_point now, std::span<const ui::Id> layout_order = {},
+                        std::span<const ui::Id> landed = {});
     void ring_input(const ui::Event&, bool captured = false);
     void ring_paint(ui::Painter&, ui::Rect);
     void place_orb(Panel, ui::Point, ui::Id source = 0);
@@ -1903,6 +1909,31 @@ struct App : ProjectSession {
 #ifndef RETAS_MOBILE
     std::unique_ptr<sdk::Endpoint> sdk_endpoint;
     std::uint64_t sdk_focus{};
+    struct ExtensionManager;
+    std::shared_ptr<ExtensionManager> extension_manager;
+    std::map<std::string, std::vector<std::string>> session_plugin_tags;
+    void sdk_start_plugins();
+    void sdk_manager_update();
+    void sdk_manager_apply();
+    void sdk_manager_close();
+    void sdk_manager_restore(const std::map<std::string, bool>&);
+    void sdk_manager_import(std::vector<ui::PickedPhoto>);
+    void sdk_manager_drop(ui::DroppedFile);
+    void sdk_manager_backup(bool configuration, bool all);
+    void sdk_plugin_directory(const fs::path&);
+    void sdk_manager_review(ui::Rect);
+    struct PreferencePages;
+    std::shared_ptr<PreferencePages> sdk_preferences;
+    std::string sdk_preferred_plugin, sdk_preferred_panel;
+    bool sdk_settings_tab{};
+    void sdk_open_preferences(std::string plugin = {});
+    void sdk_preferences_panel(ui::Rect);
+    bool sdk_preferences_dirty() const;
+    bool sdk_collect_preferences(PluginPreferences&);
+    void sdk_close_preferences();
+    void sdk_drop_preferences(std::uint64_t activation);
+    bool sdk_preferences_key(const ui::Event&);
+    void sdk_preferences_scrolled();
     sdk::View sdk_view();
     star::Result sdk_request(const PluginCaller&, const star::Packet&);
     void sdk_unload(std::uint64_t);
@@ -1991,7 +2022,7 @@ struct App : ProjectSession {
     CanvasTarget opening_target{CanvasTarget::Current};
     std::uint64_t opening_owner{};
     Tool preferred_tool{Tool::Pen};
-    std::size_t plugin_start{};
+    std::string plugin_scan_error;
     ui::Id dynamic_id{};
     bool vertical{}, playing{}, rebuild{true}, modal_plugins{}, dialog{};
     bool hide_panels{}, modal_settings{};
@@ -2220,6 +2251,7 @@ struct App : ProjectSession {
     void refresh(bool layout = true, bool repaint = true);
     void update_menus(ui::Rect safe);
     void menu_action(std::string_view);
+    bool home_command(std::string_view) const;
     bool building_status{};
     void layout();
     void position_paper(ui::Rect);
@@ -2286,7 +2318,8 @@ struct App : ProjectSession {
     int command(unsigned);
     ui::Scene& scene() { return window->scene(); }
     void put(ui::Widget);
-    void label(ui::Id, ui::Id, ui::Rect, std::string, float size = 13, ui::Align align = ui::Align::Left);
+    void label(ui::Id, ui::Id, ui::Rect, std::string, float size = ui::design::type.body.size,
+               ui::Align align = ui::Align::Left);
     void button(ui::Id, ui::Id, ui::Rect, std::string, std::function<void()>, bool selected = false,
                 bool enabled = true, std::string tip = {});
     void slider(ui::Id, ui::Id, ui::Rect, double lo, double hi, double value, std::function<void(double)>,
@@ -2894,6 +2927,81 @@ enum : ui::Id {
     SaveAuthorize,
     SaveConfirmed,
     SaveBack,
+    PluginManagerList = 42000,
+    PluginManagerDetails,
+    PluginManagerSearch,
+    PluginManagerState,
+    PluginManagerSort,
+    PluginManagerReverse,
+    PluginManagerFilter,
+    PluginManagerImport,
+    PluginManagerEnable,
+    PluginManagerDisable,
+    PluginManagerApply,
+    PluginManagerRemove,
+    PluginManagerCheckAll,
+    PluginManagerPending,
+    PluginManagerRelated,
+    PluginManagerTrust,
+    PluginManagerBackupOne,
+    PluginManagerBackupAll,
+    PluginManagerConfigOne,
+    PluginManagerConfigAll,
+    PluginManagerUse,
+    PluginManagerKeep,
+    PluginManagerSkip,
+    PluginManagerUndo,
+    PluginManagerRestoreSettings,
+    PluginManagerNotice,
+    PluginManagerReview,
+    PluginManagerDeselect,
+    PluginManagerReset,
+    PluginManagerBatch,
+    PluginManagerSelectedRestore,
+    PluginManagerSettings,
+    PluginManagerBackup,
+    PluginManagerRestore,
+    PluginManagerVerify,
+    PluginManagerFolder,
+    PluginManagerDetailsBack,
+    PluginManagerFilterOK,
+    PluginManagerFilterCancel,
+    PluginManagerInclude,
+    PluginManagerExclude,
+    PluginManagerIncludeTags,
+    PluginManagerIncludeAuthors,
+    PluginManagerExcludeTags,
+    PluginManagerExcludeAuthors,
+    PluginManagerTags,
+    PluginManagerTagEntry,
+    PluginManagerTagAdd,
+    PluginManagerDiscard,
+    PluginManagerContinue,
+    PluginManagerHeader = 42100,
+    PluginManagerCloseFolder = PluginManagerHeader + 7,
+    PluginManagerScrollX,
+    PluginManagerHeaderClip,
+    PluginManagerDetailOpen,
+    PluginManagerFilterStatus,
+    PluginManagerTagReset,
+    PluginManagerTagSave,
+    PluginManagerActions,
+    HomePlugins,
+    PluginManagerDivider = 42140,
+    SettingsEnvironment = 41950,
+    SettingsPlugins,
+#ifdef RETAS_MOBILE
+    SettingsBody = Dlg,
+#else
+    SettingsBody,
+#endif
+    SettingsPluginList = 41953,
+    SettingsPluginContent,
+    SettingsPluginReset,
+    SettingsPluginCancel,
+    SettingsPluginManager,
+    SettingsPluginSearch,
+    SettingsPluginNotice,
     SettingsClose = 29000,
     SettingsPrompt,
     SettingsPromptClose,

@@ -3,9 +3,69 @@
   "id": "studio.sample.workbench",
   "title": "Drawing lab",
   "version": 1,
+  "author": "STAR SDK",
+  "tags": ["Drawing","Tools","Filters"],
   "library": "$<TARGET_FILE_NAME:star_sample_workbench>",
   "capabilities": ["ui","commands","document.read","document.write","production.read","events","tools","filters","formats","services","jobs","storage"],
+  "settings": {
+    "version": 1,
+    "title": {"en":"Drawing lab","zh-Hans":"画稿实验室","ja":"作画ラボ"},
+    "panels": [
+      {
+        "id": "ink",
+        "title": {"en":"Pen and pressure","zh-Hans":"笔触与压感","ja":"ペンと筆圧"},
+        "description": {"en":"Applies to the Drawing lab pressure processor and pen output.","zh-Hans":"用于画稿实验室的压感处理器和钢笔输出。","ja":"Drawing lab の筆圧処理とペン出力に適用します。"},
+        "sections": [
+          {
+            "title": {"en":"Pressure response","zh-Hans":"压感响应","ja":"筆圧の反応"},
+            "items": [
+              {"key":"pressureEnabled","type":"boolean","default":true,
+               "title":{"en":"Adjust pressure","zh-Hans":"启用压感调整","ja":"筆圧を調整"}},
+              {"key":"exponent","type":"number","default":2,"min":0.25,"max":4,"step":0.25,
+               "title":{"en":"Pressure exponent","zh-Hans":"压感指数","ja":"筆圧の指数"},
+               "ux":{"control":"slider","enabledWhen":{"key":"pressureEnabled","equals":true},
+                     "help":{"en":"1 keeps the original pressure. Higher values lighten gentle strokes.","zh-Hans":"1 保持原始压力，数值越高，轻压时的笔触越淡。","ja":"1 で元の筆圧を維持し、大きくすると弱い筆圧をさらに抑えます。"}}}
+            ]
+          },
+          {
+            "title":{"en":"Fine pen","zh-Hans":"细钢笔","ja":"細ペン"},
+            "items":[
+              {"key":"inkWidth","type":"integer","default":1,"min":1,"max":100,
+               "title":{"en":"Line width","zh-Hans":"线宽","ja":"線幅"},"ux":{"unit":"px"}},
+              {"key":"inkMode","type":"string","default":"current",
+               "title":{"en":"Ink color","zh-Hans":"墨线颜色","ja":"インク色"},
+               "choices":[{"value":"current","title":{"en":"Current","zh-Hans":"当前颜色","ja":"描画色"}},
+                          {"value":"fixed","title":{"en":"Fixed","zh-Hans":"指定颜色","ja":"指定色"}}],
+               "ux":{"control":"segments"}},
+              {"key":"inkColor","type":"string","default":"#385DAF",
+               "title":{"en":"Fixed color","zh-Hans":"指定墨色","ja":"指定する色"},
+               "ux":{"control":"color","visibleWhen":{"key":"inkMode","equals":"fixed"}}}
+            ]
+          }
+        ]
+      },
+      {
+        "id":"preview",
+        "title":{"en":"Drawing preview","zh-Hans":"画稿预览","ja":"作画プレビュー"},
+        "sections":[
+          {"title":{"en":"Checker pattern","zh-Hans":"棋盘格生成器","ja":"市松模様"},
+           "items":[
+             {"key":"squareSize","type":"integer","default":8,
+              "title":{"en":"Square size","zh-Hans":"方格尺寸","ja":"マスの大きさ"},
+              "choices":[{"value":4,"title":"4 px"},{"value":8,"title":"8 px"},{"value":16,"title":"16 px"},{"value":32,"title":"32 px"}]},
+             {"key":"lightSquare","type":"string","default":"#E8E8E8","ux":{"control":"color"},
+              "title":{"en":"Light squares","zh-Hans":"浅色方格","ja":"明るいマス"}}
+           ]},
+          {"title":{"en":"Inspect drawing","zh-Hans":"检查画张","ja":"作画の確認"},
+           "items":[{"key":"prefix","type":"string","default":"","maxLength":48,
+                "title":{"en":"Label prefix","zh-Hans":"信息前缀","ja":"ラベルの接頭辞"},
+                "ux":{"placeholder":{"en":"Optional text before the drawing size","zh-Hans":"可选，显示在画张尺寸之前","ja":"作画サイズの前に表示する任意の文字"}}}]}
+        ]
+      }
+    ]
+  },
   "contributes": [
+    {"kind":"event","id":"preferences","title":"Observe preference changes","topic":"settings.changed"},
     {"kind":"panel","id":"lab","title":"Drawing lab"},
     {"kind":"command","id":"inspect","title":"Inspect drawing","public":true},
     {"kind":"command","id":"opacity","title":"Set layer opacity","public":true,
@@ -14,6 +74,7 @@
     {"kind":"command","id":"negativeMix","title":"Adjust Spider negative","public":true,
      "arguments":{"value":{"type":"number","min":0,"max":100,"default":75}}},
     {"kind":"slider","id":"negativeStrength","title":"Spider negative (%)","command":"negativeMix","slot":"lab","min":0,"max":100,"value":75},
+    {"kind":"button","id":"penSettings","title":"Pen preferences","slot":"lab","settingsPanel":"ink"},
     {"kind":"button","id":"inspectButton","title":"Inspect drawing","command":"inspect","slot":"lab"},
     {"kind":"button","id":"invertButton","title":"Invert paint plane","command":"invert","slot":"lab"},
     {"kind":"slider","id":"layerSlider","title":"Layer opacity","command":"opacity","slot":"star.panel.layers.footer","min":0,"max":100,"value":80},

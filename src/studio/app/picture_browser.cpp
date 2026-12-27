@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include "display_source.hpp"
 #include "../media/preview_image.hpp"
 #include "../media/clip.hpp"
@@ -824,6 +825,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             list->push_back(std::move(item));
     picture_rules.sort(*list, rule);
     std::size_t selected = 0;
+    std::optional<std::size_t> reveal;
     if (rule.follow && project.active_id() && !project.blank()) {
         const auto& drawing = project.active();
         const auto wanted = BrowserRules::number(drawing.number.empty() ? drawing.name : drawing.number);
@@ -841,12 +843,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                 panel.pan = {};
                 panel.zoom = 1;
                 if (state.grid) {
-                    const float available = std::max(1.f, b.w - 21);
-                    auto cols =
-                        std::max(1u, unsigned(available / std::max(1.f, state.tile > 0
-                                                                            ? state.tile
-                                                                            : 112.f * appearance.gallery_size / 100)));
-                    state.scroll = float(std::size_t(match - list->begin()) / cols) * (available / cols + 18);
+                    reveal = std::size_t(match - list->begin());
                     browser_images.grids.erase(view);
                 }
             }
@@ -869,7 +866,7 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
     };
     if (state.grid && controls) {
         const float width = b.w - 10;
-        const float tile_size = state.tile > 0 ? state.tile : 112.f * appearance.gallery_size / 100;
+        const float tile_size = state.tile > 0 ? state.tile : chrome::gallery.tile * appearance.gallery_size / 100;
         if (state.editing) {
             auto confirm = [this, view] { confirm_gallery_name(view); };
             ui::Widget field{BrowserName, PanelScroll,     ui::Kind::TextField, {5, 33, width - 62, 27},
@@ -922,10 +919,14 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
             };
             put(std::move(empty));
         } else {
-            const float available = std::max(1.f, region.w - 11);
-            const auto cols = std::max(1u, unsigned(available / std::max(1.f, tile_size)));
+            const float available = std::max(1.f, region.w - chrome::controls.scroll_hit - ui::design::space.hairline);
+            const auto tiles = ui::design::grid(available, tile_size, 0);
+            const auto cols = unsigned(tiles.columns);
             const auto rows = (list->size() + cols - 1) / cols;
-            const float cell = available / cols, row = cell + 18;
+            const float cell = tiles.cell, row = cell + chrome::gallery.caption;
+            // Resolve the followed drawing against the final shelf and scroll rail.
+            if (reveal)
+                state.scroll = float(*reveal / cols) * row;
             const float content = std::max(region.h, row * rows);
             put({BrowserHost, PanelScroll, ui::Kind::Group, region});
             const auto host = panels.control(view, BrowserHost).value();
@@ -948,10 +949,11 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                         state.selection.empty() ? chosen(state, panel, item) : state.selection.contains(item.record);
                     Rect tile{r.x + (i % cols) * cell + 2, r.y + (i / cols) * row + 2, cell - 4, row - 4};
                     auto box = tile.inset(3);
-                    box.h -= 18;
-                    p.control(tile, selected ? c.hover : c.panel, 6, selected, selected ? c.accent : c.edge,
-                              selected ? 2 : 1);
-                    p.box(box, c.background, 4);
+                    box.h -= chrome::gallery.caption;
+                    p.control(tile, selected ? ui::design::colors(scene().theme()).selected : c.panel,
+                              ui::design::radius.control, selected, selected ? c.accent : c.edge,
+                              selected ? ui::design::interaction.focus_width : ui::design::space.hairline);
+                    p.box(box, c.background, ui::design::radius.item);
                     ui::Picture pic;
                     bool failed = false;
                     if (item.drawing) {
@@ -982,10 +984,13 @@ bool App::picture_browser(Id view, Rect b, bool controls, std::string& notice) {
                         p.box(tile, {0, 0, 0, 0}, 6, c.accent, 2);
                     const auto number = std::to_string(i + 1);
                     Rect badge{box.x + 1, box.y + 1, 11.f + 7.f * number.size(), 18};
-                    p.box(badge, selected ? c.accent : ui::Color::rgb(0x20242d, .86f), 5);
-                    p.text(badge, number, selected ? c.background : ui::Color::rgb(0xffffff), 11, ui::Align::Center);
-                    p.text({tile.x + 3, tile.y + tile.h - 20, tile.w - 6, 19}, display_name(item),
-                           selected ? c.accent : c.ink, 11, ui::Align::Center);
+                    auto badge_fill = ui::design::colors(ui::Theme::Dark).base.panel;
+                    badge_fill.a = .86f;
+                    p.box(badge, selected ? c.accent : badge_fill, ui::design::radius.row);
+                    p.text(badge, number, selected ? c.on_accent : ui::caption_ink(ui::Theme::Dark),
+                           ui::design::type.micro.size, ui::Align::Center);
+                    p.text({tile.x + 3, tile.y + tile.h - 20, tile.w - 6, 19}, display_name(item), c.ink,
+                           ui::design::type.caption.size, ui::Align::Center);
                 }
             };
             auto pressed = std::make_shared<std::optional<std::size_t>>();

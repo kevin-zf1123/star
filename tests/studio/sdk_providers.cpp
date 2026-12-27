@@ -38,12 +38,20 @@ void images(Fixture& f, const fs::path& probe, const fs::path& dir) {
     };
     auto key = f.target();
     auto job = f.get("image.start", preview("checker"));
+    auto changed = Json{{"version", 1}, {"values", {{"lightSquare", "#2162B4"}}}}.dump();
+    f.plugins.configure({{sample, changed}});
     auto meta = terminal(f, job, true);
     require(meta.packet.data.empty() && Json::parse(meta.packet.json).at("bytes") == 48, "metadata-only poll");
     auto seen = terminal(f, job);
     require(seen.packet.data.size() == 48 && seen.packet.data[0] == 232 && seen.packet.data[3] == 255 &&
                 f.target() == key,
-            "generator preview");
+            "running generator lost its settings snapshot");
+    auto second = f.get("image.start", preview("checker"));
+    auto new_pixels = terminal(f, second).packet.data;
+    require(new_pixels.size() == 48 && new_pixels.at(0) == 0x21 && new_pixels.at(1) == 0x62 && new_pixels.at(2) == 0xb4,
+            "new generator did not use the updated setting");
+    f.get("job.release", second);
+    f.plugins.configure({});
     f.caller.grants = STAR_JOBS;
     f.get("job.poll", job, RETAS_DENIED);
     f.caller.grants = STAR_FILTERS | STAR_JOBS | STAR_DOCUMENT_READ;
@@ -205,6 +213,21 @@ void services(Fixture& f, const fs::path& observer) {
     f.get("services.call", needA, STAR_BUSY);
     needA["input"] = {{"method", "document.get"}, {"params", {{"session", f.token}}}};
     f.get("services.call", needA, RETAS_DENIED);
+    auto out_of_range = provider("a", "request");
+    out_of_range["optional"] = true;
+    out_of_range["ranges"] = Json::array({{{"minimum", "2.0"}}});
+    save("b", Json::array({out_of_range}));
+    f.plugins.scan(lab.path);
+    f.plugins.enable("a", ~0u);
+    f.plugins.enable("b", ~0u);
+    needB["input"] = again;
+    f.get("services.call", needB, STAR_UNSUPPORTED);
+    out_of_range["ranges"].push_back({{"minimum", "1.0"}, {"maximum", "1.1"}});
+    save("b", Json::array({out_of_range}));
+    f.plugins.scan(lab.path);
+    f.plugins.enable("a", ~0u);
+    f.plugins.enable("b", ~0u);
+    require(f.get("services.call", needB).at("session") == f.token, "compatible optional service unavailable");
     write_file_atomic(lab.path / "invalid.retas-plugin.json", Bytes{123});
     refused([&] { f.plugins.scan(lab.path); }, "invalid scan accepted");
     needA["input"] = {{"method", "project.get"}, {"params", Json::object()}};
@@ -247,6 +270,7 @@ void streams(Fixture& f, const fs::path& dir) {
     auto reader = f.get("stream.open", open);
     require(reader.at("spec").at("rate") == 48000, "WAVE rate");
     Json next = {{"stream", reader.at("stream")}, {"binary", true}};
+    f.plugins.configure({{module, R"({"version":1,"values":{"blockFrames":1024}})"}});
     auto packet = f.call("stream.read", next);
     require(packet.packet.data == samples && Json::parse(packet.packet.json).at("pts") == 0, "PCM samples");
     auto tail = f.call("stream.read", next);
@@ -255,6 +279,11 @@ void streams(Fixture& f, const fs::path& dir) {
             "PCM tail");
     require(f.get("stream.read", next).at("state") == "end", "stream EOF");
     f.get("stream.close", {{"stream", reader.at("stream")}});
+    auto current_stream = f.get("stream.open", open);
+    auto current_packet = f.call("stream.read", {{"stream", current_stream.at("stream")}, {"binary", true}});
+    require(current_packet.packet.data.size() == 1024 * 4, "new stream did not use current settings");
+    f.get("stream.close", {{"stream", current_stream.at("stream")}});
+    f.plugins.configure({});
     fs::resize_file(path, 42);
     f.get("stream.open", open, STAR_UNSUPPORTED);
     auto movie = dir / "cut.srv";
@@ -465,6 +494,20 @@ void sequence(Fixture& f, const fs::path& probe) {
 int main(int argc, char** argv) {
     try {
         require(argc == 4, "expected providers, host, test observer");
+        for (auto mode : {PluginMode::SeparateProcess, PluginMode::TrustedInProcess}) {
+            Fixture test(short_cut(), argv[1], argv[2], mode);
+            auto count = [&] { return test.stats().at("settingsChanges").get<int>(); };
+            require(count() == 0, "load dispatched a spurious settings event");
+            auto width = R"({"version":1,"values":{"inkWidth":7}})";
+            test.plugins.configure({{sample, width}});
+            require(count() == 1, "missing settings event");
+            test.plugins.configure({{sample, width}, {"studio.sample.media", "{}"}});
+            require(count() == 1, "unrelated module triggered a settings event");
+            test.plugins.configure({{sample, R"({"version":1,"values":{"inkWidth":7,"inkMode":"current"}})"}});
+            require(count() == 1, "equivalent snapshot triggered a settings event");
+            test.plugins.configure({});
+            require(count() == 2, "reset did not notify the module");
+        }
         Fixture sheet(short_cut(), argv[1], argv[2]);
         sequence(sheet, argv[3]);
         Temporary temp;

@@ -192,7 +192,10 @@ else()
     src/studio/plugins/session.cpp src/studio/plugins/production.cpp src/studio/plugins/endpoint.cpp
     src/studio/plugins/document.cpp src/studio/plugins/artwork.cpp src/studio/plugins/extensions.cpp src/studio/plugins/timeline.cpp
     src/studio/plugins/sequence.cpp src/studio/plugins/images.cpp src/studio/plugins/tools.cpp src/studio/plugins/files.cpp
-    src/studio/plugins/streams.cpp src/studio/plugins/services.cpp)
+    src/studio/plugins/streams.cpp src/studio/plugins/services.cpp src/studio/plugins/preferences.cpp
+    src/studio/plugins/catalog.cpp src/studio/plugins/packages.cpp src/studio/plugins/selection.cpp
+    src/studio/plugins/installation.cpp)
+  target_link_libraries(retas_studio PRIVATE SDL3::SDL3)
   if(WIN32)
     target_link_libraries(retas_studio PRIVATE ws2_32)
   endif()
@@ -231,6 +234,11 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/sdk.cpp
   src/studio/app/sdk_ui.cpp
   src/studio/app/sdk_form.cpp
+  src/studio/app/sdk_preferences.cpp
+  src/studio/app/plugin_manager.cpp
+  src/studio/app/plugin_table.cpp
+  src/studio/app/plugin_filter.cpp
+  src/studio/app/plugin_store.cpp
   src/studio/app/sdk_media.cpp
   src/studio/app/sdk_timing.cpp
   src/studio/app/file_view.cpp
@@ -301,6 +309,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/pager.cpp
   src/studio/app/switches.cpp
   src/studio/app/liquid.cpp
+  src/studio/app/orb_contacts.cpp
   src/studio/app/modifier_pad.cpp
   src/studio/app/eraser_options.cpp
   src/studio/app/brush_size_preview.cpp
@@ -500,7 +509,11 @@ elseif(NOT APPLE)
 endif()
 set(picker_license "${CMAKE_CURRENT_SOURCE_DIR}/src/studio/extensions/hover_picker/LICENSE.txt")
 set(studio_ui_license "${CMAKE_CURRENT_BINARY_DIR}/spiderUI.txt")
-configure_file(external/spiderUI/LICENSE "${studio_ui_license}" COPYONLY)
+if(STAR_SPIDERUI_SOURCE_DIR)
+  configure_file("${STAR_SPIDERUI_SOURCE_DIR}/LICENSE" "${studio_ui_license}" COPYONLY)
+else()
+  configure_file(external/spiderUI/LICENSE "${studio_ui_license}" COPYONLY)
+endif()
 if(ANDROID)
   # SDLActivity loads libmain.so and resolves SDL_main there.
   add_library(RetasStudio SHARED src/studio/app/main.cpp)
@@ -657,6 +670,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   set(contents "${CMAKE_CURRENT_BINARY_DIR}/STAR.app/Contents")
   configure_file(cmake/StudioInfo.plist.in "${CMAKE_CURRENT_BINARY_DIR}/StudioInfo.plist" @ONLY)
   add_custom_target(retas_studio_app
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/plugins"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/MacOS"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/Resources/Licenses"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${STAR_LICENSE}" "${contents}/Resources/Licenses/STAR.txt"

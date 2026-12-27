@@ -1197,7 +1197,25 @@ InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bo
         view.collapsed = item->value("collapsed", std::set<std::string>{});
     }
     if (!complete) {
+        const auto added = p.menu.size();
         read(defaults.at("workbench"), p.menu);
+        for (auto& binding : std::span(p.menu).subspan(added)) {
+            if (binding.name != "EDIT_PLUGIN_MANAGER")
+                continue;
+#ifdef RETAS_MOBILE
+            binding.key = binding.modifiers = 0;
+#else
+#ifdef __APPLE__
+            binding.modifiers = p.modifiers(ui::Command | ui::Shift);
+#endif
+            auto taken = [&](const Binding& other) {
+                return &other != &binding && other.scope.empty() && other.key == binding.key &&
+                       other.modifiers == binding.modifiers;
+            };
+            if (std::ranges::any_of(p.menu, taken) || std::ranges::any_of(p.tools, taken))
+                binding.key = binding.modifiers = 0;
+#endif
+        }
         if (p.command_control)
             for (auto& b : p.menu)
                 if (b.name == "STUDIO_SHORTCUTS")

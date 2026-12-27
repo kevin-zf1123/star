@@ -2,9 +2,44 @@
   "abi": 2, "version": 1,
   "id": "studio.sample.remote",
   "title": "Remote drawing tasks",
+  "author": "STAR SDK",
+  "tags": ["Production","Remote"],
   "library": "$<TARGET_FILE_NAME:star_sample_remote>",
   "capabilities": ["ui","commands","document.read","events","file.read","file.write"],
+  "settings": {
+    "version":1,
+    "title":{"en":"Remote drawing tasks","zh-Hans":"远程画卡","ja":"リモート作画"},
+    "panels":[
+      {
+        "id":"delivery",
+        "title":{"en":"Outbox and commits","zh-Hans":"发件与提交","ja":"送信とコミット"},
+        "sections":[
+          {
+            "title":{"en":"Checkpoints","zh-Hans":"检查点","ja":"チェックポイント"},
+            "items":[
+              {"key":"outbox","type":"string","default":"",
+               "title":{"en":"Outbox folder","zh-Hans":"发件目录","ja":"送信フォルダー"},
+               "ux":{"control":"folder","help":{"en":"For new bindings. Leave blank to use STAR_REMOTE_OUTBOX.","zh-Hans":"仅用于新绑定。留空使用 STAR_REMOTE_OUTBOX。","ja":"新しい関連付けに使用。空欄では STAR_REMOTE_OUTBOX を使います。"}}}
+            ]
+          },
+          {
+            "title":{"en":"Personal branch","zh-Hans":"个人分支","ja":"個人ブランチ"},
+            "items":[
+              {"key":"automatic","type":"boolean","default":true,
+               "title":{"en":"Commit when idle","zh-Hans":"闲置时自动提交","ja":"待機時に自動コミット"}},
+              {"key":"idleSeconds","type":"integer","default":30,"min":5,"max":300,"step":5,
+               "title":{"en":"Idle time","zh-Hans":"闲置时间","ja":"待機時間"},
+               "ux":{"control":"slider","unit":{"en":"sec","zh-Hans":"秒","ja":"秒"},
+                     "enabledWhen":{"key":"automatic","equals":true},
+                     "help":{"en":"New edits suspend the timer until you save again.","zh-Hans":"产生新编辑后暂停计时，重新保存时再开始。","ja":"新しい編集があると次に保存するまで停止します。"}}}
+            ]
+          }
+        ]
+      }
+    ]
+  },
   "contributes": [
+    {"kind":"event","id":"configure","title":"Apply commit policy","topic":"settings.changed"},
     {"kind":"event","id":"save","title":"Queue saved drawing","topic":"document.checkpoint"},
     {"kind":"event","id":"activity","title":"Track edits","topic":"document.changed"},
     {"kind":"command","id":"bind","requiresGrants":["document.read","file.read","file.write"],"title":"Bind remote asset","public":true,
@@ -14,6 +49,7 @@
     {"kind":"command","id":"commit","requiresGrants":["document.read","file.read","file.write"],"title":"Queue branch commit","public":true},
     {"kind":"command","id":"status","requiresGrants":["document.read","file.read"],"title":"Inspect transfer queue","public":true},
     {"kind":"panel","id":"remote","title":"Remote tasks"},
+    {"kind":"button","id":"deliverySettings","title":"Outbox preferences","slot":"remote","settingsPanel":"delivery"},
     {"kind":"button","id":"bindButton","title":"Bind remote asset","slot":"remote","command":"bind"},
     {"kind":"button","id":"queueButton","title":"Queue checkpoint","slot":"remote","command":"queue"},
     {"kind":"button","id":"commitButton","title":"Queue branch commit","slot":"remote","command":"commit"},

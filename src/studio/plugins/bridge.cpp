@@ -209,7 +209,8 @@ void Remote::Timeout::arm(bool on, std::chrono::milliseconds budget) {
 }
 Remote::Remote(const fs::path& program, const PluginInfo& info, const retas_host_v1& host, const star_host_v2* host2,
                std::stop_token stop)
-    : child_(program, Role::Plugin), pipe_(child_.endpoint()), host_(host), host2_(host2), stop_(stop, Stop{child_}) {
+    : child_(program, Role::Plugin), pipe_(child_.endpoint()), host_(host), host2_(host2), stop_(stop, Stop{child_}),
+      initial_settings_(info.settings) {
     try {
         // Isolated jobs use their own stop source. Bound interactive callbacks
         // and discovery separately, including a library hanging in its load hook.
@@ -218,6 +219,7 @@ Remote::Remote(const fs::path& program, const PluginInfo& info, const retas_host
         auto reply = roundtrip(pipe_, Json{{"op", "load"},
                                            {"abi", info.abi},
                                            {"manifest", info.manifest},
+                                           {"fingerprint", info.fingerprint},
                                            {"id", info.id},
                                            {"library", utf8(info.library)},
                                            {"capabilities", info.capabilities}});
@@ -265,17 +267,27 @@ int Remote::activate(unsigned id, double value) {
         throw;
     }
 }
-star::Result Remote::invoke(const Contribution& c, const star::Packet& input, unsigned grants) {
+star::Result Remote::invoke(const Contribution& c, const star::Packet& input, unsigned grants,
+                            std::string_view settings) {
     try {
         if (timeout_) {
             auto interactive = c.grant == STAR_TOOLS || c.kind == "widget" || c.kind == "cursor" || c.kind == "overlay";
             timeout_->arm(true, interactive ? std::chrono::milliseconds(400) : std::chrono::seconds(10));
         }
-        send(pipe_, {{"op", "invoke"},
+        Json call = {{"op", "invoke"},
                      {"id", c.id},
                      {"grants", grants},
                      {"json", input.json},
-                     {"data", Json::binary(input.data)}});
+                     {"data", Json::binary(input.data)}};
+        // A detached job or stream retains its opening snapshot. A persistent
+        // helper receives updates on the next call without inflating every pen packet.
+        if (settings.empty())
+            settings = initial_settings_;
+        if (sent_settings_ != settings) {
+            sent_settings_ = settings;
+            call["settings"] = sent_settings_;
+        }
+        send(pipe_, std::move(call));
         for (;;) {
             auto message = receive(pipe_);
             if (message.at("op") == "result") {
@@ -324,7 +336,7 @@ int serve() {
         auto entries = plugins.entries();
         auto it = std::ranges::find(entries, id, &PluginInfo::id);
         if (it == entries.end() || it->library != file || it->capabilities != granted || it->abi != request.at("abi") ||
-            request.at("manifest") != it->manifest)
+            request.at("manifest") != it->manifest || request.at("fingerprint") != it->fingerprint)
             throw std::invalid_argument("The extension manifest has changed. Rescan the directory.");
         plugins.enable(id, granted, PluginMode::TrustedInProcess);
         auto controls = Json::array();
@@ -339,6 +351,8 @@ int serve() {
                 return 0;
             }
             if (message.at("op") == "invoke" && it->abi == STAR_ABI_V2) {
+                if (message.contains("settings"))
+                    plugins.configure({{id, sdk::string(message.at("settings"), STAR_JSON_LIMIT)}});
                 auto entry = std::ranges::find(contributions, sdk::identifier(message.at("id")), &Contribution::id);
                 if (entry == contributions.end())
                     throw std::invalid_argument("Unknown contribution");

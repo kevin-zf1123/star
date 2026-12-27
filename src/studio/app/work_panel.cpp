@@ -10,7 +10,7 @@ using ui::Id;
 using ui::Kind;
 using ui::Rect;
 constexpr Id list_host = 20217, list_rows = 20218;
-constexpr float row_h = 34;
+constexpr float row_h = ui::design::controls().tool;
 unsigned hex_color(std::string_view value) {
     unsigned result{};
     if (value.size() != 7 || value.front() != '#')
@@ -132,11 +132,11 @@ void App::paint_completion(ui::Painter& p, ui::Rect r, std::size_t row, std::siz
     }
     if (!task->complete)
         return;
-    const auto done = ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x65e1ad : 0x087c56);
+    const auto done = ui::design::colors(scene().theme()).success;
     if (first && r.w >= 25 && r.h >= 16) {
         const ui::Rect circle{r.x + r.w - 14, r.y + 2, 12, 12};
         p.box(circle, done, 6);
-        glyph(p, circle, Glyph::Check, ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x122b23 : 0xffffff), 9);
+        glyph(p, circle, Glyph::Check, ui::palette(scene().theme()).on_accent, 9);
     } else {
         p.box({r.x + r.w - 7, r.y + (r.h - 4) * .5f, 4, 4}, done, 2);
     }
@@ -169,11 +169,7 @@ void App::canvas_completion(Id parent, Rect r) {
     }
     const auto detail = name.empty() ? status : compact ? name + " · " + status : status + " · " + name;
     if (expanded) {
-        float width = 47;
-        for (unsigned char c : detail)
-            if ((c & 0xc0) != 0x80)
-                width += c == ' ' ? 4.f : c < 128 ? 7.4f : 12.5f;
-        width = std::min(r.w, width);
+        const float width = std::min(r.w, 47.f + ui::design::label_width(detail, ui::design::type.caption.size));
         r.x += (r.w - width) / 2;
         r.w = width;
     }
@@ -188,9 +184,8 @@ void App::canvas_completion(Id parent, Rect r) {
                   tr(!task ? (bank == ScoreBank::Primary ? "work.animation_only" : "work.stale") : "work.canvas_tip");
     box.paint = [this, done = box.selected, enabled = editable, status, detail, compact, expanded](ui::Painter& p, Rect b) {
         const auto c = ui::palette(scene().theme());
-        const bool dark = scene().theme() == ui::Theme::Dark;
         auto ink = compact ? ui::caption_ink(scene().theme(), enabled ? 1.f : .65f) : enabled ? c.ink : c.secondary;
-        auto accent = dark ? ui::Color::rgb(0x65e1ad) : ui::Color::rgb(0x087c56);
+        auto accent = ui::design::colors(scene().theme()).success;
         if (compact)
             p.capsule(b, c.panel);
         else
@@ -199,7 +194,7 @@ void App::canvas_completion(Id parent, Rect r) {
         Rect mark{b.x + 9, b.y + (b.h - side) * .5f, side, side};
         p.box(mark, done ? accent : c.background, 4, done ? accent : ink, 1.4f);
         if (done)
-            glyph(p, mark, Glyph::Check, dark ? ui::Color::rgb(0x18232f) : ui::Color::rgb(0xffffff), 13);
+            glyph(p, mark, Glyph::Check, c.on_accent, ui::design::type.body.size);
         if (compact && (!expanded || b.w < 65))
             return;
         const auto& label = b.w > 140 || compact ? detail : status;
@@ -859,7 +854,7 @@ void App::work_panel(Rect b) {
                                         : work_notice;
     ui::Widget path{20220, PanelScroll, Kind::Label, {x, 177, w, 21}, 0, notice};
     path.tip = work_notice.empty() ? utf8(project.production_path()) : notice;
-    path.font_size = 11;
+    path.font_size = ui::design::type.micro.size;
     put(path);
 #ifndef RETAS_MOBILE
     sdk_controls("star.panel.assignments.footer", PanelScroll, bottom, b.w);

@@ -67,9 +67,10 @@ struct HomeVersion {
     bool advance(Time now, bool reduced_motion);
 };
 struct Home {
+    static constexpr spiderui::Id actions = 21017;
     bool visible{}, session{}, ready{}, dirty{}, read_error{};
     HomeVersion version;
-    float scroll{};
+    float scroll{}, action_scroll{};
     fs::path location, session_file;
     std::vector<RecentProject> recent;
     std::future<std::vector<RecentProject>> reading;

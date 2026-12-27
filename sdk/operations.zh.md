@@ -34,14 +34,14 @@ star.request("document.history", target=edit["target"], redo=False)
 
 ## 注册扩展项
 
-清单包含 `abi:2`、`id`、`title`、`library`、`capabilities` 及非空 `contributes` 数组。ID 为 1 到 128 个 ASCII 字母、数字、点、下划线或连字符。`star` 留给原生命令。最多 512 项，每项包含本地 `id`、`kind`、`title` 和可选的正整数 `version`，默认 1。设置 `public:true` 允许其他模块或本地客户端直接调用。界面和通知项保持私有。用 `requires` 数组中的 `{plugin,id,version,optional}` 声明服务依赖。先启用必需的提供方。
+清单包含 `abi:2`、`id`、`title`、`library`、`capabilities` 及非空 `contributes` 数组。ID 为 1 到 128 个 ASCII 字母、数字、点、下划线或连字符。`star` 留给原生命令。最多 512 项，每项包含本地 `id`、`kind`、`title` 和可选的正整数 `version`，默认 1。设置 `public:true` 允许其他模块或本地客户端直接调用。界面和通知项保持私有。用 `requires` 声明必需或可选插件。服务依赖还须给出 `id` 和精确的接口 `version`。安装包的 `ranges`、冲突和数字版本见[设置与打包](settings.zh.md)。批处理宿主应先启用必需的提供方。
 
-每次调用方法为 `invoke`，参数为 `params:{id,kind,input}`。扩展项描述决定回调用途。命令和服务通过自身权限与发起者权限的交集调用宿主。通知和计算阶段只读。独立任务不能回调编辑器。循环和自身重入会失败。嵌套调用最多八层。
+每次调用方法为 `invoke`，参数为 `params:{id,kind,input,settings?}`。声明 `settings` 的模块会收到自身已解析的 `{version,values}`。可选的 `settings.changed` 订阅需要 `ui` 和 `events`，回调没有编辑器操作权限。`system.describe` 会列出支持的控件、声明结构版本、字节上限以及是否有设置界面。扩展项描述决定回调用途。命令和服务通过自身权限与发起者权限的交集调用宿主。通知和计算阶段只读。独立任务不能回调编辑器。循环和自身重入会失败。嵌套调用最多八层。
 
 | 权限 | 可注册类型和接入位置 |
 | --- | --- |
 | `commands` | `command` 提供稳定的菜单、快捷键和自动动作目标。可选的 `arguments` 将参数名映射到 `{type,title,required,min,max,choices,default}`，只有类型必填，支持 `boolean,integer,number,string`。 |
-| `ui` | `panel,button,toggle,slider,dropdown,widget,overlay,cursor,menu,toolbar,shortcut`。选择受支持的位置或本地面板 ID。控件指向本地 `command`。开关发送布尔 `value`，滑杆发送数值，下拉框发送从零计的整数。 |
+| `ui` | `panel,button,toggle,slider,dropdown,widget,overlay,cursor,menu,toolbar,shortcut`。选择受支持的位置或本地面板 ID。控件指向本地 `command`。追加的按钮还可改用 `settingsPanel` 指向已声明的设置页。开关发送布尔 `value`，滑杆发送数值，下拉框发送从零计的整数。 |
 | `tools` | `input,processor,ruler,output,brush,selection,vector`。在工作台选择工具阶段，或组装合成手势链。 |
 | `filters` | `filter,generator,blend,renderer`。通过桌面滤镜菜单在普通 RGBA8 平面上预览处理结果。 |
 | `formats` | `format,codec,container,thumbnail,export`。静态图像使用文件菜单，流式编解码器或封装扩展声明 `stream:true`。 |

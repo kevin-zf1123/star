@@ -1,4 +1,8 @@
 #include "app.hpp"
+#ifndef RETAS_MOBILE
+#include "plugin_store.hpp"
+#endif
+#include "studio_design.hpp"
 #include "tool_palette.hpp"
 #include <algorithm>
 #include <array>
@@ -232,12 +236,12 @@ void App::icon(Id id, Id parent, Box r, Glyph image, std::string tip, std::funct
     w.enabled = enabled;
     w.selected = selected;
     w.tip = std::move(tip);
-    w.radius = std::min(r.w, r.h) * .5f;
+    w.radius = ui::design::radius.pill(r.w, r.h);
     w.paint = [this, enabled, selected, image, size, status_icon = building_status](auto& p, auto r) {
         auto c = ui::palette(scene().theme());
         auto ink = selected ? c.on_accent : status_icon ? ui::caption_ink(scene().theme()) : c.ink;
         if (!enabled)
-            ink.a = .34f;
+            ink.a = ui::design::interaction.disabled_alpha;
         if (image == Glyph::Play)
             playback_icon(p, r, ink, size);
         else
@@ -254,6 +258,8 @@ void App::icon(Id id, Id parent, Box r, Glyph image, std::string tip, std::funct
 void App::label(Id id, Id parent, Box b, std::string text, float size, Align align) {
     Widget w{id, parent, Kind::Label, b, 0, std::move(text)};
     w.font_size = size;
+    if (size >= ui::design::type.heading.size)
+        w.font_weight = ui::design::Weight::Emphasis;
     w.align = align;
     put(std::move(w));
 }
@@ -263,7 +269,6 @@ void App::button(Id id, Id parent, Box b, std::string text, std::function<void()
     w.tip = std::move(tip);
     w.selected = selected;
     w.enabled = enabled;
-    w.radius = 7;
     w.on_event = [fn = std::move(fn)](auto&, Id, const auto& e) {
         if (e.type == ui::Input::Action)
             fn();
@@ -311,18 +316,20 @@ void App::place_control(const Control& c, Id& id, Id parent, float& y, float wid
             rebuild = true;
         }
     };
+    const float x = ui::design::space.inset;
+    const float span = std::max(1.f, width - x * 2);
+    const auto row = chrome::controls.row;
     if (c.kind == RETAS_SLIDER) {
-        label(id++, parent, {12, y, width - 24, 20}, c.label, 12);
-        y += 21;
-        slider(id++, parent, {12, y, width - 24, 26}, c.minimum, c.maximum, c.value, invoke);
-        y += 32;
+        const auto face = ui::design::type.caption;
+        label(id++, parent, {x, y, span, face.line}, c.label, face.size);
+        y += face.line + ui::design::space.micro;
+        slider(id++, parent, {x, y, span, row}, c.minimum, c.maximum, c.value, invoke);
     } else if (c.kind == RETAS_DROPDOWN) {
-        dropdown(id++, parent, {12, y, width - 24, 30}, c.items, std::size_t(c.value), invoke);
-        y += 36;
+        dropdown(id++, parent, {x, y, span, row}, c.items, std::size_t(c.value), invoke);
     } else {
-        button(id++, parent, {12, y, width - 24, 30}, c.label, [invoke] { invoke(0); }, false, true, c.tip);
-        y += 36;
+        button(id++, parent, {x, y, span, row}, c.label, [invoke] { invoke(0); }, false, true, c.tip);
     }
+    y += row + ui::design::space.small;
 }
 void App::pick_file(bool directory) {
     if (dialog || opening.valid())
@@ -352,11 +359,15 @@ void App::tools(Box b) {
     }
 #endif
     constexpr int count = 23;
-    const float step =
-        panels.layout.panels.at(panels.building).compact ? 28.f : std::clamp((b.h - 51) / float(count) - 1, 29.f, 36.f);
-    const int cols = std::max(1, int((b.w - 6) / step));
+    const bool compact = panels.layout.panels.at(panels.building).compact;
+    const auto preferred = std::clamp((b.h - 51) / float(count) - 1, chrome::workspace.status_height,
+                                      chrome::regular.tool + ui::design::space.micro);
+    const float step = compact                                         ? chrome::dense.tool
+                       : chrome::density == ui::design::Density::Touch ? chrome::touch.tool
+                                                                       : preferred;
+    const int cols = ui::design::grid(b.w - ui::design::space.small, step, 0).columns;
     const float x = (b.w - step * cols) * .5f;
-    float y = 4;
+    float y = ui::design::space.tight;
     int column = 0;
     auto next = [&]() {
         Box r{x + column * step, y, step, step};
@@ -538,7 +549,7 @@ void App::document_panel(Box b) {
     const bool inline_progress = progress && has_tabs && b.w >= (files_button ? 438 : 374);
     if (has_tabs) {
         const auto end = b.w - (inline_progress ? 91.f : 0.f);
-        constexpr float line = 30;
+        constexpr float line = chrome::regular.row;
         Widget tabrow{DocTabs, 0, Kind::Group, {b.x, b.y, b.w, line}};
         tabrow.paint = [this](auto& p, Box v) { p.control(v, ui::palette(scene().theme()).panel, 12); };
         put(tabrow);
@@ -581,7 +592,7 @@ void App::document_panel(Box b) {
                 tab.tip = d.name;
                 tab.plain = true;
                 tab.selected = current;
-                tab.font_size = 12;
+                tab.font_size = ui::design::type.caption.size;
                 tab.on_event = [this, id](auto&, auto, const auto& e) {
                     if (e.type == ui::Input::Action)
                         activate(id);
@@ -711,6 +722,11 @@ void App::draw_rulers(ui::Painter& p, Box r) {
     }
 }
 void App::layout() {
+#ifndef RETAS_MOBILE
+    sdk_preferences_scrolled();
+    if (extension_manager)
+        extension_manager->visible_scroll(*this);
+#endif
     cel_targets.clear();
     if (scene().contains(ClipFolderList) && file_view.open)
         file_view.clip_scroll = scene().scroll_y(ClipFolderList);
@@ -784,6 +800,8 @@ void App::layout() {
     panels.corners.clear();
     panels.menus.clear();
     panels.building = panels.floating = 0;
+    if (home.visible && s.contains(Home::actions))
+        home.action_scroll = s.scroll_y(Home::actions);
     if (s.contains(21011))
         home.scroll = s.scroll_y(21011);
     dynamic_id = DynamicStart;
@@ -809,12 +827,8 @@ void App::layout() {
     liquid.arc_locks.clear();
     for (auto& [_, w] : liquid.switches)
         w->widget = 0;
-#ifdef RETAS_MOBILE
-    // A phone in portrait can have fewer than 480 logical points across.
-    const bool too_small = v.w < 300 || v.h < 300;
-#else
-    const bool too_small = v.w < 480 || v.h < 360;
-#endif
+    s.set_density(chrome::density);
+    const bool too_small = v.w < chrome::minimum.x || v.h < chrome::minimum.y;
     if (panels.layout.liquid || home.visible || too_small) {
         window->panel_windows({});
         std::erase_if(surface_colors, [](auto& entry) { return entry.first != 0; });
@@ -835,7 +849,8 @@ void App::layout() {
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     const float menu_height = 0;
 #else
-    const float menu_height = home.visible || (panels.layout.liquid ? liquid.menu : !hide_panels) ? 29.f : 0.f;
+    const float menu_height =
+        home.visible || (panels.layout.liquid ? liquid.menu : !hide_panels) ? chrome::workspace.status_height : 0.f;
 #endif
     const auto area = workspace_area(v, window->safe_area(), menu_height);
 #ifdef RETAS_MOBILE
@@ -849,9 +864,9 @@ void App::layout() {
 #else
     liquid.walls = area.safe;
 #endif
-    liquid.safe = liquid.walls.inset(12);
+    liquid.safe = liquid.walls.inset(chrome::workspace.safe_inset);
     if (!home.visible && panels.layout.liquid && menu_height)
-        liquid.safe = area.content.inset(12);
+        liquid.safe = area.content.inset(chrome::workspace.safe_inset);
     if (wallpaper.image && appearance.opacity) {
         Widget backdrop{dynamic_id++, 0, Kind::Group, v, -5};
         backdrop.hit_test = [](auto, auto) { return false; };
@@ -871,7 +886,7 @@ void App::layout() {
         const auto left = area.safe.x, right = left + area.safe.w, bottom = area.safe.y + area.safe.h;
         // Each cluster sits above the full-window canvas. The gaps reveal
         // the artwork and do not intercept a pointer.
-        const float y = bottom - 31, h = 29;
+        const float h = chrome::workspace.status_height, y = bottom - h - ui::design::space.micro;
         auto capsule = [&](float x, float end) {
             if (end - x < 18)
                 return;
@@ -882,8 +897,10 @@ void App::layout() {
         };
         building_status = true;
         const auto width = area.safe.w;
-        const bool full = width >= 940, cache = width >= 650, memory = width >= 465;
-        const float gap = 6, left_begin = left + 5;
+        const bool full = width >= chrome::workspace.full_status;
+        const bool cache = width >= chrome::workspace.cache_status;
+        const bool memory = width >= chrome::workspace.memory_status;
+        const float gap = ui::design::space.small, left_begin = left + 5;
         float end = right - 5;
         const float zoom_x = end - (full ? 195.f : 127.f);
         capsule(zoom_x, end);
@@ -914,7 +931,7 @@ void App::layout() {
             button(Progress, 0, {x + 4, y + 2, 170, 25}, preview_progress(), usage, modal_previews, true,
                    tr("layout.see_full_images_thumbnails_and_pixel_memory_usage"));
             end = x - gap;
-        } else if (width >= 318) {
+        } else if (width >= chrome::workspace.mini_status) {
             capsule(end - 36, end);
             icon(232, 0, {end - 34, y + 1, 32, 27}, Glyph::Info, tr("previews.preview_cache"), usage, modal_previews,
                  true, 17);
@@ -971,7 +988,8 @@ void App::layout() {
         }
 #ifndef RETAS_MOBILE
         for (auto& entry : plugins.contributions()) {
-            if (entry.slot != "star.workspace.statusbar" || entry.command.empty() || end - x < 170)
+            if (entry.slot != "star.workspace.statusbar" || (entry.command.empty() && entry.kind != "button") ||
+                end - x < 170)
                 continue;
             button(dynamic_id++, 0, {x, y + 2, 102, 25}, entry.title, [this, entry] { sdk_command(entry); });
             x += 106;

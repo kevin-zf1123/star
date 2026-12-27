@@ -62,6 +62,7 @@ struct App::ProviderPreview {
     std::chrono::steady_clock::time_point renew{};
 };
 void App::sdk_unload(uint64_t activation) {
+    sdk_drop_preferences(activation);
     if (sdk_contact &&
         std::ranges::any_of(sdk_contact->stages, [&](auto& stage) { return stage.activation == activation; }))
         cancel();

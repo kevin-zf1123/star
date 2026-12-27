@@ -90,6 +90,19 @@ final class RSUITests: XCTestCase {
         return element
     }
 
+    private func revealCommand(_ control: Control) -> XCUIElement {
+        let button = item(control)
+        let next = app.buttons["Next commands"].firstMatch
+        for _ in 0..<6 {
+            if button.exists && button.isHittable && button.frame.width >= 24 { break }
+            guard next.exists && next.isEnabled else { break }
+            next.tap()
+        }
+        let visible = ready(control)
+        XCTAssertTrue(visible.isHittable)
+        return visible
+    }
+
     private func menu() {
         ready(.paper).tap(withNumberOfTaps: 1, numberOfTouches: 4)
         ready(.project)
@@ -113,9 +126,9 @@ final class RSUITests: XCTestCase {
         let developer = app.buttons["Developer"].firstMatch
         try XCTSkipUnless(developer.waitForExistence(timeout: 4), "Requires a developer build of STAR")
         developer.tap()
-        // The context rows are painted by spiderUI within a single popup.
-        developer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-            .withOffset(CGVector(dx: 0, dy: 16)).tap()
+        let pressure = app.buttons["Pen pressure IR"].firstMatch
+        XCTAssertTrue(pressure.waitForExistence(timeout: 4))
+        pressure.tap()
         let enabled = app.buttons["Pressure IR on"].firstMatch
         XCTAssertTrue(enabled.waitForExistence(timeout: 4))
         let pad = app.descendants(matching: .any)["Test pad · Last 6 s"].firstMatch
@@ -175,7 +188,7 @@ final class RSUITests: XCTestCase {
         ready(.compactExit).tap()
         XCTAssertTrue(item(.compactExit).waitForNonExistence(timeout: 5))
         compare("Normal with side panels")
-        ready(.settings).tap()
+        revealCommand(.settings).tap()
         ready(.display).tap()
         ready(.lockCanvasOrientation).tap()
         ready(.thisSession).tap()
@@ -197,7 +210,7 @@ final class RSUITests: XCTestCase {
         orb.tap()
         XCTAssertTrue(orb.waitForNonExistence(timeout: 5))
         ready(.paper)
-        ready(.settings).tap()
+        revealCommand(.settings).tap()
         ready(.display).tap()
         let lock = ready(.lockCanvasOrientation)
         XCTAssertFalse(lock.isSelected)
@@ -670,24 +683,22 @@ final class RSUITests: XCTestCase {
         ready(.compactExit).tap()
         ready(.paper)
 
-        // The popover rows are drawn by the scene. Measure from the Edit
-        // button so a different title inset doesn't change the tap location.
-        func edit(_ y: CGFloat) {
-            let button = app.buttons["Edit"].firstMatch
-            button.tap()
-            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
-                .withOffset(CGVector(dx: 0, dy: y)).tap()
+        func edit(_ title: String) {
+            app.buttons["Edit"].firstMatch.tap()
+            let row = app.buttons[title].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 4))
+            row.tap()
         }
         ready(.undo, enabled: false)
-        edit(373) // Select all
+        edit("Select all")
         ready(.undo)
-        edit(135) // Copy
+        edit("Copy")
         ready(.undo).tap()
         ready(.undo, enabled: false)
         for cel in ["A5.dga", "A4.dga"] {
             app.buttons[cel].firstMatch.tap()
             ready(.undo, enabled: false)
-            edit(165) // Paste as new layer or plane
+            edit("Paste as new layer or plane")
             ready(.undo).tap()
             ready(.undo, enabled: false)
             ready(.redo).tap()
@@ -741,8 +752,9 @@ final class RSUITests: XCTestCase {
         ready(.closeCommandBar).tap()
         let edit = app.buttons["Edit"].firstMatch
         edit.tap()
-        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-            .withOffset(CGVector(dx: 0, dy: 373)).tap()
+        let selectAll = app.buttons["Select all"].firstMatch
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 4))
+        selectAll.tap()
         ready(.customizeSelection).tap()
         ready(.commandColor).tap()
         ready(.commandRemove)
@@ -768,12 +780,7 @@ final class RSUITests: XCTestCase {
                 ready(.layerProperties).tap()
                 ready(.layerName).tap()
             } else {
-                let button = item(.keyboardSettings)
-                if !button.exists || !button.isHittable {
-                    ready(.customizeBar).coordinate(withNormalizedOffset: CGVector(dx: -2.4, dy: 0.5))
-                        .press(forDuration: 0.05, thenDragTo: ready(.customizeBar).coordinate(withNormalizedOffset: CGVector(dx: -7, dy: 0.5)))
-                }
-                ready(.keyboardSettings).tap()
+                revealCommand(.keyboardSettings).tap()
                 ready(.commandSearch).tap()
             }
             let edit = ready(rename ? .layerName : .commandQuery)
@@ -1029,20 +1036,18 @@ final class RSUITests: XCTestCase {
         app.launchArguments = ["--compact", "--language", "en", "--settings", "", "--demo"]
         app.launch()
         menu()
-        // The popup is drawn inside the scene. Its first entry starts at
-        // the bottom edge of the invoking button on this landscape tablet.
-        func firstItem(_ button: XCUIElement) {
-            let row = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-                .withOffset(CGVector(dx: 0, dy: 15))
+        func choose(_ button: XCUIElement, _ title: String) {
             button.tap()
+            let row = app.buttons[title].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 4))
             row.tap()
         }
-        firstItem(ready(.export))
+        choose(ready(.export), "JPEG…")
         XCTAssertEqual(ready(.stillFormat).value as? String, "JPEG")
         ready(.cancelStill).tap()
         let filters = app.buttons.matching(NSPredicate(format: "label == %@", "Filter")).firstMatch
         XCTAssertTrue(filters.waitForExistence(timeout: 5))
-        firstItem(filters)
+        choose(filters, "Layer filters…")
         ready(.cancelFilters).tap()
         ready(.paper)
     }

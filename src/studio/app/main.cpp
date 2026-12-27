@@ -431,8 +431,20 @@ int start(std::span<const std::string> args) {
     if (o.check_playback && !o.project.empty() && !o.project.has_parent_path())
         o.project = fs::path(std::getenv("HOME")) / "tmp" / o.project;
 #endif
-    if (!o.activate.empty() && o.plugins.empty())
-        throw std::invalid_argument("Specify --plugins for extension activation");
+#if defined(__APPLE__) && !defined(RETAS_MOBILE)
+    // Resolve next to the running bundle, including renamed and relocated apps.
+    // Discovery never enables a module or writes into a signed bundle.
+    if (o.plugins.empty()) {
+        const auto macos = o.worker.parent_path();
+        const auto contents = macos.parent_path();
+        const auto bundle = contents.parent_path();
+        if (macos.filename() == "MacOS" && contents.filename() == "Contents" && bundle.extension() == ".app") {
+            auto folder = bundle.parent_path() / "plugins";
+            o.plugins = std::move(folder);
+            o.discovered_plugins = true;
+        }
+    }
+#endif
     if (o.demo && !o.project.empty())
         throw std::invalid_argument("Select either the demo or an existing cut");
     if (!o.capture.empty() && (o.capture.extension() != ".ppm" || fs::exists(o.capture)))

@@ -541,13 +541,18 @@ struct Exercise {
             click(scene, id, {ui::Input::Action});
             layout();
         };
-        press(ModalStart + 2);
+        press(ModalStart);
+        press(PluginManagerEnable);
+        require(!app.trust_request && !app.plugins.entries().front().active, "draft enabled a plugin");
+        press(PluginManagerApply);
+        press(327);
         require(app.trust_request && !app.plugins.entries().front().active &&
                     app.trust_request->mode == PluginMode::SeparateProcess,
                 "ABI 2 skipped review or escalated trust");
         press(326);
         require(!app.plugins.entries().front().active, "back activated a plugin");
-        press(ModalStart + 2);
+        press(PluginManagerApply);
+        press(327);
         press(327);
         require(app.plugins.entries().front().active &&
                     app.plugins.entries().front().mode == PluginMode::SeparateProcess,

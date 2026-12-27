@@ -285,6 +285,13 @@ void App::import_reference_folder(ui::Id view, fs::path path, std::shared_ptr<vo
 void App::drop_file(ui::DroppedFile file) {
     if (file.accepted_at != Clock::time_point{} && file.accepted_at < drop_target_since)
         return;
+#ifndef RETAS_MOBILE
+    if (modal_plugins) {
+        if (!dialog && !trust_request && file.phase == ui::DroppedFile::Phase::File)
+            sdk_manager_drop(std::move(file));
+        return;
+    }
+#endif
     if (image_chooser) {
         chooser_drop(std::move(file));
         return;

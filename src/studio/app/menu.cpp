@@ -105,11 +105,9 @@ std::vector<ui::MenuItem> App::menu_contents() {
     add("FILE_REVERT", tr("key_manager.revert"), saved && drawing->modified());
     add("FILE_LAYERREVERT", tr("key_manager.revert_layer"), saved && drawing->data.current_layer >= 0);
     add("STUDIO_SAVE_ALL", tr("key_manager.save_all_changes"), ready);
-    if (!home.visible)
-        menu.back().children.push_back(recording_menu());
+    menu.back().children.push_back(recording_menu());
     divider();
-    if (!home.visible)
-        menu.back().children.push_back(export_menu(ready));
+    menu.back().children.push_back(export_menu(ready && !home.visible));
 #ifndef RETAS_MOBILE
     for (auto& item : plugins.contributions()) {
         if (item.kind != "format" && item.kind != "codec" && item.kind != "export")
@@ -181,11 +179,12 @@ std::vector<ui::MenuItem> App::menu_contents() {
     add("EDIT_PREFERENCE", tr("key_manager.settings"));
     menu.back().children.back().role = ui::MenuRole::Settings;
     add("STUDIO_CONFIG_BACKUPS", tr("backup.title"));
-    if (!temporary_settings.empty())
-        add("STUDIO_SESSION_SETTINGS", tr("settings.session") + " (" + std::to_string(temporary_settings.size()) + ")");
-    if (!home.visible)
-        menu.push_back(filter_menu(ready && drawing && !grid && !motion && drawing->data.current_layer >= 0 &&
-                                   can_filter(std::size_t(drawing->data.current_layer), filter_group())));
+    if (!temporary_settings.empty() || home.visible)
+        add("STUDIO_SESSION_SETTINGS", tr("settings.session") + " (" + std::to_string(temporary_settings.size()) + ")",
+            !temporary_settings.empty());
+    menu.push_back(filter_menu(!home.visible && ready && drawing && !grid && !motion &&
+                               drawing->data.current_layer >= 0 &&
+                               can_filter(std::size_t(drawing->data.current_layer), filter_group())));
     heading("key_manager.drawing");
     add("CEL_PREVCEL", tr("key_manager.previous_cel"));
     add("CEL_NEXTCEL", tr("key_manager.next_cel"));
@@ -359,8 +358,8 @@ std::vector<ui::MenuItem> App::menu_contents() {
     add("STUDIO_BATCH_LINES", tr("batch.lines"));
     add("STUDIO_REPLACE", tr("reference.replace"), bool(project.active_id()) && ready);
     divider();
-    add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
 #ifndef RETAS_MOBILE
+    add("EDIT_PLUGIN_MANAGER", tr("dialogs.extensions"));
     if (!plugins.contributions("panel").empty())
         add("SHOW/extension", tr("layout.extension_controls"));
     for (auto& item : plugins.contributions()) {
@@ -382,29 +381,23 @@ std::vector<ui::MenuItem> App::menu_contents() {
         add("SHOW/pressure-ir", tr("ir.title"), true, monitor && panels.shown(monitor));
     }
     if (home.visible) {
-        menu.resize(2);
-        for (auto& group : menu) {
-            std::erase_if(group.children, [this](const ui::MenuItem& item) {
-                const auto& k = item.action;
-                if (k == "STUDIO_FILES" || (file_view.standalone && (k == "EDIT_UNDO" || k == "EDIT_REDO")))
-                    return false;
-                return !k.empty() && k != "STUDIO_HOME" && k != "FILE_NEW_CUTFOLDER" && k != "FILE_NEW_CEL" &&
-                       k != "STUDIO_NEW_CLIPBOARD" && k != "FILE_OPEN_CUTFOLDER" && k != "STUDIO_EXAMPLE" &&
-                       k != "FILE_OPEN_CEL" && k != "FILE_QUIT" && k != "EDIT_PREFERENCE" && k != "STUDIO_SHORTCUTS" &&
-                       k != "STUDIO_MODIFIERS" && k != "STUDIO_PRESSURE" && k != "STUDIO_TILT" &&
-                       k != "STUDIO_BRUSHES" && k != "STUDIO_TOOL_IO" && k != "STUDIO_SESSION_SETTINGS" &&
-                       k != "STUDIO_CONFIG_BACKUPS";
-            });
-            // Removing workspace-only commands can leave several adjacent
-            // dividers. Reserve one row only between two visible sections.
-            auto& items = group.children;
-            for (auto it = items.begin(); it != items.end();) {
-                if (it->title.empty() && (it == items.begin() || it + 1 == items.end() || (it + 1)->title.empty()))
-                    it = items.erase(it);
-                else
-                    ++it;
-            }
-        }
+        // Preserve the workspace's menu hierarchy and shortcut labels even when
+        // the active drawing is parked behind Home. A submenu with no available
+        // actions stays in place in the disabled state.
+        auto lock = [this](auto&& visit, ui::MenuItem& entry) -> bool {
+            if (entry.title.empty())
+                return false;
+            if (!entry.children.empty()) {
+                bool any = false;
+                for (auto& child : entry.children)
+                    any |= visit(visit, child);
+                entry.enabled &= any;
+            } else
+                entry.enabled &= home_command(entry.action);
+            return entry.enabled;
+        };
+        for (auto& group : menu)
+            lock(lock, group);
     }
     return menu;
 }
@@ -435,6 +428,7 @@ void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
         const auto id = dynamic_id++;
         ui::Widget w{id, 0, ui::Kind::Button, {x, safe.y + 1, width - 2, 27}, 13, group.title};
         w.plain = true;
+        w.enabled = group.enabled;
         w.monochrome_ink = true;
         w.on_event = [this, items = std::move(group.children)](auto&, ui::Id id, const ui::Event& event) {
             if (event.type == ui::Input::Action)
@@ -444,7 +438,33 @@ void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
         x += width;
     }
 }
+bool App::home_command(std::string_view name) const {
+    if (!home.visible)
+        return true;
+    if (name.starts_with("RECENT/"))
+        return true;
+    if (file_view.standalone && (name == "EDIT_UNDO" || name == "EDIT_REDO" || name == "EDIT_UNDOANDREDO"))
+        return true;
+    if (name == "STUDIO_HOME")
+        return project_serial || file_view.standalone;
+    if (name == "STUDIO_SESSION_SETTINGS")
+        return !temporary_settings.empty();
+    constexpr std::string_view global[] = {
+        "FILE_QUIT",           "FILE_NEW_CEL",          "FILE_NEW_CUTFOLDER",
+        "FILE_OPEN_CEL",       "FILE_OPEN_CUTFOLDER",   "STUDIO_NEW_CLIPBOARD",
+        "STUDIO_FILES",        "STUDIO_EXAMPLE",        "EDIT_PREFERENCE",
+        "EDIT_SHORTCUT",       "STUDIO_SHORTCUTS",      "STUDIO_MODIFIERS",
+        "STUDIO_PRESSURE",     "STUDIO_TILT",           "STUDIO_BRUSHES",
+        "STUDIO_TOOL_IO",      "STUDIO_CONFIG_BACKUPS",
+#ifndef RETAS_MOBILE
+        "EDIT_PLUGIN_MANAGER",
+#endif
+    };
+    return std::ranges::find(global, name) != std::end(global);
+}
 void App::menu_action(std::string_view name) {
+    if (!home_command(name))
+        return;
     if (save_after_contact(name))
         return;
     if (releasing()) {

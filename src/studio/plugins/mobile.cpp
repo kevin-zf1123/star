@@ -9,6 +9,14 @@ Plugins::~Plugins() = default;
 void Plugins::scan(const std::filesystem::path&) {
     throw std::logic_error("Desktop plug-ins require a desktop host");
 }
+void Plugins::configure(const PluginPreferences&) {
+}
+const std::filesystem::path& Plugins::directory() const {
+    return executable();
+}
+void Plugins::apply(const std::filesystem::path&, std::span<const PluginInfo>, const std::function<void()>&) {
+    throw std::logic_error("Desktop plug-ins require a desktop host");
+}
 std::vector<PluginInfo> Plugins::entries() const {
     return {};
 }

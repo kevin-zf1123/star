@@ -1,4 +1,6 @@
 #include "protocol.hpp"
+#include "preferences.hpp"
+#include "catalog.hpp"
 #include "../strict_json.hpp"
 #include <algorithm>
 #include <array>
@@ -129,6 +131,11 @@ void ui(Contribution& c, const Json& f, unsigned mask) {
         require(!c.slot.empty(), "Missing widget slot");
         return;
     }
+    if (c.kind == "button" && f.contains("settingsPanel")) {
+        require(!c.slot.empty() && !c.replace && !f.contains("command") && !f.contains("args"),
+                "A settings button needs one additive slot and no command");
+        return;
+    }
     c.command = identifier(f.at("command"));
     if (c.kind == "toolbar" && c.slot.empty())
         c.slot = "star.panel.tools";
@@ -249,27 +256,17 @@ void manifest(PluginInfo& info, const Json& data) {
     info.abi = unsigned(number(data.at("abi"), STAR_ABI_V2, 1));
     info.capabilities = grants(data.at("capabilities"));
     info.manifest = data.dump();
+    info.details = package_details(data);
     if (info.abi == RETAS_ABI_V1) {
         require(!(info.capabilities & ~7u), "Unsupported ABI 1 capability");
         return;
     }
-    fields(data, {"abi", "id", "title", "version", "library", "capabilities", "contributes", "requires"});
+    fields(data, {"abi", "id", "title", "version", "library", "capabilities", "contributes", "requires", "settings",
+                  "author", "authors", "tags", "conflicts", "description", "installHint", "platforms"});
+    if (data.contains("settings"))
+        info.preferences = preference_schema(data.at("settings"), info.capabilities);
     require(identifier(data.at("id")) != "star", "Reserved plugin ID");
     string(data.at("title"), 256);
-    if (data.contains("version"))
-        number(data.at("version"), UINT32_MAX, 1);
-    if (data.contains("requires")) {
-        const auto& deps = data.at("requires");
-        require(deps.is_array() && deps.size() <= 128, "Invalid dependencies");
-        for (const auto& d : deps) {
-            fields(d, {"plugin", "id", "version", "optional"});
-            require(identifier(d.at("plugin")) != info.id, "Self dependency");
-            identifier(d.at("id"));
-            number(d.at("version"), UINT32_MAX, 1);
-            if (d.contains("optional"))
-                boolean(d.at("optional"));
-        }
-    }
     const auto& entries = data.at("contributes");
     require(entries.is_array() && !entries.empty() && entries.size() <= 512, "Invalid contribution count");
     std::set<std::string> ids, overrides;
@@ -308,8 +305,18 @@ void manifest(PluginInfo& info, const Json& data) {
                                                          {"timeline.changed", STAR_TIMELINE_READ},
                                                          {"job.finished", STAR_JOBS},
                                                          {"project.focus", STAR_EVENTS},
-                                                         {"document.checkpoint", STAR_DOCUMENT_READ}};
+                                                         {"document.checkpoint", STAR_DOCUMENT_READ},
+                                                         {"settings.changed", RETAS_UI}};
+            if (c.topic == "settings.changed")
+                require(bool(info.preferences), "Missing settings declaration");
             require(topics.contains(c.topic) && (info.capabilities & topics.at(c.topic)), "Missing topic or grant");
+        }
+        if (f.contains("settingsPanel")) {
+            auto page = identifier(f.at("settingsPanel"));
+            require(
+                c.kind == "button" && info.preferences &&
+                    std::ranges::any_of(info.preferences->panels, [&](auto& panel) { return panel.at("id") == page; }),
+                "Unknown settings page or unsupported control");
         }
         if (c.grant == RETAS_UI)
             ui(c, f, info.capabilities);
@@ -337,26 +344,6 @@ void manifest(PluginInfo& info, const Json& data) {
         if (!c.slot.empty())
             require(std::ranges::find(native, c.slot) != native.end() || local(c.slot, "panel"), "Unknown UI slot");
     }
-}
-void dependencies(const PluginInfo& info, std::span<const Contribution> active) {
-    if (info.abi != STAR_ABI_V2)
-        return;
-    auto m = parse(info.manifest);
-    if (m.contains("requires"))
-        for (const auto& d : m.at("requires")) {
-            if (d.value("optional", false))
-                continue;
-            require(std::ranges::any_of(active,
-                                        [&](const Contribution& c) {
-                                            return c.kind == "service" && c.published && d.at("plugin") == c.plugin &&
-                                                   d.at("id") == c.id && d.at("version") == c.version;
-                                        }),
-                    "Required service not active");
-        }
-    for (const auto& c : info.contributions)
-        if (c.replace)
-            require(std::ranges::none_of(active, [&](auto& other) { return other.replace && other.slot == c.slot; }),
-                    "Slot already replaced");
 }
 Json arguments(const Contribution& c, Json input) {
     require(input.is_object(), "Arguments must be an object");

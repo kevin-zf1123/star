@@ -350,6 +350,39 @@ void Comparison::preferences(const App& app, bool separate_groups) {
         if (root == "application" || root == "backupFolder" || root == "modifierScope" ||
             root == "savedMinimumLineWidth")
             continue;
+        if (root == "pluginSettings") {
+            // A plugin's version and its values form one record. Restore it
+            // independently, preserving absent modules and unrelated preferences.
+            const auto& source = left.preferences.at(root);
+            std::set<std::string> ids;
+            for (const auto& [id, _] : value.items())
+                ids.insert(id);
+            for (const auto& [id, _] : source.items())
+                ids.insert(id);
+            for (const auto& id : ids) {
+                const auto a = source.value(id, Json(nullptr)), b = value.value(id, Json(nullptr));
+                auto summary = [](const Json& row) {
+                    if (row.is_null())
+                        return tr("backup.absent");
+                    auto text = row.dump();
+                    if (text.size() <= 256)
+                        return text;
+                    size_t end = 253;
+                    while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80)
+                        --end;
+                    return text.substr(0, end) + "…";
+                };
+                add({Area::Environment, Kind::Environment, tr("sdk.preferences"), id, summary(a), summary(b), a != b},
+                    {[id](Values& to, const Values& from) {
+                        auto& prefs = from.preferences.at("pluginSettings");
+                        if (prefs.contains(id))
+                            to.preferences["pluginSettings"][id] = prefs.at(id);
+                        else
+                            to.preferences.at("pluginSettings").erase(id);
+                    }});
+            }
+            continue;
+        }
         const auto area = area_of(root, root);
         if (separate_groups && area == Area::ToolOptions)
             continue;

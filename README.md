@@ -6,7 +6,7 @@ STAR is a C++23 workspace for drawing, painting and timing animation. Choose **F
 
 [Studio guide](docs/studio.md) · [工作台指南](docs/zh/studio.zh.md) · [Architecture](docs/architecture.md) · [中文架构](docs/zh/architecture.zh.md) · [Extension SDK](sdk/README.md) · [Documentation](docs/README.md) · [文档索引](docs/zh/README.zh.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
 
-[Workspace design](docs/workspace-design.md) · [工作区设计](docs/zh/workspace-design.zh.md) · [Spider and effects](docs/spider-effects.md) · [单张与滤镜](docs/zh/spider-effects.zh.md) · [Export targets](docs/exports.md) · [导出](docs/zh/exports.zh.md)
+[Interface design](docs/interface.md) · [界面设计](docs/zh/interface.zh.md) · [Workspace design](docs/workspace-design.md) · [工作区设计](docs/zh/workspace-design.zh.md) · [Spider and effects](docs/spider-effects.md) · [单张与滤镜](docs/zh/spider-effects.zh.md) · [Export targets](docs/exports.md) · [导出](docs/zh/exports.zh.md)
 
 ## Get the source
 
@@ -27,6 +27,8 @@ ctest --test-dir build/core -R '^paintman_document_history_contracts$' --output-
 
 ## Build and run Studio
 
+The workbench uses spiderUI 0.9. Both the dependency script and direct CMake builds can prepare it from the pinned submodule and the [UI patch](tools/ci/spiderui-design.patch) in a private build directory. A matching installed package or an explicit `STAR_SPIDERUI_SOURCE_DIR` also works. The [interface guide](docs/interface.md) covers these paths.
+
 The [build script](tools/ci/build.py) downloads the [pinned dependencies](tools/ci/sources.json), checks their SHA-256 digests and builds an SDK per target. Use Python 3.12, CMake, Ninja, curl and glslang. Apple builds also use spirv-cross and librsvg. The [desktop workflow](.github/workflows/ci.yml) lists the development packages for Ubuntu. On Linux set `CC=clang-18` and `CXX=clang++-18` in the environment. On Windows set `CC=clang-cl` and `CXX=clang-cl` in the developer shell.
 
 ```sh
@@ -40,7 +42,7 @@ The desktop workflow compiles the shared SPIR-V shaders once. Linux x64, Windows
 
 ### Use a prebuilt SDK
 
-The Studio preset uses spiderUI 0.8.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. Supply the WebP CMake package with the `WebP::webp` and `WebP::libwebpmux` targets for still and animated output. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
+The Studio preset uses spiderUI 0.9.x with SDL3 3.4. Use a 64-bit desktop target and install nlohmann_json and Python 3 with the `msgpack` package for the [translation compiler](tools/compile_catalogs.py). Install libpng and libjpeg for PNG and JPEG input. Supply the WebP CMake package with the `WebP::webp` and `WebP::libwebpmux` targets for still and animated output. The [backend configuration](cmake/Backends.cmake) enables these codecs as a pair. The [Studio build](cmake/Studio.cmake) uses the MiniZip sources from zlib for ZIP-based `.star` projects.
 
 ```sh
 export STUDIO_SDK_PREFIX=/absolute/path/to/installed/sdk
@@ -48,6 +50,8 @@ cmake --preset studio
 cmake --build --preset studio
 build/studio/STAR --demo
 ```
+
+On macOS, copy the extracted `star` folder into `/Applications` or another location. Keep `STAR.app` and `plugins/` next to one another when moving or updating the installation. Personal settings stay under `~/Library/Application Support/STAR/`. See [plugin installation and backups](docs/reference/preferences.md#manage-desktop-plugins).
 
 On macOS, open `build/studio/STAR.app` for the development launcher. It includes the render worker and the extension host and uses the build machine's runtime libraries. On Windows use a 64-bit developer shell, set `STUDIO_SDK_PREFIX` to the SDK prefix and make the target runtime DLLs available. On Linux select an SDL video driver supported by the current session. The [Studio guide](docs/studio.md) covers files, input, project checks and extensions.
 
@@ -80,7 +84,7 @@ python3 tools/ci/build.py ipados --team "$APPLE_TEAM_ID"
 
 On a Mac with an arm64 build and static SDL3, PNG and JPEG libraries, [package_studio.py](tools/macos/package_studio.py) assembles a local ad hoc signed app. It requires `rsvg-convert`, `iconutil`, the matching dependency licenses and a new output path. Use `python3 tools/macos/package_studio.py --help` for the inputs. The optional input preset travels inside the signed bundle. Keep personal settings out of a public build.
 
-To build for iPad, select an SDK prefix containing spiderUI 0.8, SDL3 and WebP built for the destination. Use an iOS build of the image codecs. Keep device and simulator libraries in different prefixes. The Xcode generator accepts a development team at build time. The optional `RETAS_STUDIO_INPUT_PRESET` and `RETAS_STUDIO_BRUSH_PRESET` cache variables accept a local input JSON and a brush library in MessagePack. The app icon is compiled when `rsvg-convert` is available.
+To build for iPad, select an SDK prefix containing spiderUI 0.9, SDL3 and WebP built for the destination. Use an iOS build of the image codecs. Keep device and simulator libraries in different prefixes. The Xcode generator accepts a development team at build time. The optional `RETAS_STUDIO_INPUT_PRESET` and `RETAS_STUDIO_BRUSH_PRESET` cache variables accept a local input JSON and a brush library in MessagePack. The app icon is compiled when `rsvg-convert` is available.
 
 ```sh
 cmake -S . -B build/ipad -G Xcode -DCMAKE_SYSTEM_NAME=iOS \

@@ -91,7 +91,7 @@ void App::performance_controls(ui::Rect box) {
     }
     const auto width = (box.w - 52) / 2;
     const auto base = box.h - 64;
-    put({20121, Dlg, ui::Kind::Group, {8, 54, box.w - 16, base - 54}});
+    put({20121, SettingsBody, ui::Kind::Group, {8, 54, box.w - 16, base - 54}});
     const auto& limits = frames->limits();
     const std::array<std::uint64_t, 4> current{limits.film, limits.exposures, limits.thumbnails, 0};
     const char* titles[]{"cache.film", "cache.frames", "cache.thumbs", "cache.lookahead"};

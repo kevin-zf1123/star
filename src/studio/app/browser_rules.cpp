@@ -282,7 +282,7 @@ void App::browser_settings(ui::Rect viewport) {
     auto& draft = *browser_editor;
     const float w = std::min(viewport.w - 18, 464.f), h = std::min(viewport.h - 18, 514.f);
     ui::Widget dialog{Dlg, 0, ui::Kind::Modal, {(viewport.w - w) / 2, (viewport.h - h) / 2, w, h}, 32};
-    dialog.radius = 14;
+    dialog.radius = ui::design::radius.dialog;
     auto close = [this] {
         browser_editor.reset();
         rebuild = true;

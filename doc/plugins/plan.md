@@ -21,6 +21,8 @@ Provide checked queries, typed command descriptors, execution, event reads and p
 
 Exercise a layer inspector that edits two properties in one undo step. Attempt an invalid second edit and verify both originals remain. Test insufficient grants, navigation away and back during a job, locks, selection and generation races, undo, redo and switching drawings during a draft. Disable the replacement and verify native controls return. Run the same command in an action and through the headless interface where applicable.
 
+Use [declarative settings](../../sdk/settings.md) for a pressure curve, an audio packet size and a remote outbox. Switch pages, search, edit a conditional control, restore one plugin's configuration and cancel. Check that a failed native validation or disk write publishes no draft. Verify that valid edits reach both isolated and trusted callbacks once and that existing jobs and streams keep their snapshots.
+
 ## 3. Input, drawing and interactive providers
 
 Connect [ToolRecipe](../../include/retas/studio/process.hpp), ordered samples and the [gesture queue](../../src/studio/project/stroke_queue.cpp) to configurable input, processor, ruler and output providers. Provide a native terminal stroke, brush and path adapters, temporary overlays and cancellation. Keep capture and final publication on the editor side.
@@ -45,18 +47,23 @@ Bind versioned state to stable owners. Integrate a Spider fallback, dependency d
 
 Save a provider-owned object, reopen without the module, render its fallback, save again, reinstall and recover the source and parameters. Verify other extensions survive. Test incompatible versions, a dependency cycle, a missing provider, an abandoned job and repeated enable/disable.
 
+Import a single ZIP, a multi-file drop and a nested collection. Check required and optional version ranges, conflict recovery, linked activation, filtering and the complete review list. Cancel during approval and verify that no package or approval changed. Upgrade, downgrade, uninstall and restore one plugin and a complete set. Verify original ZIP bytes, settings and enabled states independently. Test a damaged package, a second writer and a failed activation. Restart with the same profile, then change a grant, mode or installation directory and verify that consent is requested again. Move the macOS application and its sibling `plugins/` together.
+
 ## Behavior tests
 
 | Scope | Executable or script |
 | --- | --- |
 | Native activation, grants, drawing operations, history, objects and checkpoint delivery | [star_sdk_contracts](../../tests/studio/sdk.cpp) |
 | Real window, gesture cancellation, failed helpers, command forms, native production controls and cut switching | [star_sdk_desktop](../../tests/studio/sdk_desktop.cpp) |
+| Plugin preference pages, draft isolation, validation, session scope and restore | [star_sdk_preferences](../../tests/studio/sdk_preferences.cpp) |
+| Window controls, multi-file import, drag and drop, authorization and selective restore | [star_sdk_manager](../../tests/studio/sdk_manager.cpp) |
+| Dependency selection, bounded archives, original packages, directory locking and rollback | [star_sdk_packages](../../tests/studio/sdk_packages.cpp) |
 | Operators, streams, timing providers and service dependencies | [star_sdk_providers](../../tests/studio/sdk_providers.cpp) |
 | JSON-RPC, 高级律表 scenarios, conditional ATS publication, reconnection, stable storage and export | [star_sdk_peer](../../tests/studio/sdk_peer.py) |
 | Independent local repository, replay, fork, merge and restore | [star_sdk_remote](../../tests/studio/sdk_remote.py) |
 
 ## Integration boundaries
 
-The SDK supplies contracts for external hardware, tablet transforms, brush materials, color transforms, print, video and audio codecs, scanners, font and asset catalogs, remote storage, review workflows, model inference, collaboration and business systems. Each adapter owns its device SDK, model, remote protocol, licensed codec or company policy. Host tests use deterministic local providers. Third-party application interoperability, a platform-specific runtime sandbox, dedicated Rust/Lua/JavaScript packages and vendor hardware certification require separate validation. No automatic network publication, installer or marketplace is part of enabling an extension.
+The SDK supplies contracts for external hardware, tablet transforms, brush materials, color transforms, print, video and audio codecs, scanners, font and asset catalogs, remote storage, review workflows, model inference, collaboration and business systems. Each adapter owns its device SDK, model, remote protocol, licensed codec or company policy. Host tests use deterministic local providers. Third-party application interoperability, a platform-specific runtime sandbox, dedicated Rust/Lua/JavaScript packages and vendor hardware certification require separate validation. The manager installs local packages. Distribution through a remote service or marketplace remains outside the host.
 
 Use focused SDK, production, document, timeline, file and desktop behavior tests at their respective gates. Verify the new headers from an installed prefix and exercise both isolated and trusted calls. Run checks on available platforms and distinguish them from untested targets. A public interface change updates the English contract and its Chinese mirror in the same change.

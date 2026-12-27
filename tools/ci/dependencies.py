@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = json.loads(Path(__file__).with_name("sources.json").read_text(encoding="utf-8"))
-UI = ROOT / "external/spiderUI"
+UI = Path(os.environ.get("STAR_SPIDERUI_SOURCE_DIR") or ROOT / "external/spiderUI").expanduser().resolve()
 
 
 def run(*args, **kwargs):
@@ -58,6 +58,40 @@ def fetch(name, directory):
             raise ValueError(f"Invalid source tree for {name}")
         folders[0].rename(destination)
     return destination
+
+
+def studio_ui(directory):
+    """Prepare the UI sources without changing a checked-out submodule."""
+    def ready(root):
+        return all((root / "include/spiderui" / name).is_file() for name in ("design.hpp", "motion.hpp"))
+
+    if ready(UI):
+        return UI
+    if os.getenv("STAR_SPIDERUI_SOURCE_DIR"):
+        raise ValueError("STAR_SPIDERUI_SOURCE_DIR needs a spiderUI 0.9 checkout")
+    if not (UI / "CMakeLists.txt").is_file():
+        raise ValueError("Initialize external/spiderUI or select a spiderUI 0.9 checkout")
+    patch = Path(__file__).with_name("spiderui-design.patch").resolve()
+    directory = directory.resolve()
+    directory.mkdir(exist_ok=True, parents=True)
+    target = directory / "spiderUI-design"
+    # Keep changed source files newer than their objects without forcing a
+    # complete UI rebuild on every reconfigure. This also works in source ZIPs.
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        tree = Path(temporary) / "ui"
+        shutil.copytree(UI, tree, ignore=shutil.ignore_patterns(".git", "build", "build-*", ".DS_Store"))
+        subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=tree, check=True,
+                       env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
+        if not ready(tree):
+            raise ValueError("Incomplete spiderUI 0.9 sources")
+        for file in tree.rglob("*"):
+            if not file.is_file():
+                continue
+            dest = target / file.relative_to(tree)
+            if not dest.is_file() or file.read_bytes() != dest.read_bytes():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, dest)
+    return target
 
 
 def adapted_sdl(source, directory, adapter):
@@ -146,6 +180,7 @@ class SDK:
 
     def prepare(self):
         self.build.mkdir(parents=True, exist_ok=True)
+        ui_source = studio_ui(self.sources)
         # CI keeps dependencies inside its build directory. Local mobile
         # builds can reuse a separate installation and cache for each target.
         names = ["sdl", "zlib", "libpng", "libjpeg-turbo", "json", "webp"]
@@ -163,7 +198,7 @@ class SDK:
             simulated = self.deps / ("simulated-" + self.sdl.name)
             if not simulated.exists():
                 simulated.parent.mkdir(parents=True, exist_ok=True)
-                run(sys.executable, UI / "tools/prepare_simulator_sdl.py", self.sdl, simulated)
+                run(sys.executable, ui_source / "tools/prepare_simulator_sdl.py", self.sdl, simulated)
             self.sdl = simulated
         shared_sdl = self.windows or self.android
         wayland = not self.mobile and not self.windows and not self.apple
@@ -237,7 +272,7 @@ class SDK:
             self.libs += [f"-DSTAR_EXPOSURE_SPIRV={self.shaders}/exposure.comp.spv",
                           f"-DSTAR_WARP_SPIRV={self.shaders}/warp.comp.spv",
                           f"-DSTAR_EFFECTS_SPIRV_DIR={self.shaders}"]
-        self.install("spiderUI", UI, *ui_flags)
+        self.install("spiderUI", ui_source, *ui_flags)
         self.libs += [f"-DspiderUI_DIR={self.prefix}/lib/cmake/spiderUI"]
         self.notices = self.build / "notices"
         self.notices.mkdir(exist_ok=True)
@@ -264,3 +299,9 @@ class SDK:
             + ("STAR adapts SDL window drag notifications on Wayland.\n" if wayland else "")
             + ("STAR adapts SDL pen input to retain sample history and timestamps.\n" if shared_sdl or self.ios else ""),
             encoding="utf-8")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--spiderui-source":
+        raise SystemExit("usage: dependencies.py --spiderui-source BUILD_DIRECTORY")
+    print(studio_ui(Path(sys.argv[2])).as_posix())

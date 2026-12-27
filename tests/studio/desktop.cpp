@@ -311,7 +311,15 @@ struct Exercise {
             require(app.modal_plugins, "extension manager did not open");
             break;
         case 18:
-            click(ModalStart + 2);
+            click(ModalStart);
+            app.layout();
+            click(PluginManagerEnable);
+            app.layout();
+            click(PluginManagerApply);
+            app.layout();
+            click(327);
+            app.layout();
+            click(327);
             break;
         case 19:
             require(app.plugins.controls().size() == 4, "enable extension");
@@ -331,7 +339,11 @@ struct Exercise {
             click(551);
             break;
         case 22:
-            click(ModalStart + 2);
+            click(PluginManagerEnable);
+            app.layout();
+            click(PluginManagerApply);
+            app.layout();
+            click(327);
             break;
         case 23:
             require(app.plugins.controls().empty(), "extension unload");

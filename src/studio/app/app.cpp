@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "retas/native_preference_host.hpp"
 #include "app.hpp"
+#include "plugin_store.hpp"
 #include "../project/labels.hpp"
 #include <algorithm>
 #include <cmath>
@@ -194,17 +195,9 @@ App::App(Options o)
         panels.layout.move_timeline(true);
     if (auto id = panels.layout.first(Panel::Timing))
         vertical = panels.layout.panels.at(id).vertical;
-    if (!opts.plugins.empty()) {
-        plugins.scan(opts.plugins);
-        if (!opts.activate.empty()) {
-            auto entries = plugins.entries();
-            auto found = std::ranges::find(entries, opts.activate, &PluginInfo::id);
-            if (found == entries.end())
-                throw std::invalid_argument("Unknown plugin");
-            plugins.enable(opts.activate, found->abi == RETAS_ABI_V1 ? 7u : opts.plugin_grants,
-                           opts.trusted_plugin ? PluginMode::TrustedInProcess : PluginMode::SeparateProcess);
-        }
-    }
+#ifndef RETAS_MOBILE
+    sdk_start_plugins();
+#endif
 }
 void App::initialize_window(ui::Window& win) {
     window = &win;
@@ -329,6 +322,12 @@ void App::initialize_window(ui::Window& win) {
         }
         // The window routes modal keystrokes directly to the scene, even
         // when no editor control has focus after a layout change.
+#ifndef RETAS_MOBILE
+        if (modal_plugins && !modal_controls && extension_manager && extension_manager->key(*this, event))
+            return true;
+        if (modal_settings && sdk_settings_tab && sdk_preferences_key(event))
+            return true;
+#endif
         if (shortcuts_open && key_capture(event))
             return true;
         // The platform gives modals directly to Scene, bypassing the canvas
@@ -573,6 +572,9 @@ void App::load(Project incoming, bool recent_position) {
     modal_settings = modal_plugins = modal_controls = modal_report = modal_assignment = modal_mapping = false;
     candidate.reset();
     trust_request.reset();
+#ifndef RETAS_MOBILE
+    extension_manager.reset();
+#endif
     modal_references = modal_previews = false;
     reference_start = 0;
     guides.clear();
@@ -908,6 +910,10 @@ std::string App::pen_summary_csv() const {
 }
 
 void App::idle() {
+#ifndef RETAS_MOBILE
+    if (extension_manager)
+        sdk_manager_update();
+#endif
     // Publish completed pen work before polling galleries, thumbnails,
     // movies or file scans. An idle pass with no new ink still services
     // those queues, as does a release with deferred actions.

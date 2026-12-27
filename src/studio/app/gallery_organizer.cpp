@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -293,16 +294,16 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
     shelves.erase(view);
     if (!state.albums_open || region.h < 130 || region.w < 124)
         return;
-    constexpr float row = 29;
+    constexpr float row = chrome::gallery.album_row;
     Rect tree = region;
-    if (region.w >= 364) {
-        tree.w = std::min(210.f, region.w * .36f);
-        region.x += tree.w + 6;
-        region.w -= tree.w + 6;
+    if (region.w >= chrome::gallery.side_threshold) {
+        tree.w = std::min(chrome::gallery.max_sidebar, region.w * .36f);
+        region.x += tree.w + chrome::gallery.gap;
+        region.w -= tree.w + chrome::gallery.gap;
     } else {
         tree.h = std::min(141.f, std::max(65.f, region.h * .29f));
-        region.y += tree.h + 6;
-        region.h -= tree.h + 6;
+        region.y += tree.h + chrome::gallery.gap;
+        region.h -= tree.h + chrome::gallery.gap;
     }
     put({BrowserShelfHost, PanelScroll, Kind::Group, tree});
     const auto host = *panels.control(view, BrowserShelfHost);
@@ -329,13 +330,13 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
             const auto ink = selected ? c.on_accent : c.ink;
             if (selected || target)
                 p.control(b, selected ? c.accent : c.hover, 5, true, c.accent, target ? 2 : 0);
-            auto x = b.x + std::min(.32f * r.w, branch.level * 12.f);
+            auto x = b.x + std::min(.32f * r.w, branch.level * chrome::gallery.indent);
             if (branch.children)
                 glyph(p, {x, b.y, 17, b.h}, branch.collapsed ? Glyph::Forward : Glyph::Down, ink, 11);
             glyph(p, {x + 17, b.y, 18, b.h}, branch.key.empty() ? Glyph::Photo : Glyph::Folder, ink, 15);
             const auto room = std::max(1.f, b.x + b.w - x - 37);
             const float count = room > 82 ? 34.f : 0.f;
-            p.text({x + 37, b.y, room - count, b.h}, branch.title, ink, 12);
+            p.text({x + 37, b.y, room - count, b.h}, branch.title, ink, ui::design::type.caption.size);
             if (count)
                 p.text({b.x + b.w - count - 1, b.y, count, b.h}, std::to_string(branch.count),
                        selected ? ink : c.secondary, 11, ui::Align::Right);
@@ -427,7 +428,7 @@ void App::gallery_shelf(Id view, Rect& region, std::vector<BrowserImages::AlbumR
         if (e.type != Up)
             return;
         clear();
-        if (hit.children && pos.x - r.x < std::min(.32f * r.w, hit.level * 12.f) + 20) {
+        if (hit.children && pos.x - r.x < std::min(.32f * r.w, hit.level * chrome::gallery.indent) + 20) {
             if (!v.collapsed.erase(hit.key))
                 v.collapsed.insert(hit.key);
             rebuild = true;

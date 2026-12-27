@@ -38,16 +38,20 @@ Arcs geometry(const App& app, ui::Id view) {
     auto& desk = app.panels.layout;
     const auto it = app.liquid.satellites.find(view);
     const auto count = it == app.liquid.satellites.end() ? app.orb_children(view).size() : it->second.size();
-    for (auto box : satellite_bounds(app.liquid.free, app.displayed_orb(view), count, pose.direction, &desk, &app.liquid)) {
+    for (auto box :
+         satellite_bounds(app.liquid.free, app.displayed_orb(view), count, pose.direction, &desk, &app.liquid, view)) {
         const auto d = std::hypot(box.x + box.w * .5f - pose.anchor.x, box.y + box.h * .5f - pose.anchor.y);
         arcs.radius = std::max(arcs.radius, d + box.w * .5f);
     }
     for (auto& [id, orb] : app.panels.layout.orbs) {
         if (id == view || id == desk.standard_pager || app.liquid.tucked(id))
             continue;
-        auto other = orb_point(app.liquid.safe, orb);
+        auto peer = app.liquid.poses.find(id);
+        if (orb.pager() || peer == app.liquid.poses.end())
+            continue;
+        auto other = peer->second.anchor;
         auto distance = std::hypot(other.x - pose.anchor.x, other.y - pose.anchor.y);
-        float clearance = orb.radius + 20;
+        float clearance = drop_reach(peer->second, {pose.anchor.x - other.x, pose.anchor.y - other.y}) + 20;
         auto delta = std::abs(arcs.angle(other));
         if (delta > arcs.spread(0) + std::atan2(clearance, std::max(1.f, distance)))
             continue;

@@ -38,7 +38,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("build", type=Path)
-    cli.add_argument("output", type=Path, help="New .app directory")
+    cli.add_argument("output", type=Path, help="New distribution folder with STAR.app and plugins/, or a .app path")
     cli.add_argument("--brushes", type=Path, help="Private Studio brush library for this bundle")
     cli.add_argument("--input", type=Path, help="Optional portable input preset")
     cli.add_argument("--sdk", type=Path, required=True)
@@ -47,12 +47,14 @@ def main():
     cli.add_argument("--notices", type=Path, help="Additional notices for libraries used by this build")
     args = cli.parse_args()
     dest = args.output.absolute()
-    if dest.exists() or dest.suffix != ".app":
-        cli.error("Choose a new .app destination")
+    distribution = dest.suffix != ".app"
+    if dest.exists() or dest.is_symlink():
+        cli.error("Choose a new destination")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
-        work = Path(folder)
-        stage = work / dest.name
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temporary:
+        work = Path(temporary)
+        product = work / dest.name
+        stage = product / "STAR.app" if distribution else product
         bundle = stage / "Contents"
         binaries = bundle / "MacOS"
         binaries.mkdir(parents=True)
@@ -106,7 +108,9 @@ def main():
             "See Licenses for component notices.\n", encoding="utf-8")
         run("codesign", "--force", "--sign", "-", "--timestamp=none", stage)
         run("codesign", "--verify", "--deep", "--strict", "--verbose=2", stage)
-        stage.rename(dest)
+        if distribution:
+            (product / "plugins").mkdir()
+        product.rename(dest)
         print(dest)
 
 

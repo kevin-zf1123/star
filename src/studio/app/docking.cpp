@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -12,7 +13,7 @@ using ui::Widget;
 using Box = ui::Rect;
 namespace {
 constexpr auto document = ui::DockLayout::document;
-constexpr float title_height = 28;
+constexpr float title_height = chrome::workspace.title_height;
 void title_glyph(ui::Painter& p, Box tab, Panel kind, ui::Color ink) {
     // A rolled title has a shorter tab, but shares the open tab's leading
     // inset, optical centre and drawing size at every backing scale.
@@ -620,7 +621,7 @@ void App::drag_preview(ui::Point p) {
         g.proposed_edge = g.edge;
         g.proposed_since = now;
     }
-    if (now - g.proposed_since < std::chrono::milliseconds(220)) {
+    if (now - g.proposed_since < chrome::workspace.dock_dwell) {
         g.target = g.before = 0;
         g.waiting = true;
         g.preview = free;
@@ -734,7 +735,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
         panels.building = active;
         const auto root = dynamic_id++;
         Widget rail{root, 0, Kind::Panel, r, z};
-        rail.radius = 10;
+        rail.radius = ui::design::radius.panel;
         rail.translucent = preferences_.placement != GlassPlacement::Off;
         rail.tip = tr("docking.move_floating_group");
         const bool hidden = node.fold == DockFold::Hidden;
@@ -779,7 +780,7 @@ void App::panel_rail(const ui::DockCell& cell, int z) {
     }
     const auto parent = dynamic_id++;
     Widget w{parent, 0, Kind::Panel, r, z};
-    w.radius = 10;
+    w.radius = ui::design::radius.panel;
     w.translucent = preferences_.placement == GlassPlacement::Panels;
     w.glass_on_background = !cell.floating;
     put(w);
@@ -829,7 +830,7 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
     pane.translucent = preferences_.placement == GlassPlacement::Panels ||
                        (cell.floating && preferences_.placement != GlassPlacement::Off);
     pane.glass_on_background = !cell.floating;
-    pane.radius = 11;
+    pane.radius = ui::design::radius.panel;
     put(pane);
     float width = b.w;
     float title = commands ? 0 : title_height;
@@ -840,7 +841,7 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
         Widget w{id, root, Kind::Button, pos};
         w.plain = true;
         w.translucent = pane.translucent;
-        w.radius = 10;
+        w.radius = ui::design::radius.panel;
         w.selected = on && node.tabs.size() > 1;
         std::string label = panel_type(kind).title();
         w.tip = label + keys.hint("docking.drag_to_dock_right_click_for_layout_options");
@@ -854,16 +855,14 @@ void App::dock_panel(const ui::DockCell& cell, int z) {
                     title_glyph(p, r, kind, ink);
                 return;
             }
-            float estimate = 0;
-            for (auto ch : label)
-                if ((static_cast<unsigned char>(ch) & 0xc0) != 0x80)
-                    estimate += (static_cast<unsigned char>(ch) < 128 ? 6.4f : 12.f);
-            const bool useIcon = r.w >= estimate + 28.f;
-            const float font = estimate > r.w - 8 ? std::max(10.f, 12 * (r.w - 8) / estimate) : 12.f;
+            const auto face = ui::design::type.caption;
+            const float estimate = ui::design::label_width(label, face.size);
+            const bool useIcon = r.w >= estimate + title_height;
             if (useIcon)
                 title_glyph(p, r, kind, ink);
-            float dx = useIcon ? 25 : 5;
-            p.text({r.x + dx, r.y, r.w - dx - 2, r.h}, label, ink, font);
+            const float dx = useIcon ? 25 : ui::design::space.tight;
+            const float width = r.w - dx - ui::design::space.micro;
+            p.text({r.x + dx, r.y, width, r.h}, ui::design::ellipsize(label, width, face.size), ink, face.size);
         };
         dock_handle(std::move(w), Grip::Tab, member, cell.node, cell.floating);
         panels.tab_handles[member] = *panels.control(view, id);
@@ -1046,21 +1045,22 @@ void App::dock_workspace(Box host) {
             }
         }
     };
-    if (!hide_panels && host.w < 1100)
+    if (!hide_panels && host.w < chrome::workspace.wheel)
         auto_fold(Panel::Wheel, DockFold::Icons);
-    if (!hide_panels && host.w < 928)
+    if (!hide_panels && host.w < chrome::workspace.subview)
         auto_fold(Panel::Subview, DockFold::Icons);
-    if (!hide_panels && host.w < 730)
+    if (!hide_panels && host.w < chrome::workspace.layers)
         auto_fold(Panel::Layers, DockFold::Icons);
-    if (!hide_panels && host.h < 535)
+    if (!hide_panels && host.h < chrome::workspace.film_height)
         auto_fold(Panel::Filmstrip, DockFold::Icons);
-    if (!hide_panels && host.h < 430)
+    if (!hide_panels && host.h < chrome::workspace.timing_height)
         auto_fold(Panel::Timing, DockFold::Icons);
     if (motion && !motion_timeline)
         for (auto& [id, v] : u.layout.panels)
             if (v.kind == Panel::Timing && dock.stack(id))
                 dock.fold(dock.stack(id), DockFold::Hidden);
     ui::DockMetrics metrics;
+    metrics.handle = chrome::controls.scroll_hit;
     const auto folders = std::ranges::count_if(project.stage().nodes, [](auto& node) { return node.group(); });
     const auto media_rows = std::min<std::size_t>(5, media_lane_count() + (folders ? std::size_t(2 + folders) : 0));
     metrics.minimum = [&](Id id) {

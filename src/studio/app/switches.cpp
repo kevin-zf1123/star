@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -25,7 +26,7 @@ auto obtain(LiquidUI& ui, Id owner, Id key, Id widget, std::size_t count, std::s
 Color label_color(const ui::Palette& theme, float weight, bool enabled) {
     const auto a = theme.ink, b = theme.on_accent;
     return {std::lerp(a.r, b.r, weight), std::lerp(a.g, b.g, weight), std::lerp(a.b, b.b, weight),
-            enabled ? 1.f : .36f};
+            enabled ? 1.f : ui::design::interaction.disabled_alpha};
 }
 }  // namespace
 
@@ -51,9 +52,10 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
     const auto panel = panels.building;
     // The rail has a predictable travel distance even in a wide inspector.
     // Keep task names next to the switch and expose icon names to VoiceOver.
-    const float rail = std::min(bounds.w, 52.f);
+    const float rail = std::min(bounds.w, chrome::workspace.switch_width);
     if (!mark && !thumb_icons && !label.empty() && bounds.w >= rail + 38) {
-        this->label(dynamic_id++, parent, {bounds.x, bounds.y, bounds.w - rail - 6, bounds.h}, label, 12);
+        this->label(dynamic_id++, parent, {bounds.x, bounds.y, bounds.w - rail - ui::design::space.small, bounds.h},
+                    label, ui::design::type.caption.size);
         bounds.x += bounds.w - rail;
     } else
         bounds.x += (bounds.w - rail) * .5f;
@@ -77,7 +79,9 @@ void App::glass_toggle(Id id, Id parent, Rect bounds, std::string label, bool va
                       !mark && !thumb_icons);
         if (thumb_icons) {
             const auto area = control.geometry(box).thumb;
-            auto ink = Color::rgb(0x171b24, enabled ? 1.f : .45f);
+            auto ink = ui::design::colors(ui::Theme::Light).base.ink;
+            if (!enabled)
+                ink.a = ui::design::interaction.disabled_alpha;
             if (control.expansion() > .6f && control.position() < .5f && colors.background.r < .5f)
                 ink = colors.ink;
             const auto icon = (*thumb_icons)[control.position() >= .5f];
@@ -161,7 +165,8 @@ void App::switch_row(Id key, Id parent, Rect bounds, std::vector<SwitchChoice> o
             if (option.icon)
                 glyph(p, cell, *option.icon, ink, std::min(17.f, cell.h - 7.f));
             else
-                p.text(cell, option.name, ink, step < 49 ? 11 : 12, ui::Align::Center);
+                p.text(cell, option.name, ink, step < 49 ? ui::design::type.micro.size : ui::design::type.caption.size,
+                       ui::Align::Center);
         }
     };
     put(std::move(row));

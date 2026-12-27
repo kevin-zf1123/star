@@ -190,7 +190,7 @@ void App::shelf_creation_modal(Rect area) {
     };
     Widget panel{
         Dlg, 0, Kind::Modal, {area.x + (area.w - width) / 2, area.y + (area.h - height) / 2, width, height}, 80};
-    panel.radius = 14;
+    panel.radius = ui::design::radius.dialog;
     settings_modal(std::move(panel), 39200, close);
     const auto& box = draft->destination;
     const auto title = toolbox_title(toolbox_id(box.owner, box.name));

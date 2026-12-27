@@ -1,8 +1,8 @@
 # STAR desktop SDK
 
-[中文](README.zh.md) · [Methods and payloads](operations.md) · [Providers](providers.md) · [Remote tasks](remote.md) · [C ABI](include/retas/star.h) · [C++ wrapper](include/retas/star.hpp) · [Python client](python/star_sdk.py)
+[中文](README.zh.md) · [Methods and payloads](operations.md) · [Providers](providers.md) · [Settings and packages](settings.md) · [Remote tasks](remote.md) · [C ABI](include/retas/star.h) · [C++ wrapper](include/retas/star.hpp) · [Python client](python/star_sdk.py)
 
-An installed extension is a native library and a UTF-8 manifest in a directory chosen by the user. STAR also accepts local calls from a separate application when the user starts a listener. Both paths operate on the same focused cut. The headless program `star_sdk_host` opens one cut for automation.
+Install a ZIP in **Plugin Manager** or select a directory containing a native library and its UTF-8 manifest. On macOS the default `plugins/` directory is beside the running app bundle. Personal preferences stay in the user's STAR profile. STAR also accepts local calls from a separate application when the user starts a listener. Both paths operate on the same focused cut. The headless program `star_sdk_host` opens one cut for automation.
 
 ## Build the examples
 
@@ -26,7 +26,7 @@ If dependencies are installed elsewhere, add their prefixes to `CMAKE_PREFIX_PAT
 | `providers` | [Drawing review](examples/pipeline.cpp) | Enable Drawing lab first. Browse ink colors, locate blank exposures and validate suggested commands. |
 | `providers` | [Remote drawing tasks](examples/remote.cpp) | Bind an asset to a personal branch and queue checkpoint files for a separate transfer service. |
 
-Check a directory without loading code. In the desktop extension manager choose the directory, review the requested grants and enable the module in its own process. Open the extension panel to select a contributed panel. Registered commands are available through the menu, shortcut editor and automatic actions.
+Check a directory without loading code. In **Plugin Manager**, choose **Plugin folder** to select a directory of loose modules. Select a row, click **Enable** and choose **Apply changes > Apply**. Approve the requested grants. The editor starts the module in a separate process by default and remembers the approval for unchanged code, grants, manifest, execution mode and folder selection. Open the extension panel to select a contributed panel. Registered commands are available through the menu, shortcut editor and automatic actions.
 
 ```sh
 star_sdk_host --plugins build/client/providers --check
@@ -34,6 +34,8 @@ STAR --demo --plugins build/client/providers
 ```
 
 For explicit startup activation pass `--enable-plugin studio.sample.workbench` and `--plugin-grants ui,commands,document.read,document.write,production.read,events,tools,filters,formats,services,jobs,storage`. A saved enablement flag alone cannot grant an ABI 2 module more authority. `--trusted-plugin` requests in-process loading for the current activation. Either mode runs native code under the same OS account. A separate process isolates a crash but provides no file or network sandbox. Install code only from trusted sources.
+
+Open **Settings > Plugins** or double-click an enabled plugin with preferences in **Plugin Manager**. The [declaration guide](settings.md) describes pages, typed choices, conditional controls, installation, dependencies and consent. See [Drawing lab](examples/workbench.json.in), [Streaming media](examples/media.json.in) and [Remote drawing tasks](examples/remote.json.in) for working declarations. Use `star_sdk_host --settings /absolute/path/to/settings.json` to test saved values in a batch invocation.
 
 ### Start a C module
 
@@ -103,7 +105,7 @@ Interactive calls share the editor's latency budget. The helper allows 400 ms fo
 
 ## ABI 1
 
-[The original header](include/retas/plugin.h) and [manifest](examples/pen-guide.json.in) use `retas_plugin_load`. Scan direct children ending in `.retas-plugin.json`. Each ID is unique. Libraries are regular files beside their manifests. The loader rejects path components and symlinks. A failed scan retains the active catalog. A successful scan unloads it. Missing helpers never trigger in-process fallback.
+[The original header](include/retas/plugin.h) and [manifest](examples/pen-guide.json.in) use `retas_plugin_load`. The catalog scans loose `*.retas-plugin.json` files and managed `*.star-plugin` directories. Each ID is unique. Libraries are regular files beside their manifests. The loader rejects path components and symlinks. A failed scan retains the active catalog. A successful scan unloads it. Missing helpers never trigger in-process fallback.
 
 - With `ui`, register buttons, sliders and dropdowns during load. Use unique nonzero IDs. The host copies labels, tips and menu strings. Slider limits are finite and increasing. Dropdown indices start at zero.
 - With `commands`, request previous, next, undo, redo, pen, eraser or bucket from an activation.

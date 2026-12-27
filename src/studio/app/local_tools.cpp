@@ -126,7 +126,7 @@ void App::local_tools(ui::Rect screen) {
             import_local_tool(view->chosen);
     };
     Widget dialog{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 32};
-    dialog.radius = 14;
+    dialog.radius = ui::design::radius.dialog;
     dialog.on_event = [close, apply](auto&, Id, const Event& e) {
         if (e.type == Input::Dismiss || (e.type == Input::KeyDown && e.key == Key::Escape))
             close();
@@ -166,7 +166,7 @@ void App::local_tools(ui::Rect screen) {
         auto path = [&](const std::string& hint, const std::string& current, bool manual) {
             const auto text = manual && !current.empty() ? current : hint;
             Widget row{dynamic_id++, Dlg, Kind::Label, {14, top, w - 28, 19}, 0, text};
-            row.font_size = 11;
+            row.font_size = ui::design::type.micro.size;
             row.tip = manual ? hint : current;
             put(std::move(row));
             top += 19;

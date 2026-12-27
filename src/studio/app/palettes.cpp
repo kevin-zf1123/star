@@ -275,7 +275,7 @@ void App::light_tint_dialog(Box viewport) {
     // Keep paper and ink at their actual brightness while judging a tint.
     modal.plain = true;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
-    modal.radius = 16;
+    modal.radius = ui::design::radius.dialog;
     modal.on_event = [close](auto&, Id, const ui::Event& event) {
         if (event.type == ui::Input::Dismiss)
             close();
@@ -739,7 +739,7 @@ void App::color_channels(Box b) {
         put(std::move(slider));
         Widget input{
             base + 4, PanelScroll, Kind::TextField, {w - 57, y + 1, 39, height - 2}, 0, channel_text(current[i])};
-        input.radius = 5;
+        input.radius = ui::design::radius.row;
         input.font_size = 10.5f;
         input.on_event = [this, model, i](auto& s, Id id, const auto& e) {
             if (!s.contains(id))

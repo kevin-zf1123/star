@@ -1,9 +1,30 @@
 #include "session.hpp"
 #include "bridge.hpp"
+#include "catalog.hpp"
 #include <algorithm>
 #include <array>
 
 namespace retas::studio::sdk {
+namespace {
+// A declared optional dependency leaves its consumer usable even when its
+// provider is absent. Calls must still respect the consumer's release range.
+bool available(Plugins& plugins, const PluginCaller& caller, const Contribution& offered) {
+    if (!caller.activation || caller.activation == offered.activation || offered.kind != "service")
+        return true;
+    auto entries = plugins.entries();
+    auto from = std::ranges::find(entries, caller.activation, &PluginInfo::activation);
+    if (from == entries.end())
+        return false;
+    for (auto& requirement : from->details->requirements) {
+        if (requirement.plugin != offered.plugin || (!requirement.service.empty() && requirement.service != offered.id))
+            continue;
+        auto target = std::ranges::find(entries, offered.activation, &PluginInfo::activation);
+        if (target == entries.end() || !requirement.accepts(*target))
+            return false;
+    }
+    return true;
+}
+}  // namespace
 Contribution lookup(View& view, const PluginCaller& caller, const Json& ref, std::string_view kind) {
     require(view.plugins, "No native plugin manager", STAR_UNSUPPORTED);
     auto plugin = identifier(ref.at("plugin")), id = identifier(ref.at("id"));
@@ -14,6 +35,8 @@ Contribution lookup(View& view, const PluginCaller& caller, const Json& ref, std
             require(item.published || caller.activation == item.activation, "Private contribution", RETAS_DENIED);
             require(item.kind != "event" && item.grant != RETAS_UI, "Reserved host callback", RETAS_DENIED);
             grant(caller, item.grant);
+            require(available(*view.plugins, caller, item), "Service outside the declared dependency range",
+                    STAR_UNSUPPORTED);
             return item;
         }
     throw Error(STAR_UNSUPPORTED, "Provider or version unavailable");
@@ -102,6 +125,8 @@ star::Result Session::State::extension(View& v, const PluginCaller& caller, cons
         if (v.plugins)
             for (auto& item : v.plugins->contributions(kind)) {
                 if (!caller.has(item.grant) || (!item.published && item.activation != caller.activation))
+                    continue;
+                if (!available(*v.plugins, caller, item))
                     continue;
                 auto desc = parse(item.descriptor);
                 desc["plugin"] = item.plugin;

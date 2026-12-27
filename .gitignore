@@ -106,6 +106,7 @@
 !tools/ci/sdl-pen.patch
 !tools/ci/sdl-pencil.patch
 !tools/ci/sdl-wayland.patch
+!tools/ci/spiderui-design.patch
 !tools/ci/sdl-pen-batch.h
 !tools/android/AndroidManifest.xml
 !tools/android/*.java
@@ -188,4 +189,6 @@ CMakeUserPresets.json
 !sdk/operations*.md
 !sdk/providers*.md
 !sdk/remote*.md
+!sdk/settings*.md
+!sdk/settings.schema.json
 /sdk/build/

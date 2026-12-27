@@ -2,7 +2,7 @@
 
 [English](../README.md)
 
-[构建与运行](../../README.md) · [工作台指南](studio.zh.md) · [命令行](command-line.zh.md) · [扩展 SDK](../../sdk/README.md) · [验证指南](verification.zh.md)
+[构建与运行](../../README.md) · [工作台指南](studio.zh.md) · [命令行](command-line.zh.md) · [扩展 SDK](../../sdk/README.md) · [验证指南](verification.zh.md) · [界面设计](interface.zh.md)
 
 ## 从这里开始
 

@@ -1039,7 +1039,7 @@ void App::key_manager(Id parent, Box b) {
     const float actions = b.w >= 440 ? 134.f : 108.f;
     const float w = b.w - actions - 14;
     Widget rows{keyList, parent, Kind::Panel, {4, 4, w, b.h - 84}};
-    rows.radius = 5;
+    rows.radius = ui::design::radius.row;
     put(rows);
     std::set<std::string> parents;
     if (tool_category(e.category))
@@ -1065,7 +1065,7 @@ void App::key_manager(Id parent, Box b) {
                 Widget head{dynamic_id++, keyList, Kind::Button, {1, cursor, w - 12, rowHeight - 1}};
                 head.plain = true;
                 head.accessible_name = group;
-                head.radius = 5;
+                head.radius = ui::design::radius.row;
                 head.paint = [this, group, collapsed](auto& p, Box r) {
                     auto c = ui::palette(scene().theme());
                     p.box(r, c.elevated, 4);
@@ -1109,7 +1109,7 @@ void App::key_manager(Id parent, Box b) {
         Widget row{id, keyList, Kind::Button, {1, y, w - 12, rowHeight - 1}};
         row.plain = true;
         row.selected = i == e.chosen;
-        row.radius = 4;
+        row.radius = ui::design::radius.item;
         auto text = tools ? tool_label(p, binding, path) : title(p, binding);
         auto key = binding.key ? p.describe(binding.key, binding.modifiers) : std::string{};
         row.tip = text + "   " + key;
@@ -1635,7 +1635,7 @@ void App::shortcut_panel(Box screen) {
     auto& e = *key_editor;
     float w = std::min(752.f, screen.w - 20), h = std::min(530.f, screen.h - 20);
     Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 30};
-    modal.radius = 16;
+    modal.radius = ui::design::radius.dialog;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     settings_modal(std::move(modal), SettingsClose, [this] { exit_bindings(); }, {w - 45, 5, 32, 32});
     const float rail = w < 570 ? 84 : 103;

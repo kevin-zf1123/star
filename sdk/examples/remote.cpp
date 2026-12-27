@@ -22,6 +22,7 @@ struct Binding {
     uint64_t generation{}, observed{}, epoch{}, serial{}, observed_seq{};
     Clock::time_point due{};
     bool dirty{};
+    fs::path outbox;
 };
 struct Capture {
     Key key;
@@ -64,29 +65,43 @@ Json acknowledgement(const fs::path& root, const Binding& b) {
 }
 struct Remote {
     star::Host host;
-    fs::path root;
+    std::string fallback;
     std::mutex mutex;
     std::condition_variable wake;
     std::map<Key, Binding> bindings;
     std::map<std::string, Capture> captures;
     bool stop{};
+    std::chrono::seconds idle_delay{30};
     uint64_t next_binding{};
     std::thread idle;
     std::string error;
     explicit Remote(const star_host_v2& t) : host(t) {
         const auto* outbox = std::getenv("STAR_REMOTE_OUTBOX");
-        if (outbox && *outbox) {
+        if (outbox)
+            fallback = outbox;
+    }
+    fs::path destination_for(const std::string& setting) const {
+        const auto& path = setting.empty() ? fallback : setting;
+        if (path.empty())
+            return {};
 #if defined(__cpp_char8_t)
-            auto p = reinterpret_cast<const char8_t*>(outbox);
-            root = fs::absolute(fs::path(p));
+        fs::path result(reinterpret_cast<const char8_t*>(path.c_str()));
 #else
-            root = fs::absolute(fs::u8path(outbox));
+        fs::path result = fs::u8path(path);
 #endif
-            fs::create_directories(root);
-            if (!fs::is_directory(fs::symlink_status(root)))
-                throw std::runtime_error("Invalid outbox");
-            idle = std::thread([this] { timer(); });
+        if (setting.empty()) {
+            result = fs::absolute(result);
+            fs::create_directories(result);
         }
+        if (!result.is_absolute() || !fs::is_directory(fs::symlink_status(result)))
+            throw std::runtime_error("Choose an existing outbox directory");
+        return result;
+    }
+    void arm(Binding& binding) {
+        if (!idle_delay.count() || binding.dirty || binding.latest.empty() || binding.latest == binding.last_commit)
+            binding.due = {};
+        else
+            binding.due = Clock::now() + idle_delay;
     }
     ~Remote() {
         {
@@ -103,7 +118,7 @@ struct Remote {
         // The consumer must durably acknowledge the checkpoint before moving a
         // branch. A compare-and-swap failure leaves the queued request intact.
         auto id = b.latest;
-        publish(root / id, "commit",
+        publish(b.outbox / id, "commit",
                 {{"asset", b.asset},
                  {"branch", b.branch},
                  {"expect", b.base},
@@ -136,7 +151,7 @@ struct Remote {
     void save(const Json& in, const star_packet_v2& packet) {
         const Key key{in.at("session").get<std::string>(), in.at("drawing").get<uint64_t>()};
         auto found = bindings.find(key);
-        if (root.empty() || (in.at("phase") == "begin" && found == bindings.end()))
+        if (in.at("phase") == "begin" && found == bindings.end())
             return;
         auto id = in.at("id").get<std::string>();
         if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos)
@@ -161,7 +176,7 @@ struct Remote {
         // asynchronous encoder's first chunk. Only the old binding may receive it.
         if (!captures.count(id))
             return;
-        auto dir = root / id;
+        auto dir = captures.at(id).binding.outbox / id;
         if (in.at("offset") == 0) {
             if (!fs::create_directory(dir))
                 throw std::runtime_error("Checkpoint already exists");
@@ -195,7 +210,7 @@ struct Remote {
             current.latest = id;
             current.generation = in.at("generation").get<uint64_t>();
             current.dirty = current.observed != current.generation;
-            current.due = current.dirty ? Clock::time_point{} : Clock::now() + 30s;
+            arm(current);
             wake.notify_one();
         }
         captures.erase(id);
@@ -203,6 +218,19 @@ struct Remote {
     Json run(const Json& request, const star_packet_v2& packet) {
         auto id = request.at("id").get<std::string>();
         auto& in = request.at("input");
+        const auto& prefs = request.at("settings").at("values");
+        if (id == "configure") {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto delay =
+                std::chrono::seconds(prefs.at("automatic").get<bool>() ? prefs.at("idleSeconds").get<int>() : 0);
+            if (delay != idle_delay) {
+                idle_delay = delay;
+                for (auto& pair : bindings)
+                    arm(pair.second);
+                wake.notify_one();
+            }
+            return Json::object();
+        }
         if (id == "save" || id == "activity") {
             std::lock_guard<std::mutex> lock(mutex);
             if (id == "save")
@@ -239,15 +267,21 @@ struct Remote {
             bindings.erase(key);
             return {{"bound", false}, {"message", "Drawing disconnected"}};
         }
-        if (root.empty())
-            return {{"message", "Set STAR_REMOTE_OUTBOX before starting STAR"}};
         if (id == "bind") {
             auto asset = in.at("asset").get<std::string>(), branch = in.at("branch").get<std::string>(),
                  base = in.at("base").get<std::string>();
             if (asset.empty() || branch.empty() || base.empty() || branch == "main" || asset.size() > 256 ||
                 branch.size() > 256 || base.size() > 256)
                 throw std::runtime_error("Choose a personal branch and a base");
+            auto destination = destination_for(prefs.at("outbox").get<std::string>());
+            if (destination.empty())
+                return {{"bound", false}, {"message", "Choose an outbox in plugin preferences"}};
+            if (!idle.joinable())
+                idle = std::thread([this] { timer(); });
+            idle_delay =
+                std::chrono::seconds(prefs.at("automatic").get<bool>() ? prefs.at("idleSeconds").get<int>() : 0);
             bindings[key] = {asset, branch, base};
+            bindings[key].outbox = std::move(destination);
             bindings[key].epoch = ++next_binding;
         }
         auto it = bindings.find(key);
@@ -280,7 +314,7 @@ struct Remote {
         }
         if (id == "commit")
             commit(b, false);
-        auto receipt = acknowledgement(root, b);
+        auto receipt = acknowledgement(b.outbox, b);
         const std::string state = receipt.is_object() ? receipt.at("state").get<std::string>() : "";
         return {{"bound", true},
                 {"receipt", receipt},

@@ -1,0 +1,4691 @@
+diff --git a/.gitignore b/.gitignore
+index e170d6f..109a69e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -51,6 +51,7 @@
+ !docs/**/
+ !docs/**/*.md
+ !docs/**/*.png
++!docs/design/spiderui.tokens.json
+
+ # Local installations, generated files and personal settings.
+ build/
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 04afa62..aab2b73 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,14 +1,15 @@
+ cmake_minimum_required(VERSION 3.25)
+-project(spiderUI VERSION 0.8.0 LANGUAGES CXX)
++project(spiderUI VERSION 0.9.0 LANGUAGES CXX)
+ include(GNUInstallDirs)
+ include(CMakePackageConfigHelpers)
+ option(SPIDERUI_EXAMPLES "Build the component gallery" OFF)
+ option(SPIDERUI_TESTS "Build behavior tests" OFF)
++option(SPIDERUI_EXPORT_TOKENS "Build the design token JSON exporter" OFF)
+ find_package(SDL3 3.4 CONFIG REQUIRED)
+ if(MSVC)
+   add_compile_options(/utf-8)
+ endif()
+-add_library(spiderui STATIC src/catalog.cpp src/dock.cpp src/floating.cpp src/geometry.cpp src/control_glass.cpp src/optics.cpp src/scene.cpp src/gpu.cpp src/window.cpp src/window_controls.cpp src/placement.cpp src/panel_window.cpp src/alpha_panel.cpp src/desktop_overlay.cpp)
++add_library(spiderui STATIC src/motion.cpp src/design.cpp src/catalog.cpp src/dock.cpp src/floating.cpp src/geometry.cpp src/control_glass.cpp src/optics.cpp src/scene.cpp src/gpu.cpp src/window.cpp src/window_controls.cpp src/placement.cpp src/panel_window.cpp src/alpha_panel.cpp src/desktop_overlay.cpp)
+ add_library(spiderUI::spiderUI ALIAS spiderui)
+ set_target_properties(spiderui PROPERTIES EXPORT_NAME spiderUI EXPORT_NO_SYSTEM ON POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF)
+ target_compile_features(spiderui PUBLIC cxx_std_20)
+@@ -67,6 +68,11 @@ else()
+   target_compile_options(spiderui PRIVATE -Wall -Wextra -Wpedantic)
+ endif()
+ include(cmake/Shaders.cmake)
++if(SPIDERUI_EXPORT_TOKENS)
++  find_package(nlohmann_json 3.11 CONFIG REQUIRED)
++  add_executable(spiderui_tokens examples/export_tokens.cpp)
++  target_link_libraries(spiderui_tokens PRIVATE spiderUI::spiderUI nlohmann_json::nlohmann_json)
++endif()
+ if(SPIDERUI_EXAMPLES)
+   add_executable(spiderui_gallery examples/gallery.cpp)
+   target_link_libraries(spiderui_gallery PRIVATE spiderUI::spiderUI)
+@@ -77,7 +83,7 @@ if(SPIDERUI_EXAMPLES)
+ endif()
+ if(SPIDERUI_TESTS)
+   enable_testing()
+-  foreach(name catalog dock scene optics gpu pen floating switch placement)
++  foreach(name design motion catalog dock scene optics gpu pen floating switch placement)
+     add_executable(spiderui_${name}_tests tests/${name}.cpp)
+     target_link_libraries(spiderui_${name}_tests PRIVATE spiderUI::spiderUI)
+     add_test(NAME spiderui_${name} COMMAND spiderui_${name}_tests)
+@@ -108,6 +114,8 @@ if(SPIDERUI_TESTS)
+   # desktop session or on an isolated compositor.
+   add_executable(spiderui_presentation EXCLUDE_FROM_ALL tests/presentation.cpp)
+   target_link_libraries(spiderui_presentation PRIVATE spiderUI::spiderUI)
++  add_executable(spiderui_motion_bench EXCLUDE_FROM_ALL benchmarks/motion.cpp)
++  target_link_libraries(spiderui_motion_bench PRIVATE spiderUI::spiderUI)
+   add_executable(spiderui_catalog_bench EXCLUDE_FROM_ALL benchmarks/catalog.cpp)
+   target_link_libraries(spiderui_catalog_bench PRIVATE spiderUI::spiderUI)
+   add_executable(spiderui_compositor_bench EXCLUDE_FROM_ALL benchmarks/compositor.cpp)
+diff --git a/README.md b/README.md
+index cc06c8f..552605c 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # spiderUI
+
+-[中文](docs/zh/README.zh.md) · [Public types](include/spiderui/ui.hpp) · [Window API](include/spiderui/window.hpp) · [Gallery](examples/gallery.cpp) · [BSD 3-Clause License](LICENSE)
++[中文](docs/zh/README.zh.md) · [Design language](docs/design/language.md) · [Motion](docs/design/control-system.md) · [Public types](include/spiderui/ui.hpp) · [Window API](include/spiderui/window.hpp) · [Gallery](examples/gallery.cpp) · [BSD 3-Clause License](LICENSE)
+
+ spiderUI is a C++20 retained widget library. The application owns its models and sends drawing commands to a window-local scene. SDL3 provides window surfaces, input and GPU access. The library owns layout primitives, input dispatch, widgets, painting, glass optics and per-window GPU resources.
+
+@@ -16,7 +16,7 @@ cmake -S . -B build/mac -G Ninja \
+   -DSPIDERUI_EXAMPLES=ON -DSPIDERUI_TESTS=ON
+ cmake --build build/mac --target install
+ build/mac/spiderui_gallery
+-ctest --test-dir build/mac -R '^spiderui_(scene|dock|floating|switch|placement|catalog|optics|pen|gpu|fixed_text)$' --output-on-failure
++ctest --test-dir build/mac -R '^spiderui_(design|motion|scene|dock|floating|switch|placement|catalog|optics|pen|gpu|fixed_text)$' --output-on-failure
+ ```
+
+ The example assumes that CMake can already find SDL3 in the SDK prefix or on the system. To use a separate target SDK, pass `-DSDL3_DIR=/path/to/lib/cmake/SDL3`. When building SDL3 for a Metal-only application, build its video and GPU subsystems and configure it with `-DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF`. Shader compilation runs during the library build. The installed package contains the library, headers and CMake targets.
+@@ -54,7 +54,7 @@ Configure spiderUI in another build directory using the same system name, sysroo
+ ## Consume the installed package
+
+ ```cmake
+-find_package(spiderUI 0.8.0 CONFIG REQUIRED)
++find_package(spiderUI 0.9.0 CONFIG REQUIRED)
+ target_link_libraries(my_app PRIVATE spiderUI::spiderUI)
+ ```
+
+@@ -108,6 +108,8 @@ Wheel and precise pan events use the signed deltas delivered by AppKit. A host t
+
+ Set `Widget::context_menu` on an interactive row to receive `Input::Context` on a secondary click or a stationary touch. Pass that row's ID, the event's surface-local position, menu items and an action callback to `Scene::context_menu`. Keep a stable item identifier in each action. Closing the popup without a selection leaves the model unchanged.
+
++While a popup is open, `Scene::accessibility()` reports the visible rows of the active list with their clipped frames, checked state and enabled state. Separators have no action. Pass the returned opaque ID to `accessible_action` to choose a row or open a branch. A positive or negative direction pages the list. A row ID is valid only while the row is visible in that list. Query the list again after scrolling or opening a submenu.
++
+ Populate `MenuItem::children` for a branch. A child list opens beside the current column and can switch sides near a window edge. Moving back into an ancestor restores its selection and scroll offset. Use `Scene::set_popup_area(area, surface)` after resizing to keep lists and nested menus below system overlays. Each resize resets the allowed area to the viewport. Changing the area closes the open list on that surface.
+
+ For a colour-sensitive inspector, use a root `Kind::Modal` with `plain=true`. It captures input without dimming the artwork behind it. Close it on an outside press or `Input::Dismiss`. A press in another surface dismisses this kind of popover without starting an operation on the other surface.
+@@ -295,7 +297,7 @@ spiderui::Contour contact_shape() {
+ }
+ ```
+
+-The first pair sets the spread in points along the nearest vertical and horizontal walls. Set both values to let a drop join a corner. The compression vector points toward the obstacle. Its length is the fraction squeezed, from 0 to 0.5. The sides expand as the contact face flattens. The host can animate this vector back to zero without changing the saved radius. The [motion control proposal](docs/design/control-system.md) describes an approach to driving such properties.
++The first pair sets the spread in points along the nearest vertical and horizontal walls. Set both values to let a drop join a corner. The compression vector points toward the obstacle. Its length is the fraction squeezed, from 0 to 0.5. The sides expand as the contact face flattens. The host can animate this vector back to zero without changing the saved radius. Use a [motion channel](docs/design/control-system.md) for each continuous display property.
+
+ For a curved slider, call `arc_band(center, radius, start, sweep, width)`. Angles are in radians. Positive angles run clockwise from the positive X axis. A zero sweep draws one round cap. A full turn produces a ring. Use the returned contour with `Painter::shape`, `Painter::glass_shape` or `Contour::contains`. A single contour holds either an arc or a group of circles.
+
+diff --git a/docs/design/control-system.md b/docs/design/control-system.md
+index d0052b4..65a406b 100644
+--- a/docs/design/control-system.md
++++ b/docs/design/control-system.md
+@@ -1,32 +1,53 @@
+-# Proposal for continuous UI motion
++# Continuous motion for interactive controls
+
+-[简体中文](../zh/design/control-system.zh.md) · [spiderUI](../../README.md)
++[简体中文](../zh/design/control-system.zh.md) · [Design tokens](language.md) · [Motion API](../../include/spiderui/motion.hpp)
+
+-A tool picker enlarges the item nearest the pen. When the pen leaves the row, the item should shrink from its current size. If the pen returns during that motion, the item should continue from its current speed and catch up with the moving pen within half a second.
++A picker follows the tip of a pen. When the pen leaves a row, its nearest icon shrinks. If the user reverses the pen, the icon changes direction from its current size and velocity. The application still resolves the command against the fixed, scrolled slots.
+
+-This proposal describes a reusable proportional–integral–derivative (PID) controller for visual properties. The [switch](../../include/spiderui/switch.hpp) already exposes its own animation state. The proposed controller has no public API yet.
++## Drive a display value
+
+-## Separate picking from motion
++```cpp
++#include <spiderui/motion.hpp>
++#include <spiderui/ui.hpp>
+
+-The host would test the pointer against the original layout, including the current scroll position. It would convert the distance from each item to the pointer into a target size and offset. A growing icon must keep the same hit area so that crossing its painted edge cannot select a neighbor.
++struct Lift {
++    spiderui::Motion amount;
++    void hover(bool inside) { amount.target(inside ? 1.f : 0.f); }
++    void tick(spiderui::Scene& scene, spiderui::Id id, float seconds, bool reduced) {
++        if (amount.advance(seconds, reduced))
++            scene.invalidate(id);
++    }
++    void cancel() { amount.reset(0); }
++};
++```
+
+-Each control on each surface would own its target, displayed value, velocity and accumulated error. A frame would sample the latest target, advance the active channels using one monotonic timestamp and invalidate the controls whose output changed. The host would still handle presses, releases and cancellation in order. Coalescing applies only to target updates.
++The host owns a channel per property and view. Read `value()` while painting. Use `moving()` to request another frame, then retire the channel with its view. Sample one monotonic clock per frame and pass elapsed seconds to each active channel on the UI thread. A repeated timestamp gives a zero interval. Clamp an older timestamp to the last accepted time.
+
+-## Handle a reversal
++A target change preserves the displayed value and speed. Coalesce pointer targets between frames, while dispatching presses, releases and cancellation in order. After a scroll, recompute the distance to the pointer even when its coordinates stay fixed. Keep direct drags, ink samples and document edits synchronous with input. For direct manipulation use `reset(accepted)` and invalidate the changed drawing. On cancellation reset to the last accepted value. The host must repaint changes made directly by `reset`.
+
+-| Input | Proposed response |
+-| --- | --- |
+-| The pointer leaves a row | Set the target to the resting size. Keep the current value and velocity. |
+-| The pointer returns while the icon shrinks | Accelerate toward the new size. Bound the extra lift and return to the live response within 0.5 s. |
+-| The pointer stays at a scrolling edge | Update distances as the row moves underneath it. Continue picking in layout coordinates. |
+-| The clock repeats or a frame stalls | Skip a zero interval and subdivide or cap long intervals. Bound integral accumulation when output reaches a limit. |
+-| Motion settles | Stop scheduling frames once both the error and speed fall below their thresholds. |
+-| The host cancels, removes the control or enables reduced motion | Resolve to the host's accepted value and clear stored motion. |
++## Response and limits
+
+-Proportional response pulls toward the target. Integral response can remove persistent error, with a limit to prevent overshoot after a long hold. A filtered derivative of the displayed value provides damping without a spike when the pointer target jumps. A picker can start with zero integral gain.
++`Motion(response, low, high, initial)` clamps finite targets and resets to the interval. The default channel covers 0 to 1. The [implementation](../../src/motion.cpp) divides an interval into roughly 1/720 s steps or smaller. A stall of 0.5 s or more and reduced motion both settle directly. A zero interval preserves an ordinary animation. A settled update returns false.
+
+-## Evaluate the design
++Each step filters measured velocity with coefficient `dt / (filter_seconds + dt)`. Proportional gain acts on target minus output. The controller bounds accumulated error by `integral_limit` and damps the filtered velocity. It integrates acceleration into velocity before updating position. A clipped step clears the velocity, filter and integral. The channel settles when both error and speed meet their thresholds. A nonfinite result resets to the finite target. The channel stores its state inline and allocates nothing on an update.
+
+-Replay the same path at 60, 90 and 120 Hz and compare the value and velocity at equal elapsed times. Include sparse events, event bursts, repeated reversals, both ends of a scrolling row, a stalled frame and a cancelled press. Check that the icon stays within bounds and the selected item remains stable.
++| Response | P | I | D | Filter | Property |
++| --- | ---: | ---: | ---: | ---: | --- |
++| `design::picker` | 1156 | 0 | 68 | 3 ms | Hover lift and return to a moving pointer |
++| `design::press` | 6400 | 0 | 160 | 1 ms | Thumb expansion and lifted commands |
++| `design::switch_slide` | 2704 | 0 | 104 | 2 ms | Segment index after release |
++| `design::floating` | 529 | 0 | 46 | 4 ms | Temporary displacement in logical points |
+
+-Measure update time and allocations on desktop and mobile as the number of active properties grows. Keep per-frame state reusable and check that settled controls request no frames.
++These display properties have no sustained external load. The presets use zero integral gain to avoid residual motion. A custom response can use positive integral gain. Tune it with the actual range and clock intervals. The constructor checks finite nonnegative coefficients, positive proportional and derivative gains, positive error and speed tolerances, and finite ordered limits. Invalid configurations, targets and elapsed times throw `std::invalid_argument`. Validation does not establish stability for arbitrary coefficients.
++
++## Exercise the controller
++
++[Motion tests](../../tests/motion.cpp) replay a reversal at 60, 90 and 120 Hz, compare common sample times and check saturation, stalls, cancellation and settling. [Switch tests](../../tests/switch.cpp) exercise touch, mouse and pen drags. [Floating layout tests](../../tests/floating.cpp) exercise collision avoidance and return to the saved anchor.
++
++```sh
++cmake --build build/mac --target spiderui_motion_tests spiderui_switch_tests spiderui_floating_tests spiderui_motion_bench
++ctest --test-dir build/mac -R '^spiderui_(motion|switch|floating)$' --output-on-failure
++build/mac/spiderui_motion_bench
++```
++
++The benchmark times 1, 64 and 1,024 active scalar updates per simulated 120 Hz frame after warmup. It excludes event routing, scene layout, texture upload and presentation. Measure those separately for a pen-to-display latency study.
+diff --git a/docs/zh/README.zh.md b/docs/zh/README.zh.md
+index e73dadf..6f8aa27 100644
+--- a/docs/zh/README.zh.md
++++ b/docs/zh/README.zh.md
+@@ -1,6 +1,6 @@
+ # spiderUI
+
+-[English](../../README.md) · [公开类型](../../include/spiderui/ui.hpp) · [窗口接口](../../include/spiderui/window.hpp) · [组件示例](../../examples/gallery.cpp) · [BSD 三条款许可证](../../LICENSE)
++[English](../../README.md) · [设计语言](design/language.zh.md) · [连续动效](design/control-system.zh.md) · [公开类型](../../include/spiderui/ui.hpp) · [窗口接口](../../include/spiderui/window.hpp) · [组件示例](../../examples/gallery.cpp) · [BSD 三条款许可证](../../LICENSE)
+
+ spiderUI 是 C++20 保留模式控件库。应用持有业务模型，向每个窗口的场景提交绘制命令。SDL3 提供窗口表面、输入和 GPU 访问。由本库负责布局、事件分发、控件绘制、玻璃光学和窗口内的 GPU 资源。
+
+@@ -16,7 +16,7 @@ cmake -S . -B build/mac -G Ninja \
+   -DSPIDERUI_EXAMPLES=ON -DSPIDERUI_TESTS=ON
+ cmake --build build/mac --target install
+ build/mac/spiderui_gallery
+-ctest --test-dir build/mac -R '^spiderui_(scene|dock|floating|switch|placement|catalog|optics|pen|gpu|fixed_text)$' --output-on-failure
++ctest --test-dir build/mac -R '^spiderui_(design|motion|scene|dock|floating|switch|placement|catalog|optics|pen|gpu|fixed_text)$' --output-on-failure
+ ```
+
+ 该示例假定 CMake 能从 SDK 前缀或系统目录找到 SDL3。另有目标 SDK 时可传入 `-DSDL3_DIR=/path/to/lib/cmake/SDL3`。为 Metal 应用构建 SDL3 时，保留视频和 GPU 子系统，可配置 `-DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF`。库构建时编译着色器。安装产物包括静态库、头文件和 CMake 目标。
+@@ -54,7 +54,7 @@ cmake --build build/simulator-sdl --target install
+ ## 在其他应用中引用
+
+ ```cmake
+-find_package(spiderUI 0.8.0 CONFIG REQUIRED)
++find_package(spiderUI 0.9.0 CONFIG REQUIRED)
+ target_link_libraries(my_app PRIVATE spiderUI::spiderUI)
+ ```
+
+@@ -108,6 +108,8 @@ int main() {
+
+ 为交互行开启 `Widget::context_menu` 后，右键单击或手指在原地长按会收到 `Input::Context`。把行 ID、事件在当前窗口内的位置、菜单项和操作回调传给 `Scene::context_menu`。每项使用稳定的操作标识。收起菜单且没有选择时保留原数据。
+
++弹出列表打开时，`Scene::accessibility()` 返回当前列表的可见行、裁切后的范围、勾选状态和启用状态。分隔线没有动作。将返回的行 ID 传给 `accessible_action` 可以选择该行或打开子菜单。方向为正值或负值时按页滚动。行 ID 只在该列表中对应行可见时有效。滚动或打开子菜单后要重新查询列表。
++
+ 用 `MenuItem::children` 指定子菜单。子菜单在当前列旁边展开，靠近窗口边缘时可换到另一侧。移回上一级后恢复该列的选中项和滚动位置。调整尺寸后调用 `Scene::set_popup_area(area, surface)`，可让下拉列表和各级菜单避开系统遮挡区域。每次改变尺寸都会将允许区域重置为整个视口。改变允许区域时，当前窗口中已打开的列表会关闭。
+
+ 在需要对照颜色的检查面板上，用根级 `Kind::Modal` 并设置 `plain=true`。弹窗会接管输入，背景画面保留原亮度。点击面板外或收到 `Input::Dismiss` 时关闭弹窗。在另一个窗口按下时，场景通知弹窗关闭，当前按下不会在另一个窗口触发作画。
+@@ -295,7 +297,7 @@ spiderui::Contour contact_shape() {
+ }
+ ```
+
+-第一对数值分别控制液滴在最近的竖边和横边铺开的程度，单位为逻辑点。同时设置两个值可接上角落的两条边。压缩向量指向障碍物，长度为挤压比例，取值 0 到 0.5。接触面压扁时，两侧会鼓起。宿主可以让向量逐渐回到零，保留原始半径。[界面连续动效控制方案](design/control-system.zh.md)讨论如何驱动这类属性。
++第一对数值分别控制液滴在最近的竖边和横边铺开的程度，单位为逻辑点。同时设置两个值可接上角落的两条边。压缩向量指向障碍物，长度为挤压比例，取值 0 到 0.5。接触面压扁时，两侧会鼓起。宿主可以让向量逐渐回到零，保留原始半径。每项连续显示属性可使用独立的[动效通道](design/control-system.zh.md)。
+
+ 弧形滑杆可用 `arc_band(center, radius, start, sweep, width)`。角度以弧度计，从 X 轴正向顺时针为正。扫角为零时得到一个圆头，满一周时得到闭合圆环。返回的轮廓可用于 `Painter::shape`、`Painter::glass_shape` 和 `Contour::contains`。每个轮廓可以是一条圆弧或一组圆。
+
+diff --git a/docs/zh/design/control-system.zh.md b/docs/zh/design/control-system.zh.md
+index f7b7152..794bdb1 100644
+--- a/docs/zh/design/control-system.zh.md
++++ b/docs/zh/design/control-system.zh.md
+@@ -1,32 +1,53 @@
+-# 界面连续动效控制方案
++# 交互控件的连续动效
+
+-[English](../../design/control-system.md) · [spiderUI](../README.zh.md)
++[English](../../design/control-system.md) · [设计令牌](language.zh.md) · [Motion 接口](../../../include/spiderui/motion.hpp)
+
+-在工具栏上滑动笔尖，最靠近笔尖的工具会放大。笔尖移出工具栏时，图标应从当前大小逐渐缩回。若笔尖在收缩途中滑回，图标应保留当时的速度，在半秒内重新跟上移动的笔尖。
++笔尖滑出工具栏时，离笔尖最近的图标逐渐缩小。中途折返时，图标从当前大小和速度开始转向。应用始终按滚动后的固定槽位判断要执行的命令。
+
+-本方案拟用可复用的比例、积分、微分（PID）控制器驱动界面属性。[开关控件](../../../include/spiderui/switch.hpp)已有独立的动效状态。通用控制器目前没有公开接口。
++## 驱动显示属性
+
+-## 分开处理命中和动效
++```cpp
++#include <spiderui/motion.hpp>
++#include <spiderui/ui.hpp>
+
+-宿主用控件的原始布局和当前滚动位置判断笔尖落在哪一项，再根据每项与笔尖的距离算出目标大小和偏移。图标放大时保留原来的命中区，避免笔尖划过绘制边缘时误选相邻项。
++struct Lift {
++    spiderui::Motion amount;
++    void hover(bool inside) { amount.target(inside ? 1.f : 0.f); }
++    void tick(spiderui::Scene& scene, spiderui::Id id, float seconds, bool reduced) {
++        if (amount.advance(seconds, reduced))
++            scene.invalidate(id);
++    }
++    void cancel() { amount.reset(0); }
++};
++```
+
+-每个窗口内的控件各自保存目标值、显示值、速度和累积误差。每帧读取最新目标，用同一个单调时钟时间戳更新仍在运动的属性。只有显示值发生变化的控件需要重绘。宿主可以合并目标值更新，按下、松开和取消事件仍按顺序处理。
++宿主为每个视图的每项属性保存独立通道。绘制时读取 `value()`，用 `moving()` 决定是否请求下一帧，移除视图时一起释放。每帧只读一次单调时钟，在 UI 线程把经过的秒数传给各活动通道。重复时间戳对应零间隔。更早的时间戳按最后一次接受的时刻处理。
+
+-## 处理方向变化
++设置目标时保留当前显示值和速度。帧间可以合并指针目标，按下、释放、取消仍按顺序分发。滚动改变了控件位置，即使指针没有移动，也要重算距离。直接拖动、笔迹采样和文稿修改跟随输入。直接操纵时使用 `reset(accepted)` 并刷新变化区域。取消时重置到最后确认的值。直接调用 `reset` 后由宿主负责重绘。
+
+-| 输入 | 预期响应 |
+-| --- | --- |
+-| 笔尖移出一排工具 | 把目标改为静止大小，保留当前大小和速度。 |
+-| 图标收缩时笔尖滑回 | 朝新的大小加速，限制额外放大量，0.5 秒内重新跟上笔尖。 |
+-| 笔尖停在滚动边缘 | 工具在笔尖下移动时持续更新距离，用布局坐标判断当前项。 |
+-| 时钟读数重复或某帧耗时过长 | 跳过零间隔，把长间隔拆分或限制时长。输出达到上下限时限制积分累积。 |
+-| 动效稳定 | 误差和速度都低于各自阈值后停止请求新帧。 |
+-| 宿主取消操作、移除控件或开启减少动态效果 | 采用宿主确认的值并清空运动状态。 |
++## 响应与边界
+
+-比例项使显示值接近目标。积分项可消除持续偏差，限制累积量能防止长按后过冲。对显示值的变化率做滤波来提供阻尼，能避免目标跳变时微分项出现尖峰。工具栏可以先将积分增益设为零。
++`Motion(response, low, high, initial)` 将有限的目标和重置值限制在给定范围内。默认范围为 0 到 1。[实现](../../../src/motion.cpp)将时间间隔细分到约 1/720 秒或更短。停顿达到 0.5 秒或开启减少动态效果时直接收敛。普通动画遇到零间隔时保持原状，稳定后更新返回 false。
+
+-## 验证方案
++每一步以 `dt / (filter_seconds + dt)` 为系数过滤实测速度。比例项取目标与显示值之差，积分项受 `integral_limit` 限制，微分项对滤波后的速度施加阻尼。先把加速度积分为速度，再更新位置。输出越界时清空速度、滤波和积分。误差和速度同时达到阈值时停止，计算产生非有限值时重置到有限目标。通道直接存储状态，更新时不分配内存。
+
+-在 60、90、120 Hz 下重放相同的笔尖轨迹，比较相同经过时间下的显示值和速度。覆盖稀疏和密集输入、反复折返、滚动区两端、丢帧和按下后取消。检查图标是否始终在设定范围内，以及命中项是否稳定。
++| 响应 | P | I | D | 滤波时间 | 用途 |
++| --- | ---: | ---: | ---: | ---: | --- |
++| `design::picker` | 1156 | 0 | 68 | 3 毫秒 | 悬停放大、折返追随笔尖 |
++| `design::press` | 6400 | 0 | 160 | 1 毫秒 | 滑块膨胀、命令拖起 |
++| `design::switch_slide` | 2704 | 0 | 104 | 2 毫秒 | 松开后的分段位置 |
++| `design::floating` | 529 | 0 | 46 | 4 毫秒 | 以逻辑点计的临时避让位移 |
+
+-在桌面和移动设备上逐渐增加同时运动的属性数量，测量每帧的更新时间和内存分配。逐帧更新应复用已有状态，稳定后应停止请求重绘。
++这些显示属性没有持续外力。预设将积分增益设为零，避免残余运动。自定义响应可以使用正积分增益，需按实际行程和时间间隔调节。构造函数要求各系数非负且有限，比例与微分增益、误差和速度阈值为正，上下限有限且有序。无效配置、目标或时间间隔会抛出 `std::invalid_argument`。参数校验不能保证任意系数都能收敛。
++
++## 验证方法
++
++[动效测试](../../../tests/motion.cpp)以 60、90 和 120 Hz 重放折返路径，对比相同经过时间的采样，检查限幅、长帧、取消和停止。[开关测试](../../../tests/switch.cpp)覆盖触摸、鼠标和笔拖动。[浮窗测试](../../../tests/floating.cpp)覆盖避让和回到保存位置。
++
++```sh
++cmake --build build/mac --target spiderui_motion_tests spiderui_switch_tests spiderui_floating_tests spiderui_motion_bench
++ctest --test-dir build/mac -R '^spiderui_(motion|switch|floating)$' --output-on-failure
++build/mac/spiderui_motion_bench
++```
++
++基准程序预热后按 120 Hz 模拟每帧更新 1、64 和 1,024 个活动标量。结果不含事件分发、布局、纹理上传和呈现。测量从笔输入到显示的延迟时需另计这些环节。
+diff --git a/examples/gallery.cpp b/examples/gallery.cpp
+index 89ed8e3..21ea84c 100644
+--- a/examples/gallery.cpp
++++ b/examples/gallery.cpp
+@@ -67,18 +67,27 @@ int main(int argc, char** argv) {
+     cb.layout = [&](Window& win) {
+         auto& s = win.scene();
+         const auto v = s.viewport();
++        const auto safe = win.safe_area();
++        if (safe.w < 132 || safe.h < 80)
++            return;
++        const auto layout = design::layout(safe.w, safe.h);
++        const auto previous = s.contains(2) ? s.scroll_y(2) : 0;
+         s.clear();
+         Widget base{1, 0, Kind::Canvas, v};
+         base.paint = [backdrop](Painter& p, Rect box) { p.image(box, backdrop); };
+         s.put(base);
+-        const float w = std::clamp(v.w - 24, 120.f, 324.f), x = std::max(12.f, v.w - w - 36),
+-                    y = std::max(16.f, (v.h - 484) / 2);
+-        Widget card{2, 0, Kind::Panel, {x, y, w, 484}, 2};
++        s.set_popup_area(safe);
++        const float w = std::min(safe.w - layout.margin * 2, 324.f);
++        const float height = std::min(484.f, safe.h - layout.margin * 2);
++        const float x = safe.x + safe.w - w - layout.margin, y = safe.y + (safe.h - height) / 2;
++        Widget card{2, 0, Kind::Panel, {x, y, w, height}, 2};
+         card.translucent = true;
+-        card.radius = 24;
++        card.radius = design::radius.dialog;
+         s.put(card);
++        s.set_vertical_scroll(2, 484, previous);
+         Widget title{3, 2, Kind::Label, {24, 17, w - 48, 42}, 0, "Glass / 光学材质"};
+-        title.font_size = 21;
++        title.font_size = design::type.title.size;
++        title.font_weight = design::type.title.weight;
+         s.put(title);
+         Widget caption{4, 2, Kind::Label, {24, 56, w - 48, 24}, 0, "spiderUI    ·    " + std::string(win.driver())};
+         s.put(caption);
+@@ -125,6 +134,8 @@ int main(int argc, char** argv) {
+             if (e.type != Input::Action)
+                 return;
+             Rect v = s.viewport();
++            if (v.w < 90 || v.h < 180)
++                return;
+             float w = std::min(v.w - 20, 340.f);
+             Widget m{40, 0, Kind::Modal, {(v.w - w) / 2, (v.h - 158) / 2, w, 158}};
+             m.on_event = [](Scene& s, Id id, const Event& e) {
+@@ -142,13 +153,14 @@ int main(int argc, char** argv) {
+             s.focus(42);
+         };
+         s.put(help);
+-        if (x > 360) {
++        if (x - safe.x > 360 && safe.h > 180) {
+             Widget sheet{50, 0, Kind::Panel, {36, v.h * .35f, x - 95, 116}, 1};
+             sheet.translucent = true;
+-            sheet.radius = 36;
++            sheet.radius = design::radius.dialog;
+             s.put(sheet);
+             Widget label{51, 50, Kind::Label, {28, 18, x - 150, 46}, 0, "spiderUI"};
+-            label.font_size = 33;
++            label.font_size = design::type.display.size;
++            label.font_weight = design::type.display.weight;
+             s.put(label);
+             s.put({52,
+                    50,
+diff --git a/include/spiderui/dock.hpp b/include/spiderui/dock.hpp
+index e5e6f20..040a9de 100644
+--- a/include/spiderui/dock.hpp
++++ b/include/spiderui/dock.hpp
+@@ -39,7 +39,8 @@ struct DockCell {
+     Axis fold_axis{};
+ };
+ struct DockMetrics {
+-    float gap{5}, icons{34}, handle{10};
++    float gap{design::space.tight + design::space.hairline}, icons{design::controls().tool},
++        handle{design::controls().scroll_hit};
+     // Minimum width and height. Called with zero for the document.
+     std::function<Point(Id)> minimum;
+     std::function<Rect(const DockFloat&, Rect)> place_float;
+diff --git a/include/spiderui/floating.hpp b/include/spiderui/floating.hpp
+index 4c712b3..6d4b1e4 100644
+--- a/include/spiderui/floating.hpp
++++ b/include/spiderui/floating.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "dock.hpp"
++#include "motion.hpp"
+ #include <map>
+ #include <optional>
+
+@@ -29,7 +30,11 @@ struct ParentChange {
+     Id child{}, previous{}, parent{};
+ };
+ class FloatingLayout {
+-    struct Offset { Point position, velocity, target; };
++    struct Offset {
++        static constexpr float limit = std::numeric_limits<float>::max();
++        Motion x{design::floating, -limit, limit}, y{design::floating, -limit, limit};
++        Point position() const { return {x.value(), y.value()}; }
++    };
+     std::map<Id,Offset> motion_;
+     std::map<Id,Id> parents_;
+ public:
+@@ -43,7 +48,7 @@ public:
+     std::vector<EdgePanel> arrange(Rect viewport, std::span<const EdgePanel> windows,
+                                    float gap, bool immediate=false);
+     Point displacement(Id) const;
+-    // Integrate the spring and return the current translation in points.
++    // Advance both position channels and return the current translation in points.
+     Point advance(Id,float seconds,bool immediate=false);
+     bool moving(Id) const;
+     void forget(Id);
+diff --git a/include/spiderui/switch.hpp b/include/spiderui/switch.hpp
+index ac29a7e..89f6019 100644
+--- a/include/spiderui/switch.hpp
++++ b/include/spiderui/switch.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "ui.hpp"
++#include "motion.hpp"
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+@@ -23,164 +24,208 @@ public:
+         if (!count || selected >= count || (style == Style::Toggle && count != 2))
+             throw std::invalid_argument("Invalid switch selection");
+         if (count_ != count || style_ != style || reduced || (pressed_ && selected != selected_)) {
+-            pos_ = float(selected);
+-            scale_ = pulse_ = 0;
++            position_ = Motion(design::switch_slide, 0, float(count - 1), float(selected));
++            pressure_.reset(0);
++            pulse_ = 0;
+             pressed_ = dragged_ = false;
+             last_ = {};
+         }
+         count_ = count;
+         selected_ = selected;
++        if (!pressed_)
++            position_.target(float(selected));
+         style_ = style;
+         reduced_ = reduced;
+     }
+-    float position() const { return pos_; }
+-    float expansion() const { return scale_; }
++    float position() const { return position_.value(); }
++    float expansion() const { return pressure_.value(); }
+     bool pressed() const { return pressed_; }
+     bool moving() const {
+-        return pulse_ > 0 || scale_ != float(pressed_ && !reduced_) || (!pressed_ && pos_ != float(selected_));
++        return pulse_ > 0 || pressure_.moving() || expansion() != float(pressed_ && !reduced_) ||
++               (!pressed_ && position_.moving());
+     }
+     Metrics geometry(Rect box) const {
+         const float h = std::max(1.f, box.h - 6);
+-        Rect rail{box.x+1,box.y+(box.h-h)*.5f,std::max(1.f,box.w-2),h};
+-        const auto span = style_ == Style::Segments ? rail.w / float(count_) : std::min(rail.w*.625f,h*1.52f);
+-        const auto pitch = count_ > 1 ? std::max(0.f,rail.w-span)/float(count_-1) : 0;
+-        const auto centre = rail.x+span*.5f;
+-        const auto gain = std::min(1.f,scale_);
+-        const bool toggle=style_==Style::Toggle;
+-        const auto dh = std::min(toggle?10.f:7.f,h*(toggle?.42f:.33f))*gain;
+-        const auto width = std::clamp(span-4+std::min(toggle?16.f:9.f,span*(toggle?.42f:.24f))*gain,1.f,std::max(1.f,box.w));
+-        const auto height = std::clamp(h-4+dh,1.f,std::max(1.f,box.h));
+-        const auto x = std::clamp(centre+pos_*pitch-width*.5f,box.x,box.x+std::max(0.f,box.w-width));
+-        return {rail,{x,box.y+(box.h-height)*.5f,width,height},centre,pitch};
++        Rect rail{box.x + 1, box.y + (box.h - h) * .5f, std::max(1.f, box.w - 2), h};
++        const auto span = style_ == Style::Segments ? rail.w / float(count_) : std::min(rail.w * .625f, h * 1.52f);
++        const auto pitch = count_ > 1 ? std::max(0.f, rail.w - span) / float(count_ - 1) : 0;
++        const auto centre = rail.x + span * .5f;
++        const auto gain = std::min(1.f, pressure_.value());
++        const bool toggle = style_ == Style::Toggle;
++        const auto dh = std::min(toggle ? 10.f : 7.f, h * (toggle ? .42f : .33f)) * gain;
++        const auto width = std::clamp(span - 4 + std::min(toggle ? 16.f : 9.f, span * (toggle ? .42f : .24f)) * gain,
++                                      1.f, std::max(1.f, box.w));
++        const auto height = std::clamp(h - 4 + dh, 1.f, std::max(1.f, box.h));
++        const auto x =
++            std::clamp(centre + position_.value() * pitch - width * .5f, box.x, box.x + std::max(0.f, box.w - width));
++        return {rail, {x, box.y + (box.h - height) * .5f, width, height}, centre, pitch};
+     }
+     // Advance using monotonic time. A quick tap still has a visible pressure
+     // pulse if press and release occurred between two display refreshes.
+     bool advance(Time now) {
+-        const auto previous = std::pair{pos_,scale_};
+-        auto dt = last_ == Time{} ? 0.f : std::chrono::duration<float>(now-last_).count();
++        if (now < last_)
++            return false;
++        const float dt = last_ == Time{} ? 0.f : std::chrono::duration<float>(now - last_).count();
+         last_ = now;
+-        dt = std::clamp(dt,0.f,.25f);
+-        auto approach = [dt](float x,float goal,float rate) {
+-            if (std::abs(x-goal)<.001f || dt>=.25f) return goal;
+-            return std::lerp(x,goal,-std::expm1(-rate*dt));
+-        };
+-        pulse_ = std::max(0.f,pulse_-dt);
+-        scale_ = reduced_ ? 0 : approach(scale_,pressed_ || pulse_>0 ? 1.f : 0.f,pressed_?42.f:28.f);
+-        if (!pressed_) pos_ = reduced_ ? float(selected_) : approach(pos_,float(selected_),29.f);
+-        return previous!=std::pair{pos_,scale_};
++        const float before = expansion();
++        const float held = pressed_ ? dt : std::min(pulse_, dt);
++        pulse_ = std::max(0.f, pulse_ - dt);
++        if (held > 0 && !reduced_) {
++            pressure_.target(1);
++            pressure_.advance(held);
++        }
++        if (!pressed_ && !pulse_) {
++            pressure_.target(0);
++            pressure_.advance(dt - held, reduced_);
++        }
++        const bool changed = !pressed_ && position_.advance(dt, reduced_);
++        return changed || before != expansion();
+     }
+     void cancel() {
+         pressed_ = dragged_ = false;
+-        pulse_=0;
+-        if (reduced_) pos_=float(selected_);
++        pulse_ = 0;
++        position_.reset(float(selected_));
++        pressure_.reset(0);
+     }
+-    std::optional<std::size_t> input(const Event& e,Rect bounds,Time now = Clock::now()) {
+-        if (e.type==Input::Cancel || e.type==Input::WindowBlur || e.type==Input::Blur) {
++    std::optional<std::size_t> input(const Event& e, Rect bounds, Time now = Clock::now()) {
++        if (e.type == Input::Cancel || e.type == Input::WindowBlur || e.type == Input::Blur) {
+             cancel();
+             return {};
+         }
+-        if (!count_ || bounds.empty()) return {};
+-        if (e.type==Input::KeyDown) {
+-            if (e.repeat) return {};
+-            auto next=selected_;
+-            if(e.key==Key::Left || e.key==Key::Down) {if(next)--next;}
+-            else if(e.key==Key::Right || e.key==Key::Up)next=std::min(count_-1,next+1);
+-            else if(e.key==Key::Space || e.key==Key::Return)next=(next+1)%count_;
+-            else return {};
+-            last_=now;
+-            if(!reduced_)pulse_=.065f;
++        if (!count_ || bounds.empty())
++            return {};
++        if (e.type == Input::KeyDown) {
++            if (e.repeat)
++                return {};
++            auto next = selected_;
++            if (e.key == Key::Left || e.key == Key::Down) {
++                if (next)
++                    --next;
++            } else if (e.key == Key::Right || e.key == Key::Up)
++                next = std::min(count_ - 1, next + 1);
++            else if (e.key == Key::Space || e.key == Key::Return)
++                next = (next + 1) % count_;
++            else
++                return {};
++            last_ = now;
++            if (!reduced_)
++                pulse_ = design::time.key;
+             return next;
+         }
+-        if(!std::isfinite(e.position.x) || !std::isfinite(e.position.y))return {};
+-        const auto metrics=geometry(bounds);
+-        auto at=[&](float x) {
+-            return std::clamp((x-metrics.start)/std::max(1.f,metrics.pitch),0.f,float(count_-1));
++        if (!std::isfinite(e.position.x) || !std::isfinite(e.position.y))
++            return {};
++        const auto metrics = geometry(bounds);
++        auto at = [&](float x) {
++            return std::clamp((x - metrics.start) / std::max(1.f, metrics.pitch), 0.f, float(count_ - 1));
+         };
+-        if (e.type==Input::Down) {
+-            if (!bounds.contains(e.position) || (e.device==Device::Mouse && e.button>1))return {};
+-            pressed_=true;
+-            dragged_=false;
+-            down_=e.position;
+-            grab_=metrics.thumb.contains(down_)?pos_:at(down_.x);
+-            last_=now;
+-            pulse_=reduced_?0.f:.075f;
++        if (e.type == Input::Down) {
++            if (!bounds.contains(e.position) || (e.device == Device::Mouse && e.button > 1))
++                return {};
++            pressed_ = true;
++            dragged_ = false;
++            down_ = e.position;
++            grab_ = metrics.thumb.contains(down_) ? position_.value() : at(down_.x);
++            last_ = now;
++            pulse_ = reduced_ ? 0.f : design::time.press;
++            return {};
++        }
++        if (!pressed_ || (e.type != Input::Move && e.type != Input::Up))
++            return {};
++        const auto dx = e.position.x - down_.x;
++        dragged_ |= std::abs(dx) >= 3;
++        if (dragged_)
++            position_.reset(grab_ + dx / std::max(1.f, metrics.pitch));
++        if (e.type != Input::Up)
++            return {};
++        const bool inside = dragged_ ? (e.position.y >= bounds.y - bounds.h && e.position.y <= bounds.y + 2 * bounds.h)
++                                     : bounds.contains(e.position);
++        pressed_ = false;
++        if (!inside) {
++            cancel();
+             return {};
+         }
+-        if (!pressed_ || (e.type!=Input::Move && e.type!=Input::Up)) return {};
+-        const auto dx=e.position.x-down_.x;
+-        dragged_ |= std::abs(dx)>=3;
+-        if(dragged_)pos_=std::clamp(grab_+dx/std::max(1.f,metrics.pitch),0.f,float(count_-1));
+-        if(e.type!=Input::Up)return {};
+-        const bool inside=dragged_ ? (e.position.y>=bounds.y-bounds.h && e.position.y<=bounds.y+2*bounds.h)
+-                                   : bounds.contains(e.position);
+-        pressed_=false;
+-        if(!inside){cancel();return {};}
+-        if(!reduced_)pulse_=std::max(pulse_,.045f);
+-        if(!dragged_ && style_==Style::Toggle)return 1-selected_;
+-        return std::size_t(std::round(dragged_?pos_:at(e.position.x)));
++        if (!reduced_)
++            pulse_ = std::max(pulse_, design::time.release);
++        position_.target(float(selected_));
++        if (reduced_) {
++            auto proposed = std::size_t(std::round(dragged_ ? position() : at(e.position.x)));
++            position_.reset(float(selected_));
++            return !dragged_ && style_ == Style::Toggle ? 1 - selected_ : proposed;
++        }
++        if (!dragged_ && style_ == Style::Toggle)
++            return 1 - selected_;
++        return std::size_t(std::round(dragged_ ? position_.value() : at(e.position.x)));
+     }
+     // The host paints captions/icons over this shared track. No glass is
+     // sampled when the caller passes a null optics pointer.
+-    void paint(Painter& p, Rect area, const Palette& theme, const Glass* optics, bool enabled=true,
+-               bool show_marks=true) const {
+-        if(area.empty() || !count_)return;
+-        const auto m=geometry(area);
+-        const bool binary=style_==Style::Toggle;
+-        const float amount=binary?std::clamp(pos_,0.f,1.f):0.f;
+-        const float gain=std::clamp(scale_,0.f,1.f);
+-        const bool dark=theme.background.r<.5f;
+-        const float alpha=enabled?1.f:.42f;
+-        const auto base=binary?Color::rgb(dark?0x48494e:0xdadadc):theme.background;
++    void paint(Painter& p, Rect area, const Palette& theme, const Glass* optics, bool enabled = true,
++               bool show_marks = true) const {
++        if (area.empty() || !count_)
++            return;
++        const auto m = geometry(area);
++        const bool binary = style_ == Style::Toggle;
++        const float amount = binary ? std::clamp(position_.value(), 0.f, 1.f) : 0.f;
++        const float gain = std::clamp(pressure_.value(), 0.f, 1.f);
++        const bool dark = theme.background.r < .5f;
++        const auto roles = design::colors(dark ? Theme::Dark : Theme::Light);
++        const float alpha = enabled ? 1.f : design::interaction.disabled_alpha;
++        const auto base = binary ? roles.switch_off : theme.background;
+         const auto on = theme.accent;
+-        Color rail{std::lerp(base.r,on.r,amount),std::lerp(base.g,on.g,amount),
+-                   std::lerp(base.b,on.b,amount),alpha};
++        Color rail{std::lerp(base.r, on.r, amount), std::lerp(base.g, on.g, amount), std::lerp(base.b, on.b, amount),
++                   alpha};
+         if (optics)
+             p.control(m.track, rail, m.track.h * .5f, binary && amount > .01f, theme.edge, binary ? 0.f : .65f);
+         else
+             p.box(m.track, rail, m.track.h * .5f, theme.edge, binary ? 0.f : 1.f);
+-        if(binary && show_marks && m.track.w>=m.track.h*1.45f) {
+-            const auto cy=m.track.y+m.track.h*.5f;
+-            const auto x=m.track.w*.19f;
+-            const auto size=m.track.h*.24f;
+-            p.box({m.track.x+m.track.w-x-size*.5f,cy-size*.5f,size,size},Color::rgb(0,0),size*.5f,
+-                  Color::rgb(dark?0xd7d9df:0x909094,.83f*alpha*(1-amount)),std::max(1.f,size*.23f));
+-            const auto width=std::max(1.25f,m.track.h*.085f);
+-            p.box({m.track.x+x-width*.5f,cy-size*.75f,width,size*1.5f},
+-                  Color::rgb(0xffffff,alpha*amount),width*.5f);
++        if (binary && show_marks && m.track.w >= m.track.h * 1.45f) {
++            const auto cy = m.track.y + m.track.h * .5f;
++            const auto x = m.track.w * .19f;
++            const auto size = m.track.h * .24f;
++            p.box({m.track.x + m.track.w - x - size * .5f, cy - size * .5f, size, size}, Color::rgb(0, 0), size * .5f,
++                  Color::rgb(dark ? 0xd7d9df : 0x909094, .83f * alpha * (1 - amount)), std::max(1.f, size * .23f));
++            const auto width = std::max(1.25f, m.track.h * .085f);
++            p.box({m.track.x + x - width * .5f, cy - size * .75f, width, size * 1.5f},
++                  Color::rgb(0xffffff, alpha * amount), width * .5f);
+         }
+-        const float radius=m.thumb.h*.5f;
+-        if(binary) {
++        const float radius = m.thumb.h * .5f;
++        if (binary) {
+             // The hit box stays fixed while the held thumb expands into a
+             // clear lens. Draw the resting thumb without a backdrop pass.
+-            auto shadow=m.thumb.inset(-.8f);
+-            shadow.y+=.9f;
+-            p.box(shadow,Color::rgb(0,.12f*alpha*(1-gain)),radius+.8f);
++            auto shade = roles.raised;
++            auto shadow = m.thumb.inset(-shade.spread);
++            shadow.x += shade.x;
++            shadow.y += shade.y;
++            shade.color.a *= alpha * (1 - gain);
++            p.box(shadow, shade.color, radius + shade.spread);
+         }
+-        auto handle=binary?Color::rgb(0xffffff):theme.accent;
+-        handle.a=alpha*(binary?1-.89f*gain:.88f-.28f*gain);
++        auto handle = binary ? Color::rgb(0xffffff) : theme.accent;
++        handle.a = alpha * (binary ? 1 - .89f * gain : .88f - .28f * gain);
+         if (optics && !binary && p.has_material()) {
+             handle.a = alpha;
+             p.control(m.thumb, handle, radius, true);
+         } else if (optics && (!binary || gain > .015f)) {
+-            auto lens=*optics;
+-            lens.bevel=std::min(lens.bevel,radius*.65f);
+-            lens.thickness=std::min(lens.thickness,radius*.97f);
+-            lens.distance=std::min(lens.distance,radius*.22f);
+-            lens.frost=std::min(binary?.65f:1.4f,lens.frost);
+-            p.glass(m.thumb,handle,radius,lens);
+-            p.box(m.thumb,Color::rgb(0,0),radius,Color::rgb(0xffffff,alpha*(.48f+.35f*gain)),1);
++            auto lens = *optics;
++            lens.bevel = std::min(lens.bevel, radius * .65f);
++            lens.thickness = std::min(lens.thickness, radius * .97f);
++            lens.distance = std::min(lens.distance, radius * .22f);
++            lens.frost = std::min(binary ? .65f : 1.4f, lens.frost);
++            p.glass(m.thumb, handle, radius, lens);
++            p.box(m.thumb, Color::rgb(0, 0), radius, Color::rgb(0xffffff, alpha * (.48f + .35f * gain)), 1);
+         } else {
+-            if(!optics)handle.a=alpha;
+-            p.box(m.thumb,handle,radius,binary?Color::rgb(0xffffff,.8f*alpha):theme.edge,1);
++            if (!optics)
++                handle.a = alpha;
++            p.box(m.thumb, handle, radius, binary ? Color::rgb(0xffffff, .8f * alpha) : theme.edge, 1);
+         }
+     }
++
+ private:
+     Style style_{Style::Segments};
+-    std::size_t count_{},selected_{};
++    std::size_t count_{}, selected_{};
+     Point down_{};
+-    float pos_{},scale_{},pulse_{},grab_{};
++    Motion position_{design::switch_slide}, pressure_{design::press};
++    float pulse_{}, grab_{};
+     bool pressed_{}, dragged_{}, reduced_{};
+     Time last_{};
+ };
+
+-} // namespace spiderui
++}  // namespace spiderui
+diff --git a/include/spiderui/ui.hpp b/include/spiderui/ui.hpp
+index a4c7d1c..3bdb014 100644
+--- a/include/spiderui/ui.hpp
++++ b/include/spiderui/ui.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "design.hpp"
+ #include <array>
+ #include <chrono>
+ #include <cstdint>
+@@ -34,22 +35,6 @@ struct Affine {
+     friend bool operator==(const Affine&,const Affine&)=default;
+     Rect bounds(Rect) const;
+ };
+-struct Color {
+-    float r{}, g{}, b{}, a{1};
+-    friend bool operator==(const Color&,const Color&)=default;
+-    static constexpr Color rgb(unsigned hex, float alpha = 1) {
+-        return {float((hex >> 16) & 255) / 255, float((hex >> 8) & 255) / 255, float(hex & 255) / 255, alpha};
+-    }
+-};
+-enum class Theme { Light, Dark };
+-constexpr Color caption_ink(Theme theme, float alpha = 1) {
+-    return Color::rgb(theme == Theme::Dark ? 0xffffff : 0, alpha);
+-}
+-struct Palette {
+-    Color background, panel, elevated, ink, secondary, edge, accent, on_accent, hover;
+-};
+-Palette palette(Theme);
+-
+ enum class Axis { Horizontal, Vertical };
+ // Positive lengths are fixed points. Negative values are shares of space left over.
+ std::vector<Rect> split(Rect area, Axis, float gap, std::span<const float> lengths);
+@@ -130,11 +115,6 @@ enum class Input {
+     ProximityOut,
+     Context
+ };
+-enum class Device { Mouse, Touch, Pen, Eraser, Keyboard, Trackpad };
+-// Measure from the press in logical points. A drag starts once travel exceeds this radius.
+-constexpr float drag_threshold(Device device) {
+-    return device == Device::Pen || device == Device::Eraser ? 9.f : device == Device::Touch ? 7.f : 5.f;
+-}
+ enum class Key : std::int32_t {
+     None = 0,
+     Return = 13,
+@@ -294,6 +274,7 @@ struct Draw {
+     // Alpha is always sampled from the original image.
+     Picture color_cube{};
+     bool control_glass{};
++    design::Weight font_weight{};
+     unsigned vertices() const { return fold[3] ? 146u : 4u; }
+ };
+ struct PanelGlass {
+@@ -331,13 +312,15 @@ public:
+     void control(Rect, Color fill, float radius, bool colored = false, Color border = {}, float stroke = 0);
+     void capsule(Rect, Color fallback);
+     Color contrast_ink(Rect, Color fallback) const;
+-    void contrast_text(Rect, std::string_view, Color fallback, float size = 13, Align = Align::Left);
++    void contrast_text(Rect, std::string_view, Color fallback, float size = design::type.body.size, Align = Align::Left,
++                       design::Weight = design::Weight::Regular);
+     // Smoothly merge nearby lenses, sharing one refracted backdrop per cluster.
+     void glass_shape(const Contour&, Color tint, const Glass&);
+     void shape(const Contour&, Color fill, Color edge = {}, float stroke = 0);
+     void glass_circles(std::span<const GlassCircle>, float blend, Color tint, const Glass&);
+-    void vertical_text(Rect, std::string_view, Color, float size = 13);
+-    void text(Rect, std::string_view, Color, float size = 13, Align = Align::Left);
++    void vertical_text(Rect, std::string_view, Color, float size = design::type.body.size);
++    void text(Rect, std::string_view, Color, float size = design::type.body.size, Align = Align::Left);
++    void text(Rect, std::string_view, Color, design::TypeStyle, Align = Align::Left);
+     // Trace the alpha silhouette, including holes, at a constant display width.
+     void mask_outline(Rect, Picture, const Affine&, float phase);
+     void projected_outline(Picture, const std::array<double, 9>&, float phase);
+@@ -368,7 +351,7 @@ struct Widget {
+     std::vector<std::string> items;
+     double minimum{}, maximum{1}, value{};
+     bool enabled{true}, visible{true}, selected{}, translucent{};
+-    float radius{7}, font_size{13};
++    float radius{design::radius.control}, font_size{design::type.body.size};
+     Align align{Align::Left};
+     std::function<void(Scene&, Id, const Event&)> on_event;
+     std::function<void(Painter&, Rect)> paint;
+@@ -400,6 +383,7 @@ struct Widget {
+     bool local_contact_damage{};
+     bool control_glass{}, adaptive_ink{};
+     bool monochrome_ink{}; // One theme color for the entire caption, independent of the underlying image.
++    design::Weight font_weight{};
+ };
+
+ // Contacts are ordered by the same pointer IDs in both spans. A new
+@@ -419,8 +403,8 @@ struct AccessibleItem {
+     bool operator==(const AccessibleItem&) const = default;
+ };
+ struct TapOptions {
+-    std::chrono::milliseconds duration{380};
+-    float travel{14};
++    std::chrono::milliseconds duration{design::interaction.tap};
++    float travel{design::interaction.tap_travel};
+ };
+ class Scene {
+     struct Impl;
+@@ -445,6 +429,10 @@ public:
+     void invalidate_surface(Id surface, Rect region);
+     void set_theme(Theme);
+     Theme theme() const;
++    // Popup geometry, scrolling and hit tests share this density. The host
++    // uses design::controls(density) to place its own widgets.
++    void set_density(design::Density);
++    design::Density density() const;
+     void set_glass(Glass);
+     // Applies to glass panels and controls, leaving accent states distinct.
+     void set_glass_tint(std::optional<Color>);
+@@ -458,7 +446,8 @@ public:
+     void set_bounds(Id, Rect);
+     // Only the children move. A larger content height enables the wheel
+     // and a draggable right-edge scroll indicator in a panel or group.
+-    void set_vertical_scroll(Id, float content_height, float offset, float points_per_step = 30);
++    void set_vertical_scroll(Id, float content_height, float offset);
++    void set_vertical_scroll(Id, float content_height, float offset, float points_per_step);
+     float scroll_y(Id) const;
+     void set_text(Id, std::string);
+     void set_value(Id, double);
+diff --git a/src/control_glass.cpp b/src/control_glass.cpp
+index ce0d82b..9be9523 100644
+--- a/src/control_glass.cpp
++++ b/src/control_glass.cpp
+@@ -1,4 +1,4 @@
+-#include <spiderui/text.hpp>
++#include "internal.hpp"
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -57,16 +57,17 @@ float luminance(Color c) {
+ struct InkSpans {
+     std::string text;
+     float size;
++    design::Weight weight;
+     unsigned width{};
+     std::vector<std::pair<unsigned, unsigned>> spans;
+ };
+-const InkSpans& ink_spans(std::string_view text, float size) {
++const InkSpans& ink_spans(std::string_view text, float size, design::Weight weight) {
+     static thread_local std::deque<InkSpans> cache;
+     for (const auto& label : cache)
+-        if (label.size == size && label.text == text)
++        if (label.size == size && label.weight == weight && label.text == text)
+             return label;
+-    InkSpans label{std::string(text), size, 0, {}};
+-    auto alpha = rasterize_text(text, size);
++    InkSpans label{std::string(text), size, weight, 0, {}};
++    auto alpha = detail::raster_text(text, size, weight);
+     if (alpha && alpha->width && alpha->height) {
+         label.width = alpha->width;
+         unsigned start = 0;
+@@ -186,16 +187,18 @@ Color Painter::contrast_ink(Rect r, Color fallback) const {
+     shade(frame_, r, {&band, 1});
+     return Color::rgb(band.dark_ink ? 0 : 0xffffff, fallback.a);
+ }
+-void Painter::contrast_text(Rect r, std::string_view string, Color fallback, float size, Align align) {
++void Painter::contrast_text(Rect r, std::string_view string, Color fallback, float size, Align align,
++                            design::Weight weight) {
++    const design::TypeStyle style{size, r.h, weight};
+     auto area = r.clipped(clip_);
+     if (area.empty() || string.empty() || !(size > 0))
+         return;
+     if (string.size() > 1536 || r.w < 4 || !std::isfinite(frame_.scale) || frame_.scale <= 0) {
+-        text(r, string, contrast_ink(r, fallback), size, align);
++        text(r, string, contrast_ink(r, fallback), style, align);
+         return;
+     }
+     const auto scale = frame_.scale;
+-    const auto& label = ink_spans(string, size * scale);
++    const auto& label = ink_spans(string, size * scale, weight);
+     const float slack = r.w - label.width / scale;
+     auto left = std::round(scale * (r.x + (align == Align::Right    ? slack
+                                            : align == Align::Center ? slack * .5f
+@@ -229,13 +232,13 @@ void Painter::contrast_text(Rect r, std::string_view string, Color fallback, flo
+             const auto rim = Color::rgb(dark ? 0xffffff : 0, .72f * fallback.a);
+             const float delta = 1 / scale;
+             for (auto offset : std::array<Point, 4>{{{delta, 0}, {-delta, 0}, {0, delta}, {0, -delta}}})
+-                run.text({r.x + offset.x, r.y + offset.y, r.w, r.h}, string, rim, size, align);
++                run.text({r.x + offset.x, r.y + offset.y, r.w, r.h}, string, rim, style, align);
+         }
+         const auto ink = Color::rgb(dark ? 0 : 0xffffff, fallback.a);
+-        run.text(r, string, ink, size, align);
++        run.text(r, string, ink, style, align);
+         // Keep the core of a thin antialiased glyph opaque over its halo.
+         if (edge && fallback.a >= .999f)
+-            run.text(r, string, ink, size, align);
++            run.text(r, string, ink, style, align);
+         x = stop;
+         i = next;
+     }
+diff --git a/src/draw_common.hpp b/src/draw_common.hpp
+index e2cf015..ae0177c 100644
+--- a/src/draw_common.hpp
++++ b/src/draw_common.hpp
+@@ -16,7 +16,12 @@ namespace spiderui::detail {
+ // Pin the most text-heavy layout at this scale, plus the current frame.
+ // Resizing or replacing the GPU target drops both sets.
+ template <class Texture> class LabelCache {
+-    using Key = std::pair<std::string, float>;
++    struct Key {
++        std::string text;
++        float size;
++        design::Weight weight;
++        auto operator<=>(const Key&) const = default;
++    };
+     std::map<Key, Texture> rows_;
+     std::uint64_t peak_bytes_{};
+
+@@ -35,14 +40,17 @@ public:
+         std::vector<Job> jobs;
+         for (const auto& d:frame.draws) {
+             if (d.kind!=Primitive::Text || d.rect.empty() || d.clip.clipped(frame.viewport).empty())continue;
+-            auto [it,added]=rows_.try_emplace(Key{d.text,d.font_size*frame.scale});
++            auto [it, added] = rows_.try_emplace(Key{d.text, d.font_size * frame.scale, d.font_weight});
+             if(added)jobs.push_back({&it->first,&it->second,{},{}});
+         }
+         if(jobs.empty())return;
+         auto render=[](void* context,std::size_t i) {
+             auto& job=static_cast<Job*>(context)[i];
+-            try{ job.image=raster_text(job.key->first,job.key->second); }
+-            catch(...){ job.failure=std::current_exception(); }
++            try {
++                job.image = raster_text(job.key->text, job.key->size, job.key->weight);
++            } catch (...) {
++                job.failure = std::current_exception();
++            }
+         };
+         if(jobs.size()==1)render(jobs.data(),0);
+         else dispatch_apply_f(jobs.size(),DISPATCH_APPLY_AUTO,jobs.data(),render);
+diff --git a/src/floating.cpp b/src/floating.cpp
+index 4a0585a..e0c2225 100644
+--- a/src/floating.cpp
++++ b/src/floating.cpp
+@@ -5,19 +5,6 @@
+ #include <limits>
+
+ namespace spiderui {
+-namespace {
+-void axis(float& position,float& velocity,float target,float dt) {
+-    // Exact critically damped response. The frame interval changes the
+-    // sampling of the trajectory, not the resting position.
+-    constexpr float rate=23.f;
+-    const float d=position-target, k=velocity+rate*d, decay=std::exp(-rate*dt);
+-    position=target+(d+k*dt)*decay;
+-    velocity=(velocity-rate*k*dt)*decay;
+-    if(std::abs(position-target)<.05f && std::abs(velocity)<.5f) {
+-        position=target;velocity=0;
+-    }
+-}
+-}
+ PopoverPlacement place_popover(Rect anchor,Point desired,Rect viewport,float gap) {
+     if (anchor.empty() || viewport.empty() || !std::isfinite(desired.x) || !std::isfinite(desired.y) ||
+         desired.x<=0 || desired.y<=0 || !std::isfinite(gap) || gap<0) return {};
+@@ -129,7 +116,8 @@ Point FloatingLayout::avoid(Id id,Rect home,Rect viewport,std::span<const EdgePa
+             }
+         }
+     }
+-    m.target={target.x-home.x,target.y-home.y};
++    m.x.target(target.x - home.x);
++    m.y.target(target.y - home.y);
+     return advance(id,0,immediate);
+ }
+ std::vector<EdgePanel> FloatingLayout::arrange(Rect viewport,std::span<const EdgePanel> windows,
+@@ -139,7 +127,8 @@ std::vector<EdgePanel> FloatingLayout::arrange(Rect viewport,std::span<const Edg
+     for(auto w:windows) {
+         if(w.edge==DockEdge::Tab) {
+             avoid(w.id,w.bounds,viewport,placed,gap,0,immediate);
+-            auto delta=motion_.at(w.id).target;
++            const auto& m = motion_.at(w.id);
++            Point delta{m.x.target(), m.y.target()};
+             w.bounds.x+=delta.x;
+             w.bounds.y+=delta.y;
+         }
+@@ -149,23 +138,20 @@ std::vector<EdgePanel> FloatingLayout::arrange(Rect viewport,std::span<const Edg
+ }
+ Point FloatingLayout::displacement(Id id) const {
+     auto it=motion_.find(id);
+-    return it==motion_.end()?Point{}:it->second.position;
++    return it == motion_.end() ? Point{} : it->second.position();
+ }
+ Point FloatingLayout::advance(Id id,float dt,bool immediate) {
+     if(!std::isfinite(dt)||dt<0)throw std::invalid_argument("Invalid animation time");
+     auto it=motion_.find(id);
+     if(it==motion_.end())return {};
+     auto& m=it->second;
+-    if(immediate) {m.position=m.target;m.velocity={};}
+-    else if(dt>0) {
+-        axis(m.position.x,m.velocity.x,m.target.x,dt);
+-        axis(m.position.y,m.velocity.y,m.target.y,dt);
+-    }
+-    return m.position;
++    m.x.advance(dt, immediate);
++    m.y.advance(dt, immediate);
++    return m.position();
+ }
+ bool FloatingLayout::moving(Id id)const {
+     auto it=motion_.find(id);
+-    return it!=motion_.end() && (it->second.position!=it->second.target || it->second.velocity!=Point{});
++    return it != motion_.end() && (it->second.x.moving() || it->second.y.moving());
+ }
+ Id FloatingLayout::parent(Id id)const {
+     auto it=parents_.find(id);
+diff --git a/src/geometry.cpp b/src/geometry.cpp
+index 88d3af5..0bf8c33 100644
+--- a/src/geometry.cpp
++++ b/src/geometry.cpp
+@@ -116,26 +116,7 @@ Image::Image(ImagePlan plan) {
+     compute = std::make_shared<const ImagePlan>(std::move(plan));
+ }
+ Palette palette(Theme t) {
+-    using C = Color;
+-    if (t == Theme::Dark)
+-        return {C::rgb(0x191b21),
+-                C::rgb(0x24272e),
+-                C::rgb(0x333740),
+-                C::rgb(0xf2f4fb),
+-                C::rgb(0xacb2c0),
+-                C::rgb(0x464b57),
+-                C::rgb(0xa6beff),
+-                C::rgb(0x18274c),
+-                C::rgb(0x42495a)};
+-    return {C::rgb(0xe5e8ee),
+-            C::rgb(0xf6f7fa),
+-            C::rgb(0xffffff),
+-            C::rgb(0x1b2030),
+-            C::rgb(0x586073),
+-            C::rgb(0xcdd2dd),
+-            C::rgb(0x3256b5),
+-            C::rgb(0xffffff),
+-            C::rgb(0xe4ebff)};
++    return design::colors(t).base;
+ }
+ Point Affine::map(Point p) const {
+     return {x.x * p.x + y.x * p.y + offset.x, x.y * p.x + y.y * p.y + offset.y};
+@@ -506,7 +487,11 @@ void Painter::vertical_text(Rect r, std::string_view text, Color c, float size)
+     d.align = Align::Center;
+     frame_.draws.push_back(std::move(d));
+ }
+-void Painter::text(Rect r, std::string_view text, Color c, float size, Align align) {
++void Painter::text(Rect r, std::string_view label, Color c, float size, Align align) {
++    text(r, label, c, design::TypeStyle{size, r.h}, align);
++}
++void Painter::text(Rect r, std::string_view text, Color c, design::TypeStyle style, Align align) {
++    const auto size = style.size;
+     auto clip = r.clipped(clip_);
+     if (clip.empty() || text.empty() || !(size > 0))
+         return;
+@@ -517,6 +502,7 @@ void Painter::text(Rect r, std::string_view text, Color c, float size, Align ali
+     d.text = text;
+     d.fill = c;
+     d.font_size = size;
++    d.font_weight = style.weight;
+     d.align = align;
+     frame_.draws.push_back(std::move(d));
+ }
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index ea1343a..8e67af5 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -463,9 +463,9 @@ struct Renderer::State {
+             if (d.color_cube)
+                 item.optical = picture(cmd, d.color_cube, images[d.color_cube]).texture.get();
+             if (d.kind == Primitive::Text) {
+-                auto& t = labels[{d.text, d.font_size * scale}];
++                auto& t = labels[{d.text, d.font_size * scale, d.font_weight}];
+                 if (!t.texture)
+-                    picture(cmd, raster_text(d.text, d.font_size * scale), t);
++                    picture(cmd, raster_text(d.text, d.font_size * scale, d.font_weight), t);
+                 t.used = true;
+                 item.source = t.texture.get();
+                 auto& b = item.bounds;
+diff --git a/src/internal.hpp b/src/internal.hpp
+index 49538dc..4efc7c6 100644
+--- a/src/internal.hpp
++++ b/src/internal.hpp
+@@ -4,9 +4,7 @@
+ #include <SDL3/SDL.h>
+
+ namespace spiderui::detail {
+-inline Picture raster_text(std::string_view text, float pixel_size) {
+-    return rasterize_text(text, pixel_size);
+-}
++Picture raster_text(std::string_view text, float pixel_size, design::Weight weight);
+ [[noreturn]] void fail(std::string_view);
+ struct Video {
+     Video() {
+diff --git a/src/present_apple.mm b/src/present_apple.mm
+index d0a914c..d63fa16 100644
+--- a/src/present_apple.mm
++++ b/src/present_apple.mm
+@@ -335,9 +335,9 @@ class Presenter final : public MetalPresenter {
+             if (d.color_cube)
+                 optical = picture(d.color_cube, images_[d.color_cube]);
+             if (d.kind == Primitive::Text) {
+-                auto& cached = labels_[{d.text, d.font_size * scale}];
++                auto& cached = labels_[{d.text, d.font_size * scale, d.font_weight}];
+                 if (!cached.texture)
+-                    picture(raster_text(d.text, d.font_size * scale), cached);
++                    picture(raster_text(d.text, d.font_size * scale, d.font_weight), cached);
+                 src = cached.texture;
+                 cached.used = true;
+                 position_label(d, r, float(src.width), float(src.height), scale);
+diff --git a/src/scene.cpp b/src/scene.cpp
+index 5e8d0f1..3f57b43 100644
+--- a/src/scene.cpp
++++ b/src/scene.cpp
+@@ -33,7 +33,26 @@ struct Positioned {
+     Id surface;
+     bool modal;
+ };
+-constexpr float row_height = 30;
++constexpr auto ns(std::chrono::milliseconds time) {
++    return std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(time).count());
++}
++struct SliderTrack {
++    float x, span;
++    SliderTrack(Rect r, const design::Controls& controls) {
++        const auto edge = r.w > controls.slider_inset * 2 ? controls.slider_inset : 0;
++        x = r.x + edge;
++        span = r.w - edge * 2;
++    }
++    float fraction(float at) const { return span > 0 ? (at - x) / span : 0; }
++};
++void menu_surface(Painter& painter, Rect r, const design::Colors& roles) {
++    const auto shadow = roles.overlay;
++    auto cast = r.inset(-shadow.spread);
++    cast.x += shadow.x;
++    cast.y += shadow.y;
++    painter.box(cast, shadow.color, design::radius.panel + shadow.spread);
++    painter.box(r, roles.base.elevated, design::radius.panel, roles.base.edge, design::space.hairline);
++}
+ } // namespace
+
+ struct Scene::Impl {
+@@ -45,7 +64,8 @@ struct Scene::Impl {
+         mutable std::size_t position{};
+         float range() const { return std::max(0.f, content_height - w.bounds.h); }
+     };
+-    static constexpr float rail = 10;
++    design::Density density{design::Density::Regular};
++    design::Controls metrics{design::controls()};
+     Scene& scene;
+     std::map<Id, Node> nodes;
+     // Geometry and modal ownership only change on structural edits. In
+@@ -87,16 +107,18 @@ struct Scene::Impl {
+             const auto now=stamp(e);
+             const float travel=std::hypot(e.position.x-start.x,e.position.y-start.y);
+             if(e.type==Input::Down) {
+-                const bool again=!held && id==target && kind==e.device && surface==e.surface &&
+-                    pointer==e.pointer && button==e.button && modifiers==e.modifiers &&
+-                    up && now>=up && now-up<=450000000 && travel<=13;
++                const bool again = !held && id == target && kind == e.device && surface == e.surface &&
++                                   pointer == e.pointer && button == e.button && modifiers == e.modifiers && up &&
++                                   now >= up && now - up <= ns(design::interaction.double_tap) &&
++                                   travel <= design::interaction.double_travel;
+                 *this={id,e.surface,e.device,e.pointer,now,0,e.button,e.modifiers,
+                     e.clicks ? e.clicks : again ? 2u : 1u,e.position,true,false};
+             } else if (held && id==target && pointer==e.pointer && kind==e.device) {
+                 moved|=travel>drag_threshold(e.device);
+                 if (e.type==Input::Up) {
+                     held=false;
+-                    if(!moved && count==1 && now>=down && now-down<=400000000)up=now;
++                    if (!moved && count == 1 && now >= down && now - down <= ns(design::interaction.pen_contact))
++                        up = now;
+                 }
+             }
+             return count;
+@@ -111,6 +133,7 @@ struct Scene::Impl {
+     Id auxiliary{};
+     Event held_contact{};
+     Id focus{}, hover{}, capture{}, popup{}, tip{};
++    bool keyboard_focus{};
+     struct Context {
+         Point anchor;
+         std::vector<MenuItem> rows;
+@@ -130,6 +153,10 @@ struct Scene::Impl {
+         std::function<void(std::string_view)> invoke;
+     };
+     std::unique_ptr<Context> menu;
++    // Native accessibility actions can arrive after a menu was replaced.
++    // Give visible rows identities independent of widget IDs and captions.
++    Id next_row_id{std::numeric_limits<Id>::max()};
++    std::map<std::size_t, Id> accessible_rows;
+     struct Hold {
+         Id owner;
+         Event down;
+@@ -231,7 +258,7 @@ struct Scene::Impl {
+                 return {};
+             auto b = box(id);
+             if (id != self && nodes.at(id).range() > 0)
+-                b.w = std::max(0.f, b.w - rail);
++                b.w = std::max(0.f, b.w - metrics.scroll_hit);
+             r = r.clipped(b);
+         }
+         return r;
+@@ -279,7 +306,8 @@ struct Scene::Impl {
+             result.push_back({w.id,r,visible,enabled && w.enabled,surface,modal});
+             if(node.children.empty())return;
+             auto contents=r;
+-            if(node.range()>0)contents.w=std::max(0.f,contents.w-rail);
++            if (node.range() > 0)
++                contents.w = std::max(0.f, contents.w - metrics.scroll_hit);
+             auto child_clip=visible.clipped(contents);
+             for(auto* child:node.children)
+                 self(self,*child,{r.x,r.y-node.scroll},child_clip,enabled && w.enabled,surface);
+@@ -408,6 +436,7 @@ struct Scene::Impl {
+         if (popup) {
+             scene.invalidate_surface(scene.surface_of(popup));
+             popup = 0;
++            accessible_rows.clear();
+             menu.reset();
+             list_touch = {};
+             list_offset=0;
+@@ -431,8 +460,8 @@ struct Scene::Impl {
+         const auto r = box(id);
+         if (n.range() <= 0 || r.h <= 0 || r.w <= 0)
+             return {};
+-        const float h = std::min(r.h, std::max(rail, r.h * (r.h / n.content_height)));
+-        return {r.x + r.w - rail, r.y + (r.h - h) * (n.scroll / n.range()), rail, h};
++        const float h = std::min(r.h, std::max(metrics.scroll_hit, r.h * (r.h / n.content_height)));
++        return {r.x + r.w - metrics.scroll_hit, r.y + (r.h - h) * (n.scroll / n.range()), metrics.scroll_hit, h};
+     }
+     bool scroll(Id id, float offset) {
+         auto& n = nodes.at(id);
+@@ -557,7 +586,9 @@ struct Scene::Impl {
+         auto it = std::ranges::find(route, focus);
+         if (it == route.end() || ++it == route.end())
+             it = route.begin();
++        keyboard_focus = true;
+         change_focus(*it);
++        refresh(focus);
+     }
+     std::size_t list_size() const { return menu ? menu->rows.size() : get(popup).items.size(); }
+     bool selectable(std::size_t i) const {
+@@ -577,6 +608,7 @@ struct Scene::Impl {
+     void parent_menu() {
+         if (!menu || menu->parents.empty())
+             return;
++        accessible_rows.clear();
+         auto prior = std::move(menu->parents.back());
+         menu->parents.pop_back();
+         prior.rows[prior.choice].children = std::move(menu->rows);
+@@ -593,10 +625,10 @@ struct Scene::Impl {
+         auto viewport = menu_viewport();
+         float width = 170;
+         for (const auto& item : rows) {
+-            const auto glyphs = std::ranges::count_if(item.title, [](unsigned char c) { return (c & 192) != 128; });
+-            width = std::max(width, 56.f + 13.f * glyphs + 8.f * item.shortcut.size());
++            width = std::max(width, 56.f + design::label_width(item.title) +
++                                        design::label_width(item.shortcut, design::type.caption.size));
+         }
+-        return {0, 0, std::min(width, viewport.w), std::min(viewport.h, row_height * rows.size())};
++        return {0, 0, std::min(width, viewport.w), std::min(viewport.h, metrics.row * rows.size())};
+     }
+     Rect list_box() const {
+         if (!menu)
+@@ -617,7 +649,7 @@ struct Scene::Impl {
+             return;
+         const auto viewport = menu_viewport();
+         auto r = menu_size(items), parent = list_box();
+-        r.y = std::clamp(parent.y + row_height * float(choice) - list_position(), viewport.y,
++        r.y = std::clamp(parent.y + metrics.row * float(choice) - list_position(), viewport.y,
+                          viewport.y + (viewport.h - r.h));
+         // Follow the opening side of the previous branch, switching at an edge.
+         const bool left = !menu->parents.empty() && parent.x < menu->parents.back().rect.x;
+@@ -644,6 +676,7 @@ struct Scene::Impl {
+         }
+         // Parents own their children. Move the active rows down, restoring
+         // them on return so repeated opens do not duplicate whole menu trees.
++        accessible_rows.clear();
+         auto children = std::move(menu->rows[choice].children);
+         menu->parents.push_back({std::move(menu->rows), parent, choice, first_row, list_offset});
+         menu->rows = std::move(children);
+@@ -658,7 +691,7 @@ struct Scene::Impl {
+         auto& current = menu->hover;
+         if (current && current->level == level && current->index == index)
+             return;
+-        current = Context::Pending{level, index, std::chrono::steady_clock::now() + std::chrono::milliseconds(145)};
++        current = Context::Pending{level, index, std::chrono::steady_clock::now() + design::interaction.submenu};
+     }
+     void show_hover(std::chrono::steady_clock::time_point now) {
+         if (!menu || !menu->hover || now < menu->hover->when || list_touch.active)
+@@ -686,7 +719,7 @@ struct Scene::Impl {
+             const auto& level = menu->parents[n];
+             if (!level.rect.contains(e.position))
+                 continue;
+-            auto index = level.first + std::size_t((e.position.y - level.rect.y + level.offset) / row_height);
++            auto index = level.first + std::size_t((e.position.y - level.rect.y + level.offset) / metrics.row);
+             if (e.type == Input::Move && e.device == Device::Mouse) {
+                 if (index == level.choice)
+                     menu->hover.reset();
+@@ -709,30 +742,29 @@ struct Scene::Impl {
+         const auto& w=get(popup);
+         float width=std::max(150.f,b.w);
+         for(auto& label:w.items) {
+-            auto chars=std::ranges::count_if(label,[](unsigned char c){return (c&192)!=128;});
+-            width=std::max(width,34.f+(w.swatches.empty()?0:22)+chars*w.font_size);
++            width = std::max(width, 34.f + (w.swatches.empty() ? 0 : 22) + design::label_width(label, w.font_size));
+         }
+-        const float desired=row_height*w.items.size();
++        const float desired = metrics.row * w.items.size();
+         auto result=place_popover(b,{width,desired},viewport);
+-        if (result.body.h>=row_height && result.body.h<desired) {
+-            auto whole=std::floor(result.body.h/row_height)*row_height;
++        if (result.body.h >= metrics.row && result.body.h < desired) {
++            auto whole = std::floor(result.body.h / metrics.row) * metrics.row;
+             result=place_popover(b,{width,whole},viewport);
+-        } else if (result.body.h<row_height) {
++        } else if (result.body.h < metrics.row) {
+             result.body.y=viewport.y;
+-            result.body.h=std::min(viewport.h,row_height);
++            result.body.h = std::min(viewport.h, metrics.row);
+             result.tip={};
+         }
+         return result;
+     }
+-    float list_position() const {return row_height*first_row+list_offset;}
++    float list_position() const { return metrics.row * first_row + list_offset; }
+     void pan_list(float scroll,Rect r) {
+-        auto position=std::clamp(scroll,0.f,std::max(0.f,row_height*list_size()-r.h));
+-        first_row=std::size_t(position/row_height);
+-        list_offset=position-first_row*row_height;
++        auto position = std::clamp(scroll, 0.f, std::max(0.f, metrics.row * list_size() - r.h));
++        first_row = std::size_t(position / metrics.row);
++        list_offset = position - first_row * metrics.row;
+         invalidate(r,scene.surface_of(popup));
+     }
+     Rect list_thumb(Rect r) const {
+-        float total=row_height*list_size();
++        float total = metrics.row * list_size();
+         if(total<=r.h || r.empty())return {};
+         const auto height=std::min(r.h,std::max(18.f,r.h*r.h/total));
+         auto y=r.y+(r.h-height)*list_position()/(total-r.h);
+@@ -740,7 +772,7 @@ struct Scene::Impl {
+     }
+     void reveal() {
+         list_offset=0;
+-        const auto rows = std::max(std::size_t{1}, std::size_t(list_box().h / row_height));
++        const auto rows = std::max(std::size_t{1}, std::size_t(list_box().h / metrics.row));
+         if (choice < first_row)
+             first_row = choice;
+         else if (choice - first_row >= rows)
+@@ -772,6 +804,7 @@ struct Scene::Impl {
+     void activate(Id id, const Event& e) {
+         const auto& w = get(id);
+         if (w.kind == Kind::Dropdown && !w.items.empty()) {
++            accessible_rows.clear();
+             popup = id;
+             choice = std::size_t(w.value);
+             first_row = 0;
+@@ -997,6 +1030,20 @@ void Scene::set_theme(Theme t) {
+ Theme Scene::theme() const {
+     return p_->theme;
+ }
++void Scene::set_density(design::Density density) {
++    if (p_->density == density)
++        return;
++    p_->close_popup();
++    p_->close_tip();
++    p_->density = density;
++    p_->metrics = design::controls(density);
++    p_->positions_valid = false;
++    invalidate();
++    p_->reconcile();
++}
++design::Density Scene::density() const {
++    return p_->density;
++}
+ Glass Scene::glass() const {
+     return p_->optics;
+ }
+@@ -1205,10 +1252,12 @@ void Scene::clear() {
+     p_->positions_valid = false;
+     p_->hold.reset();
+     p_->menu.reset();
++    p_->accessible_rows.clear();
+     p_->links_valid=false;
+     p_->nodes.clear();
+     p_->composition.clear();
+     p_->focus = p_->capture = p_->popup = p_->tip = p_->hover = 0;
++    p_->keyboard_focus = false;
+     p_->scrolling = false;
+     p_->drag = {};
+     p_->list_touch = {};
+@@ -1243,6 +1292,9 @@ void Scene::set_bounds(Id id, Rect r) {
+     p_->refresh(id);
+     p_->reconcile();
+ }
++void Scene::set_vertical_scroll(Id id, float height, float offset) {
++    set_vertical_scroll(id, height, offset, p_->metrics.row);
++}
+ void Scene::set_vertical_scroll(Id id, float content_height, float offset, float step) {
+     auto& node = p_->nodes.at(id);
+     if ((node.w.kind != Kind::Panel && node.w.kind != Kind::Group) || !std::isfinite(content_height) ||
+@@ -1359,6 +1411,34 @@ Id Scene::hit(Point pos, Id surface) const {
+ std::vector<AccessibleItem> Scene::accessibility() const {
+     auto modal = p_->modal();
+     std::vector<AccessibleItem> items;
++    auto& p = *p_;
++    if (p.popup) {
++        const auto rect = p.list_box();
++        const auto& owner = get(p.popup);
++        auto index = p.first_row;
++        for (; index < p.list_size(); ++index) {
++            const float y = rect.y + p.metrics.row * (index - p.first_row) - p.list_offset;
++            if (y >= rect.y + rect.h)
++                break;
++            const Rect row{rect.x, y, rect.w, p.metrics.row};
++            const auto visible = row.clipped(rect);
++            const auto& name = p.menu ? p.menu->rows[index].title : owner.items[index];
++            if (visible.empty() || (p.menu && name.empty()))
++                continue;
++            auto& id = p.accessible_rows[index];
++            if (!id || contains(id)) {
++                while (!p.next_row_id || contains(p.next_row_id))
++                    --p.next_row_id;
++                id = p.next_row_id--;
++            }
++            const bool selected = p.menu ? p.menu->rows[index].selected : index == std::size_t(owner.value);
++            const auto hint = p.menu ? p.menu->rows[index].shortcut : std::string{};
++            items.push_back({id, Kind::Button, visible, name, hint, p.selectable(index), selected});
++        }
++        std::erase_if(p.accessible_rows,
++                      [&](const auto& row) { return row.first < p.first_row || row.first >= index; });
++        return items;
++    }
+     for (auto& entry : p_->ordered()) {
+         if (!p_->inside(entry.id, modal))
+             continue;
+@@ -1391,6 +1471,33 @@ std::vector<AccessibleItem> Scene::accessibility() const {
+     return items;
+ }
+ bool Scene::accessible_action(Id id, int direction) {
++    if (p_->popup) {
++        auto& p = *p_;
++        if (captured() || contains(id) || !p.enabled(p.popup))
++            return false;
++        auto row = std::ranges::find_if(p.accessible_rows, [id](auto& entry) { return entry.second == id; });
++        if (row == p.accessible_rows.end() || row->first >= p.list_size())
++            return false;
++        const auto index = row->first;
++        const auto box = p.list_box();
++        const float y = p.metrics.row * float(index) - p.list_position();
++        if (y >= box.h || y + p.metrics.row <= 0)
++            return false;
++        if (direction) {
++            const auto before = p.list_position();
++            p.pan_list(before + (direction > 0 ? box.h : -box.h), box);
++            return before != p.list_position();
++        }
++        if (!p.selectable(index))
++            return false;
++        p.choice = index;
++        Event action{};
++        action.type = Input::Action;
++        action.device = Device::Keyboard;
++        action.surface = surface_of(p.popup);
++        p.choose(action);
++        return true;
++    }
+     if (!contains(id) || !p_->enabled(id) || captured())
+         return false;
+     auto kind = get(id).kind;
+@@ -1458,6 +1565,8 @@ bool Scene::dispatch(const Event& e) {
+         p.pen_tap={};
+     if (p.input && p.input(e))
+         return true;
++    if (e.type == Input::Down && std::exchange(p.keyboard_focus, false))
++        p.refresh(p.focus);
+     if (e.type == Input::WindowBlur) {
+         p.active = false;
+         dismiss();
+@@ -1642,7 +1751,7 @@ bool Scene::dispatch(const Event& e) {
+             p.menu->hover.reset();
+         const auto n = p.list_size();
+         if (e.type==Input::Wheel || e.type==Input::Pan) {
+-            p.pan_list(p.list_position()-e.wheel.y*(e.type==Input::Wheel?row_height:1.f),r);
++            p.pan_list(p.list_position() - e.wheel.y * (e.type == Input::Wheel ? p.metrics.row : 1.f), r);
+             return true;
+         }
+         bool touch_select=false;
+@@ -1661,7 +1770,8 @@ bool Scene::dispatch(const Event& e) {
+             if(touch.dragging) {
+                 if(touch.thumb) {
+                     const auto range=r.h-p.list_thumb(r).h;
+-                    if(range>0)dy*=-(n*row_height-r.h)/range;
++                    if (range > 0)
++                        dy *= -(n * p.metrics.row - r.h) / range;
+                 }
+                 p.pan_list(touch.offset+dy,r);
+                 if(e.type==Input::Up)touch={};
+@@ -1670,7 +1780,7 @@ bool Scene::dispatch(const Event& e) {
+             if(e.type==Input::Up) {touch_select=true;touch={};}
+         }
+         if (r.contains(e.position)) {
+-            auto index = p.first_row + std::size_t((e.position.y - r.y + p.list_offset) / row_height);
++            auto index = p.first_row + std::size_t((e.position.y - r.y + p.list_offset) / p.metrics.row);
+             if (index < n) {
+                 if (p.choice != index) {
+                     p.choice = index;
+@@ -1693,8 +1803,8 @@ bool Scene::dispatch(const Event& e) {
+         // Momentum may carry a different closed dropdown under a stationary
+         // pointer at every tick. Retain the scroll intent across relayouts.
+         const auto now=Impl::PenTap::stamp(e);
+-        if(!p.wheel_stamp || now<p.wheel_stamp || now-p.wheel_stamp>280000000 ||
+-           p.wheel_surface!=e.surface || p.wheel_device!=e.device) {
++        if (!p.wheel_stamp || now < p.wheel_stamp || now - p.wheel_stamp > ns(design::interaction.wheel_reset) ||
++            p.wheel_surface != e.surface || p.wheel_device != e.device) {
+             p.page_scroll=false;
+             p.wheel_owner=0;
+         }
+@@ -1707,7 +1817,7 @@ bool Scene::dispatch(const Event& e) {
+         if(choice && !p.page_scroll) {
+             if (p.wheel_owner!=id){p.wheel_owner=id;p.wheel_steps=0;}
+             float delta=std::abs(e.wheel.y)>=std::abs(e.wheel.x)?-e.wheel.y:e.wheel.x;
+-            p.wheel_steps+=e.type==Input::Pan?delta/row_height:delta;
++            p.wheel_steps += e.type == Input::Pan ? delta / p.metrics.row : delta;
+             auto steps=std::trunc(p.wheel_steps);
+             if(steps) {
+                 p.wheel_steps-=steps;
+@@ -1732,7 +1842,10 @@ bool Scene::dispatch(const Event& e) {
+         }
+         if (d.moved) {
+             const auto distance=d.vertical?-dy:-dx;
+-            const auto amount=std::abs(distance)<=drag_threshold(e.device)?0.:std::copysign(std::max(1.f,std::round(std::abs(distance)/row_height)),distance);
++            const auto amount =
++                std::abs(distance) <= drag_threshold(e.device)
++                    ? 0.
++                    : std::copysign(std::max(1.f, std::round(std::abs(distance) / p.metrics.row)), distance);
+             d.next=std::size_t(clamp_value(get(d.owner),double(d.first)+amount));
+             p.refresh(d.owner);
+             if (e.type==Input::Up) {
+@@ -1841,7 +1954,7 @@ bool Scene::dispatch(const Event& e) {
+             focus(id);
+         if (click && e.device == Device::Touch && k == Kind::Slider) {
+             auto r = bounds(id);
+-            p.slider(id, r.w > 16 ? (e.position.x - r.x - 8) / (r.w - 16) : (e.position.x - r.x) / r.w, e);
++            p.slider(id, SliderTrack(r, p.metrics).fraction(e.position.x), e);
+         }
+         p.capture = 0;
+         p.refresh_contact(id);
+@@ -1852,10 +1965,7 @@ bool Scene::dispatch(const Event& e) {
+     }
+     if (k == Kind::Slider && p.capture && !p.drag.host && (e.type == Input::Down || e.type == Input::Move)) {
+         const auto r = bounds(id);
+-        if (r.w > 16)
+-            p.slider(id, (e.position.x - r.x - 8) / (r.w - 16), e);
+-        else
+-            p.slider(id, (e.position.x - r.x) / r.w, e);
++        p.slider(id, SliderTrack(r, p.metrics).fraction(e.position.x), e);
+     }
+     if (instance == p.instance(id))
+         p.notify(id, contact ? *contact : e);
+@@ -1864,17 +1974,16 @@ bool Scene::dispatch(const Event& e) {
+ void Scene::tick(std::chrono::steady_clock::time_point now) {
+     auto& p = *p_;
+     p.show_hover(now);
+-    if (p.hold && p.capture==p.hold->owner && !p.scrolling && !p.popup &&
+-        now-p.hold->since>=std::chrono::milliseconds(500)) {
++    if (p.hold && p.capture == p.hold->owner && !p.scrolling && !p.popup &&
++        now - p.hold->since >= design::interaction.hold) {
+         auto hold = std::move(p.hold);
+         const auto version=p.instance(hold->owner);
+         p.cancel();
+         if (p.instance(hold->owner)==version)
+             p.emit(hold->owner, Input::Context, hold->down);
+     }
+-    if (p.tip_armed && !p.capture && p.touches.fingers.empty() && !p.popup && !p.tip &&
+-        p.hover && contains(p.hover) && !get(p.hover).tip.empty() &&
+-        now - p.hover_since >= std::chrono::milliseconds(500)) {
++    if (p.tip_armed && !p.capture && p.touches.fingers.empty() && !p.popup && !p.tip && p.hover && contains(p.hover) &&
++        !get(p.hover).tip.empty() && now - p.hover_since >= design::interaction.tooltip) {
+         p.tip = p.hover;
+         invalidate();
+     }
+@@ -1942,7 +2051,9 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+     if (!overlay.empty())
+         glass_regions.pop_back();
+     std::erase_if(glass_regions, [](Rect r) { return r.empty(); });
+-    const auto c = palette(theme());
++    const auto roles = design::colors(theme());
++    const auto& c = roles.base;
++    const auto& metrics = p.metrics;
+     for (auto damaged : frame.damage) {
+         Painter bg(frame, damaged);
+         if (!system_glass)bg.box(damaged, c.background);
+@@ -1955,31 +2066,35 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                 continue;
+             const auto& w = get(id);
+             if (w.kind == Kind::Modal && !w.plain)
+-                bg.box(damaged, Color::rgb(0x050814, .45f));
++                bg.box(damaged, roles.scrim);
+             if (clip.empty())
+                 continue;
+             Painter paint(frame, clip);
+             const auto r = item.box;
+             const bool focused = id == p.focus;
+             const bool hot = id == p.hover && item.enabled;
+-            const auto edge = focused ? c.accent : c.edge;
++            const auto edge = focused ? roles.focus : c.edge;
++            const float stroke = focused ? design::interaction.focus_width : design::space.hairline;
+             auto ink = c.ink;
+             if (!item.enabled)
+-                ink.a = .38f;
++                ink.a = design::interaction.disabled_alpha;
+             const auto label = [&](Rect b, std::string_view title, Align align) {
++                const design::TypeStyle style{w.font_size, b.h, w.font_weight};
+                 if (w.monochrome_ink)
+-                    paint.text(b, title, caption_ink(theme(), ink.a), w.font_size, align);
++                    paint.text(b, title, caption_ink(theme(), ink.a), style, align);
+                 else if (w.adaptive_ink)
+-                    paint.contrast_text(b, title, ink, w.font_size, align);
++                    paint.contrast_text(b, title, ink, w.font_size, align, w.font_weight);
+                 else
+-                    paint.text(b, title, ink, w.font_size, align);
++                    paint.text(b, title, ink, style, align);
+             };
+             const auto pane = [&](Color fill) {
+                 if (w.control_glass && frame.panel_glass && !system_glass) {
+-                    paint.control(r, fill, w.radius, fill == c.accent || fill == c.hover, edge, focused ? 1.f : 0.f);
++                    paint.control(r, fill, w.radius, fill == c.accent || fill == c.hover || fill == roles.pressed, edge,
++                                  focused ? stroke : 0.f);
+                     return;
+                 }
+-                const auto override_tint = w.translucent && p.glass_tint && fill != c.accent && fill != c.hover;
++                const auto override_tint =
++                    w.translucent && p.glass_tint && fill != c.accent && fill != c.hover && fill != roles.pressed;
+                 if (override_tint)
+                     fill = *p.glass_tint;
+                 if (w.translucent && (system_glass || (override_tint && fill.a >= 1))) {
+@@ -1988,11 +2103,11 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                     paint.box(r,fill,w.radius);
+                 } else if (w.translucent) {
+                     if (!override_tint)
+-                        fill.a = theme() == Theme::Light ? .46f : .53f;
++                        fill.a = roles.glass.a;
+                     paint.glass(
+                         r, fill, w.radius, p.optics, w.glass_on_background ? c.background : Color{0, 0, 0, 0});
+                 } else
+-                    paint.box(r, fill, w.radius, edge, 1);
++                    paint.box(r, fill, w.radius, edge, stroke);
+             };
+             switch (w.kind) {
+             case Kind::Panel:
+@@ -2004,17 +2119,15 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                 break;
+             case Kind::Button:
+                 if (w.selected || id == p.capture) {
+-                    pane(c.accent);
++                    pane(id == p.capture ? roles.pressed : c.accent);
+                     ink = c.on_accent;
+                     if (!item.enabled)
+-                        ink.a = .45f;
++                        ink.a = design::interaction.disabled_alpha;
+                 } else if (w.plain) {
+-                    if (w.translucent && hot)
+-                        pane(c.hover);
+-                    else if (hot && w.control_glass)
++                    if (hot && (w.translucent || w.control_glass))
+                         pane(c.hover);
+                     else if (hot || focused)
+-                        paint.box(r, hot ? c.hover : Color{0, 0, 0, 0}, w.radius, c.accent, focused ? 1.5f : 0.f);
++                        paint.box(r, hot ? c.hover : Color{0, 0, 0, 0}, w.radius, roles.focus, focused ? stroke : 0.f);
+                 } else
+                     pane(hot ? c.hover : c.elevated);
+                 label(r.inset(3), w.text, Align::Center);
+@@ -2023,12 +2136,15 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                 if (w.plain)
+                     break;
+                 float t = float((w.value - w.minimum) / (w.maximum - w.minimum));
+-                const float span = std::max(0.f, r.w - 16), y = r.y + r.h * .5f, x = r.x + std::min(8.f, r.w * .5f);
+-                paint.box({x, y - 2, span, 4}, c.edge, 2);
+-                // The first pixel is covered by the thumb at the minimum.
+-                // Keep one stable fill command while crossing that endpoint.
+-                paint.box({x, y - 2, std::min(span, std::max(span * t, 1.f / scale)), 4}, c.accent, 2);
+-                paint.box({x + t * span - 7, y - 7, 14, 14}, c.elevated, 7, focused ? c.ink : c.accent, 2);
++                const SliderTrack track(r, metrics);
++                const auto y = r.y + r.h * .5f, half = metrics.track * .5f;
++                const auto radius = std::min({metrics.thumb, r.w, r.h}) * .5f;
++                paint.box({track.x, y - half, track.span, metrics.track}, c.edge, half);
++                const float fill = std::min(track.span, std::max(track.span * t, 1.f / scale));
++                paint.box({track.x, y - half, fill, metrics.track}, c.accent, half);
++                const float x = std::clamp(track.x + t * track.span, r.x + radius, r.x + r.w - radius);
++                paint.box({x - radius, y - radius, radius * 2, radius * 2}, c.elevated, radius,
++                          focused ? c.ink : c.accent, design::interaction.focus_width);
+                 break;
+             }
+             case Kind::TextField: {
+@@ -2078,12 +2194,23 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                 break;
+             }
+             if (auto thumb = p.thumb(id); !thumb.empty()) {
+-                thumb.x += 3;
+-                thumb.w -= 6;
++                const auto track = std::min(thumb.w, design::space.tight);
++                thumb.x += (thumb.w - track) * .5f;
++                thumb.w = track;
+                 paint.box(thumb, c.secondary, 2);
+             }
++            // A custom icon or thumbnail may cover the default border.
++            // Keep keyboard traversal visible after the host paints it.
++            const bool outline = focused && p.keyboard_focus && !w.local_contact_damage;
++            const auto corner = w.radius;
+             if (auto fn = w.paint)
+                 fn(paint, r);
++            if (outline && r.w >= 6 && r.h >= 6) {
++                const auto transparent = Color::rgb(0, 0);
++                paint.box(r, transparent, corner, c.background, design::interaction.focus_width + 1);
++                paint.box(r.inset(1), transparent, std::max(0.f, corner - 1), roles.focus,
++                          design::interaction.focus_width);
++            }
+         }
+         if (p.popup && p.menu && surface_of(p.popup) == surface) {
+             auto draw_menu = [&](const std::vector<MenuItem>& rows, Rect r, std::size_t first, float offset,
+@@ -2091,34 +2218,37 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+                 r = r.clipped(frame.viewport);
+                 if (r.empty())
+                     return;
+-                bg.box({r.x + 1, r.y + 2, r.w, r.h}, Color::rgb(0x000000, .18f), 7);
+-                bg.box(r, c.elevated, 7, c.edge, 1);
++                menu_surface(bg, r, roles);
+                 auto list = bg.clipped(r);
+                 for (std::size_t i = first; i < rows.size(); ++i) {
+-                    const float y = r.y + row_height * float(i - first) - offset;
++                    const float y = r.y + p.metrics.row * float(i - first) - offset;
+                     if (y >= r.y + r.h)
+                         break;
+                     const auto& item = rows[i];
+                     if (item.title.empty()) {
+-                        list.box({r.x + 8, y + row_height / 2, std::max(0.f, r.w - 16), 1}, c.edge);
++                        list.box({r.x + 8, y + p.metrics.row / 2, std::max(0.f, r.w - 16), 1}, c.edge);
+                         continue;
+                     }
+                     const bool active = i == selected && item.enabled;
+                     auto ink = active ? c.on_accent : item.enabled ? c.ink : c.secondary;
+                     if (active)
+-                        list.box({r.x + 2, y + 2, std::max(0.f, r.w - 4), row_height - 4}, c.accent, 4);
++                        list.box({r.x + 2, y + 2, std::max(0.f, r.w - 4), p.metrics.row - 4}, c.accent,
++                                 design::radius.item);
+                     if (item.selected)
+-                        list.text({r.x + 6, y, 16, row_height}, "✓", ink, 12);
++                        list.text({r.x + 6, y, 16, p.metrics.row}, "✓", ink, design::type.caption.size);
+                     bool branch = !item.children.empty() || (parent && i == selected);
+                     std::string hint = branch ? (parent && i == selected && opens_left ? "‹" : "›") : item.shortcut;
+-                    auto trailing = std::min(r.w * .45f, float(hint.size()) * 8 + 8);
+-                    list.text({r.x + 23, y, std::max(0.f, r.w - 34 - trailing), row_height}, item.title, ink, 13);
+-                    list.text({r.x + r.w - 10 - trailing, y, trailing, row_height}, hint, ink, 12, Align::Right);
++                    auto trailing =
++                        std::min(r.w * .45f, design::label_width(hint, design::type.caption.size) + design::space.unit);
++                    list.text({r.x + 23, y, std::max(0.f, r.w - 34 - trailing), p.metrics.row}, item.title, ink,
++                              design::type.body.size);
++                    list.text({r.x + r.w - 10 - trailing, y, trailing, p.metrics.row}, hint, ink,
++                              design::type.caption.size, Align::Right);
+                 }
+-                const float total = row_height * rows.size();
++                const float total = p.metrics.row * rows.size();
+                 if (total > r.h) {
+                     float height = std::min(r.h, std::max(18.f, r.h * r.h / total));
+-                    float y = r.y + (r.h - height) * (row_height * first + offset) / (total - r.h);
++                    float y = r.y + (r.h - height) * (p.metrics.row * first + offset) / (total - r.h);
+                     list.box({r.x + r.w - 9, y, 6, height}, c.secondary, 3);
+                 }
+             };
+@@ -2133,7 +2263,7 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+         }
+         if (p.popup && !p.menu && surface_of(p.popup) == surface) {
+             auto r = p.list_box();
+-            bg.box(r,c.elevated,7,c.edge,1);
++            menu_surface(bg, r, roles);
+             if(!p.menu) {
+                 auto place=p.anchor_menu();
+                 auto tip=place.tip;
+@@ -2149,34 +2279,42 @@ Frame Scene::paint(float scale, Id surface, bool system_glass, Rect overlay) {
+             auto list = bg.clipped(r);
+             const auto& w = get(p.popup);
+             for (std::size_t i = p.first_row; i < p.list_size(); ++i) {
+-                const float y = r.y + row_height * float(i - p.first_row)-p.list_offset;
++                const float y = r.y + p.metrics.row * float(i - p.first_row) - p.list_offset;
+                 if (y >= r.y + r.h)
+                     break;
+                 bool active = i == p.choice && p.selectable(i);
+                 auto ink = active ? c.on_accent : p.selectable(i) ? c.ink : c.secondary;
+                 if (active)
+-                    list.box({r.x + 2, y + 2, r.w - 4, row_height - 4}, c.accent, 4);
++                    list.box({r.x + 2, y + 2, r.w - 4, p.metrics.row - 4}, c.accent, design::radius.item);
+                 {
+                     const bool swatch=i<w.swatches.size();
+                     if(swatch) {
+-                        list.box({r.x + 7, y + 6, 18, 18}, w.swatches[i], 4, c.secondary, 1, w.swatch_color_space);
+-                        if(!w.swatches[i].a)list.line({r.x+7,y+24},{r.x+25,y+6},c.secondary);
++                        const float top = y + (metrics.row - 18) * .5f;
++                        list.box({r.x + 7, top, 18, 18}, w.swatches[i], design::radius.item, c.secondary, 1,
++                                 w.swatch_color_space);
++                        if (!w.swatches[i].a)
++                            list.line({r.x + 7, top + 18}, {r.x + 25, top}, c.secondary);
+                     }
+                     const float pad=swatch?32.f:9.f;
+-                    list.text({r.x+pad,y,std::max(0.f,r.w-pad-13),row_height},w.items[i],ink,w.font_size);
++                    list.text({r.x + pad, y, std::max(0.f, r.w - pad - 13), p.metrics.row}, w.items[i], ink,
++                              w.font_size);
+                 }
+             }
+             if(auto rail=p.list_thumb(r);!rail.empty())list.box(rail,c.secondary,3);
+         }
+         if (p.tip && surface_of(p.tip)==surface) {
+             const auto& msg = get(p.tip).tip;
+-            const float w = std::min(frame.viewport.w, 20 + float(msg.size()) * 7);
+-            Rect r{std::min(p.mouse.x + 8, frame.viewport.w - w),
+-                   std::max(0.f, std::min(frame.viewport.h - 30, p.mouse.y + 18)),
+-                   w,
+-                   30};
+-            bg.box(r, c.ink, 5);
+-            bg.text(r.inset(5), msg, c.panel, 12, Align::Center);
++            const auto safe = output.popup_area;
++            const auto font = design::type.caption;
++            const float w = std::min(safe.w, design::label_width(msg, font.size) + 2 * design::space.unit);
++            const float h = std::min(safe.h, font.line + 2 * design::space.small);
++            const float x = std::clamp(p.mouse.x + design::space.unit, safe.x, safe.x + std::max(0.f, safe.w - w));
++            float y = p.mouse.y + font.line;
++            if (y + h > safe.y + safe.h)
++                y = p.mouse.y - h - design::space.unit;
++            Rect r{x, std::clamp(y, safe.y, safe.y + std::max(0.f, safe.h - h)), w, h};
++            bg.box(r, c.ink, design::radius.row);
++            bg.text(r.inset(design::space.tight), msg, c.panel, font.size, Align::Center);
+         }
+     }
+     // Include lenses emitted by custom painters. A newly appearing lens
+diff --git a/src/text_android.cpp b/src/text_android.cpp
+index 7a81d43..22dfe8d 100644
+--- a/src/text_android.cpp
++++ b/src/text_android.cpp
+@@ -86,4 +86,7 @@ Picture rasterize_text(std::string_view text, float px, std::string_view family)
+     }
+     return image;
+ }
++Picture detail::raster_text(std::string_view text, float size, design::Weight weight) {
++    return rasterize_text(text, size, weight == design::Weight::Emphasis ? "sans-serif-medium" : design::type.family);
++}
+ } // namespace spiderui
+diff --git a/src/text_apple.cpp b/src/text_apple.cpp
+index 1aaf998..db3b2b3 100644
+--- a/src/text_apple.cpp
++++ b/src/text_apple.cpp
+@@ -16,7 +16,7 @@ template <class T> struct Ref {
+     operator T() const { return value; }
+ };
+ } // namespace
+-Picture rasterize_text(std::string_view text, float size, std::string_view family) {
++static Picture render_line(std::string_view text, float size, std::string_view family, design::Weight weight) {
+     Ref<CFStringRef> str{CFStringCreateWithBytes(
+         nullptr, reinterpret_cast<const UInt8*>(text.data()), CFIndex(text.size()), kCFStringEncodingUTF8, false)};
+     if (!str.value)
+@@ -26,7 +26,10 @@ Picture rasterize_text(std::string_view text, float size, std::string_view famil
+     Ref<CFStringRef> name{family.empty()?nullptr:CFStringCreateWithBytes(
+         nullptr, reinterpret_cast<const UInt8*>(family.data()), CFIndex(family.size()), kCFStringEncodingUTF8, false)};
+     Ref<CTFontRef> font{name.value ? CTFontCreateWithName(name, size, nullptr)
+-                                   : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, nullptr)};
++                                   : CTFontCreateUIFontForLanguage(weight == design::Weight::Emphasis
++                                                                       ? kCTFontUIFontEmphasizedSystem
++                                                                       : kCTFontUIFontSystem,
++                                                                   size, nullptr)};
+     if (!font.value)
+         throw std::runtime_error("Cannot create a font");
+     const void* keys[] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
+@@ -57,4 +60,10 @@ Picture rasterize_text(std::string_view text, float size, std::string_view famil
+     CTLineDraw(line, context);
+     return image;
+ }
++Picture rasterize_text(std::string_view text, float size, std::string_view family) {
++    return render_line(text, size, family, design::Weight::Regular);
++}
++Picture detail::raster_text(std::string_view text, float size, design::Weight weight) {
++    return render_line(text, size, design::type.family, weight);
++}
+ } // namespace spiderui
+diff --git a/src/text_unix.cpp b/src/text_unix.cpp
+index 64db3ea..86903b0 100644
+--- a/src/text_unix.cpp
++++ b/src/text_unix.cpp
+@@ -20,7 +20,7 @@ struct Face {
+     }
+ };
+ } // namespace
+-Picture rasterize_text(std::string_view text, float size, std::string_view family) {
++static Picture render_line(std::string_view text, float size, std::string_view family, design::Weight weight) {
+     if (text.size() > INT_MAX || !(size > 0 && double(size) < INT_MAX))
+         throw std::length_error("Text dimensions");
+     using Pattern = std::unique_ptr<FcPattern, decltype(&FcPatternDestroy)>;
+@@ -36,6 +36,8 @@ Picture rasterize_text(std::string_view text, float size, std::string_view famil
+     std::string name(family.empty()?std::string_view{"sans-serif"}:family);
+     FcPatternAddString(query.get(), FC_FAMILY, reinterpret_cast<const FcChar8*>(name.c_str()));
+     FcPatternAddDouble(query.get(), FC_PIXEL_SIZE, size);
++    if (weight == design::Weight::Emphasis)
++        FcPatternAddInteger(query.get(), FC_WEIGHT, FC_WEIGHT_DEMIBOLD);
+     unsigned n{};
+     auto* glyphs = hb_buffer_get_glyph_infos(buf.get(), &n);
+     for (unsigned i = 0; i < n; ++i)
+@@ -104,4 +106,10 @@ Picture rasterize_text(std::string_view text, float size, std::string_view famil
+     }
+     return pic;
+ }
++Picture rasterize_text(std::string_view text, float size, std::string_view family) {
++    return render_line(text, size, family, design::Weight::Regular);
++}
++Picture detail::raster_text(std::string_view text, float size, design::Weight weight) {
++    return render_line(text, size, design::type.family, weight);
++}
+ } // namespace spiderui
+diff --git a/src/text_windows.cpp b/src/text_windows.cpp
+index bc85db6..e7efafd 100644
+--- a/src/text_windows.cpp
++++ b/src/text_windows.cpp
+@@ -22,7 +22,7 @@ struct RasterContext {
+     }
+ };
+ } // namespace
+-Picture rasterize_text(std::string_view text, float px, std::string_view family) {
++static Picture render_line(std::string_view text, float px, std::string_view family, design::Weight weight) {
+     if (text.size() > INT_MAX || !(px >= 0 && double(px) < INT_MAX))
+         throw std::length_error("Text dimensions");
+     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0);
+@@ -41,20 +41,10 @@ Picture rasterize_text(std::string_view text, float px, std::string_view family)
+         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, family.data(), int(family.size()), face.data(), count);
+     }
+     RasterContext c;
+-    c.font = CreateFontW(-std::max(1, int(std::round(px))),
+-                         0,
+-                         0,
+-                         0,
+-                         FW_NORMAL,
+-                         FALSE,
+-                         FALSE,
+-                         FALSE,
+-                         DEFAULT_CHARSET,
+-                         OUT_DEFAULT_PRECIS,
+-                         CLIP_DEFAULT_PRECIS,
+-                         ANTIALIASED_QUALITY,
+-                         DEFAULT_PITCH,
+-                         face.c_str());
++    c.font =
++        CreateFontW(-std::max(1, int(std::round(px))), 0, 0, 0,
++                    weight == design::Weight::Emphasis ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
++                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+     if (!c.dc || !c.font || !SelectObject(c.dc, c.font))
+         throw std::runtime_error("Cannot create a font");
+     SIZE size{};
+@@ -84,4 +74,10 @@ Picture rasterize_text(std::string_view text, float px, std::string_view family)
+         image->rgba[i + 3] = static_cast<const unsigned char*>(pixels)[i + 1];
+     return image;
+ }
++Picture rasterize_text(std::string_view text, float size, std::string_view family) {
++    return render_line(text, size, family, design::Weight::Regular);
++}
++Picture detail::raster_text(std::string_view text, float size, design::Weight weight) {
++    return render_line(text, size, design::type.family, weight);
++}
+ } // namespace spiderui
+diff --git a/src/uikit.hpp b/src/uikit.hpp
+index 5fc0e98..24bab3d 100644
+--- a/src/uikit.hpp
++++ b/src/uikit.hpp
+@@ -13,7 +13,8 @@ struct UIKitHost {
+     virtual void hold_rotation_frame(bool) = 0;
+     virtual bool rotating() const = 0;
+     virtual void presented() = 0;
+-    virtual void accessibility(std::vector<AccessibleItem>) = 0;
++    static constexpr int dismiss_menu = 2;
++    virtual void accessibility(std::vector<AccessibleItem>, bool popup) = 0;
+     virtual void photos(PhotoSelection, bool multiple) = 0;
+     virtual void pick(bool folder, bool multiple, PhotoSelection) = 0;
+ };
+diff --git a/src/uikit.mm b/src/uikit.mm
+index 193c7fd..7e45386 100644
+--- a/src/uikit.mm
++++ b/src/uikit.mm
+@@ -78,6 +78,7 @@
+ @interface SpiderElement : UIAccessibilityElement
+ @property(nonatomic, copy) void (^invoke)(int);
+ @property(nonatomic, assign) unsigned kind;
++@property(nonatomic, assign) BOOL popup;
+ @end
+ @implementation SpiderElement
+ - (BOOL)accessibilityActivate {
+@@ -86,6 +87,18 @@
+     self.invoke(0);
+     return YES;
+ }
++- (BOOL)accessibilityPerformEscape {
++    if (!self.popup || !self.invoke) return NO;
++    self.invoke(spiderui::detail::UIKitHost::dismiss_menu);
++    return YES;
++}
++- (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
++    if (!self.popup || !self.invoke ||
++        (direction != UIAccessibilityScrollDirectionDown && direction != UIAccessibilityScrollDirectionUp))
++        return NO;
++    self.invoke(direction == UIAccessibilityScrollDirectionDown ? 1 : -1);
++    return YES;
++}
+ - (void)accessibilityIncrement {
+     if (self.invoke)
+         self.invoke(1);
+@@ -474,7 +487,9 @@ public:
+                 input_.accessibilityIdentifier =
+                     [NSString stringWithFormat:@"spiderui.%llu", (unsigned long long)id];
+                 input_.accessibilityLabel = [NSString stringWithUTF8String:item.accessible_name.c_str()];
+-                input_.font = [UIFont systemFontOfSize:item.font_size];
++                input_.font = [UIFont systemFontOfSize:item.font_size
++                                               weight:item.font_weight == design::Weight::Emphasis
++                                                          ? UIFontWeightSemibold : UIFontWeightRegular];
+                 auto c = palette(scene.theme());
+                 auto color = [](Color value) {
+                     return [UIColor colorWithRed:value.r green:value.g blue:value.b alpha:value.a];
+@@ -509,7 +524,7 @@ public:
+             return true;
+         }
+     }
+-    void accessibility(std::vector<AccessibleItem> items) override {
++    void accessibility(std::vector<AccessibleItem> items, bool popup) override {
+         if (!interaction_.view || last_ == items)
+             return;
+         @autoreleasepool {
+@@ -530,6 +545,7 @@ public:
+                     element = [[SpiderElement alloc] initWithAccessibilityContainer:view];
+                     element.kind = unsigned(item.kind);
+                 }
++                element.popup = popup;
+                 next[key] = element;
+                 element.accessibilityLabel = [NSString stringWithUTF8String:item.name.c_str()];
+                 element.accessibilityValue =
+@@ -552,7 +568,7 @@ public:
+                     traits |= UIAccessibilityTraitNotEnabled;
+                 element.accessibilityTraits = traits;
+                 element.invoke = nil;
+-                if (item.enabled && item.kind != Kind::Canvas && item.kind != Kind::Label) {
++                if (popup || (item.enabled && item.kind != Kind::Canvas && item.kind != Kind::Label)) {
+                     element.invoke = ^(int direction) {
+                       auto* sender = target;
+                       if (sender && sender->action)
+diff --git a/src/window.cpp b/src/window.cpp
+index 6497ad2..0de88e9 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -1375,7 +1375,7 @@ public:
+ #endif
+ #ifdef SPIDERUI_UIKIT
+         if (!scene_.contacts_active() && !scene_.captured())
+-            uikit_->accessibility(scene_.accessibility());
++            uikit_->accessibility(scene_.accessibility(), scene_.popup() != 0);
+ #endif
+         const auto strip = controls_ ? controls_->backdrop(scene_.viewport()) : Rect{};
+         auto frame = scene_.paint(scale_, 0, false, strip);
+@@ -1464,7 +1464,22 @@ public:
+             win(), pencil,
+             [this](Id id, int direction) {
+                 std::lock_guard lock(inbox_->mutex);
+-                inbox_->ready.emplace_back([this, id, direction] { scene_.accessible_action(id, direction); });
++                inbox_->ready.emplace_back([this, id, direction] {
++                    if (direction == detail::UIKitHost::dismiss_menu) {
++                        if (!scene_.popup())
++                            return;
++                        const auto rows = scene_.accessibility();
++                        if (std::ranges::find(rows, id, &AccessibleItem::id) == rows.end())
++                            return;
++                        Event escape{};
++                        escape.device = Device::Keyboard;
++                        escape.type = Input::KeyDown;
++                        escape.key = Key::Escape;
++                        scene_.dispatch(escape);
++                    } else {
++                        scene_.accessible_action(id, direction);
++                    }
++                });
+             },
+             [this, handler = cb.drop_at, legacy = cb.drop](DroppedFile drop) {
+                 std::lock_guard lock(inbox_->mutex);
+diff --git a/src/window_controls.cpp b/src/window_controls.cpp
+index b9d80e3..360a210 100644
+--- a/src/window_controls.cpp
++++ b/src/window_controls.cpp
+@@ -5,16 +5,13 @@
+
+ namespace spiderui::detail {
+ namespace {
+-constexpr float margin = 8, pitch = 24;
++constexpr float margin = design::space.unit, pitch = design::controls(design::Density::Compact).button;
+
+ void caption(Frame& frame, Rect box, std::string_view text, Color base, Theme theme) {
+     if (box.w < 52 || text.empty())
+         return;
+     const auto maximum = box.w;
+-    float width = 30;
+-    for (unsigned char c : text)
+-        if ((c & 0xc0) != 0x80)
+-            width += c == ' ' ? 4.3f : c < 128 ? 8.f : 13.5f;
++    const auto width = design::controls().row + design::label_width(text, design::type.body.size);
+     box.w = std::min(maximum, width);
+     box.x += (maximum - box.w) * .5f;
+     Painter p(frame, frame.viewport);
+@@ -24,7 +21,7 @@ void caption(Frame& frame, Rect box, std::string_view text, Color base, Theme th
+         base.a = .16f;
+         p.glass(box, base, box.h * .5f, Glass{});
+     }
+-    p.text({box.x + 10, box.y, box.w - 20, box.h}, text, caption_ink(theme), 13, Align::Center);
++    p.text({box.x + 10, box.y, box.w - 20, box.h}, text, caption_ink(theme), design::type.body, Align::Center);
+ }
+ }  // namespace
+ WindowControls::Part WindowControls::at(int index) const {
+@@ -35,8 +32,9 @@ WindowControls::Part WindowControls::at(int index) const {
+     return layout_ == Layout::Mac ? mac[index] : right[index];
+ }
+ Rect WindowControls::bounds(Rect view) const {
+-    constexpr float width = 3 * pitch + 8;
+-    return {view.x + (layout_ == Layout::Mac ? margin : view.w - margin - width), view.y + 4, width, 28};
++    constexpr float width = 3 * pitch + design::space.unit;
++    return {view.x + (layout_ == Layout::Mac ? margin : view.w - margin - width), view.y + design::space.tight, width,
++            design::controls().button};
+ }
+ Rect WindowControls::grip(Rect view) const {
+     const float gap = bounds(view).w + margin;
+diff --git a/tests/switch.cpp b/tests/switch.cpp
+index 6848da8..ce173be 100644
+--- a/tests/switch.cpp
++++ b/tests/switch.cpp
+@@ -42,6 +42,8 @@ void input(Device device) {
+     check(!button.moving() && button.geometry(b).thumb.x>before.thumb.x &&
+           button.geometry(b).thumb.h==before.thumb.h,"toggle did not contract");
+     at(Input::Down,57);at(Input::Move,23);at(Input::Cancel,23);
++    check(!button.pressed() && !button.moving() && button.position() == 1 && button.expansion() == 0,
++          "cancellation retained a transient value");
+     now+=300ms;button.advance(now);
+     check(button.position()==1 && !button.moving(),"cancelled switch failed to spring back");
+     at(Input::Down,18);
+diff --git a/benchmarks/motion.cpp b/benchmarks/motion.cpp
+new file mode 100644
+index 0000000..34c0f5f
+--- /dev/null
++++ b/benchmarks/motion.cpp
+@@ -0,0 +1,33 @@
++#include <spiderui/motion.hpp>
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <vector>
++
++using namespace spiderui;
++int main() {
++    using Clock = std::chrono::steady_clock;
++    // All channel and sample storage is allocated before the measured section.
++    // Alternate endpoints often enough that every channel stays active.
++    for (int count : {1, 64, 1024}) {
++        std::vector<Motion> channels(count);
++        std::vector<double> samples(2400);
++        double sum = 0;
++        for (int frame = -120; frame < int(samples.size()); ++frame) {
++            const auto start = Clock::now();
++            for (int i = 0; i < count; ++i) {
++                auto& m = channels[i];
++                m.target(float(((frame + 120 + i) / 12) & 1));
++                m.advance(1.f / 120);
++                sum += m.value();
++            }
++            const auto elapsed = std::chrono::duration<double, std::micro>(Clock::now() - start);
++            if (frame >= 0)
++                samples[frame] = elapsed.count();
++        }
++        std::ranges::sort(samples);
++        std::printf("%4d properties, 120 Hz, median %.3f us, p95 %.3f us, mean value %.4f\n", count,
++                    samples[samples.size() / 2], samples[samples.size() * 95 / 100],
++                    sum / (count * (120 + samples.size())));
++    }
++}
+diff --git a/docs/design/language.md b/docs/design/language.md
+new file mode 100644
+index 0000000..b4e0fe2
+--- /dev/null
++++ b/docs/design/language.md
+@@ -0,0 +1,111 @@
++# A design language for creative tools
++
++[简体中文](../zh/design/language.zh.md) · [Token definitions](../../include/spiderui/design.hpp) · [Continuous motion](control-system.md) · [Scene API](../../include/spiderui/ui.hpp)
++
++Keep the drawing, reference or selected frame visually dominant. A person working with a pen needs a stable target while the image moves. A person organizing many files needs compact, comparable rows and a way to inspect one item without losing their position. Both workflows use the same colors, type, controls and input rules.
++
++## Design decisions
++
++| Source | Application in spiderUI |
++| --- | --- |
++| [Apple Layout](https://developer.apple.com/design/human-interface-guidelines/layout) | Paint backgrounds across the viewport. Layout controls and anchored lists in the safe rectangle of each surface. Preserve alignment, grouping and the current task across resize and rotation. |
++| [Material 3 canonical layouts](https://m3.material.io/foundations/layout/canonical-examples/overview) and Google's [implementation guidance](https://developer.android.com/develop/ui/compose/layouts/adaptive/canonical-layouts) | An image collection is a feed. Its selected item has a detail view. A color wheel or layer editor supports the drawing. Give those relationships different collapse rules. The application retains selection and scroll position outside the layout. |
++| [Atlassian tokens](https://atlassian.design/foundations/tokens), [spacing](https://atlassian.design/foundations/spacing), [elevation](https://atlassian.design/foundations/elevation) and [motion](https://atlassian.design/foundations/motion) | Resolve a role once per theme or density. Pair surface and shadow. Reserve the strongest elevation for a transient menu or dragged object. Use spacing to group related controls. Name motion after the property that moves. |
++| [Cuvii on typography](https://cuvii.dev/notes/zh/typography/) and [Atlassian typography](https://atlassian.design/foundations/typography) | Distinguish group boundaries with spacing and a small number of text roles. Check a CJK title, Latin abbreviation and numbers together at the actual backing scale. Keep the full command name accessible when a tile wraps. |
++
++The values below are product choices in logical points. The [Google window classes](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes) inform the numerical breakpoints. These points are SDL surface coordinates. The host maps them to each display's pixels independently.
++
++## Use the tokens
++
++```cpp
++#include <spiderui/window.hpp>
++
++void inspectors(spiderui::Window& window, bool touch) {
++    namespace ui = spiderui;
++    namespace ds = spiderui::design;
++    auto& scene = window.scene();
++    const auto safe = window.safe_area();
++    const auto layout = ds::layout(safe.w, safe.h);
++    const auto density = touch ? ds::Density::Touch : ds::Density::Regular;
++    scene.set_density(density);
++    scene.set_popup_area(safe);
++    auto area = safe.inset(layout.margin);
++    if (area.empty()) return;
++    const auto column = ds::grid(area.w, 176, layout.gutter);
++    ui::Widget action{1, 0, ui::Kind::Button,
++                      {area.x, area.y, column.cell, ds::controls(density).button}};
++    action.text = "Inspect";
++    scene.put(std::move(action));
++}
++```
++
++Use a localized label from [Translations](../../include/spiderui/catalog.hpp) in an application. The host places widgets and owns the model. The scene owns capture, focus, clipping and paint order. A detached panel can share a model with the main view while keeping a separate view ID, scroll offset and motion state. Rebuild all libraries that exchange widgets, draw commands, switches or floating layouts against matching headers.
++
++## Exchange with design tools
++
++The [JSON catalog](spiderui.tokens.json) uses the color, dimension, duration, number, shadow and typography representations from the [Design Tokens Format Module 2025.10](https://www.designtokens.org/tr/2025.10/format/). The [exporter](../../examples/export_tokens.cpp) reads the C++ roles directly. It maps one logical point to one px on a 1x design canvas, maps the platform face to `system-ui` and represents emphasis with weight 600. Line height is a ratio. A device can select a different physical face and scale. Dynamic geometry such as a capsule radius still depends on the final rectangle.
++
++The exporter requires nlohmann_json 3.11 or newer. The library and the installed SDK have no dependency on that package. Run the following commands from the source root with SDL3 and nlohmann_json available to CMake.
++
++```sh
++cmake -S . -B build/mac -DSPIDERUI_EXPORT_TOKENS=ON
++cmake --build build/mac --target spiderui_tokens
++build/mac/spiderui_tokens > docs/design/spiderui.tokens.json
++```
++
++## Type and spacing
++
++| Role | Size / line | Weight | Use |
++| --- | ---: | --- | --- |
++| `micro` | 11 / 16 | Regular | Frame index, compact badge |
++| `caption` | 12 / 18 | Regular | Filename detail, shortcut, secondary row |
++| `body` | 13 / 20 | Regular | Button, menu, inspector value |
++| `label` | 14 / 20 | Regular | Navigation or primary row |
++| `heading` | 16 / 24 | Emphasis | Section title |
++| `title` | 20 / 28 | Emphasis | Active collection or dialog |
++| `display` | 26 / 34 | Emphasis | Launcher identity |
++
++Pass a `TypeStyle` to `Painter::text` or set `Widget::font_size` and `font_weight`. The host reserves line height. The painter aligns a single shaped line within the supplied rectangle. The platform supplies its UI face. Emphasis uses Core Text's emphasized system face, GDI semibold, Fontconfig demibold or Android sans-serif medium, subject to available fonts. The glyph cache distinguishes text, pixel size and weight. Artwork fonts remain under document control.
++
++`label_width` estimates the space for UTF-8 labels without rasterizing them. `ellipsize` truncates at a code point boundary. `tile_caption` favors a word break and allows two lines in tight command tiles. These helpers do not implement grapheme segmentation or exact shaping. For critical text keep the original name in `accessible_name` and a tip. Give counts a separate right-aligned column. Never shorten an editable path in the model.
++
++Use 1 for a rule, 2 for an optical inset, 4 or 6 between related actions, 8 within a control group, 12 or 16 around panel content, and 24 or 32 between sections. Snap shared boundaries through `Painter::pixel_bounds`. A thin rule can use one backing pixel. A logical point can cover several pixels.
++
++## Color, shape and depth
++
++| Semantic color | Dark | Light |
++| --- | --- | --- |
++| Background / panel / elevated | #181A1E / #22252B / #2E323A | #E9ECF0 / #F6F7F9 / #FFFFFF |
++| Ink / secondary / edge | #F2F4F7 / #B1B8C4 / #424750 | #1C232E / #525D6D / #CBD1D9 |
++| Accent / on accent | #91BAFF / #102747 | #235CB9 / #FFFFFF |
++| Hover / selected / pressed | #363D48 / #263F61 / #74A5F2 | #E2E8F0 / #DCEAFF / #184A9C |
++| Focus / success / warning / danger | #ABCAFF / #78DCAC / #FFC36A / #FF9892 | #164FAE / #136E49 / #894600 / #B02832 |
++| Glass tint / opacity | #21252D / 53% | #F6F8FC / 46% |
++
++Use `design::colors(theme)` for all roles. `palette(theme)` returns the base colors from that same definition. Reserve accent fills for a primary action or small selection. Use a tinted surface, outline and check mark for a persistent selection. A muted rule separates surfaces. State that matters to a user also needs a shape, name or position.
++
++For opaque sRGB pairs target [4.5:1 for normal text](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) and [3:1 for necessary control cues](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). `contrast` takes two opaque colors and ignores alpha. `readable_ink` moves preferred ink toward black or white in tenths and returns that endpoint if the request is unreachable. Evaluate a translucent surface after compositing. Labels in title and status capsules use one monochrome ink per theme. Inspect contrast over both white paper and dark artwork. These checks alone do not establish accessibility conformance.
++
++Radii are 3 for swatches, 4 for small items, 5 for rows, 7 for ordinary controls, 10 for panels and 14 for dialogs. A capsule uses half the shorter side. Raised controls use an offset of (0, 1) and spread 1. Overlays use (0, 3) and spread 2. These are translucent silhouettes. The glass optical blur is independent. Use the [material controls](../../README.md#nested-glass-and-text) for overlays. Preserve original colors in images, swatches and proofs.
++
++## Responsive layout and input
++
++| Width | Class | Columns | Margin / gutter |
++| --- | --- | ---: | ---: |
++| Below 600 | Compact | 4 | 12 / 8 |
++| 600 to 839 | Medium | 8 | 16 / 12 |
++| 840 to 1199 | Expanded | 12 | 16 / 12 |
++| 1200 to 1599 | Large | 12 | 24 / 12 |
++| 1600 and above | Wide | 12 | 24 / 12 |
++
++Height below 480 sets `short_window` independently. The grid above aligns larger regions. Call `grid(available, minimum, gap)` after subtracting sidebars, safe insets and scroll rails for an adaptive thumbnail count. Use the returned cell width for painting, picking and revealing the selected row. A constrained grid returns one column. It caps the count at 65,536.
++
++| Density | Row / button | Icon / tool / toolbar | Scroll target | Slider inset / thumb / track |
++| --- | --- | --- | ---: | --- |
++| Compact | 26 / 24 | 15 / 28 / 32 | 10 | 8 / 14 / 4 |
++| Regular | 30 / 28 | 16 / 34 / 37 | 10 | 8 / 14 / 4 |
++| Touch | 44 / 44 | 20 / 44 / 50 | 16 | 11 / 20 / 5 |
++
++Choose density from the task and input method independently of window width. `Scene::set_density` closes stale popups and updates menu rows, scroll targets and slider geometry. The three-argument `set_vertical_scroll` takes the current row height as the step when configured. Set explicit sizes for custom controls. A dense timeline can offer a larger grip and an alternate menu.
++
++Mouse, touch and pen drags start beyond 5, 7 and 9 points. A secondary click or stationary touch of 500 ms requests a context menu. Submenus wait 145 ms, tips 500 ms and a wheel sequence resets after 280 ms. Tab traversal draws a two-point outline over custom painting. A canvas that owns local contact damage also owns focus painting. Escape cancels a captured press before dismissing a modal. Return or Space activates a focused button. Preserve editable text and composition before interpreting application shortcuts. Use [continuous motion](control-system.md) for visual feedback. Disabling animation must leave every action reachable.
+diff --git a/docs/design/spiderui.tokens.json b/docs/design/spiderui.tokens.json
+new file mode 100644
+index 0000000..6b972bd
+--- /dev/null
++++ b/docs/design/spiderui.tokens.json
+@@ -0,0 +1,1429 @@
++{
++  "$description": "spiderUI logical points at 1x. Emphasis maps to the platform UI heading face.",
++  "dark": {
++    "background": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0941176,
++          0.1019608,
++          0.1176471
++        ],
++        "alpha": 1.0
++      }
++    },
++    "panel": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1333333,
++          0.145098,
++          0.1686275
++        ],
++        "alpha": 1.0
++      }
++    },
++    "elevated": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1803922,
++          0.1960784,
++          0.227451
++        ],
++        "alpha": 1.0
++      }
++    },
++    "ink": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.9490196,
++          0.9568627,
++          0.9686275
++        ],
++        "alpha": 1.0
++      }
++    },
++    "secondary": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.6941177,
++          0.7215686,
++          0.7686275
++        ],
++        "alpha": 1.0
++      }
++    },
++    "edge": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.2588235,
++          0.2784314,
++          0.3137255
++        ],
++        "alpha": 1.0
++      }
++    },
++    "accent": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.5686275,
++          0.7294118,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "onAccent": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0627451,
++          0.1529412,
++          0.2784314
++        ],
++        "alpha": 1.0
++      }
++    },
++    "hover": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.2117647,
++          0.2392157,
++          0.282353
++        ],
++        "alpha": 1.0
++      }
++    },
++    "selected": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1490196,
++          0.2470588,
++          0.3803922
++        ],
++        "alpha": 1.0
++      }
++    },
++    "pressed": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.454902,
++          0.6470588,
++          0.9490196
++        ],
++        "alpha": 1.0
++      }
++    },
++    "focus": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.6705883,
++          0.7921569,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "success": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.4705882,
++          0.8627451,
++          0.6745098
++        ],
++        "alpha": 1.0
++      }
++    },
++    "warning": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          1.0,
++          0.7647059,
++          0.4156863
++        ],
++        "alpha": 1.0
++      }
++    },
++    "danger": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          1.0,
++          0.5960785,
++          0.572549
++        ],
++        "alpha": 1.0
++      }
++    },
++    "scrim": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0196078,
++          0.0313726,
++          0.0784314
++        ],
++        "alpha": 0.52
++      }
++    },
++    "switchOff": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.3333333,
++          0.3568628,
++          0.3921569
++        ],
++        "alpha": 1.0
++      }
++    },
++    "glass": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1294118,
++          0.145098,
++          0.1764706
++        ],
++        "alpha": 0.53
++      }
++    },
++    "captionInk": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          1.0,
++          1.0,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "raisedShadow": {
++      "$type": "shadow",
++      "$value": {
++        "color": {
++          "colorSpace": "srgb",
++          "components": [
++            0.0,
++            0.0,
++            0.0
++          ],
++          "alpha": 0.23
++        },
++        "offsetX": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "offsetY": {
++          "value": 1.0,
++          "unit": "px"
++        },
++        "blur": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "spread": {
++          "value": 1.0,
++          "unit": "px"
++        }
++      }
++    },
++    "overlayShadow": {
++      "$type": "shadow",
++      "$value": {
++        "color": {
++          "colorSpace": "srgb",
++          "components": [
++            0.0,
++            0.0,
++            0.0
++          ],
++          "alpha": 0.36
++        },
++        "offsetX": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "offsetY": {
++          "value": 3.0,
++          "unit": "px"
++        },
++        "blur": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "spread": {
++          "value": 2.0,
++          "unit": "px"
++        }
++      }
++    }
++  },
++  "light": {
++    "background": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.9137255,
++          0.9254902,
++          0.9411765
++        ],
++        "alpha": 1.0
++      }
++    },
++    "panel": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.9647059,
++          0.9686275,
++          0.9764706
++        ],
++        "alpha": 1.0
++      }
++    },
++    "elevated": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          1.0,
++          1.0,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "ink": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1098039,
++          0.1372549,
++          0.1803922
++        ],
++        "alpha": 1.0
++      }
++    },
++    "secondary": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.3215686,
++          0.3647059,
++          0.427451
++        ],
++        "alpha": 1.0
++      }
++    },
++    "edge": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.7960784,
++          0.8196079,
++          0.8509804
++        ],
++        "alpha": 1.0
++      }
++    },
++    "accent": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.1372549,
++          0.3607843,
++          0.7254902
++        ],
++        "alpha": 1.0
++      }
++    },
++    "onAccent": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          1.0,
++          1.0,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "hover": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.8862745,
++          0.9098039,
++          0.9411765
++        ],
++        "alpha": 1.0
++      }
++    },
++    "selected": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.8627451,
++          0.9176471,
++          1.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "pressed": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0941176,
++          0.2901961,
++          0.6117647
++        ],
++        "alpha": 1.0
++      }
++    },
++    "focus": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0862745,
++          0.3098039,
++          0.682353
++        ],
++        "alpha": 1.0
++      }
++    },
++    "success": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0745098,
++          0.4313726,
++          0.2862745
++        ],
++        "alpha": 1.0
++      }
++    },
++    "warning": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.5372549,
++          0.2745098,
++          0.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "danger": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.6901961,
++          0.1568628,
++          0.1960784
++        ],
++        "alpha": 1.0
++      }
++    },
++    "scrim": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0313726,
++          0.0627451,
++          0.1176471
++        ],
++        "alpha": 0.34
++      }
++    },
++    "switchOff": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.7137255,
++          0.7411765,
++          0.7764706
++        ],
++        "alpha": 1.0
++      }
++    },
++    "glass": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.9647059,
++          0.972549,
++          0.9882353
++        ],
++        "alpha": 0.46
++      }
++    },
++    "captionInk": {
++      "$type": "color",
++      "$value": {
++        "colorSpace": "srgb",
++        "components": [
++          0.0,
++          0.0,
++          0.0
++        ],
++        "alpha": 1.0
++      }
++    },
++    "raisedShadow": {
++      "$type": "shadow",
++      "$value": {
++        "color": {
++          "colorSpace": "srgb",
++          "components": [
++            0.0509804,
++            0.0941176,
++            0.1647059
++          ],
++          "alpha": 0.1
++        },
++        "offsetX": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "offsetY": {
++          "value": 1.0,
++          "unit": "px"
++        },
++        "blur": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "spread": {
++          "value": 1.0,
++          "unit": "px"
++        }
++      }
++    },
++    "overlayShadow": {
++      "$type": "shadow",
++      "$value": {
++        "color": {
++          "colorSpace": "srgb",
++          "components": [
++            0.0509804,
++            0.0941176,
++            0.1647059
++          ],
++          "alpha": 0.16
++        },
++        "offsetX": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "offsetY": {
++          "value": 3.0,
++          "unit": "px"
++        },
++        "blur": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "spread": {
++          "value": 2.0,
++          "unit": "px"
++        }
++      }
++    }
++  },
++  "typography": {
++    "micro": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 11.0,
++          "unit": "px"
++        },
++        "fontWeight": 400,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.4545454545454546
++      }
++    },
++    "caption": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 12.0,
++          "unit": "px"
++        },
++        "fontWeight": 400,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.5
++      }
++    },
++    "body": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 13.0,
++          "unit": "px"
++        },
++        "fontWeight": 400,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.5384615384615385
++      }
++    },
++    "label": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 14.0,
++          "unit": "px"
++        },
++        "fontWeight": 400,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.4285714285714286
++      }
++    },
++    "heading": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 16.0,
++          "unit": "px"
++        },
++        "fontWeight": 600,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.5
++      }
++    },
++    "title": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 20.0,
++          "unit": "px"
++        },
++        "fontWeight": 600,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.4
++      }
++    },
++    "display": {
++      "$type": "typography",
++      "$value": {
++        "fontFamily": "system-ui",
++        "fontSize": {
++          "value": 26.0,
++          "unit": "px"
++        },
++        "fontWeight": 600,
++        "letterSpacing": {
++          "value": 0.0,
++          "unit": "px"
++        },
++        "lineHeight": 1.3076923076923077
++      }
++    }
++  },
++  "space": {
++    "hairline": {
++      "$type": "dimension",
++      "$value": {
++        "value": 1.0,
++        "unit": "px"
++      }
++    },
++    "micro": {
++      "$type": "dimension",
++      "$value": {
++        "value": 2.0,
++        "unit": "px"
++      }
++    },
++    "tight": {
++      "$type": "dimension",
++      "$value": {
++        "value": 4.0,
++        "unit": "px"
++      }
++    },
++    "small": {
++      "$type": "dimension",
++      "$value": {
++        "value": 6.0,
++        "unit": "px"
++      }
++    },
++    "unit": {
++      "$type": "dimension",
++      "$value": {
++        "value": 8.0,
++        "unit": "px"
++      }
++    },
++    "inset": {
++      "$type": "dimension",
++      "$value": {
++        "value": 12.0,
++        "unit": "px"
++      }
++    },
++    "gutter": {
++      "$type": "dimension",
++      "$value": {
++        "value": 16.0,
++        "unit": "px"
++      }
++    },
++    "section": {
++      "$type": "dimension",
++      "$value": {
++        "value": 24.0,
++        "unit": "px"
++      }
++    },
++    "region": {
++      "$type": "dimension",
++      "$value": {
++        "value": 32.0,
++        "unit": "px"
++      }
++    }
++  },
++  "radius": {
++    "swatch": {
++      "$type": "dimension",
++      "$value": {
++        "value": 3.0,
++        "unit": "px"
++      }
++    },
++    "item": {
++      "$type": "dimension",
++      "$value": {
++        "value": 4.0,
++        "unit": "px"
++      }
++    },
++    "row": {
++      "$type": "dimension",
++      "$value": {
++        "value": 5.0,
++        "unit": "px"
++      }
++    },
++    "control": {
++      "$type": "dimension",
++      "$value": {
++        "value": 7.0,
++        "unit": "px"
++      }
++    },
++    "panel": {
++      "$type": "dimension",
++      "$value": {
++        "value": 10.0,
++        "unit": "px"
++      }
++    },
++    "dialog": {
++      "$type": "dimension",
++      "$value": {
++        "value": 14.0,
++        "unit": "px"
++      }
++    }
++  },
++  "control": {
++    "compact": {
++      "row": {
++        "$type": "dimension",
++        "$value": {
++          "value": 26.0,
++          "unit": "px"
++        }
++      },
++      "button": {
++        "$type": "dimension",
++        "$value": {
++          "value": 24.0,
++          "unit": "px"
++        }
++      },
++      "icon": {
++        "$type": "dimension",
++        "$value": {
++          "value": 15.0,
++          "unit": "px"
++        }
++      },
++      "tool": {
++        "$type": "dimension",
++        "$value": {
++          "value": 28.0,
++          "unit": "px"
++        }
++      },
++      "toolbar": {
++        "$type": "dimension",
++        "$value": {
++          "value": 32.0,
++          "unit": "px"
++        }
++      },
++      "scrollHit": {
++        "$type": "dimension",
++        "$value": {
++          "value": 10.0,
++          "unit": "px"
++        }
++      },
++      "sliderInset": {
++        "$type": "dimension",
++        "$value": {
++          "value": 8.0,
++          "unit": "px"
++        }
++      },
++      "thumb": {
++        "$type": "dimension",
++        "$value": {
++          "value": 14.0,
++          "unit": "px"
++        }
++      },
++      "track": {
++        "$type": "dimension",
++        "$value": {
++          "value": 4.0,
++          "unit": "px"
++        }
++      }
++    },
++    "regular": {
++      "row": {
++        "$type": "dimension",
++        "$value": {
++          "value": 30.0,
++          "unit": "px"
++        }
++      },
++      "button": {
++        "$type": "dimension",
++        "$value": {
++          "value": 28.0,
++          "unit": "px"
++        }
++      },
++      "icon": {
++        "$type": "dimension",
++        "$value": {
++          "value": 16.0,
++          "unit": "px"
++        }
++      },
++      "tool": {
++        "$type": "dimension",
++        "$value": {
++          "value": 34.0,
++          "unit": "px"
++        }
++      },
++      "toolbar": {
++        "$type": "dimension",
++        "$value": {
++          "value": 37.0,
++          "unit": "px"
++        }
++      },
++      "scrollHit": {
++        "$type": "dimension",
++        "$value": {
++          "value": 10.0,
++          "unit": "px"
++        }
++      },
++      "sliderInset": {
++        "$type": "dimension",
++        "$value": {
++          "value": 8.0,
++          "unit": "px"
++        }
++      },
++      "thumb": {
++        "$type": "dimension",
++        "$value": {
++          "value": 14.0,
++          "unit": "px"
++        }
++      },
++      "track": {
++        "$type": "dimension",
++        "$value": {
++          "value": 4.0,
++          "unit": "px"
++        }
++      }
++    },
++    "touch": {
++      "row": {
++        "$type": "dimension",
++        "$value": {
++          "value": 44.0,
++          "unit": "px"
++        }
++      },
++      "button": {
++        "$type": "dimension",
++        "$value": {
++          "value": 44.0,
++          "unit": "px"
++        }
++      },
++      "icon": {
++        "$type": "dimension",
++        "$value": {
++          "value": 20.0,
++          "unit": "px"
++        }
++      },
++      "tool": {
++        "$type": "dimension",
++        "$value": {
++          "value": 44.0,
++          "unit": "px"
++        }
++      },
++      "toolbar": {
++        "$type": "dimension",
++        "$value": {
++          "value": 50.0,
++          "unit": "px"
++        }
++      },
++      "scrollHit": {
++        "$type": "dimension",
++        "$value": {
++          "value": 16.0,
++          "unit": "px"
++        }
++      },
++      "sliderInset": {
++        "$type": "dimension",
++        "$value": {
++          "value": 11.0,
++          "unit": "px"
++        }
++      },
++      "thumb": {
++        "$type": "dimension",
++        "$value": {
++          "value": 20.0,
++          "unit": "px"
++        }
++      },
++      "track": {
++        "$type": "dimension",
++        "$value": {
++          "value": 5.0,
++          "unit": "px"
++        }
++      }
++    }
++  },
++  "breakpoint": {
++    "medium": {
++      "$type": "dimension",
++      "$value": {
++        "value": 600.0,
++        "unit": "px"
++      }
++    },
++    "expanded": {
++      "$type": "dimension",
++      "$value": {
++        "value": 840.0,
++        "unit": "px"
++      }
++    },
++    "large": {
++      "$type": "dimension",
++      "$value": {
++        "value": 1200.0,
++        "unit": "px"
++      }
++    },
++    "wide": {
++      "$type": "dimension",
++      "$value": {
++        "value": 1600.0,
++        "unit": "px"
++      }
++    },
++    "shortHeight": {
++      "$type": "dimension",
++      "$value": {
++        "value": 480.0,
++        "unit": "px"
++      }
++    }
++  },
++  "grid": {
++    "compact": {
++      "columns": {
++        "$type": "number",
++        "$value": 4.0
++      },
++      "margin": {
++        "$type": "dimension",
++        "$value": {
++          "value": 12.0,
++          "unit": "px"
++        }
++      },
++      "gutter": {
++        "$type": "dimension",
++        "$value": {
++          "value": 8.0,
++          "unit": "px"
++        }
++      }
++    },
++    "medium": {
++      "columns": {
++        "$type": "number",
++        "$value": 8.0
++      },
++      "margin": {
++        "$type": "dimension",
++        "$value": {
++          "value": 16.0,
++          "unit": "px"
++        }
++      },
++      "gutter": {
++        "$type": "dimension",
++        "$value": {
++          "value": 12.0,
++          "unit": "px"
++        }
++      }
++    },
++    "expanded": {
++      "columns": {
++        "$type": "number",
++        "$value": 12.0
++      },
++      "margin": {
++        "$type": "dimension",
++        "$value": {
++          "value": 16.0,
++          "unit": "px"
++        }
++      },
++      "gutter": {
++        "$type": "dimension",
++        "$value": {
++          "value": 12.0,
++          "unit": "px"
++        }
++      }
++    },
++    "large": {
++      "columns": {
++        "$type": "number",
++        "$value": 12.0
++      },
++      "margin": {
++        "$type": "dimension",
++        "$value": {
++          "value": 24.0,
++          "unit": "px"
++        }
++      },
++      "gutter": {
++        "$type": "dimension",
++        "$value": {
++          "value": 12.0,
++          "unit": "px"
++        }
++      }
++    },
++    "wide": {
++      "columns": {
++        "$type": "number",
++        "$value": 12.0
++      },
++      "margin": {
++        "$type": "dimension",
++        "$value": {
++          "value": 24.0,
++          "unit": "px"
++        }
++      },
++      "gutter": {
++        "$type": "dimension",
++        "$value": {
++          "value": 12.0,
++          "unit": "px"
++        }
++      }
++    }
++  },
++  "interaction": {
++    "tap": {
++      "$type": "duration",
++      "$value": {
++        "value": 380.0,
++        "unit": "ms"
++      }
++    },
++    "doubleTap": {
++      "$type": "duration",
++      "$value": {
++        "value": 450.0,
++        "unit": "ms"
++      }
++    },
++    "penContact": {
++      "$type": "duration",
++      "$value": {
++        "value": 400.0,
++        "unit": "ms"
++      }
++    },
++    "hold": {
++      "$type": "duration",
++      "$value": {
++        "value": 500.0,
++        "unit": "ms"
++      }
++    },
++    "tooltip": {
++      "$type": "duration",
++      "$value": {
++        "value": 500.0,
++        "unit": "ms"
++      }
++    },
++    "submenu": {
++      "$type": "duration",
++      "$value": {
++        "value": 145.0,
++        "unit": "ms"
++      }
++    },
++    "wheelReset": {
++      "$type": "duration",
++      "$value": {
++        "value": 280.0,
++        "unit": "ms"
++      }
++    },
++    "tapTravel": {
++      "$type": "dimension",
++      "$value": {
++        "value": 14.0,
++        "unit": "px"
++      }
++    },
++    "doubleTravel": {
++      "$type": "dimension",
++      "$value": {
++        "value": 13.0,
++        "unit": "px"
++      }
++    },
++    "mouseDrag": {
++      "$type": "dimension",
++      "$value": {
++        "value": 5.0,
++        "unit": "px"
++      }
++    },
++    "touchDrag": {
++      "$type": "dimension",
++      "$value": {
++        "value": 7.0,
++        "unit": "px"
++      }
++    },
++    "penDrag": {
++      "$type": "dimension",
++      "$value": {
++        "value": 9.0,
++        "unit": "px"
++      }
++    },
++    "focusWidth": {
++      "$type": "dimension",
++      "$value": {
++        "value": 2.0,
++        "unit": "px"
++      }
++    },
++    "disabledAlpha": {
++      "$type": "number",
++      "$value": 0.45
++    }
++  },
++  "motion": {
++    "picker": {
++      "P": {
++        "$type": "number",
++        "$value": 1156.0
++      },
++      "I": {
++        "$type": "number",
++        "$value": 0.0
++      },
++      "D": {
++        "$type": "number",
++        "$value": 68.0
++      },
++      "filter": {
++        "$type": "duration",
++        "$value": {
++          "value": 3.0,
++          "unit": "ms"
++        }
++      },
++      "integralLimit": {
++        "$type": "number",
++        "$value": 0.1
++      },
++      "error": {
++        "$type": "number",
++        "$value": 0.0004
++      },
++      "speed": {
++        "$type": "number",
++        "$value": 0.005
++      }
++    },
++    "press": {
++      "P": {
++        "$type": "number",
++        "$value": 6400.0
++      },
++      "I": {
++        "$type": "number",
++        "$value": 0.0
++      },
++      "D": {
++        "$type": "number",
++        "$value": 160.0
++      },
++      "filter": {
++        "$type": "duration",
++        "$value": {
++          "value": 1.0,
++          "unit": "ms"
++        }
++      },
++      "integralLimit": {
++        "$type": "number",
++        "$value": 0.1
++      },
++      "error": {
++        "$type": "number",
++        "$value": 0.001
++      },
++      "speed": {
++        "$type": "number",
++        "$value": 0.01
++      }
++    },
++    "switchSlide": {
++      "P": {
++        "$type": "number",
++        "$value": 2704.0
++      },
++      "I": {
++        "$type": "number",
++        "$value": 0.0
++      },
++      "D": {
++        "$type": "number",
++        "$value": 104.0
++      },
++      "filter": {
++        "$type": "duration",
++        "$value": {
++          "value": 2.0,
++          "unit": "ms"
++        }
++      },
++      "integralLimit": {
++        "$type": "number",
++        "$value": 0.1
++      },
++      "error": {
++        "$type": "number",
++        "$value": 0.001
++      },
++      "speed": {
++        "$type": "number",
++        "$value": 0.01
++      }
++    },
++    "floating": {
++      "P": {
++        "$type": "number",
++        "$value": 529.0
++      },
++      "I": {
++        "$type": "number",
++        "$value": 0.0
++      },
++      "D": {
++        "$type": "number",
++        "$value": 46.0
++      },
++      "filter": {
++        "$type": "duration",
++        "$value": {
++          "value": 4.0,
++          "unit": "ms"
++        }
++      },
++      "integralLimit": {
++        "$type": "number",
++        "$value": 1.0
++      },
++      "error": {
++        "$type": "number",
++        "$value": 0.05
++      },
++      "speed": {
++        "$type": "number",
++        "$value": 0.5
++      }
++    },
++    "pressTime": {
++      "$type": "duration",
++      "$value": {
++        "value": 75.0,
++        "unit": "ms"
++      }
++    },
++    "release": {
++      "$type": "duration",
++      "$value": {
++        "value": 45.0,
++        "unit": "ms"
++      }
++    },
++    "key": {
++      "$type": "duration",
++      "$value": {
++        "value": 65.0,
++        "unit": "ms"
++      }
++    },
++    "enter": {
++      "$type": "duration",
++      "$value": {
++        "value": 240.0,
++        "unit": "ms"
++      }
++    },
++    "exit": {
++      "$type": "duration",
++      "$value": {
++        "value": 170.0,
++        "unit": "ms"
++      }
++    },
++    "enterChild": {
++      "$type": "duration",
++      "$value": {
++        "value": 200.0,
++        "unit": "ms"
++      }
++    },
++    "exitChild": {
++      "$type": "duration",
++      "$value": {
++        "value": 140.0,
++        "unit": "ms"
++      }
++    },
++    "returnLimit": {
++      "$type": "duration",
++      "$value": {
++        "value": 500.0,
++        "unit": "ms"
++      }
++    }
++  }
++}
+diff --git a/docs/zh/design/language.zh.md b/docs/zh/design/language.zh.md
+new file mode 100644
+index 0000000..583d07a
+--- /dev/null
++++ b/docs/zh/design/language.zh.md
+@@ -0,0 +1,111 @@
++# 创作工具的统一设计语言
++
++[English](../../design/language.md) · [令牌定义](../../../include/spiderui/design.hpp) · [连续动效](control-system.zh.md) · [场景接口](../../../include/spiderui/ui.hpp)
++
++让画稿、参考图和当前帧占据视觉中心。用笔作画时，即使图像移动，笔尖下的操作目标也要稳定。管理大量素材时，用户需要紧凑、便于比较的列表，查看详情后还能回到原位置。两种工作流共用色彩、排版、控件和输入规则。
++
++## 设计依据
++
++| 来源 | 在 spiderUI 中的取舍 |
++| --- | --- |
++| [Apple 布局指南](https://developer.apple.com/design/human-interface-guidelines/layout) | 背景铺满视口，控件和锚定列表按各窗口的安全区域排布。旋转或缩放时保留对齐、分组和当前任务。 |
++| [Material 3 典型布局](https://m3.material.io/foundations/layout/canonical-examples/overview)与 [Google 实现指南](https://developer.android.com/develop/ui/compose/layouts/adaptive/canonical-layouts) | 图库使用自适应网格，选中的素材有对应详情，色轮与图层编辑器为画布提供辅助。三种关系采用不同的收起策略。应用在布局之外保存选择和滚动位置。 |
++| Atlassian 的[令牌](https://atlassian.design/foundations/tokens)、[间距](https://atlassian.design/foundations/spacing)、[层级](https://atlassian.design/foundations/elevation)与[动效](https://atlassian.design/foundations/motion) | 按主题和密度解析语义角色，表面与阴影成对使用。最强的浮起效果留给临时菜单和拖动对象。用留白归组，用运动属性命名响应。 |
++| [Cuvii 字体排版](https://cuvii.dev/notes/zh/typography/)与 [Atlassian 排版](https://atlassian.design/foundations/typography) | 用间距和少量文字角色区分层级。在实际显示倍率下同时观察中日文标题、拉丁字母缩写和数字。命令磁贴换行后仍保留完整的辅助功能名称。 |
++
++下面的数值是面向创作工具选取的逻辑点。[Google 窗口分级](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes)提供断点参考。逻辑点使用 SDL 窗口坐标，宿主按每块屏幕的倍率独立换算物理像素。
++
++## 使用令牌
++
++```cpp
++#include <spiderui/window.hpp>
++
++void inspectors(spiderui::Window& window, bool touch) {
++    namespace ui = spiderui;
++    namespace ds = spiderui::design;
++    auto& scene = window.scene();
++    const auto safe = window.safe_area();
++    const auto layout = ds::layout(safe.w, safe.h);
++    const auto density = touch ? ds::Density::Touch : ds::Density::Regular;
++    scene.set_density(density);
++    scene.set_popup_area(safe);
++    auto area = safe.inset(layout.margin);
++    if (area.empty()) return;
++    const auto column = ds::grid(area.w, 176, layout.gutter);
++    ui::Widget action{1, 0, ui::Kind::Button,
++                      {area.x, area.y, column.cell, ds::controls(density).button}};
++    action.text = "Inspect";
++    scene.put(std::move(action));
++}
++```
++
++应用中的文字从 [Translations](../../../include/spiderui/catalog.hpp) 读取。宿主排列控件并持有业务模型。场景管理捕获、焦点、裁切和绘制顺序。独立面板可和主视图共用模型，同时拥有独立的视图 ID、滚动偏移和动效状态。交换控件、绘制指令、开关或浮窗布局的所有库都要使用配套头文件重新编译。
++
++## 与设计工具交换令牌
++
++[JSON 目录](../../design/spiderui.tokens.json)采用 [Design Tokens Format Module 2025.10](https://www.designtokens.org/tr/2025.10/format/) 的颜色、尺寸、时长、数值、阴影和排版表示法。[导出程序](../../../examples/export_tokens.cpp)直接读取 C++ 角色。在 1 倍设计画布上，一个逻辑点映射为一个 px，平台字体映射为 `system-ui`，强调字重用 600 表示。行高使用比例。设备可选择不同的实际字体和倍率。胶囊半径等动态几何仍取决于最终矩形。
++
++导出程序需要 nlohmann_json 3.11 或更新版本，控件库和安装后的 SDK 不依赖该包。让 CMake 能找到 SDL3 和 nlohmann_json 后，在源码根目录执行以下命令。
++
++```sh
++cmake -S . -B build/mac -DSPIDERUI_EXPORT_TOKENS=ON
++cmake --build build/mac --target spiderui_tokens
++build/mac/spiderui_tokens > docs/design/spiderui.tokens.json
++```
++
++## 排版和间距
++
++| 角色 | 字号 / 行高 | 字重 | 用途 |
++| --- | ---: | --- | --- |
++| `micro` | 11 / 16 | 常规 | 帧号、紧凑角标 |
++| `caption` | 12 / 18 | 常规 | 文件附注、快捷键、次要行 |
++| `body` | 13 / 20 | 常规 | 按钮、菜单、属性值 |
++| `label` | 14 / 20 | 常规 | 导航或主要行 |
++| `heading` | 16 / 24 | 强调 | 分区标题 |
++| `title` | 20 / 28 | 强调 | 当前合集或对话框 |
++| `display` | 26 / 34 | 强调 | 启动页标识 |
++
++向 `Painter::text` 传入 `TypeStyle`，或设置 `Widget::font_size` 和 `font_weight`。宿主保留行高，绘制器在给定矩形中对齐整形后的单行文字。平台提供界面字体。强调字重分别使用 Core Text 系统强调字、GDI 半粗体、Fontconfig demibold 或 Android sans-serif medium，实际字形取决于可用字体。字形缓存区分文本、像素字号和字重。画稿字体由文稿管理。
++
++`label_width` 估算 UTF-8 标签所需宽度，排版时无需栅格化。`ellipsize` 在码点边界截断。`tile_caption` 优先在单词间断行，紧凑命令磁贴可显示两行。这些工具不提供完整的字素分段或精确整形。重要名称需在 `accessible_name` 和提示中保留原文。计数使用单独的右对齐栏。模型中保留待编辑路径的完整内容。
++
++分隔线用 1 点，视觉微调用 2 点，相关操作相隔 4 或 6 点，组内留 8 点，面板内边距用 12 或 16 点，分区之间用 24 或 32 点。用 `Painter::pixel_bounds` 对齐相邻边界。细线可以占用一个物理像素，一个逻辑点可能覆盖多个物理像素。
++
++## 色彩、形状和层级
++
++| 语义 | 深色 | 浅色 |
++| --- | --- | --- |
++| 背景 / 面板 / 浮层 | #181A1E / #22252B / #2E323A | #E9ECF0 / #F6F7F9 / #FFFFFF |
++| 正文 / 次要文字 / 边界 | #F2F4F7 / #B1B8C4 / #424750 | #1C232E / #525D6D / #CBD1D9 |
++| 强调色 / 强调色上的文字 | #91BAFF / #102747 | #235CB9 / #FFFFFF |
++| 悬停 / 选中 / 按下 | #363D48 / #263F61 / #74A5F2 | #E2E8F0 / #DCEAFF / #184A9C |
++| 焦点 / 成功 / 警告 / 危险 | #ABCAFF / #78DCAC / #FFC36A / #FF9892 | #164FAE / #136E49 / #894600 / #B02832 |
++| 玻璃色 / 不透明度 | #21252D / 53% | #F6F8FC / 46% |
++
++`design::colors(theme)` 提供全部角色，`palette(theme)` 从同一份定义中取基础色。主操作或小面积选中项可使用强调色填充。持续选中状态配合浅染底色、描边和勾选标记。弱分隔线区分表面，重要状态还要用形状、名称或位置表达。
++
++不透明 sRGB 色对的目标为[普通文字 4.5:1](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)和[必要的操作提示 3:1](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)。`contrast` 按不透明色计算，忽略透明通道。`readable_ink` 每次将首选文字色朝黑或白移动十分之一，达不到要求时返回该端点。半透明表面要按合成结果评估。标题与状态胶囊按主题使用单一黑白字色。应分别在白纸和深色画稿上检查对比度。单凭这些检查无法认定整个应用符合无障碍标准。
++
++色块半径 3 点，小项 4 点，列表行 5 点，普通控件 7 点，面板 10 点，对话框 14 点，胶囊取短边的一半。抬起的控件使用偏移 (0, 1)、扩展 1 点的阴影，浮层使用偏移 (0, 3)、扩展 2 点的阴影。阴影为半透明轮廓，玻璃光学模糊单独设置。浮层使用[材质控件](../README.zh.md#二级玻璃与文字)。图片、色样和校样保持原有色彩。
++
++## 响应式布局和输入
++
++| 宽度 | 分级 | 列数 | 边距 / 栏间距 |
++| --- | --- | ---: | ---: |
++| 小于 600 | Compact | 4 | 12 / 8 |
++| 600 至不足 840 | Medium | 8 | 16 / 12 |
++| 840 至不足 1200 | Expanded | 12 | 16 / 12 |
++| 1200 至不足 1600 | Large | 12 | 24 / 12 |
++| 1600 及以上 | Wide | 12 | 24 / 12 |
++
++高度低于 480 时独立设置 `short_window`。上述栅格用于对齐大区域。扣除侧栏、安全边距和滚动条后，调用 `grid(available, minimum, gap)` 计算缩略图列数。绘制、命中和滚到选中行共用返回的单元宽度。空间不足时只排一列，列数上限为 65,536。
++
++| 密度 | 行高 / 按钮 | 图标 / 工具 / 工具栏 | 滚动条命中宽度 | 滑杆端距 / 滑块 / 轨道 |
++| --- | --- | --- | ---: | --- |
++| Compact | 26 / 24 | 15 / 28 / 32 | 10 | 8 / 14 / 4 |
++| Regular | 30 / 28 | 16 / 34 / 37 | 10 | 8 / 14 / 4 |
++| Touch | 44 / 44 | 20 / 44 / 50 | 16 | 11 / 20 / 5 |
++
++按任务和输入方式选择密度，独立判断窗口宽度。`Scene::set_density` 关闭几何失效的弹出列表，更新菜单行高、滚动条命中宽度和滑杆几何。三参数 `set_vertical_scroll` 采用配置时的行高作为步长。自定义控件显式指定尺寸。密集时间轴可以提供较大的抓手和替代菜单。
++
++鼠标、手指和笔移动超过 5、7、9 点时分别起拖。右键或手指静止 500 毫秒请求上下文菜单。子菜单等待 145 毫秒，提示等待 500 毫秒，滚轮间隔超过 280 毫秒后重新判断归属。Tab 遍历时，场景在自绘内容上加两点焦点框。自行管理接触刷新范围的画布负责绘制焦点。Escape 优先取消已捕获的按压，再处理模态框。回车或空格触发焦点按钮。应用快捷键要让位于文本编辑和输入法预编辑。[连续动效](control-system.zh.md)仅提供视觉反馈，关闭动画后仍应能执行全部操作。
+diff --git a/examples/export_tokens.cpp b/examples/export_tokens.cpp
+new file mode 100644
+index 0000000..d3b2a5d
+--- /dev/null
++++ b/examples/export_tokens.cpp
+@@ -0,0 +1,185 @@
++#include <spiderui/motion.hpp>
++#include <nlohmann/json.hpp>
++#include <cmath>
++#include <iostream>
++#include <utility>
++
++namespace {
++using Json = nlohmann::ordered_json;
++namespace ds = spiderui::design;
++using spiderui::Color;
++using spiderui::Theme;
++
++Json token(const char* kind, Json value) {
++    return {{"$type", kind}, {"$value", std::move(value)}};
++}
++double decimal(float n) {
++    return std::round(double(n) * 1e7) / 1e7;
++}
++Json dimension(float n) {
++    return {{"value", decimal(n)}, {"unit", "px"}};
++}
++Json number(float n) {
++    return token("number", decimal(n));
++}
++Json length(float n) {
++    return token("dimension", dimension(n));
++}
++Json milliseconds(float n) {
++    return token("duration", {{"value", std::round(double(n) * 1000) / 1000}, {"unit", "ms"}});
++}
++Json paint(Color c) {
++    return {
++        {"colorSpace", "srgb"}, {"components", {decimal(c.r), decimal(c.g), decimal(c.b)}}, {"alpha", decimal(c.a)}};
++}
++Json color(Color c) {
++    return token("color", paint(c));
++}
++Json shadow(ds::Shadow shade) {
++    return token("shadow", {{"color", paint(shade.color)},
++                            {"offsetX", dimension(shade.x)},
++                            {"offsetY", dimension(shade.y)},
++                            {"blur", dimension(0)},
++                            {"spread", dimension(shade.spread)}});
++}
++Json theme(Theme t) {
++    auto c = ds::colors(t);
++    auto p = c.base;
++    return {{"background", color(p.background)},
++            {"panel", color(p.panel)},
++            {"elevated", color(p.elevated)},
++            {"ink", color(p.ink)},
++            {"secondary", color(p.secondary)},
++            {"edge", color(p.edge)},
++            {"accent", color(p.accent)},
++            {"onAccent", color(p.on_accent)},
++            {"hover", color(p.hover)},
++            {"selected", color(c.selected)},
++            {"pressed", color(c.pressed)},
++            {"focus", color(c.focus)},
++            {"success", color(c.success)},
++            {"warning", color(c.warning)},
++            {"danger", color(c.danger)},
++            {"scrim", color(c.scrim)},
++            {"switchOff", color(c.switch_off)},
++            {"glass", color(c.glass)},
++            {"captionInk", color(spiderui::caption_ink(t))},
++            {"raisedShadow", shadow(c.raised)},
++            {"overlayShadow", shadow(c.overlay)}};
++}
++Json font(ds::TypeStyle style) {
++    return token("typography", {{"fontFamily", ds::type.family.empty() ? "system-ui" : ds::type.family},
++                                {"fontSize", dimension(style.size)},
++                                {"fontWeight", style.weight == ds::Weight::Emphasis ? 600 : 400},
++                                {"letterSpacing", dimension(0)},
++                                {"lineHeight", double(style.line) / style.size}});
++}
++Json controls(ds::Controls c) {
++    return {{"row", length(c.row)},
++            {"button", length(c.button)},
++            {"icon", length(c.icon)},
++            {"tool", length(c.tool)},
++            {"toolbar", length(c.toolbar)},
++            {"scrollHit", length(c.scroll_hit)},
++            {"sliderInset", length(c.slider_inset)},
++            {"thumb", length(c.thumb)},
++            {"track", length(c.track)}};
++}
++Json grid(float width) {
++    const auto l = ds::layout(width, ds::breakpoint.short_height);
++    return {{"columns", number(l.columns)}, {"margin", length(l.margin)}, {"gutter", length(l.gutter)}};
++}
++Json response(spiderui::Response r) {
++    return {{"P", number(r.proportional)},
++            {"I", number(r.integral)},
++            {"D", number(r.derivative)},
++            {"filter", milliseconds(1000 * r.filter_seconds)},
++            {"integralLimit", number(r.integral_limit)},
++            {"error", number(r.error)},
++            {"speed", number(r.speed)}};
++}
++Json tokens() {
++    const auto& f = ds::type;
++    const auto& s = ds::space;
++    const auto& r = ds::radius;
++    const auto& i = ds::interaction;
++    const auto& t = ds::time;
++    const auto& b = ds::breakpoint;
++    return {{"$description", "spiderUI logical points at 1x. Emphasis maps to the platform UI heading face."},
++            {"dark", theme(Theme::Dark)},
++            {"light", theme(Theme::Light)},
++            {"typography",
++             {{"micro", font(f.micro)},
++              {"caption", font(f.caption)},
++              {"body", font(f.body)},
++              {"label", font(f.label)},
++              {"heading", font(f.heading)},
++              {"title", font(f.title)},
++              {"display", font(f.display)}}},
++            {"space",
++             {{"hairline", length(s.hairline)},
++              {"micro", length(s.micro)},
++              {"tight", length(s.tight)},
++              {"small", length(s.small)},
++              {"unit", length(s.unit)},
++              {"inset", length(s.inset)},
++              {"gutter", length(s.gutter)},
++              {"section", length(s.section)},
++              {"region", length(s.region)}}},
++            {"radius",
++             {{"swatch", length(r.swatch)},
++              {"item", length(r.item)},
++              {"row", length(r.row)},
++              {"control", length(r.control)},
++              {"panel", length(r.panel)},
++              {"dialog", length(r.dialog)}}},
++            {"control",
++             {{"compact", controls(ds::controls(ds::Density::Compact))},
++              {"regular", controls(ds::controls())},
++              {"touch", controls(ds::controls(ds::Density::Touch))}}},
++            {"breakpoint",
++             {{"medium", length(b.medium)},
++              {"expanded", length(b.expanded)},
++              {"large", length(b.large)},
++              {"wide", length(b.wide)},
++              {"shortHeight", length(b.short_height)}}},
++            {"grid",
++             {{"compact", grid(0)},
++              {"medium", grid(b.medium)},
++              {"expanded", grid(b.expanded)},
++              {"large", grid(b.large)},
++              {"wide", grid(b.wide)}}},
++            {"interaction",
++             {{"tap", milliseconds(i.tap.count())},
++              {"doubleTap", milliseconds(i.double_tap.count())},
++              {"penContact", milliseconds(i.pen_contact.count())},
++              {"hold", milliseconds(i.hold.count())},
++              {"tooltip", milliseconds(i.tooltip.count())},
++              {"submenu", milliseconds(i.submenu.count())},
++              {"wheelReset", milliseconds(i.wheel_reset.count())},
++              {"tapTravel", length(i.tap_travel)},
++              {"doubleTravel", length(i.double_travel)},
++              {"mouseDrag", length(i.mouse_drag)},
++              {"touchDrag", length(i.touch_drag)},
++              {"penDrag", length(i.pen_drag)},
++              {"focusWidth", length(i.focus_width)},
++              {"disabledAlpha", number(i.disabled_alpha)}}},
++            {"motion",
++             {{"picker", response(ds::picker)},
++              {"press", response(ds::press)},
++              {"switchSlide", response(ds::switch_slide)},
++              {"floating", response(ds::floating)},
++              {"pressTime", milliseconds(t.press * 1000)},
++              {"release", milliseconds(t.release * 1000)},
++              {"key", milliseconds(t.key * 1000)},
++              {"enter", milliseconds(t.enter * 1000)},
++              {"exit", milliseconds(t.exit * 1000)},
++              {"enterChild", milliseconds(t.enter_child * 1000)},
++              {"exitChild", milliseconds(t.exit_child * 1000)},
++              {"returnLimit", milliseconds(t.return_limit * 1000)}}}};
++}
++}  // namespace
++int main() {
++    std::cout << tokens().dump(2) << '\n';
++    return std::cout ? 0 : 1;
++}
+diff --git a/include/spiderui/design.hpp b/include/spiderui/design.hpp
+new file mode 100644
+index 0000000..d8a4d26
+--- /dev/null
++++ b/include/spiderui/design.hpp
+@@ -0,0 +1,191 @@
++#pragma once
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace spiderui {
++struct Color {
++    float r{}, g{}, b{}, a{1};
++    friend bool operator==(const Color&, const Color&) = default;
++    static constexpr Color rgb(unsigned hex, float alpha = 1) {
++        return {float((hex >> 16) & 255) / 255, float((hex >> 8) & 255) / 255, float(hex & 255) / 255, alpha};
++    }
++};
++enum class Theme { Light, Dark };
++constexpr Color caption_ink(Theme theme, float alpha = 1) {
++    return Color::rgb(theme == Theme::Dark ? 0xffffff : 0, alpha);
++}
++struct Palette {
++    Color background, panel, elevated, ink, secondary, edge, accent, on_accent, hover;
++};
++Palette palette(Theme);
++
++enum class Device { Mouse, Touch, Pen, Eraser, Keyboard, Trackpad };
++namespace design {
++// Logical points. Only rasterization converts these to backing pixels.
++enum class Weight { Regular, Emphasis };
++struct TypeStyle {
++    float size, line;
++    Weight weight{Weight::Regular};
++};
++struct Typography {
++    // Empty selects the platform UI face and its script fallback.
++    std::string_view family{};
++    TypeStyle micro{11, 16}, caption{12, 18}, body{13, 20}, label{14, 20}, heading{16, 24, Weight::Emphasis},
++        title{20, 28, Weight::Emphasis}, display{26, 34, Weight::Emphasis};
++};
++struct Spacing {
++    float hairline{1}, micro{2}, tight{4}, small{6}, unit{8}, inset{12}, gutter{16}, section{24}, region{32};
++};
++struct Radius {
++    float swatch{3}, item{4}, row{5}, control{7}, panel{10}, dialog{14};
++    constexpr float pill(float width, float height) const { return std::max(0.f, std::min(width, height) * .5f); }
++};
++struct Shadow {
++    float x, y, spread;
++    Color color;
++};
++struct Material {
++    unsigned rgb, opacity;
++    constexpr Color tint() const { return Color::rgb(rgb, opacity / 100.f); }
++};
++constexpr Material glass(Theme theme) {
++    return theme == Theme::Dark ? Material{0x21252d, 53} : Material{0xf6f8fc, 46};
++}
++struct Colors {
++    Palette base;
++    Color selected, pressed, focus, success, warning, danger, scrim, switch_off, glass;
++    Shadow raised, overlay;
++};
++constexpr Colors colors(Theme theme) {
++    using C = Color;
++    if (theme == Theme::Dark)
++        return {{C::rgb(0x181a1e), C::rgb(0x22252b), C::rgb(0x2e323a), C::rgb(0xf2f4f7), C::rgb(0xb1b8c4),
++                 C::rgb(0x424750), C::rgb(0x91baff), C::rgb(0x102747), C::rgb(0x363d48)},
++                C::rgb(0x263f61),
++                C::rgb(0x74a5f2),
++                C::rgb(0xabcaff),
++                C::rgb(0x78dcac),
++                C::rgb(0xffc36a),
++                C::rgb(0xff9892),
++                C::rgb(0x050814, .52f),
++                C::rgb(0x555b64),
++                glass(theme).tint(),
++                {0, 1, 1, C::rgb(0, .23f)},
++                {0, 3, 2, C::rgb(0, .36f)}};
++    return {{C::rgb(0xe9ecf0), C::rgb(0xf6f7f9), C::rgb(0xffffff), C::rgb(0x1c232e), C::rgb(0x525d6d), C::rgb(0xcbd1d9),
++             C::rgb(0x235cb9), C::rgb(0xffffff), C::rgb(0xe2e8f0)},
++            C::rgb(0xdceaff),
++            C::rgb(0x184a9c),
++            C::rgb(0x164fae),
++            C::rgb(0x136e49),
++            C::rgb(0x894600),
++            C::rgb(0xb02832),
++            C::rgb(0x08101e, .34f),
++            C::rgb(0xb6bdc6),
++            glass(theme).tint(),
++            {0, 1, 1, C::rgb(0x0d182a, .10f)},
++            {0, 3, 2, C::rgb(0x0d182a, .16f)}};
++}
++inline constexpr Typography type{};
++inline constexpr Spacing space{};
++inline constexpr Radius radius{};
++enum class Density { Compact, Regular, Touch };
++struct Controls {
++    float row, button, icon, tool, toolbar, scroll_hit, slider_inset, thumb, track;
++};
++constexpr Controls controls(Density density = Density::Regular) {
++    switch (density) {
++    case Density::Compact:
++        return {26, 24, 15, 28, 32, 10, 8, 14, 4};
++    case Density::Touch:
++        return {44, 44, 20, 44, 50, 16, 11, 20, 5};
++    default:
++        return {30, 28, 16, 34, 37, 10, 8, 14, 4};
++    }
++}
++struct Interaction {
++    std::chrono::milliseconds tap{380}, double_tap{450}, pen_contact{400}, hold{500}, tooltip{500}, submenu{145},
++        wheel_reset{280};
++    float tap_travel{14}, double_travel{13}, mouse_drag{5}, touch_drag{7}, pen_drag{9};
++    float focus_width{2}, disabled_alpha{.45f};
++};
++inline constexpr Interaction interaction{};
++struct MotionTimings {
++    float press{.075f}, release{.045f}, key{.065f}, enter{.24f}, exit{.17f}, enter_child{.20f}, exit_child{.14f},
++        return_limit{.5f};
++};
++inline constexpr MotionTimings time{};
++struct Breakpoints {
++    float medium{600}, expanded{840}, large{1200}, wide{1600}, short_height{480};
++};
++inline constexpr Breakpoints breakpoint{};
++enum class Width { Compact, Medium, Expanded, Large, Wide };
++constexpr Width width_class(float width) {
++    return width >= breakpoint.wide       ? Width::Wide
++           : width >= breakpoint.large    ? Width::Large
++           : width >= breakpoint.expanded ? Width::Expanded
++           : width >= breakpoint.medium   ? Width::Medium
++                                          : Width::Compact;
++}
++struct Layout {
++    Width width;
++    bool short_window;
++    int columns;
++    float margin, gutter;
++};
++constexpr Layout layout(float width, float height) {
++    const auto w = width_class(width);
++    const bool compact = w == Width::Compact;
++    return {w, height < breakpoint.short_height,
++            compact              ? 4
++            : w == Width::Medium ? 8
++                                 : 12,
++            compact             ? space.inset
++            : w >= Width::Large ? space.section
++                                : space.gutter,
++            compact ? space.unit : space.inset};
++}
++struct Grid {
++    int columns;
++    float cell, gap;
++    constexpr float x(int column) const { return column * (cell + gap); }
++};
++// One column also works for a constrained inspector. Never divide by zero
++// or convert an unbounded float to an integer during a live resize.
++inline Grid grid(float available, float minimum, float gap) {
++    if (!std::isfinite(available) || available <= 0)
++        return {1, 0, 0};
++    if (!std::isfinite(gap) || gap < 0)
++        gap = 0;
++    if (!std::isfinite(minimum) || minimum < 1)
++        minimum = 1;
++    const auto count = int(std::clamp((double(available) + gap) / (double(minimum) + gap), 1., 65536.));
++    return {count, (available - (count - 1) * gap) / count, gap};
++}
++// Budget for a single UI line without allocating glyph textures during layout.
++// Full-width glyphs reserve one em. The platform shaper owns final advances.
++float label_width(std::string_view utf8, float em = type.body.size);
++struct Caption {
++    std::string first, second;
++    float size{type.micro.size};
++};
++// Compact action tiles can wrap onto a second line. Keep the source
++// label for accessibility, menu commands and hover help.
++Caption tile_caption(std::string_view utf8, float width);
++std::string ellipsize(std::string_view utf8, float width, float em = type.body.size);
++float luminance(Color);
++float contrast(Color a, Color b);
++Color readable_ink(Color surface, Color preferred, float minimum = 4.5f);
++}  // namespace design
++
++constexpr float drag_threshold(Device device) {
++    const auto& i = design::interaction;
++    return device == Device::Pen || device == Device::Eraser ? i.pen_drag
++           : device == Device::Touch                         ? i.touch_drag
++                                                             : i.mouse_drag;
++}
++}  // namespace spiderui
+diff --git a/include/spiderui/motion.hpp b/include/spiderui/motion.hpp
+new file mode 100644
+index 0000000..89d8332
+--- /dev/null
++++ b/include/spiderui/motion.hpp
+@@ -0,0 +1,39 @@
++#pragma once
++#include "design.hpp"
++#include <limits>
++#include <stdexcept>
++
++namespace spiderui {
++struct Response {
++    float proportional, integral, derivative;
++    float filter_seconds, integral_limit;
++    float error, speed;
++};
++namespace design {
++inline constexpr Response picker{1156, 0, 68, .003f, .1f, .0004f, .005f};
++inline constexpr Response press{6400, 0, 160, .001f, .1f, .001f, .01f};
++inline constexpr Response switch_slide{2704, 0, 104, .002f, .1f, .001f, .01f};
++inline constexpr Response floating{529, 0, 46, .004f, 1, .05f, .5f};
++}  // namespace design
++
++// A bounded scalar display property. Use one channel per property and view.
++// Targets are sampled independently of input dispatch. All units are seconds.
++class Motion {
++public:
++    Motion() : Motion(design::picker) {}
++    explicit Motion(Response response, float low = 0, float high = 1, float initial = 0);
++    float value() const { return value_; }
++    float target() const { return target_; }
++    float velocity() const { return velocity_; }
++    bool moving() const { return value_ != target_ || velocity_ != 0; }
++    void reset(float accepted);
++    void target(float requested);
++    // Returns true only if the displayed value changed.
++    bool advance(float elapsed_seconds, bool reduced = false);
++
++private:
++    Response response_;
++    float low_, high_;
++    float target_{}, value_{}, velocity_{}, area_{}, filtered_{};
++};
++}  // namespace spiderui
+diff --git a/src/design.cpp b/src/design.cpp
+new file mode 100644
+index 0000000..29e78a5
+--- /dev/null
++++ b/src/design.cpp
+@@ -0,0 +1,88 @@
++#include <spiderui/design.hpp>
++
++namespace spiderui::design {
++namespace {
++float advance(unsigned char c) {
++    if ((c & 0xc0) == 0x80)
++        return 0;
++    if (c >= 0x80 || c == 'W' || c == 'M' || c == '@' || c == '%')
++        return 1;
++    if (c == ' ' || c == 'i' || c == 'l' || c == '.')
++        return .34f;
++    if (c == 'm' || c == 'w' || (c >= 'A' && c <= 'Z'))
++        return .8f;
++    return .61f;
++}
++}  // namespace
++float label_width(std::string_view text, float em) {
++    float units = 0;
++    for (unsigned char c : text)
++        units += advance(c);
++    return std::ceil(units * em);
++}
++std::string ellipsize(std::string_view text, float width, float em) {
++    if (!(em > 0 && width > 0))
++        return {};
++    if (label_width(text, em) <= width)
++        return std::string(text);
++    if (width < em)
++        return {};
++    std::size_t i = 0;
++    float used = 1;
++    while (i < text.size() && (used + advance(text[i])) * em <= width)
++        used += advance(text[i++]);
++    return std::string(text.substr(0, i)) + "…";
++}
++Caption tile_caption(std::string_view text, float width) {
++    float total = 0;
++    for (auto c : text)
++        total += advance(c);
++    if (total * type.micro.size <= width)
++        return {std::string(text), {}, type.micro.size};
++    std::size_t split = 0;
++    float left = 0, score = total + 4, longest = total;
++    for (std::size_t i = 1; i < text.size(); ++i) {
++        left += advance(text[i - 1]);
++        const auto next = static_cast<unsigned char>(text[i]);
++        if (!advance(next) || text[i] == ' ' || text[i] == '.' || text.substr(i).starts_with("…"))
++            continue;
++        const bool space = text[i - 1] == ' ';
++        const bool word = next < 128 && static_cast<unsigned char>(text[i - 1]) < 128;
++        const auto span = std::max(left, total - left);
++        float cost = span + (space ? 0.f : word ? 3.f : .75f);
++        if (cost < score) {
++            score = cost;
++            split = i;
++            longest = span;
++        }
++    }
++    const auto size = std::clamp(width / std::max(1.f, longest), type.micro.size - 1, type.micro.size);
++    auto part = [&](std::string_view label) {
++        while (!label.empty() && label.back() == ' ')
++            label.remove_suffix(1);
++        return ellipsize(label, width, size);
++    };
++    if (!split)
++        return {part(text), {}, size};
++    return {part(text.substr(0, split)), part(text.substr(split)), size};
++}
++float luminance(Color c) {
++    const auto linear = [](float v) { return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); };
++    return .2126f * linear(c.r) + .7152f * linear(c.g) + .0722f * linear(c.b);
++}
++float contrast(Color a, Color b) {
++    const auto x = luminance(a), y = luminance(b);
++    return (std::max(x, y) + .05f) / (std::min(x, y) + .05f);
++}
++Color readable_ink(Color surface, Color preferred, float minimum) {
++    const auto ink = Color::rgb(luminance(surface) > .1791288f ? 0 : 0xffffff);
++    for (int i = 0; i < 10; ++i) {
++        const float t = i * .1f;
++        const Color candidate{std::lerp(preferred.r, ink.r, t), std::lerp(preferred.g, ink.g, t),
++                              std::lerp(preferred.b, ink.b, t)};
++        if (contrast(surface, candidate) >= minimum)
++            return candidate;
++    }
++    return ink;
++}
++}  // namespace spiderui::design
+diff --git a/src/motion.cpp b/src/motion.cpp
+new file mode 100644
+index 0000000..f405ab0
+--- /dev/null
++++ b/src/motion.cpp
+@@ -0,0 +1,68 @@
++#include <spiderui/motion.hpp>
++
++namespace spiderui {
++Motion::Motion(Response response, float low, float high, float initial) : response_(response), low_(low), high_(high) {
++    for (float v : {response.proportional, response.integral, response.derivative, response.filter_seconds,
++                    response.integral_limit, response.error, response.speed})
++        if (!std::isfinite(v) || v < 0)
++            throw std::invalid_argument("Invalid motion response");
++    if (!(response.proportional && response.derivative && response.error && response.speed) || !std::isfinite(low) ||
++        !std::isfinite(high) || low > high)
++        throw std::invalid_argument("Invalid motion limits");
++    reset(initial);
++}
++void Motion::target(float requested) {
++    if (!std::isfinite(requested))
++        throw std::invalid_argument("Invalid motion target");
++    target_ = std::clamp(requested, low_, high_);
++    if (!moving())
++        area_ = filtered_ = 0;
++}
++void Motion::reset(float accepted) {
++    target(accepted);
++    value_ = target_;
++    velocity_ = area_ = filtered_ = 0;
++}
++bool Motion::advance(float seconds, bool reduced) {
++    if (!std::isfinite(seconds) || seconds < 0)
++        throw std::invalid_argument("Invalid motion interval");
++    if (!moving())
++        return false;
++    const float before = value_;
++    if (reduced || seconds >= design::time.return_limit) {
++        reset(target_);
++        return value_ != before;
++    }
++    if (seconds == 0)
++        return false;
++    // A common subdivision for 60, 90, 120 and 144 Hz. Filter measured
++    // velocity, not error, so a step in the target does not kick the derivative.
++    const auto& r = response_;
++    const int steps = std::max(1, int(std::ceil(seconds * 720.f - .0001f)));
++    const float dt = seconds / steps;
++    const float blend = dt / (r.filter_seconds + dt);
++    for (int i = 0; i < steps; ++i) {
++        const float error = target_ - value_;
++        filtered_ += (velocity_ - filtered_) * blend;
++        const float area = r.integral ? std::clamp(area_ + error * dt, -r.integral_limit, r.integral_limit) : 0;
++        const float acceleration = r.proportional * error + r.integral * area - r.derivative * filtered_;
++        velocity_ += acceleration * dt;
++        const float next = value_ + velocity_ * dt;
++        if (!std::isfinite(next) || !std::isfinite(velocity_)) {
++            reset(target_);
++            break;
++        }
++        value_ = std::clamp(next, low_, high_);
++        if (value_ != next) {
++            velocity_ = filtered_ = area_ = 0;
++        } else {
++            area_ = area;
++        }
++        if (std::abs(target_ - value_) <= r.error && std::abs(velocity_) <= r.speed) {
++            reset(target_);
++            break;
++        }
++    }
++    return value_ != before;
++}
++}  // namespace spiderui
+diff --git a/tests/design.cpp b/tests/design.cpp
+new file mode 100644
+index 0000000..968ff89
+--- /dev/null
++++ b/tests/design.cpp
+@@ -0,0 +1,120 @@
++#include <spiderui/ui.hpp>
++#include <stdexcept>
++#include <limits>
++#include <iostream>
++using namespace spiderui;
++using namespace spiderui::design;
++void check(bool ok, const char* msg) {
++    if (!ok)
++        throw std::runtime_error(msg);
++}
++int main() try {
++    for (auto theme : {Theme::Dark, Theme::Light}) {
++        const auto c = colors(theme);
++        for (auto surface : {c.base.background, c.base.panel, c.base.elevated, c.base.hover, c.selected}) {
++            check(contrast(c.base.ink, surface) >= 4.5 && contrast(c.base.secondary, surface) >= 4.5,
++                  "insufficient label contrast");
++            check(contrast(c.focus, surface) >= 3, "invisible focus");
++        }
++        check(contrast(c.base.accent, c.base.on_accent) >= 4.5 && contrast(c.pressed, c.base.on_accent) >= 4.5,
++              "accent text");
++        for (unsigned i = 0; i <= 255; ++i) {
++            auto bg = Color::rgb(i * 0x010101);
++            check(contrast(bg, readable_ink(bg, c.base.ink)) >= 4.5, "custom background");
++        }
++    }
++    check(layout(599, 479).columns == 4 && layout(600, 480).columns == 8 && layout(840, 600).columns == 12 &&
++              width_class(1200) == Width::Large && width_class(1600) == Width::Wide,
++          "width boundaries");
++    check(grid(0, 10, 12).cell == 0 && grid(70, 100, 4).columns == 1 && grid(212, 100, 12).x(1) == 112,
++          "adaptive grid");
++    check(label_width("日本語", 14) == 42 && label_width("png", 14) < 42, "UTF-8 budget");
++    check(ellipsize("日本語", 28, 14) == "日…" && ellipsize("ABC", 0).empty(), "unsafe truncation");
++    const auto lines = tile_caption("导出动画 WebP", 57);
++    check(!lines.first.empty() && !lines.second.empty(), "long title did not wrap");
++    Scene keyboard;
++    keyboard.resize(200, 110);
++    Widget button{3, 0, Kind::Button, {10, 10, 180, 40}};
++    button.text = "A / 画像";
++    button.font_weight = Weight::Emphasis;
++    button.paint = [](Painter& p, Rect r) { p.box(r, Color::rgb(0x888888)); };
++    keyboard.put(button);
++    Event tab{Input::KeyDown, Device::Keyboard};
++    tab.key = Key::Tab;
++    keyboard.dispatch(tab);
++    auto focus = keyboard.paint();
++    check(focus.draws.back().border == colors(Theme::Dark).focus &&
++              focus.draws.back().stroke == interaction.focus_width,
++          "focus hidden by painter");
++    check(
++        std::ranges::any_of(
++            focus.draws, [](const auto& d) { return d.kind == Primitive::Text && d.font_weight == Weight::Emphasis; }),
++        "label weight lost");
++    for (auto density : {Density::Compact, Density::Regular, Density::Touch}) {
++        Scene s;
++        s.resize(380, 300);
++        s.set_popup_area({12, 16, 350, 250});
++        s.set_density(density);
++        Widget w{1, 0, Kind::Dropdown, {20, 20, 160, 44}};
++        w.items = {"A", "画像", "第三项"};
++        s.put(w);
++        auto click = [&](Point at) {
++            Event e{Input::Down, Device::Mouse, 2};
++            e.position = at;
++            e.button = 1;
++            s.dispatch(e);
++            e.type = Input::Up;
++            s.dispatch(e);
++        };
++        click({30, 34});
++        const auto box = s.popup_bounds();
++        check(box.h == 3 * controls(density).row && box.y + box.h <= 266, "popup height");
++        click({box.x + 20, box.y + controls(density).row * 1.5f});
++        check(!s.popup() && s.get(1).value == 1, "popup hit mismatch");
++        Widget slider{2, 0, Kind::Slider, {20, 140, 160, 44}};
++        s.put(slider);
++        click({180 - controls(density).slider_inset, 160});
++        check(s.get(2).value == 1, "slider endpoint");
++        s.put({3, 0, Kind::Group, {10, 200, 200, 75}});
++        s.set_vertical_scroll(3, 420, 0);
++        Event wheel{Input::Wheel, Device::Mouse};
++        wheel.position = {30, 215};
++        wheel.wheel = {0, -1};
++        s.dispatch(wheel);
++        check(s.scroll_y(3) == controls(density).row, "scroll used a different row height");
++        click({30, 34});
++        check(s.popup() == 1, "dropdown reopen");
++        s.set_density(density == Density::Touch ? Density::Regular : Density::Touch);
++        check(!s.popup(), "stale menu after density change");
++    }
++    Scene menu;
++    menu.resize(420, 160);
++    menu.set_density(Density::Touch);
++    menu.put({std::numeric_limits<Id>::max(), 0, Kind::Button, {1, 1, 30, 30}});
++    menu.put({1, 0, Kind::Button, {40, 10, 60, 36}});
++    std::string invoked;
++    menu.context_menu(1, {40, 46}, {{"Disabled", "a", {}, false}, {}, {"More", {}, {}, true, false, {{"Choose", "b"}}}},
++                      [&](std::string_view v) { invoked = v; });
++    const auto rows = menu.accessibility();
++    check(rows.size() == 2 && !rows.front().enabled && rows.back().name == "More" && rows.back().bounds.h == 44 &&
++              !menu.contains(rows.front().id),
++          "menu accessibility");
++    check(!menu.accessible_action(rows.front().id) && !menu.accessible_action(1), "disabled action or background leak");
++    check(menu.accessible_action(rows.back().id) && menu.popup(), "submenu activation");
++    auto next = menu.accessibility();
++    check(next.size() == 1 && next[0].name == "Choose" && !menu.accessible_action(rows.back().id), "old branch action");
++    check(menu.accessible_action(next[0].id) && invoked == "b" && !menu.popup(), "menu command");
++    Widget select{4, 0, Kind::Dropdown, {10, 32, 130, 44}};
++    select.items = {"A", "B", "C", "D", "E", "F"};
++    menu.put(select);
++    check(menu.accessible_action(4), "accessible dropdown");
++    const auto first = menu.accessibility().front();
++    check(first.selected && menu.accessible_action(first.id, 1) && !menu.accessible_action(first.id),
++          "stale row after scroll");
++    const auto last = menu.accessibility().back();
++    check(menu.accessible_action(last.id) && menu.get(4).value > 0, "dropdown selection");
++    return 0;
++} catch (const std::exception& e) {
++    std::cerr << e.what() << '\n';
++    return 1;
++}
+diff --git a/tests/motion.cpp b/tests/motion.cpp
+new file mode 100644
+index 0000000..0d7627c
+--- /dev/null
++++ b/tests/motion.cpp
+@@ -0,0 +1,63 @@
++#include <spiderui/motion.hpp>
++#include <array>
++#include <iostream>
++#include <stdexcept>
++using namespace spiderui;
++void check(bool ok, const char* msg) {
++    if (!ok)
++        throw std::runtime_error(msg);
++}
++int main() try {
++    std::array<float, 15> path{};
++    for (int hz : {60, 90, 120}) {
++        Motion gain;
++        gain.reset(1);
++        gain.target(0);
++        gain.advance(.055f);
++        const auto before = gain.value(), speed = gain.velocity();
++        check(before > 0 && before < 1 && speed < 0, "no contraction");
++        for (int i = 0; i < 50; ++i)
++            gain.target(i % 2);
++        check(!gain.advance(0) && gain.value() == before && gain.velocity() == speed, "reversal discontinuity");
++        for (int i = 1; i <= hz / 2; ++i) {
++            const float old = gain.value();
++            gain.advance(1.f / hz);
++            check(gain.value() >= 0 && gain.value() <= 1 && std::abs(old - gain.value()) < .19f, "unbounded lift");
++            if (i % (hz / 30) == 0) {
++                auto& sample = path[i / (hz / 30) - 1];
++                if (hz == 60)
++                    sample = gain.value();
++                else
++                    check(std::abs(sample - gain.value()) < .0001f, "refresh rate changed response");
++            }
++        }
++        check(!gain.moving() && gain.value() == 1 && !gain.advance(.1f), "continued scheduling after settling");
++        gain.target(0);
++        check(gain.advance(.016f, true) && !gain.moving() && gain.value() == 0, "reduced motion");
++        gain.target(1);
++        check(gain.advance(8) && !gain.moving(), "stale state after stall");
++    }
++    auto r = design::picker;
++    r.integral = 12;
++    Motion channel(r, -2, 2);
++    channel.target(1000);
++    for (int i = 0; i < 1200; ++i)
++        channel.advance(.01f);
++    check(channel.value() == 2 && !channel.moving(), "integral windup");
++    channel.target(-2);
++    channel.advance(.02f);
++    check(channel.velocity() < 0, "stuck at a limit");
++    channel.reset(-1);
++    check(!channel.moving() && !channel.velocity() && channel.value() == -1, "cancel");
++    bool rejected = false;
++    try {
++        channel.target(NAN);
++    } catch (const std::invalid_argument&) {
++        rejected = true;
++    }
++    check(rejected && channel.value() == -1, "invalid target accepted");
++    return 0;
++} catch (const std::exception& e) {
++    std::cerr << e.what() << '\n';
++    return 1;
++}

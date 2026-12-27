@@ -270,6 +270,21 @@ bool App::sdk_shortcut(std::string_view name) {
 void App::sdk_command(const Contribution& control, std::optional<double> value) {
     if (gesture || helper_drag || dialog || opening.valid() || home.visible)
         return;
+    if (control.kind == "button" && control.command.empty()) {
+        if (sdk_contact || sdk_form || sdk_timing || sdk_filter || scene().modal())
+            return;
+        for (const auto& button : plugins.contributions("button")) {
+            if (button.plugin != control.plugin || button.activation != control.activation || button.id != control.id)
+                continue;
+            auto spec = sdk::parse(button.descriptor);
+            if (!spec.contains("settingsPanel"))
+                return;
+            sdk_open_preferences(button.plugin);
+            sdk_preferred_panel = sdk::identifier(spec.at("settingsPanel"));
+            return;
+        }
+        return;
+    }
     for (auto& cmd : plugins.contributions("command")) {
         if (cmd.activation != control.activation || cmd.plugin != control.plugin ||
             cmd.id != (control.kind == "command" ? control.id : control.command))

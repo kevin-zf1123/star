@@ -2,7 +2,7 @@
 
 [中文](providers.zh.md) · [Build](README.md) · [Editor methods](operations.md) · [Remote tasks](remote.md)
 
-A provider receives `invoke` with `params:{id,kind,input}`. Return one object and, for binary methods, a byte slice. The C++17 adapter [star_provider.hpp](include/retas/star_provider.hpp) constructs a provider with `const star_host_v2&` and calls its `star::Result invoke(star::Packet)` method. It copies the input, catches exceptions and destroys the object on shutdown. [Sheet inspector](examples/sheet.cpp) shows a complete implementation.
+A provider receives `invoke` with `params:{id,kind,input,settings?}`. Modules with [declared preferences](settings.md) receive their current `settings.values` on every call. Jobs and media streams use the snapshot from startup. Return one object and, for binary methods, a byte slice. The C++17 adapter [star_provider.hpp](include/retas/star_provider.hpp) constructs a provider with `const star_host_v2&` and calls its `star::Result invoke(star::Packet)` method. It copies the input, catches exceptions and destroys the object on shutdown. [Sheet inspector](examples/sheet.cpp) shows a complete implementation.
 
 Use a top-level `session` in every client request on this page. To select a provider, put `plugin,id,version` at the top level too. These three fields identify a particular interface. Use `extensions.list` for discovery. A client can call a public provider with the corresponding grant. The editor can invoke private contributions through their declared UI. A version mismatch returns status 7. When a target, input or activation expires, discard the result and read fresh state.
 
@@ -70,7 +70,7 @@ For streaming set `stream:true` on a `codec` or `container`. [Streaming media](e
 - `stream.read {stream}` returns `state` equal to `more`, `packet` or `end`. A packet includes `pts,samples,bytes`. Native callers can request `binary:true`. JSON-RPC rejects that option before consuming the next packet. `stream.apply {stream,pts,target}` writes the last decoded video frame at the top left of a checked paint plane with document read/write permission.
 - `stream.close` finalizes the codec. STAR publishes a nonempty output with exclusive creation after closing the staged file. A file appearing at the destination wins. `stream.cancel` abandons the stream. Close and cancel consume the handle. A codec error during transfer, unload or 300 seconds of inactivity can also invalidate it. Each cut supports four simultaneous streams. Individual packets are subject to the 16 MiB limit.
 
-This example needs the demo host with `studio.sample.media` enabled, `formats,file.write,document.read,timeline.read` and a new absolute destination. The host and client can have different working directories.
+Enable `studio.sample.media` on the demo host with `--plugin-grants formats,ui`. Grant the client `formats,file.write,document.read,timeline.read` and choose a new absolute destination. The WAV settings page selects 1024, 2048 or 4096 samples per channel for the next decoder. The host and client can have different working directories.
 
 ```python
 from pathlib import Path

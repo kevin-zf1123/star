@@ -99,7 +99,6 @@ unsigned grant_list(std::string_view csv);
 std::vector<std::string> grant_names(unsigned mask);
 std::vector<std::string> slots();
 void manifest(PluginInfo&, const Json&);
-void dependencies(const PluginInfo&, std::span<const Contribution>);
 Json arguments(const Contribution&, Json input);
 unsigned phase_grants(std::string_view kind);
 uint64_t activation_watermark() noexcept;

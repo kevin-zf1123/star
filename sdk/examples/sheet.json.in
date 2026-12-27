@@ -3,6 +3,8 @@
   "id": "studio.sample.sheet",
   "title": "Sheet inspector",
   "version": 1,
+  "author": "STAR SDK",
+  "tags": ["Production","Timesheet"],
   "library": "$<TARGET_FILE_NAME:star_sample_sheet>",
   "capabilities": ["ui", "commands", "timeline.read"],
   "contributes": [

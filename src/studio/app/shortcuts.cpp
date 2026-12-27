@@ -162,7 +162,7 @@ bool App::request_cancel() {
     return false;
 }
 bool App::dispatch_shortcut(std::string_view name) {
-    if (name.empty())
+    if (name.empty() || !home_command(name))
         return false;
     if (name.starts_with("VIEW_") && subview_shortcut(name))
         return true;
@@ -185,14 +185,8 @@ bool App::dispatch_shortcut(std::string_view name) {
         command(redo ? RETAS_REDO : RETAS_UNDO);
         return true;
     }
-    if (home.visible && name != "FILE_QUIT" && name != "STUDIO_NEW_CLIPBOARD" && name != "FILE_NEW_CEL" &&
-        name != "FILE_NEW_CUTFOLDER" && name != "FILE_OPEN_CEL" && name != "FILE_OPEN_CUTFOLDER" &&
-        name != "STUDIO_EXAMPLE" && name != "EDIT_PREFERENCE" && name != "STUDIO_SHORTCUTS" &&
-        name != "STUDIO_MODIFIERS" && name != "STUDIO_PRESSURE" && name != "STUDIO_TILT" && name != "STUDIO_BRUSHES" &&
-        name != "STUDIO_TOOL_IO" && name != "STUDIO_CONFIG_BACKUPS")
-        return false;
-    if (name == "STUDIO_CONFIG_BACKUPS") {
-        open_configuration(config::Origin::Menu);
+    if (name == "STUDIO_SESSION_SETTINGS" || name == "STUDIO_CONFIG_BACKUPS") {
+        open_configuration(name == "STUDIO_SESSION_SETTINGS" ? config::Origin::Session : config::Origin::Menu);
         return true;
     }
     if (name.starts_with("RECORD/")) {
@@ -739,6 +733,8 @@ bool App::profile_key(const ui::Event& e) {
     }
     if (opening.valid())
         return false;
+    if (home.visible)
+        return dispatch_shortcut(keys.command(key, e.modifiers));
     auto play_on_release = [&](std::string_view command) {
         if (key != ui::Key::Space ||
             (command != "STUDIO_PLAY_PAUSE" && command != "SCORE_MOTIONCHECK" && command != "VIEW_MOTIONCHECK"))
@@ -843,6 +839,8 @@ bool App::claims_shortcut(ui::Key key, unsigned flags) {
         return true;
     if (auto id = scene().focused(); id && scene().get(id).kind == ui::Kind::TextField)
         return false;
+    if (home.visible)
+        return home_command(keys.command(key, flags));
     auto bound = [&](std::string_view scope) { return !keys.command(key, flags, scope).empty(); };
     return ((point_path || polygon_pending()) && bound("path")) || (xview.open && !motion && bound("xsheet")) ||
            (timeline_focus && !timeline_selection.empty() && bound("timeline")) || (motion && bound("motion")) ||

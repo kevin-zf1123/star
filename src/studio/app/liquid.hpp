@@ -57,8 +57,9 @@ struct Bubble {
 // Visual state only. Input and auto-scroll continue to use the fixed slots.
 struct PickerLens {
     ui::Point point{}, from{}, target{};
-    float gain{}, speed{}, initial{}, initial_speed{};
-    Clock::time_point started{};
+    ui::Motion strength, travel;
+    float gain{}, speed{};
+    Clock::time_point last{};
     bool used{}, inside{}, moving{};
     void track(ui::Point, bool in_bounds, Clock::time_point, bool immediate);
     bool advance(Clock::time_point, bool immediate);
@@ -101,10 +102,20 @@ struct ContactView {
     std::size_t count{};
     Clock::time_point repeat{};
 };
+struct DropInput {
+    ui::Point home{}, pressure{};
+    float radius{}, fold{};
+    unsigned priority{};
+    bool rim{}, sizing{}, reduced{};
+    friend bool operator==(const DropInput&, const DropInput&) = default;
+};
 struct DropPose {
+    DropInput input{};
     Clock::time_point last{};
     ui::Point anchor{}, adhesion{}, velocity{};
     ui::Point pressure{}, squeeze{}, recoil{};
+    // An orb's deflection from its current panel-adjusted home is transient.
+    ui::Point deflection{}, return_speed{};
     float direction{}, turn{}, radius{};
     float submerged{}, sink_speed{};
     bool panel_tucked{};  // Hysteresis belongs to the animated pose, not the saved open flag.
@@ -121,7 +132,17 @@ struct DropPose {
         return submerged < .25f && contour.contains(at) && contour.depth(at) <= std::min(box.w, box.h) * .135f;
     }
     bool advance(Clock::time_point, ui::Rect safe, ui::Rect walls, const OrbPlacement&, bool immediate, float fold = 0);
+    void reshape(ui::Point, ui::Rect safe);
 };
+struct DropBody {
+    ui::Id id{};
+    DropPose& pose;
+    ui::Point home, previous, position;
+    unsigned priority{};
+    bool constrained{};
+};
+void separate_drops(std::span<DropBody>, ui::Rect safe);
+float drop_reach(const DropPose&, ui::Point direction);
 struct SwitchChoice {
     ui::Id id{};
     std::string name;
@@ -197,7 +218,9 @@ struct LiquidUI {
     ui::FloatingLayout floating;
     ui::FloatingLayout windows;
     std::vector<ui::EdgePanel> strips;
-    Clock::time_point window_tick{};
+    Clock::time_point window_tick{}, drop_tick{};
+    ui::Id driver{};
+    unsigned settled_frames{};
     ui::Id resizing{};
     std::map<ui::Id, ui::Id> panel_frames;
     std::map<ui::Id, ui::Point> displaced;
@@ -261,7 +284,7 @@ ui::Point orb_point(ui::Rect safe, const OrbPlacement&);
 ui::Rect orb_bounds(ui::Rect safe, const OrbPlacement&);
 std::vector<ui::Rect> satellite_bounds(ui::Rect safe, const OrbPlacement&, std::size_t count,
                                        std::optional<float> direction = {}, const StudioLayout* workspace = nullptr,
-                                       const LiquidUI* live = nullptr);
+                                       const LiquidUI* live = nullptr, ui::Id owner = 0);
 ui::DockEdge snap_edge(ui::Rect safe, ui::Point position);
 ui::Rect orb_timeline_bounds(ui::Rect safe, const OrbPlacement&);
 }  // namespace retas::studio

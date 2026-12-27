@@ -449,7 +449,11 @@ Choose **Tool groups** to transfer a palette in one `.starbackup` file. It inclu
 
 **Tool groups** and **All settings** include brush tips, paper textures and secondary brushes. Click a tip or texture name in the comparison to inspect the images. When restoring a tool that uses a brush missing from this device, select the brush too. Backups labelled **Tool input and output** use local materials and leave group order and key assignments unchanged.
 
-An **All settings** backup also contains preferences and the workspace background, shortcuts and actions, modifier rules and extension enablement. A backup carries no extension binaries or folder access grants. Restoring an enabled extension uses the locally discovered extension in a separate process. The manager also reads supported Stylos shortcuts and modifier rules from `.rac`, `.skeys`, `.smods` and the corresponding `.rbackup` archives. Unavailable targets are marked in the comparison.
+An **All settings** backup also contains preferences, including per-plugin values, the workspace background, shortcuts and actions, modifier rules and extension enablement. A `.starbackup` file carries no extension binaries or execution approvals. Restoring enabled states opens a draft in **Plugin Manager**. Review the affected plugins and apply changes there. The manager also reads supported Stylos shortcuts and modifier rules from `.rac`, `.skeys`, `.smods` and the corresponding `.rbackup` archives. Unavailable targets are marked in the comparison.
+
+### Desktop plugins
+
+Open **Plugin Manager** on Home or from the **Window** menu. The factory shortcut is **Command + Shift + J** on macOS and **Ctrl + Shift + J** on other desktops. You can install a ZIP, review versions, tags, authors and dependencies, remove plugins or back them up. Double-click an enabled plugin with preferences to open its pages. On macOS keep `plugins/` beside the running `STAR.app`. See [Manage desktop plugins](reference/preferences.md#manage-desktop-plugins) for the difference between settings and full backups, selective restore and recovery.
 
 ## Compact mode on iPad and Android
 
@@ -459,7 +463,7 @@ On iPad and Android, swipe down with four fingers to enter compact mode. Swipe u
 
 Tap with four fingers or press **Tab** to toggle both the top menu and the edge orbs. The menu stays open as you draw and change cels. On a tablet, use **File > Export** to choose a delivery format or **Filter** to edit a layer stack. The wide toolbar also has a direct **Export** button. Drag the center of an orb to move it or flick it toward an edge to dock it. Drag the rim to resize it in the direction of the double arrow.
 
-Docked orbs spread along the screen edge and meet both edges at a corner. Near another orb or a panel, the contact side flattens and the sides expand. When the obstruction moves away the orb returns to its usual size. Touch and drag follow the visible contour.
+Docked orbs spread along the screen edge and meet both edges at a corner. Drag, resize or throw an orb into its neighbours to push them aside. The contact face flattens, the sides expand and a crowded group can slide along the edge. When the obstruction moves away, the other orbs spring back to their saved locations. **Reduce motion** makes the adjustment immediate. Touch and drag follow each visible contour.
 
 An open panel stays visible while the orb docks. The panel hides and frees its space only when the orb has retracted into the edge. Hover over that spot or tap it with a finger or pen. Once the orb has expanded, its open panel returns. Move into the panel to keep it open. With direct input, lift and tap again to operate it.
 
@@ -871,7 +875,7 @@ build/studio/STAR --demo --plugins build/studio/sdk/examples/plugins --enable-pl
 | `--code-page N`, `--table N` | Select the native text encoding, default UTF-8, or the zero-based XDTS table |
 | `--history N` | Explicit undo depth per drawing and for the sheet. Zero disables recording. |
 | `--settings path` | Choose the application preference file. The default uses the platform's app configuration directory. |
-| `--plugins directory` | Scan a folder of extension manifests |
+| `--plugins directory` | Select an extension directory for this launch, overriding the saved or automatic folder. |
 | `--enable-plugin id`, `--trusted-plugin id` | Enable one specified module in its own process or explicitly opt in to running it inside the editor |
 | `--capture new.ppm` | Render a hidden window and read back one frame to a new PPM path |
 | `--check-playback N` | With a temporary profile, present N animation frames and report frame rate, skipped frames and presentation intervals. Without a path this uses the sample cut. |

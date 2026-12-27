@@ -30,13 +30,14 @@ class Remote {
     };
     std::unique_ptr<Timeout> timeout_;
     bool running_{};
+    std::string initial_settings_, sent_settings_;
 
 public:
     Remote(const std::filesystem::path& executable, const PluginInfo&, const retas_host_v1&, const star_host_v2*,
            std::stop_token stop = {});
     ~Remote();
     int activate(unsigned, double);
-    star::Result invoke(const Contribution&, const star::Packet&, unsigned grants);
+    star::Result invoke(const Contribution&, const star::Packet&, unsigned grants, std::string_view settings = {});
     bool running() const { return running_; }
 };
 int serve();

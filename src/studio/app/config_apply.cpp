@@ -10,6 +10,13 @@ void App::open_configuration(config::Origin origin) {
     if (origin == config::Origin::Preferences &&
         (!valid_sheet_color() || !apply_autosave_interval() || !apply_performance()))
         return;
+#ifndef RETAS_MOBILE
+    if (origin == config::Origin::Preferences) {
+        auto candidate = preferences_.plugin_preferences;
+        if (!sdk_collect_preferences(candidate))
+            return;
+    }
+#endif
     auto next = std::make_shared<config::Manager>();
     next->origin = origin;
     next->folder = preferences_.backup_folder;
@@ -101,7 +108,13 @@ void App::apply_live_preferences(Preferences next) {
         set_timeline_edit(next.timeline_edits);
     if (next.timeline_solo != preferences_.timeline_solo)
         solo_track = next.timeline_solo;
+#ifndef RETAS_MOBILE
+    if (environment_edit && preferences_.plugin_preferences != next.plugin_preferences)
+        sdk_preferences.reset();
+#endif
     preferences_ = std::move(next);
+    if (!environment_edit)
+        plugins.configure(preferences_.plugin_preferences);
     apply_paper_alignment();
     if (adjust && !preferences_.held.contains(SettingsArea::Light)) {
         adjust_reference_opacity(ReferenceScope::Drawing);
@@ -221,34 +234,22 @@ void validate_keys(Values& values) {
 }
 namespace {
 void apply_extensions(App& app, const Values& values) {
-    auto entries = app.plugins.entries();
-    std::vector<std::string> enabled;
-    try {
-        for (const auto& p : entries) {
-            auto it = values.extensions.find(p.id);
-            if (it == values.extensions.end() || !it->second || p.active)
-                continue;
-            // Only already-discovered local manifests can be activated.
-            // An archive never grants in-process trust.
-            if (p.abi == STAR_ABI_V2 &&
-                (app.opts.activate != p.id || (p.capabilities & app.opts.plugin_grants) != p.capabilities))
-                continue;
-            app.plugins.enable(p.id, p.capabilities, PluginMode::SeparateProcess);
-            enabled.push_back(p.id);
-        }
-    } catch (...) {
-        for (const auto& id : enabled)
-            app.plugins.disable(id);
-        throw;
-    }
-    for (const auto& p : entries)
-        if (p.active && values.extensions.contains(p.id) && !values.extensions.at(p.id))
-            app.plugins.disable(p.id);
+#ifndef RETAS_MOBILE
+    // An imported preference file is a suggestion, never an authorization.
+    app.sdk_manager_restore(values.extensions);
+#else
+    (void)app;
+    (void)values;
+#endif
 }
 }  // namespace
 
 Values capture_values(App& app, Origin origin) {
     auto p = app.preferences_;
+#ifndef RETAS_MOBILE
+    if (origin == Origin::Preferences && !app.sdk_collect_preferences(p.plugin_preferences))
+        throw std::invalid_argument("sdk.invalid_value");
+#endif
     if (!app.appearance.system_theme)
         p.light = app.scene().theme() == ui::Theme::Light;
     p.vertical = app.vertical;
@@ -452,6 +453,11 @@ void Comparison::commit(Manager& m, App& app) {
             next = std::move(preview);
             next.appearance = app.preferences_.appearance;
             app.apply_live_preferences(std::move(next));
+#ifndef RETAS_MOBILE
+            // "live" already contains the unselected drafts. A selected backup
+            // can match the opening values while replacing an edited page.
+            app.sdk_preferences.reset();
+#endif
             app.appearance = std::move(appearance);
             app.wallpaper = std::move(next_image);
             app.paper_edit.reset();
@@ -649,8 +655,9 @@ void Manager::apply(App& app) {
         return;
     comparison->commit(*this, app);
     app.rebuild = true;
-    app.message(
-        tr(origin == Origin::Input || origin == Origin::Preferences ? "backup.loaded_draft" : "backup.applied"));
+    app.message(tr(app.modal_plugins                                          ? "plugins.preview"
+                   : origin == Origin::Input || origin == Origin::Preferences ? "backup.loaded_draft"
+                                                                              : "backup.applied"));
     if (session() && !app.temporary_settings.empty())
         preview(app);
     else

@@ -16,23 +16,10 @@ constexpr std::string_view prefix = "STAR-Background-";
 
 using rgb_hex::hex;
 using rgb_hex::parse_color;
-float luminance(Color c) {
-    auto linear = [](float v) { return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); };
-    return .2126f * linear(c.r) + .7152f * linear(c.g) + .0722f * linear(c.b);
-}
+using ui::design::luminance;
+using ui::design::readable_ink;
 Color mix(Color a, Color b, float fraction) {
     return {std::lerp(a.r, b.r, fraction), std::lerp(a.g, b.g, fraction), std::lerp(a.b, b.b, fraction)};
-}
-Color readable(Color paper, Color preferred) {
-    const auto light = luminance(paper);
-    const auto ink = Color::rgb(light > .179f ? 0 : 0xffffff);
-    for (int i = 0; i < 10; ++i) {
-        auto color = mix(preferred, ink, i * .1f);
-        auto level = luminance(color);
-        if ((std::max(light, level) + .05f) / (std::min(light, level) + .05f) >= 4.5f)
-            return color;
-    }
-    return ink;
 }
 Bytes workspace_png(const ui::Image& image) {
     Raster raster(int(image.width), int(image.height));
@@ -197,10 +184,10 @@ ui::Palette App::sheet_colors() const {
     const auto color = Color::rgb(appearance.paper);
     const auto shade = Color::rgb(theme == ui::Theme::Light ? 0xffffff : 0);
     c.background = color;
-    c.ink = readable(color, c.ink);
-    c.accent = readable(color, c.accent);
-    c.on_accent = readable(c.accent, c.on_accent);
-    c.secondary = readable(color, mix(color, c.ink, .7f));
+    c.ink = readable_ink(color, c.ink);
+    c.accent = readable_ink(color, c.accent);
+    c.on_accent = readable_ink(c.accent, c.on_accent);
+    c.secondary = readable_ink(color, mix(color, c.ink, .7f));
     c.edge = mix(color, c.ink, .27f);
     c.panel = mix(color, luminance(color) > .86f || luminance(color) < .035f ? c.ink : shade, .055f);
     c.elevated = mix(color, shade, .24f);
@@ -271,7 +258,7 @@ float App::workspace_appearance_controls(ui::Id body, float y, float width) {
         ui::Widget info{dynamic_id++,      body, ui::Kind::Label,
                         {0, y, width, 20}, 0,    background_error.empty() ? appearance.name : background_error};
         info.tip = info.text;
-        info.font_size = 11;
+        info.font_size = ui::design::type.micro.size;
         put(std::move(info));
         y -= 10;
     }

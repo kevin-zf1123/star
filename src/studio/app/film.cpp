@@ -676,15 +676,11 @@ void App::film(Rect b) {
                         const auto hit = film_check(box);
                         if (!hit.empty()) {
                             const auto mark = hit.inset(std::min(3.f, hit.w * .12f));
-                            const auto checked =
-                                ui::Color::rgb(scene().theme() == ui::Theme::Dark ? 0x65e1ad : 0x087c56);
+                            const auto checked = ui::design::colors(scene().theme()).success;
                             cell.control(mark, task->complete ? checked : c.background, 4, task->complete,
                                          task->complete ? checked : c.secondary, 1.25f);
                             if (task->complete)
-                                glyph(cell, mark, Glyph::Check,
-                                      scene().theme() == ui::Theme::Dark ? ui::Color::rgb(0x122b23)
-                                                                         : ui::Color::rgb(0xffffff),
-                                      13);
+                                glyph(cell, mark, Glyph::Check, c.on_accent, ui::design::type.body.size);
                         }
                     }
                 if (std::ranges::find(refs, id, &Reference::id) != refs.end())

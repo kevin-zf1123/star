@@ -1,5 +1,7 @@
 {
   "abi":2,"id":"studio.sample.pipeline","title":"Drawing review","version":1,
+  "author": "STAR SDK",
+  "tags": ["Production","Review"],
   "library":"$<TARGET_FILE_NAME:star_sample_pipeline>",
   "capabilities":["services","document.read","timeline.read"],
   "requires":[

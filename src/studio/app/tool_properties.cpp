@@ -135,9 +135,9 @@ void App::display_property_rows(PropertyList& list, float w, float& y, Id view) 
                 item.accessible_name = item.text = item.tip = titles[i];
                 item.plain = true;
                 item.selected = i == index;
-                item.font_size = 12;
+                item.font_size = ui::design::type.caption.size;
                 item.align = ui::Align::Left;
-                item.radius = 4;
+                item.radius = ui::design::radius.item;
                 item.on_event = [choose, i](auto&, Id, const auto& e) {
                     if (e.type == ui::Input::Action)
                         choose(i);

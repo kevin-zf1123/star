@@ -334,7 +334,8 @@ float App::display_details(ui::Id body, float y, float width) {
                          scene().invalidate();
                      });
         const auto max = std::max(8.f, width - col - 133);
-        constexpr unsigned swatches[]{0xffffff, 0xf6f7fa, 0xe3eeff, 0xffefd7, 0x556985, 0x24272e, 0};
+        constexpr unsigned swatches[]{0xffffff, WorkspaceAppearance::light_material.rgb, 0xe3eeff, 0xffefd7,
+                                      0x556985, WorkspaceAppearance::dark_material.rgb,  0};
         const auto pitch = std::min(38.f, max / 8);
         for (unsigned k = 0; k < 8; ++k) {
             const auto color = k < 7 ? swatches[k] : ink_colors[ink_index] & 0xffffffu;

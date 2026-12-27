@@ -5,12 +5,14 @@
 #include <cmath>
 #include <map>
 #include "protocol.hpp"
+#include "preferences.hpp"
+#include "catalog.hpp"
 #include <atomic>
 #include "../paths.hpp"
+#include "../project/publish_directory.hpp"
+#include "../../canvas/raster/native_storage.hpp"
 #include <thread>
 #ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -21,13 +23,30 @@ namespace {
 namespace fs = std::filesystem;
 std::atomic_uint64_t next_activation{1};
 struct Library {
+    // The original may be replaced while a package is in use. Both the
+    // editor and its helper only map bytes that passed the identity check.
+    std::unique_ptr<cut_io::DirectoryStage> image;
+    fs::path prepare(std::span<const uint8_t> code) {
+        image = std::make_unique<cut_io::DirectoryStage>(fs::temp_directory_path());
+#ifndef _WIN32
+        fs::permissions(image->root(), fs::perms::owner_all);
+#endif
+#ifdef _WIN32
+        auto file = image->root() / "module.dll";
+#else
+        auto file = image->root() / "module.so";
+#endif
+        storage_detail::write_new_checked(file, code, {});
+        return file;
+    }
 #ifdef _WIN32
     HMODULE handle{};
     ~Library() {
         if (handle)
             FreeLibrary(handle);
     }
-    template <class T> T open(const fs::path& path, const char* symbol) {
+    template <class T> T open(std::span<const uint8_t> bytes, const char* symbol) {
+        auto path = prepare(bytes);
         handle =
             LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!handle)
@@ -40,10 +59,12 @@ struct Library {
         if (handle)
             dlclose(handle);
     }
-    template <class T> T open(const fs::path& path, const char* symbol) {
+    template <class T> T open(std::span<const uint8_t> bytes, const char* symbol) {
+        auto path = prepare(bytes);
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle)
             throw std::runtime_error(dlerror());
+        image.reset();
         return reinterpret_cast<T>(dlsym(handle, symbol));
     }
 #endif
@@ -200,7 +221,7 @@ void valid_path(const fs::path& root, const fs::path& file) {
     if (fs::is_symlink(file) || !fs::is_regular_file(file) || fs::canonical(file).parent_path() != root)
         throw std::invalid_argument("Plugin must be a regular file in the selected directory");
 }
-PluginInfo read_manifest(const fs::path& root, const fs::path& path) {
+PluginInfo read_manifest(const fs::path& root, const fs::path& path, std::vector<uint8_t>* verified = nullptr) {
     auto bytes = sdk::read_packet_file(path, STAR_JSON_LIMIT);
     const auto manifest = sdk::parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
     PluginInfo item;
@@ -217,6 +238,11 @@ PluginInfo read_manifest(const fs::path& root, const fs::path& path) {
     item.library = root / file;
     valid_path(root, item.library);
     sdk::manifest(item, manifest);
+    item.manifest_file = path;
+    auto code = sdk::read_packet_file(item.library, 128ull * 1024 * 1024);
+    item.fingerprint = sdk::identity(item, code);
+    if (verified)
+        *verified = std::move(code);
     return item;
 }
 }  // namespace
@@ -225,6 +251,13 @@ uint64_t sdk::activation_watermark() noexcept {
 }
 struct Plugins::State {
     bool busy{}, helper{};
+    PluginPreferences preferences;
+    static std::string resolve(const PluginInfo& info, const PluginPreferences& prefs) {
+        if (!info.preferences)
+            return {};
+        auto it = prefs.find(info.id);
+        return info.preferences->encode(info.preferences->resolve(it == prefs.end() ? std::string_view{} : it->second));
+    }
     unsigned depth{};
     void unloaded(const Module& m) {
         if (actions.unloaded && m.caller.activation)
@@ -259,19 +292,66 @@ void Plugins::scan(const fs::path& folder) {
     Scope guard(s.busy);
     auto root = fs::canonical(folder);
     decltype(s.catalog) incoming;
-    for (const auto& file : fs::directory_iterator(root)) {
-        if (!file.path().filename().u8string().ends_with(u8".retas-plugin.json"))
-            continue;
-        valid_path(root, file.path());
-        auto info = read_manifest(root, file.path());
+    auto discover = [&](const fs::path& path, std::string archive = {}) {
+        valid_path(path.parent_path(), path);
+        auto info = read_manifest(path.parent_path(), path);
+        info.archive_id = std::move(archive);
+        info.settings = State::resolve(info, s.preferences);
         if (!incoming.emplace(info.id, info).second)
-            throw std::invalid_argument("Duplicate plugin identity");
+            throw std::invalid_argument("Duplicate plugin identity: " + info.id);
+    };
+    for (const auto& file : fs::directory_iterator(root)) {
+        const auto name = file.path().filename().u8string();
+        if (name.ends_with(u8".retas-plugin.json"))
+            discover(file.path());
+        else if (!s.helper && name.ends_with(u8".star-plugin")) {
+            const auto id = file.path().stem().string();
+            sdk::require(id.size() == 64 && id.find_first_not_of("0123456789abcdef") == id.npos &&
+                             fs::is_directory(file.symlink_status()),
+                         "Invalid managed plugin directory");
+            unsigned count = 0;
+            for (const auto& child : fs::directory_iterator(file.path()))
+                if (child.path().filename().u8string().ends_with(u8".retas-plugin.json")) {
+                    discover(child.path(), id);
+                    ++count;
+                }
+            sdk::require(count == 1, "Invalid installed plugin");
+        }
     }
     auto retired = std::exchange(s.modules, {});
     for (const auto& [_, module] : retired)
         s.unloaded(*module);
     s.catalog.swap(incoming);
     s.root.swap(root);
+}
+void Plugins::configure(const PluginPreferences& prefs) {
+    auto& s = *state_;
+    s.check();
+    if (prefs == s.preferences)
+        return;
+    std::vector<Contribution> notices;
+    {
+        Scope guard(s.busy);
+        std::map<std::string, std::string> changed;
+        for (const auto& [id, info] : s.catalog) {
+            if (!info.preferences)
+                continue;
+            auto record = State::resolve(info, prefs);
+            if (record != info.settings)
+                changed.emplace(id, std::move(record));
+        }
+        if (!s.helper)
+            for (auto& item : contributions("event"))
+                if (item.topic == "settings.changed" && changed.contains(item.plugin))
+                    notices.push_back(item);
+        s.preferences = prefs;
+        for (auto& [id, value] : changed)
+            s.catalog.at(id).settings = std::move(value);
+    }
+    // Publish only after every active module has the new revision. No access to
+    // the focused document is needed or granted while processing these notices.
+    for (auto& item : notices)
+        (void)invoke(item, {R"({"topic":"settings.changed"})", {}}, 0);
 }
 std::vector<PluginInfo> Plugins::entries() const {
     auto& s = *state_;
@@ -306,11 +386,20 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
     const auto& info = s.catalog.at(std::string(id));
     if ((info.capabilities & granted) != info.capabilities)
         throw std::invalid_argument("Required capabilities not granted");
-    valid_path(s.root, info.library);
+    const auto directory = info.library.parent_path();
+    sdk::require(directory == s.root ||
+                     (directory.parent_path() == s.root && fs::is_directory(fs::symlink_status(directory))),
+                 "Invalid plugin directory");
+    valid_path(directory, info.library);
+    valid_path(directory, info.manifest_file);
+    std::vector<uint8_t> verified;
+    auto live =
+        read_manifest(directory, info.manifest_file, mode == PluginMode::TrustedInProcess ? &verified : nullptr);
+    sdk::require(live.fingerprint == info.fingerprint, "Plugin changed. Rescan and review permissions.", RETAS_STALE);
     auto m = std::make_unique<Module>(s.actions, info.id);
     m->caller = {"plugin:" + info.id, info.capabilities, next_activation.fetch_add(1)};
     if (!s.helper)
-        sdk::dependencies(info, contributions());
+        sdk::check_dependencies(info, entries());
     m->host2 = {sizeof(star_host_v2), STAR_ABI_V2, info.capabilities, m.get(), Module::request};
     m->host = {sizeof(retas_host_v1), RETAS_ABI_V1,    info.capabilities, m.get(),
                Module::add,           Module::context, Module::command,   Module::pen};
@@ -328,7 +417,7 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
     if (mode != PluginMode::TrustedInProcess)
         throw std::invalid_argument("Invalid plugin mode");
     if (info.abi == STAR_ABI_V2) {
-        auto load = m->library.open<star_load_v2>(info.library, "star_plugin_load_v2");
+        auto load = m->library.open<star_load_v2>(verified, "star_plugin_load_v2");
         if (!load)
             throw std::invalid_argument("Missing star_plugin_load_v2 export");
         m->plugin2.size = sizeof(m->plugin2);
@@ -342,7 +431,7 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
         s.modules.emplace(info.id, std::move(m));
         return;
     }
-    auto load = m->library.open<retas_load_v1>(info.library, "retas_plugin_load");
+    auto load = m->library.open<retas_load_v1>(verified, "retas_plugin_load");
     if (!load)
         throw std::invalid_argument("Missing retas_plugin_load export");
     m->plugin.size = sizeof(m->plugin);
@@ -358,6 +447,62 @@ void Plugins::enable(std::string_view id, unsigned granted, PluginMode mode) {
     if (!m->plugin.activate)
         throw std::runtime_error("Plugin has no activation callback");
     s.modules.emplace(info.id, std::move(m));
+}
+const fs::path& Plugins::directory() const {
+    return state_->root;
+}
+void Plugins::apply(const fs::path& folder, std::span<const PluginInfo> order, const std::function<void()>& publish) {
+    auto& s = *state_;
+    s.check();
+    sdk::require(!s.busy, "Plugin operation in progress", STAR_BUSY);
+    Plugins staged({}, s.program);
+    staged.configure(s.preferences);
+    staged.scan(folder);
+    auto& incoming = *staged.state_;
+    std::set<std::string> desired;
+    for (auto& request : order) {
+        const auto found = incoming.catalog.find(request.id);
+        sdk::require(found != incoming.catalog.end() && found->second.fingerprint == request.fingerprint &&
+                         found->second.capabilities == request.capabilities && desired.insert(request.id).second,
+                     "Plugin selection changed", RETAS_STALE);
+    }
+    // Retain live modules until the new catalog has loaded and the profile
+    // writer has committed. Module callbacks keep referring to this State.
+    auto prior = std::move(s.modules);
+    s.modules.clear();
+    s.catalog.swap(incoming.catalog);
+    s.root.swap(incoming.root);
+    std::set<std::string> reused;
+    try {
+        for (auto& request : order) {
+            auto old = prior.find(request.id);
+            const auto& now = s.catalog.at(request.id);
+            if (old != prior.end() && incoming.catalog.at(request.id).fingerprint == now.fingerprint &&
+                incoming.catalog.at(request.id).library == now.library &&
+                bool(old->second->remote) == (request.mode == PluginMode::SeparateProcess)) {
+                sdk::check_dependencies(now, entries());
+                reused.insert(request.id);
+                s.modules.insert(prior.extract(old));
+            } else
+                enable(request.id, request.capabilities, request.mode);
+        }
+        publish();
+    } catch (...) {
+        for (auto& key : reused)
+            if (auto node = s.modules.extract(key); !node.empty())
+                prior.insert(std::move(node));
+        s.modules.clear();
+        s.modules = std::move(prior);
+        s.catalog.swap(incoming.catalog);
+        s.root.swap(incoming.root);
+        throw;
+    }
+    for (auto& [_, module] : prior) {
+        try {
+            s.unloaded(*module);
+        } catch (...) { /* Already committed. */
+        }
+    }
 }
 void Plugins::disable(std::string_view id) {
     auto& s = *state_;
@@ -456,12 +601,12 @@ star::Result Plugins::invoke(const Contribution& descriptor, const star::Packet&
         m.caller.grants = grants & info.capabilities & sdk::phase_grants(at->kind);
         star::Result result;
         if (m.remote)
-            result = m.remote->invoke(*at, input, grants);
+            result = m.remote->invoke(*at, input, grants, info.settings);
         else {
-            const auto envelope =
-                sdk::Json{{"method", "invoke"},
-                          {"params", {{"id", at->id}, {"kind", at->kind}, {"input", std::move(args)}}}}
-                    .dump();
+            sdk::Json params = {{"id", at->id}, {"kind", at->kind}, {"input", std::move(args)}};
+            if (!info.settings.empty())
+                params["settings"] = sdk::parse(info.settings);
+            const auto envelope = sdk::Json{{"method", "invoke"}, {"params", std::move(params)}}.dump();
             result = star::call(m.plugin2.invoke, m.plugin2.user, envelope, input.data);
         }
         (void)sdk::parse(result.packet.json);

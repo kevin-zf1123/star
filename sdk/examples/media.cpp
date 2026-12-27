@@ -62,7 +62,7 @@ struct Stream {
         put(bytes, n);
         return bytes;
     }
-    star::Result open(const Json& a, const Bytes& data) {
+    star::Result open(const Json& a, const Bytes& data, uint32_t block_frames) {
         check(!active);
         frames = 0;
         writing = a.at("mode") == "encode";
@@ -80,7 +80,8 @@ struct Stream {
             }
             check(channels > 0 && channels <= 32 && rate > 0 && rate <= 768000);
             stride = channels * 2;
-            want = 4096 * stride;
+            check(block_frames == 1024 || block_frames == 2048 || block_frames == 4096);
+            want = block_frames * stride;
             if (!writing) {
                 const auto size = a.at("size").get<uint64_t>();
                 check(size >= 44 && size - 8 <= UINT32_MAX && (size - 44) % stride == 0);
@@ -129,7 +130,7 @@ struct Stream {
         if (op == "open") {
             check(!active);
             audio = wave;
-            return open(a, data);
+            return open(a, data, params.at("settings").at("values").at("blockFrames").get<uint32_t>());
         }
         check(active && audio == wave && a.at("handle") == "sample");
         if (op == "close") {

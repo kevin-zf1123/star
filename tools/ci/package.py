@@ -71,9 +71,9 @@ def stage(sdk, package, mobile_app, *, with_sources=False):
         shutil.copytree(mobile_app, package / "STAR.app", symlinks=True)
         return Path("STAR.app/STAR")
     if sdk.apple:
-        run(sys.executable, ROOT / "tools/macos/package_studio.py", app, package / "STAR.app",
+        run(sys.executable, ROOT / "tools/macos/package_studio.py", app, package / "star",
             "--sdk", sdk.prefix, "--notices", sdk.notices)
-        return Path("STAR.app/Contents/MacOS/STAR")
+        return Path("star/STAR.app/Contents/MacOS/STAR")
     suffix = ".exe" if sdk.windows else ""
     for exe in ("STAR", "retas_render_worker", "retas_extension_host"):
         shutil.copy2(app / (exe + suffix), package)
@@ -129,7 +129,9 @@ def verify(path, executable, sdk, temporary, *, with_sources=False):
         p for p in env.get("PATH", "").split(os.pathsep) if not Path(p).is_relative_to(sdk.prefix)
     )
     if sdk.apple:
-        run("codesign", "--verify", "--deep", "--strict", extracted / "STAR.app")
+        run("codesign", "--verify", "--deep", "--strict", extracted / "star/STAR.app")
+        if not (extracted / "star/plugins").is_dir():
+            raise ValueError("Missing plugin directory next to STAR.app")
     if sdk.windows:
         # Nothing from the developer shell or the SDK may mask a missing DLL.
         # Windows os.environ is case-insensitive, its plain dict copy is not.
@@ -173,7 +175,7 @@ def package(sdk, version, mobile_app=None, *, with_sources=False):
                     continue
                 if item.is_symlink():
                     raise ValueError(f"Unexpected symlink in package {item}")
-                if item.is_file():
+                if item.is_file() or (item.is_dir() and item == root / "star/plugins"):
                     bundle.write(item, item.relative_to(root).as_posix())
             if with_sources:
                 add_sources(bundle)

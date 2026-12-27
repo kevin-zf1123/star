@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "plugin_store.hpp"
 #include <algorithm>
 #include <charconv>
 #include <climits>
@@ -79,176 +80,19 @@ void App::sheet_file(bool exchange, bool preserve_template) {
         }
     });
 }
+#ifdef RETAS_MOBILE
 void App::choose_plugins() {
-    dialog = true;
-    window->open_folder([this](std::string path) {
-        dialog = false;
-        if (path.empty())
-            return;
-        try {
-            plugins.scan(path_of(path));
-            opts.plugins = path_of(path);
-            plugin_start = 0;
-            message(tr("dialogs.scan_complete_enable_extensions_individually"));
-            rebuild = true;
-        } catch (const std::exception& e) {
-            message(tr(e.what()));
-        }
-    });
 }
-void App::extension_panel(Box v) {
-    if (trust_request) {
-        const auto item = *trust_request;
-        const bool isolated = item.mode == PluginMode::SeparateProcess;
-        auto bounds = center(v, 514, item.abi == STAR_ABI_V2 ? 334 : 232);
-        auto back = [this] {
-            trust_request.reset();
-            rebuild = true;
-        };
-        Widget panel{Dlg, 0, Kind::Modal, bounds, 22};
-        panel.translucent = preferences_.placement != GlassPlacement::Off;
-        settings_modal(std::move(panel), SettingsClose, back);
-        label(322, Dlg, {22, 15, bounds.w - 44, 37},
-              tr(isolated ? "dialogs.extensions" : "dialogs.trust_and_run_inside_the_editor"), 19);
-        label(323, Dlg, {22, 58, bounds.w - 44, 24}, item.title + "  ·  " + item.id);
-        label(324, Dlg, {22, 93, bounds.w - 44, 22},
-              tr(isolated ? "dialogs.separate_processes_can_still_read_and_write_local"
-                          : "dialogs.this_extension_can_access_editor_memory_a_crash"),
-              12);
-        label(325, Dlg, {22, 119, bounds.w - 44, 22},
-              tr(isolated ? "sdk.grants" : "dialogs.applies_to_this_session_only_separate_processes_are"), 12);
-#ifndef RETAS_MOBILE
-        if (item.abi == STAR_ABI_V2) {
-            auto list = sdk::grant_names(item.capabilities);
-            std::string line;
-            unsigned row = 0;
-            for (auto& name : list) {
-                if (line.size() + name.size() > 55) {
-                    label(dynamic_id++, Dlg, {22, 146.f + row++ * 19, bounds.w - 44, 19}, line, 11);
-                    line.clear();
-                }
-                line += name + "   ";
-            }
-            label(dynamic_id++, Dlg, {22, 146.f + row * 19, bounds.w - 44, 19}, line, 11);
-        }
-#endif
-        button(326, Dlg, {bounds.w - 291, bounds.h - 59, 108, 35}, tr("dialogs.back"), back, true);
-        button(327, Dlg, {bounds.w - 171, bounds.h - 59, 147, 35},
-               tr(isolated ? "dialogs.isolate" : "dialogs.trust_enable"), [this, item, back] {
-                   plugins.enable(item.id, item.capabilities, item.mode);
-                   back();
-               });
-        return;
-    }
-    auto all = plugins.entries();
-    auto bounds = center(v, 546, 242 + std::min<float>(all.size(), 6) * 48);
-    auto close = [this] {
-        modal_plugins = false;
-        rebuild = true;
-    };
-    Widget modal{Dlg, 0, Kind::Modal, bounds, 20};
-    modal.radius = 15;
-    modal.translucent = preferences_.placement != GlassPlacement::Off;
-    const float w = bounds.w;
-    settings_modal(std::move(modal), SettingsClose, close, {w - 44, 15, 32, 32});
-    label(310, Dlg, {22, 14, w - 146, 35}, tr("dialogs.extensions"), 19);
-    button(311, Dlg, {w - 138, 15, 87, 32}, tr("dialogs.choose_folder"), [this] { choose_plugins(); });
-    label(312, Dlg, {23, 55, w - 46, 22},
-          opts.plugins.empty() ? tr("dialogs.no_extension_folder_selected") : utf8(opts.plugins), 12);
-    label(313, Dlg, {23, 83, w - 46, 24}, tr("dialogs.separate_processes_can_still_read_and_write_local"), 13);
-    auto rows = std::max(1, int((bounds.h - 205) / 48));
-    if (plugin_start >= all.size())
-        plugin_start = 0;
-    for (std::size_t n = 0; n < std::size_t(rows) && plugin_start + n < all.size(); ++n) {
-        auto& p = all[plugin_start + n];
-        float y = 117 + n * 48;
-        std::string caps;
-        if (p.capabilities & RETAS_UI)
-            caps += tr("dialogs.controls");
-        if (p.capabilities & RETAS_COMMANDS)
-            caps += tr("dialogs.commands");
-        if (p.capabilities & RETAS_DRAW)
-            caps += tr("dialogs.drawing_access");
-#ifndef RETAS_MOBILE
-        if (p.abi == STAR_ABI_V2) {
-            caps.clear();
-            for (auto& name : sdk::grant_names(p.capabilities))
-                caps += name + "  ";
-        }
-#endif
-        auto title = p.title;
-        if (p.active)
-            title += p.mode == PluginMode::SeparateProcess ? tr("dialogs.separate_process")
-                                                           : tr("dialogs.trusted_in_process");
-        label(ModalStart + 4 * n, Dlg, {23, y, w - (p.active ? 132 : 242), 24}, title, 14);
-        Widget description{ModalStart + 4 * n + 1, Dlg, Kind::Label, {23, y + 23, w - (p.active ? 132 : 242), 17}, 0,
-                           p.id + "   ·   " + caps};
-        description.tip = description.accessible_name = description.text;
-        description.font_size = 11;
-        put(std::move(description));
-        button(
-            ModalStart + 4 * n + 2, Dlg, {w - 122, y + 3, 100, 33},
-            p.active ? tr("dialogs.disable") : tr("dialogs.isolate"),
-            [this, p] {
-                if (p.active)
-                    plugins.disable(p.id);
-                else if (p.abi == STAR_ABI_V2) {
-                    trust_request = p;
-                    trust_request->mode = PluginMode::SeparateProcess;
-                } else
-                    plugins.enable(p.id, p.capabilities);
-                rebuild = true;
-            },
-            p.active);
-        if (!p.active)
-            button(ModalStart + 4 * n + 3, Dlg, {w - 215, y + 3, 86, 33}, tr("dialogs.in_process"), [this, p] {
-                trust_request = p;
-                trust_request->mode = PluginMode::TrustedInProcess;
-                rebuild = true;
-            });
-    }
-    if (all.empty())
-        label(316, Dlg, {24, 121, w - 48, 31}, tr("dialogs.no_valid_retas_plugin_json_found_here"));
-    if (all.size() > std::size_t(rows)) {
-        button(
-            317, Dlg, {23, bounds.h - 53, 59, 32}, tr("dialogs.previous"),
-            [this, rows] {
-                plugin_start -= rows;
-                rebuild = true;
-            },
-            false, plugin_start >= std::size_t(rows));
-        button(
-            318, Dlg, {90, bounds.h - 53, 59, 32}, tr("dialogs.next"),
-            [this, rows] {
-                plugin_start += rows;
-                rebuild = true;
-            },
-            false, plugin_start + rows < all.size());
-    }
-    button(
-        321, Dlg, {159, bounds.h - 53, 87, 32}, tr("dialogs.controls_2"),
-        [this] {
-            modal_controls = true;
-            control_start = 0;
-            rebuild = true;
-        },
-        false, !plugins.controls().empty());
-    button(
-        319, Dlg, {w - 188, bounds.h - 53, 78, 32}, tr("dialogs.rescan"),
-        [this] {
-            plugins.scan(opts.plugins);
-            plugin_start = 0;
-            rebuild = true;
-        },
-        false, !opts.plugins.empty(), tr("dialogs.rescanning_unloads_active_extensions"));
-    button(320, Dlg, {w - 102, bounds.h - 53, 78, 32}, tr("dialogs.done"), close, true);
+void App::extension_panel(Box) {
+    modal_plugins = false;
 }
+#endif
 void App::pen_reports_page(Box r) {
     const auto& stroke = pen_reports.at(pen_report);
     if (r.w >= 440)
-        label(3761, Dlg, {22, 59, r.w - 330, 29}, tr("pen.last_four"), 14);
+        label(3761, SettingsBody, {22, 59, r.w - 330, 29}, tr("pen.last_four"), 14);
     button(
-        24801, Dlg, {r.w - 297, 59, 131, 29}, tr("pen.export_csv"),
+        24801, SettingsBody, {r.w - 297, 59, 131, 29}, tr("pen.export_csv"),
         [this] {
             if (dialog)
                 return;
@@ -271,7 +115,7 @@ void App::pen_reports_page(Box r) {
             });
         },
         false, pen_reports.front().events != 0, tr("pen.csv_tip"));
-    button(3762, Dlg, {r.w - 161, 59, 139, 29}, tr("pen.return_settings"), [this] {
+    button(3762, SettingsBody, {r.w - 161, 59, 139, 29}, tr("pen.return_settings"), [this] {
         show_pen_reports = false;
         rebuild = true;
     });
@@ -286,7 +130,8 @@ void App::pen_reports_page(Box r) {
         const auto hz = record.native_batches ? record.native_hz() : record.event_hz();
         auto rate = hz ? number(hz) + " Hz" : "—";
         button(
-            3763 + i, Dlg, {22 + float(i) * tab_width, 96, tab_width - 6, 32}, std::to_string(i + 1) + "   " + rate,
+            3763 + i, SettingsBody, {22 + float(i) * tab_width, 96, tab_width - 6, 32},
+            std::to_string(i + 1) + "   " + rate,
             [this, i] {
                 pen_report = i;
                 rebuild = true;
@@ -298,11 +143,11 @@ void App::pen_reports_page(Box r) {
     source += "   ·   " + tr(stroke.compact ? "pen.compact" : stroke.focused ? "pen.focused" : "pen.panels");
     if (stroke.hz())
         source += "   ·   " + tr("pen.timestamp_rate") + " " + number(stroke.hz()) + " Hz";
-    label(3767, Dlg, {22, 132, r.w - 44, 28}, source, 13);
+    label(3767, SettingsBody, {22, 132, r.w - 44, 28}, source, 13);
     constexpr Id report = 38010;
     const unsigned columns = r.w < 540 ? 2 : 4;
     const float width = (r.w - 48) / columns;
-    put({report, Dlg, Kind::Group, {22, 159, r.w - 34, std::max(40.f, r.h - 220)}});
+    put({report, SettingsBody, Kind::Group, {22, 159, r.w - 34, std::max(40.f, r.h - 220)}});
     auto metric = [&](unsigned index, const char* name, std::string value) {
         const float x = width * (index % columns);
         const float y = 41.f * (index / columns);
@@ -362,15 +207,19 @@ void App::preferences(Box v) {
         edit_backdrop(v);
         return;
     }
-    auto r = center(v, 672,
-                    settings_page == 7                        ? 602.f
-                    : settings_page == 8                      ? 509.f
-                    : settings_page == 5                      ? 570.f
-                    : settings_page == 2                      ? (show_pen_reports ? 474.f : 512.f)
-                    : settings_page == 0                      ? 473.f
-                                                              : 425.f);
+    const float native_height = settings_page == 7   ? 602.f
+                                : settings_page == 8 ? 509.f
+                                : settings_page == 5 ? 570.f
+                                : settings_page == 2 ? (show_pen_reports ? 474.f : 512.f)
+                                : settings_page == 0 ? 473.f
+                                                     : 425.f;
+#ifdef RETAS_MOBILE
+    auto r = center(v, 672, native_height);
+#else
+    auto r = center(v, 786, sdk_settings_tab ? 566.f : std::max(566.f, native_height + 42.f));
+#endif
     Widget modal{Dlg, 0, Kind::Modal, r, 20};
-    modal.radius = 16;
+    modal.radius = ui::design::radius.dialog;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     settings_modal(std::move(modal), SettingsClose, [this] { exit_environment(); }, {r.w - 43, 15, 32, 32});
     icon(
@@ -380,12 +229,40 @@ void App::preferences(Box v) {
         icon(
             config::Manage, Dlg, {r.w - 115, 15, 32, 32}, Glyph::Sliders, tr("settings.session"),
             [this] { exit_environment([this] { open_configuration(config::Origin::Session); }); }, true);
+#ifndef RETAS_MOBILE
+    const float tab_width = std::min(120.f, (r.w - 160) * .5f);
+    button(
+        SettingsEnvironment, Dlg, {20, 14, tab_width, 32}, tr("sdk.environment"),
+        [this] {
+            sdk_settings_tab = false;
+            rebuild = true;
+        },
+        !sdk_settings_tab);
+    button(
+        SettingsPlugins, Dlg, {25 + tab_width, 14, tab_width, 32}, tr("sdk.preferences"),
+        [this] {
+            sdk_settings_tab = true;
+            rebuild = true;
+        },
+        sdk_settings_tab);
+    if (sdk_settings_tab) {
+        sdk_preferences_panel(r);
+        return;
+    }
+    const auto outer = r;
+    put({SettingsBody, Dlg, Kind::Group, {0, 42, r.w, std::max(1.f, r.h - 104)}});
+    r.h = std::max(native_height, r.h - 42);
+#endif
     const float gap = 5;
     unsigned tab_index = 0;
     const auto tab = [&](ui::Id id, unsigned page, const char* key) {
+#ifdef RETAS_MOBILE
         float w = (r.w - (temporary_settings.empty() ? 104 : 140) + gap) / 8;
+#else
+        float w = (r.w - 40 + gap) / 8;
+#endif
         button(
-            id, Dlg, {20 + tab_index++ * w, 15, w - gap, 32}, tr(key),
+            id, SettingsBody, {20 + tab_index++ * w, 15, w - gap, 32}, tr(key),
             [this, page] {
                 show_pen_reports = false;
                 settings_page = page;
@@ -403,16 +280,16 @@ void App::preferences(Box v) {
     tab(38900, 8, "history.tab");
     if (settings_page == 0) {
         const auto selected = std::ranges::find(languages, preferences_.language) - languages.begin();
-        dropdown(3541, Dlg, {r.w - 158, 61, 137, 31}, {tr("locale.zh"), tr("locale.ja"), tr("locale.en")}, selected,
-                 [this](auto i) { switch_language(std::string(languages.at(i))); });
+        dropdown(3541, SettingsBody, {r.w - 158, 61, 137, 31}, {tr("locale.zh"), tr("locale.ja"), tr("locale.en")},
+                 selected, [this](auto i) { switch_language(std::string(languages.at(i))); });
     }
     const auto right = [r](int row) { return Box{170, 61 + 41.f * row, r.w - 192, 31}; };
     const auto caption = [&](int row, std::string text) {
-        label(350 + row, Dlg, {22, 61 + 41.f * row, 143, 31}, std::move(text));
+        label(350 + row, SettingsBody, {22, 61 + 41.f * row, 143, 31}, std::move(text));
     };
     if (settings_page == 0) {
         caption(0, tr("dialogs.appearance"));
-        dropdown(332, Dlg, {170, 61, r.w - 336, 31},
+        dropdown(332, SettingsBody, {170, 61, r.w - 336, 31},
                  {tr("dialogs.dark"), tr("dialogs.light"), tr("display.systemTheme")},
                  appearance.system_theme              ? 2
                  : scene().theme() == ui::Theme::Dark ? 0
@@ -425,22 +302,23 @@ void App::preferences(Box v) {
                      rebuild = true;
                  });
         caption(1, tr("dialogs.timeline"));
-        dropdown(334, Dlg, right(1), {tr("dialogs.horizontal"), tr("dialogs.vertical")}, vertical, [this](auto i) {
-            if (bool(i) == vertical)
-                return;
-            if (!environment_edit->layout)
-                environment_edit->layout = panels.layout;
-            if (bool(i) == environment_edit->vertical) {
-                panels.layout = *environment_edit->layout;
-                vertical = bool(i);
-                panels.changed = true;
-            } else
-                change_timeline(bool(i));
-            rebuild = true;
-        });
+        dropdown(334, SettingsBody, right(1), {tr("dialogs.horizontal"), tr("dialogs.vertical")}, vertical,
+                 [this](auto i) {
+                     if (bool(i) == vertical)
+                         return;
+                     if (!environment_edit->layout)
+                         environment_edit->layout = panels.layout;
+                     if (bool(i) == environment_edit->vertical) {
+                         panels.layout = *environment_edit->layout;
+                         vertical = bool(i);
+                         panels.changed = true;
+                     } else
+                         change_timeline(bool(i));
+                     rebuild = true;
+                 });
         caption(2, tr("dialogs.vsync"));
         button(
-            336, Dlg, right(2), window->vsync() ? tr("dialogs.on") : tr("dialogs.off"),
+            336, SettingsBody, right(2), window->vsync() ? tr("dialogs.on") : tr("dialogs.off"),
             [this] {
                 if (!window->set_vsync(!window->vsync()))
                     message(tr("dialogs.the_current_driver_does_not_support_this_presentation"));
@@ -448,30 +326,33 @@ void App::preferences(Box v) {
             },
             window->vsync());
         caption(3, tr("dialogs.missing_drawing"));
-        dropdown(337, Dlg, right(3), {tr("dialogs.show_candidates_to_confirm"), tr("dialogs.leave_blank_and_notify")},
+        dropdown(337, SettingsBody, right(3),
+                 {tr("dialogs.show_candidates_to_confirm"), tr("dialogs.leave_blank_and_notify")},
                  !preferences_.suggest_mapping, [this](auto i) { preferences_.suggest_mapping = !i; });
         caption(4, tr("dialogs.full_previews"));
-        dropdown(339, Dlg, right(4), {tr("dialogs.current_light_table_neighbors"), tr("dialogs.entire_cut")},
+        dropdown(339, SettingsBody, right(4), {tr("dialogs.current_light_table_neighbors"), tr("dialogs.entire_cut")},
                  preferences_.keep_all_previews, [this](auto i) { keep_previews(bool(i)); });
         caption(5, tr("dialogs.dga_minimum_width"));
         const auto saved = preferences_.saved_minimum_width;
-        dropdown(348, Dlg, right(5), {tr("dialogs.match_file_otherwise_off"), tr("dialogs.off"), tr("dialogs.on")},
+        dropdown(348, SettingsBody, right(5),
+                 {tr("dialogs.match_file_otherwise_off"), tr("dialogs.off"), tr("dialogs.on")},
                  saved ? (*saved ? 2 : 1) : 0,
                  [this](auto i) { preferences_.saved_minimum_width = i ? std::optional<bool>(i == 2) : std::nullopt; });
         caption(6, tr("dock.sensitivity"));
-        dropdown(3552, Dlg, right(6), {tr("dock.deliberate"), tr("dock.immediate"), tr("dock.free")},
+        dropdown(3552, SettingsBody, right(6), {tr("dock.deliberate"), tr("dock.immediate"), tr("dock.free")},
                  unsigned(preferences_.snap), [this](auto i) { preferences_.snap = DockSnap(i); });
         caption(7, tr("area.empty"));
-        dropdown(3556, Dlg, right(7), {tr("area.none"), tr("area.full")}, preferences_.implicit_canvas, [this](auto n) {
-            preferences_.implicit_canvas = bool(n);
-            rebuild = true;
-        });
+        dropdown(3556, SettingsBody, right(7), {tr("area.none"), tr("area.full")}, preferences_.implicit_canvas,
+                 [this](auto n) {
+                     preferences_.implicit_canvas = bool(n);
+                     rebuild = true;
+                 });
     } else if (settings_page == 8) {
         history_settings(r);
     } else if (settings_page == 7) {
         constexpr Id body = 24810;
         const auto content = r.w - 54;
-        put({body, Dlg, Kind::Group, {22, 57, r.w - 31, r.h - 126}});
+        put({body, SettingsBody, Kind::Group, {22, 57, r.w - 31, r.h - 126}});
         const auto col = std::min(171.f, content * .40f);
         auto heading = [&](float y, const std::string& name) {
             label(dynamic_id++, body, {0, y, col - 6, 32}, name, 13);
@@ -625,7 +506,7 @@ void App::preferences(Box v) {
     } else if (settings_page == 4) {
         auto& c = preferences_.cursors;
         caption(0, tr("cursor.group"));
-        dropdown(3691, Dlg, right(0),
+        dropdown(3691, SettingsBody, right(0),
                  {tr("cursor.pen"), tr("cursor.brush"), tr("cursor.eraser"), tr("cursor.correct"), tr("cursor.shape"),
                   tr("cursor.fill"), tr("cursor.view")},
                  cursor_group, [this](auto i) {
@@ -642,7 +523,7 @@ void App::preferences(Box v) {
             for (auto mark : {"tool", "cross", "arrow", "dot", "tiny"})
                 names.push_back(base + " + " + tr("cursor." + std::string(mark)));
         }
-        dropdown(3692, Dlg, right(1), std::move(names), std::size_t(c.shape[cursor_group]), [this](auto i) {
+        dropdown(3692, SettingsBody, right(1), std::move(names), std::size_t(c.shape[cursor_group]), [this](auto i) {
             preferences_.cursors.shape[cursor_group] = CursorShape(i);
             cursor_dirty = true;
         });
@@ -650,28 +531,28 @@ void App::preferences(Box v) {
         auto side = right(2);
 #ifndef RETAS_MOBILE
         side.w = (side.w - 6) / 2;
-        dropdown(3698, Dlg, {side.x + side.w + 6, side.y, side.w, side.h}, {tr("cursor.local"), tr("cursor.platform")},
-                 c.platform, [this](auto i) {
+        dropdown(3698, SettingsBody, {side.x + side.w + 6, side.y, side.w, side.h},
+                 {tr("cursor.local"), tr("cursor.platform")}, c.platform, [this](auto i) {
                      preferences_.cursors.platform = bool(i);
                      cursor_dirty = true;
                  });
 #endif
-        dropdown(3693, Dlg, side, {tr("cursor.nw"), tr("cursor.ne"), tr("cursor.sw"), tr("cursor.se")}, c.direction,
-                 [this](auto i) { preferences_.cursors.direction = unsigned(i); });
+        dropdown(3693, SettingsBody, side, {tr("cursor.nw"), tr("cursor.ne"), tr("cursor.sw"), tr("cursor.se")},
+                 c.direction, [this](auto i) { preferences_.cursors.direction = unsigned(i); });
         caption(3, tr("cursor.small"));
-        dropdown(3694, Dlg, right(3), {tr("cursor.none"), tr("cursor.dot"), tr("cursor.lines")}, c.tiny,
+        dropdown(3694, SettingsBody, right(3), {tr("cursor.none"), tr("cursor.dot"), tr("cursor.lines")}, c.tiny,
                  [this](auto i) { preferences_.cursors.tiny = unsigned(i); });
         caption(4, tr("cursor.dynamics"));
-        dropdown(3695, Dlg, right(4), {tr("cursor.none"), tr("cursor.bearing"), tr("cursor.dynamic")}, c.dynamics,
-                 [this](auto i) { preferences_.cursors.dynamics = unsigned(i); });
+        dropdown(41963, SettingsBody, right(4), {tr("cursor.none"), tr("cursor.bearing"), tr("cursor.dynamic")},
+                 c.dynamics, [this](auto i) { preferences_.cursors.dynamics = unsigned(i); });
         caption(5, tr("cursor.hover"));
-        dropdown(3696, Dlg, right(5), {tr("dialogs.off"), tr("dialogs.on")}, c.hover,
+        dropdown(3696, SettingsBody, right(5), {tr("dialogs.off"), tr("dialogs.on")}, c.hover,
                  [this](auto i) { preferences_.cursors.hover = i; });
         caption(6, tr("cursor.hide"));
-        dropdown(3697, Dlg, right(6), {tr("dialogs.off"), tr("dialogs.on")}, c.hide_drawing,
+        dropdown(3697, SettingsBody, right(6), {tr("dialogs.off"), tr("dialogs.on")}, c.hide_drawing,
                  [this](auto i) { preferences_.cursors.hide_drawing = i; });
     } else if (settings_page == 3) {
-        button(23630, Dlg, {22, 310, r.w - 44, 32}, tr("movie.settings"), [this] {
+        button(23630, SettingsBody, {22, 310, r.w - 44, 32}, tr("movie.settings"), [this] {
             open_movie(true);
             if (movie_dialog.visible)
                 modal_settings = false;
@@ -691,7 +572,7 @@ void App::preferences(Box v) {
                                                : std::size_t(current - seconds.begin());
         const auto edit_width = std::min(125.f, field.w * .42f);
         dropdown(
-            3661, Dlg, {field.x, field.y, field.w - edit_width - 7, field.h}, std::move(names), selection,
+            3661, SettingsBody, {field.x, field.y, field.w - edit_width - 7, field.h}, std::move(names), selection,
             [this, seconds](std::size_t i) {
                 auto& prefs = preferences_;
                 interval_edit.reset();
@@ -708,7 +589,7 @@ void App::preferences(Box v) {
             true);
         Widget input{
             3667,
-            Dlg,
+            SettingsBody,
             Kind::TextField,
             {field.x + field.w - edit_width, field.y, edit_width - 31, field.h},
             0,
@@ -728,21 +609,22 @@ void App::preferences(Box v) {
                 rebuild = true;
         };
         put(std::move(input));
-        label(3668, Dlg, {field.x + field.w - 29, field.y, 30, field.h}, tr("session.seconds"), 12);
-        label(3669, Dlg, {237, 265, r.w - 255, 33}, each ? tr("session.coalesce") : tr("session.customTip"), 11);
+        label(3668, SettingsBody, {field.x + field.w - 29, field.y, 30, field.h}, tr("session.seconds"), 12);
+        label(3669, SettingsBody, {237, 265, r.w - 255, 33}, each ? tr("session.coalesce") : tr("session.customTip"),
+              11);
         caption(1, tr("session.strategy"));
-        dropdown(3662, Dlg, right(1), {tr("session.local"), tr("session.write_named")}, preferences_.write_back,
-                 [this](auto i) {
+        dropdown(3662, SettingsBody, right(1), {tr("session.local"), tr("session.write_named")},
+                 preferences_.write_back, [this](auto i) {
                      preferences_.write_back = i;
                      autosave.captured = {};
                  });
         caption(2, tr("session.reopen"));
-        dropdown(3663, Dlg, right(2), {tr("dialogs.off"), tr("dialogs.on")}, preferences_.reopen,
+        dropdown(3663, SettingsBody, right(2), {tr("dialogs.off"), tr("dialogs.on")}, preferences_.reopen,
                  [this](auto i) { preferences_.reopen = i; });
-        label(3664, Dlg, {22, 193, r.w - 44, 28}, tr("session.hint"), 12);
-        label(3665, Dlg, {22, 222, r.w - 44, 28}, tr("session.hint2"), 12);
+        label(3664, SettingsBody, {22, 193, r.w - 44, 28}, tr("session.hint"), 12);
+        label(3665, SettingsBody, {22, 222, r.w - 44, 28}, tr("session.hint2"), 12);
         button(
-            3666, Dlg, {22, 269, 200, 31}, tr("session.restore"),
+            3666, SettingsBody, {22, 269, 200, 31}, tr("session.restore"),
             [this] { exit_environment([this] { restore_session(); }); }, false,
             parked.empty() && !project.modified() && !project.light_modified() && !writing() &&
                 !session_path().empty() && fs::is_regular_file(session_path()));
@@ -750,7 +632,7 @@ void App::preferences(Box v) {
         pen_reports_page(r);
     } else if (settings_page == 2) {
         constexpr Id body = 37930, mode = 37931, scale = 37932, field = 37933, example = 37934;
-        put({body, Dlg, Kind::Group, {0, 54, r.w - 6, r.h - 118}});
+        put({body, SettingsBody, Kind::Group, {0, 54, r.w - 6, r.h - 118}});
         const auto indent = std::min(170.f, r.w * .33f);
         auto box = [r, indent](float y) { return Box{indent, y, r.w - indent - 22, 31}; };
         auto caption = [&](Id id, float y, const char* key) { label(id, body, {22, y, indent - 28, 31}, tr(key), 13); };
@@ -859,6 +741,11 @@ void App::preferences(Box v) {
         toggle(3, "pen.swipe", &preferences_.trackpad_swipe);
         scene().set_vertical_scroll(body, 391, 0, 36);
     }
+#ifndef RETAS_MOBILE
+    if (r.h - 62 > scene().get(SettingsBody).bounds.h)
+        scene().set_vertical_scroll(SettingsBody, r.h - 62, 0);
+    r = outer;
+#endif
     button(3551, Dlg, {20, r.h - 56, (r.w - 264) * .48f, 34}, tr("liquid.title"),
            [this] { exit_environment([this] { liquid.settings = true; }); });
     button(3550, Dlg, {22 + (r.w - 264) * .49f, r.h - 56, (r.w - 264) * .51f, 34}, tr("icc.settings"),
@@ -875,6 +762,20 @@ void App::new_dialog() {
     cut_page(CutPage::Create);
 }
 bool App::close_requested() {
+#ifndef RETAS_MOBILE
+    if (modal_plugins) {
+        if (dialog || (extension_manager && extension_manager->busy()))
+            return false;
+        if (modal_controls) {
+            modal_controls = false;
+        } else if (extension_manager) {
+            extension_manager->dismiss(*this);
+        } else
+            sdk_manager_close();
+        rebuild = true;
+        return false;
+    }
+#endif
     if (image_chooser) {
         if (!dialog)
             close_image_chooser();

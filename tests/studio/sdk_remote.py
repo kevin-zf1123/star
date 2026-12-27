@@ -34,8 +34,25 @@ def run(folder):
             destination = dict(plugin=module, id=key, version=1)
             fails(2, limited.request, "commands.run", command=destination, args=args)
             fails(2, limited.request, "extensions.invoke", **destination, input=args)
-        assert not any(outbox.iterdir())
+        assert not outbox.exists() or not any(outbox.iterdir())
         assert not limited.request("commands.run", command=dict(plugin=module, id="status", version=1), args={})["bound"]
+    # A configured outbox must win even if the optional environment fallback is unusable.
+    blocked = folder / "not-a-folder"
+    blocked.write_text("keep me")
+    selected = folder / "个人 发件目录"
+    selected.mkdir()
+    profile = folder / "settings.json"
+    profile.write_text(json.dumps({"application": "STAR", "pluginSettings": {
+        module: {"version": 1, "values": {"outbox": str(selected), "automatic": False}}}}))
+    os.environ["STAR_REMOTE_OUTBOX"] = str(blocked)
+    with serve(grants, *extras, "--settings", str(profile)) as (configured, _):
+        def run_configured(key, **args):
+            return configured.request("commands.run", command=dict(plugin=module, id=key, version=1), args=args)
+        assert run_configured("bind", branch="artist", base="C17", asset=asset)["bound"]
+        captured = run_configured("queue")["checkpoint"]
+        assert (selected / captured / "drawing.spider").is_file()
+        assert blocked.read_text() == "keep me"
+    os.environ["STAR_REMOTE_OUTBOX"] = str(outbox)
     with serve(grants + ",document.write", *extras) as (editor, _):
         def command(key, **args):
             return editor.request("commands.run", command=dict(plugin=module, id=key, version=1), args=args)

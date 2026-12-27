@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include "../strict_json.hpp"
 #include "../project/save_location.hpp"
 #include "../project/package.hpp"
@@ -830,16 +831,16 @@ void App::continue_project() {
 void App::home_page(Box b) {
     using namespace ui;
     auto colors = palette(scene().theme());
-    bool dark = scene().theme() == Theme::Dark;
-    const bool narrow = b.w < 690;
-    const bool portrait = b.w < 560 && b.h >= 490;
-    const bool low = b.h < 420;
+    const auto layout = design::layout(b.w, b.h);
+    const bool narrow = layout.width < design::Width::Expanded;
+    const bool portrait = layout.width == design::Width::Compact && !layout.short_window;
+    const bool low = layout.short_window;
     const float side = portrait ? b.w : narrow ? 184.f : 232.f;
     const float shelf = portrait ? 323.f : 0.f;
     Widget page{21000, 0, Kind::Canvas, b, -2};
-    page.paint = [this, colors, dark, side, shelf](Painter& p, Box r) {
+    page.paint = [this, colors, side, shelf](Painter& p, Box r) {
         paint_background(p, scene().viewport(), .35f);
-        p.box({r.x, r.y, side, shelf ? shelf : r.h}, dark ? Color::rgb(0x222730) : Color::rgb(0xe9eef5));
+        p.box({r.x, r.y, side, shelf ? shelf : r.h}, colors.panel);
         p.box(shelf ? Box{r.x, r.y + shelf, side, 1} : Box{r.x + side, r.y, 1, r.h}, colors.edge);
     };
     put(std::move(page));
@@ -848,7 +849,7 @@ void App::home_page(Box b) {
                  Kind::Button,
                  {b.x + 15, b.y + (portrait || low ? 10.f : 29.f), std::min(153.f, side - 24), 58}};
     brand.plain = true;
-    brand.radius = 14;
+    brand.radius = design::radius.dialog;
     brand.accessible_name = tr("home.version") + " " + studio_version();
     brand.on_event = [this](auto&, Id, const Event& e) {
         if (e.type == Input::Enter || e.type == Input::Leave)
@@ -863,33 +864,50 @@ void App::home_page(Box b) {
         p.box({mark.x + 33, mark.y + 8, 6, 6}, Color::rgb(0x79e7dd), 3);
         const float t = home.version.progress;
         const float alpha = t * t * (3 - 2 * t);
-        p.text({r.x + 63, r.y - 9 * alpha, r.w - 63, r.h}, tr("studio.product"), colors.ink, 26);
+        p.text({r.x + 63, r.y - 9 * alpha, r.w - 63, r.h}, tr("studio.product"), colors.ink, design::type.display);
         if (alpha > 0) {
             auto ink = colors.secondary;
             ink.a *= alpha;
-            p.text({r.x + 64, r.y + 34, r.w - 64, 19}, version, ink, 13);
+            p.text({r.x + 64, r.y + 34, r.w - 64, 19}, version, ink, design::type.body.size);
         }
     };
     put(std::move(brand));
     bool idle = !opening.valid() && !home.locating.valid() && !dialog;
-    float action_y = b.y + (portrait || low ? 76.f : 121.f);
+    const float top_actions = portrait || low ? 76.f : 112.f;
+    const float action_height = (portrait ? shelf : b.h) - top_actions - design::space.small;
+    const auto lower = low && chrome::density == design::Density::Regular ? chrome::dense : chrome::controls;
+#ifdef RETAS_MOBILE
+    constexpr float action_rows = 10;
+#else
+    constexpr float action_rows = 11;
+#endif
+    const float pitch =
+        portrait ? 48.f : std::clamp(action_height / action_rows, lower.button + design::space.tight, 48.f);
+    const float action_width =
+        side - (pitch * action_rows > action_height && !portrait ? chrome::controls.scroll_hit : 0);
+    put({Home::actions, 0, Kind::Group, {b.x, b.y + top_actions, side, action_height}});
+    float action_y = 0;
     int slot = 0;
     auto action = [&](Id id, Glyph mark, const char* key, auto run, bool main = false, bool enabled = true) {
-        const float cell = (side - 24) * .5f;
-        const float step = low ? std::clamp((b.h - 78) / 8.f, 23.f, 46.f)
-                               : std::min(48.f, (b.h - 121 - (b.h > 445 ? 104 : 8)) / (b.h > 476 ? 8.f : 7.f));
-        Box bounds = portrait ? Box{b.x + 12 + slot % 2 * cell, action_y + (slot / 2) * 48, cell - 4, 43}
-                              : Box{b.x + 16, action_y, side - 32, std::min(41.f, step - 2)};
-        Widget button{id, 0, Kind::Button, bounds};
-        button.radius = 12;
+        const float cell = (side - 2 * design::space.inset) * .5f;
+        Box bounds = portrait ? Box{design::space.inset + slot % 2 * cell, (slot / 2) * pitch,
+                                    cell - design::space.tight, chrome::touch.button}
+                              : Box{design::space.inset, action_y, action_width - 2 * design::space.inset,
+                                    pitch - design::space.tight};
+        Widget button{id, Home::actions, Kind::Button, bounds};
+        button.radius = design::radius.panel;
         button.plain = !main;
         button.selected = main;
         button.enabled = idle && enabled;
-        button.accessible_name = tr(key);
+        button.tip = button.accessible_name = tr(key);
         button.paint = [colors, key, mark, main, enabled = button.enabled](Painter& p, Box r) {
             auto color = enabled ? (main ? colors.on_accent : colors.ink) : colors.secondary;
             glyph(p, {r.x + 8, r.y, 28, r.h}, mark, color, 19);
-            p.text({r.x + 41, r.y, r.w - 45, r.h}, tr(key), color, 14);
+            const auto text = tr(key);
+            const float width = r.w - 42;
+            const float face = design::label_width(text, design::type.label.size) > width ? design::type.caption.size
+                                                                                          : design::type.label.size;
+            p.text({r.x + 38, r.y, width, r.h}, design::ellipsize(text, width, face), color, face);
         };
         button.on_event = [run](auto&, Id, const auto& e) {
             if (e.type == Input::Action)
@@ -899,7 +917,7 @@ void App::home_page(Box b) {
         if (portrait)
             ++slot;
         else
-            action_y += step;
+            action_y += pitch;
     };
     if (project_serial)
         action(21005, Glyph::Back, "home.back", [this] { continue_project(); }, true);
@@ -915,19 +933,22 @@ void App::home_page(Box b) {
     action(HomeFiles, Glyph::Layout, "files.browser", [this] { show_files(); }, false, file_view.pending.empty());
     if (!project_serial)
         action(21005, Glyph::History, "home.resume", [this] { continue_project(); }, false, home.session);
-    if (b.h > 476 || low)
-        action(21006, Glyph::Film, "cut.example", [this] { open_project(example_cut()); });
-    if (b.h > 445) {
-        if (!portrait)
-            action_y = b.y + b.h - 102;
-        action(21007, Glyph::Keyboard, "key_manager.shortcuts", [this] { open_shortcuts(); });
-        action(21008, Glyph::Settings, "key_manager.settings", [this] { modal_settings = rebuild = true; });
-    }
-    const float left = b.x + (portrait ? 18.f : side + (narrow ? 17 : 37)), right = b.x + b.w - (narrow ? 15 : 38);
-    float width = right - left;
-    label(21009, 0, {left, b.y + (portrait ? shelf + 12 : 37), width, 38}, tr("home.recent"), 23);
+    action(21006, Glyph::Film, "cut.example", [this] { open_project(example_cut()); });
     if (!portrait)
-        label(21010, 0, {left, b.y + 77, width, 22}, tr("home.hint"), 12);
+        action_y = std::max(action_y, action_height - (action_rows - 8) * pitch);
+#ifndef RETAS_MOBILE
+    action(HomePlugins, Glyph::Plugin, "dialogs.extensions", [this] { dispatch_shortcut("EDIT_PLUGIN_MANAGER"); });
+#endif
+    action(21007, Glyph::Keyboard, "key_manager.shortcuts", [this] { open_shortcuts(); });
+    action(21008, Glyph::Settings, "key_manager.settings", [this] { modal_settings = rebuild = true; });
+    scene().set_vertical_scroll(Home::actions, portrait ? ((slot + 1) / 2) * pitch : action_y, home.action_scroll,
+                                pitch);
+    const float margin = narrow ? design::space.gutter : design::space.region;
+    const float left = b.x + (portrait ? 0 : side) + margin, right = b.x + b.w - margin;
+    float width = right - left;
+    label(21009, 0, {left, b.y + (portrait ? shelf + 12 : 37), width, 38}, tr("home.recent"), design::type.title.size);
+    if (!portrait)
+        label(21010, 0, {left, b.y + 77, width, 22}, tr("home.hint"), design::type.caption.size);
     const float top = portrait ? shelf + 60 : 118;
     Box list{left, b.y + top, width, std::max(50.f, b.h - top - 48)};
     put({21011, 0, Kind::Group, list});
@@ -946,7 +967,7 @@ void App::home_page(Box b) {
         auto path = item.path;
         Widget row{dynamic_id++, 21011, Kind::Button, {0, y, width - 13, 88}};
         row.enabled = idle;
-        row.radius = 12;
+        row.radius = design::radius.panel;
         auto title = item.name;
         const auto leaf = utf8(path.filename());
         const auto ext = ascii_lower(utf8(path.extension()));
@@ -963,21 +984,23 @@ void App::home_page(Box b) {
 #endif
         row.paint = [item, title, colors, narrow](Painter& p, Box r) {
             auto box = Box{r.x + 12, r.y + 10, narrow ? 64.f : 100.f, 68.f};
-            p.box(box, colors.background, 7);
+            p.box(box, colors.background, design::radius.control);
             if (item.image)
                 p.image(fit(box.inset(1), item.image->width, item.image->height), item.image);
             else
                 glyph(p, box, Glyph::Film, colors.accent, 27);
             auto x = box.x + box.w + 16, w = std::max(1.f, r.x + r.w - x - 35);
-            p.text({x, r.y + 9, w, 25}, title, colors.ink, 15);
+            p.text({x, r.y + 9, w, 25}, design::ellipsize(title, w, design::type.label.size), colors.ink,
+                   design::type.label.size);
             // Show the film identity separately from the editable exposure label.
             auto detail = item.detail;
             if (item.drawing && (item.frames || utf8(item.path.filename()) != item.drawing->name))
                 detail = item.drawing->name + (detail.empty() ? std::string{} : "   ·   " + detail);
             if (item.frames)
                 detail += "   ·   " + std::to_string(item.frames) + " " + tr("xsheet.frames");
-            p.text({x, r.y + 34, w, 20}, detail.empty() ? utf8(item.path.filename()) : detail, colors.secondary, 12);
-            p.text({x, r.y + 54, w, 21}, display_folder(item.path), colors.secondary, 11);
+            p.text({x, r.y + 34, w, 20}, detail.empty() ? utf8(item.path.filename()) : detail, colors.secondary,
+                   design::type.caption.size);
+            p.text({x, r.y + 54, w, 21}, display_folder(item.path), colors.secondary, design::type.micro.size);
         };
         row.on_event = [this, path](auto&, Id, const Event& e) {
             if (e.type != Input::Action)

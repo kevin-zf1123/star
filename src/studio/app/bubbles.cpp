@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "studio_design.hpp"
 #include "droplet_optics.hpp"
 #include "tool_palette.hpp"
 #include <algorithm>
@@ -26,7 +27,9 @@ P toward(P a, P n, float d) {
     return {a.x + n.x * d, a.y + n.y * d};
 }
 float duration(const Ring& r) {
-    return r.kind == RingKind::Subtool ? (r.closing ? .14f : .2f) : (r.closing ? .17f : .24f);
+    const auto& timing = ui::design::time;
+    return r.kind == RingKind::Subtool ? (r.closing ? timing.exit_child : timing.enter_child)
+                                       : (r.closing ? timing.exit : timing.enter);
 }
 void collapse(Ring& r, Clock::time_point now) {
     if (r.closing)
@@ -60,7 +63,7 @@ void focus(Ring& r, float index, bool apply) {
 }
 }  // namespace
 float picker_lift(float gap) {
-    return 1.f - smooth(std::abs(gap) / 1.65f);
+    return 1.f - smooth(std::abs(gap) / chrome::orb.falloff);
 }
 void PickerLens::track(P at, bool in_bounds, Clock::time_point now, bool immediate) {
     if (!used) {
@@ -68,6 +71,9 @@ void PickerLens::track(P at, bool in_bounds, Clock::time_point now, bool immedia
             return;
         used = inside = true;
         point = target = at;
+        strength.reset(1);
+        travel.reset(1);
+        last = now;
         gain = 1;
         return;
     }
@@ -75,9 +81,10 @@ void PickerLens::track(P at, bool in_bounds, Clock::time_point now, bool immedia
         advance(now, immediate);
         inside = in_bounds;
         from = point;
-        initial = gain;
-        initial_speed = speed;
-        started = now;
+        strength.target(inside ? 1.f : 0.f);
+        travel.reset(0);
+        travel.target(inside ? 1.f : 0.f);
+        last = std::max(last, now);
         moving = true;
     }
     if (inside)
@@ -90,26 +97,19 @@ void PickerLens::track(P at, bool in_bounds, Clock::time_point now, bool immedia
 bool PickerLens::advance(Clock::time_point now, bool immediate) {
     if (!moving)
         return false;
-    const float duration = inside ? .5f : .20f;
-    const float t =
-        immediate ? 1 : std::clamp(std::chrono::duration<float>(now - started).count() / duration, 0.f, 1.f);
-    const float goal = inside ? 1.f : 0.f;
-    // Preserve the outgoing rate on reversal. The higher order on return
-    // gives the lens a quick upward acceleration and zero residual at 500 ms.
-    const float u = 1 - t, u2 = u * u, u4 = u2 * u2;
-    const float power = inside ? u4 * u4 : u2;
-    const float n = inside ? 9.f : 3.f;
-    const float residual = power * u * (1 + n * t);
-    gain = std::clamp(goal + (initial - goal) * residual + initial_speed * duration * t * power * u, 0.f, 1.f);
-    speed = power * ((goal - initial) * n * (n + 1) * t / duration + initial_speed * (1 - (n + 1) * t));
-    if ((gain == 0 && speed < 0) || (gain == 1 && speed > 0))
-        speed = 0;
+    const auto dt = std::chrono::duration<float>(std::max(now, last) - last).count();
+    last = std::max(last, now);
+    const auto previous = point;
+    const bool changed = strength.advance(dt, immediate);
+    travel.advance(dt, immediate);
+    gain = strength.value();
+    speed = strength.velocity();
     if (inside) {
-        point.x = std::lerp(target.x, from.x, residual);
-        point.y = std::lerp(target.y, from.y, residual);
+        point.x = std::lerp(from.x, target.x, travel.value());
+        point.y = std::lerp(from.y, target.y, travel.value());
     }
-    moving = t < 1;
-    return true;
+    moving = strength.moving() || travel.moving();
+    return changed || point != previous;
 }
 void Ring::center_focus() {
     lens = {};
@@ -163,7 +163,7 @@ std::vector<Bubble> Ring::bubbles(float open, bool decorate) const {
         const auto fall = visible < 4 ? 0.f : smooth(std::abs(slot - middle) / std::max(middle, .5f));
         const float fade = 1 - smooth(std::abs(slot - middle) - middle);
         const float alpha = std::max(weight, 1 - .49f * fall) * fade;
-        const float radius = size * (1 - .105f * fall + .11f * weight + .26f * lift);
+        const float radius = size * (1 - .105f * fall + .11f * weight + chrome::orb.row_lift * lift);
         out.push_back({i, at, radius * (.22f + .78f * travel), alpha * smooth(progress * 3)});
     }
     return out;

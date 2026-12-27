@@ -190,7 +190,7 @@ def media(directory):
     module = "studio.sample.media"
     frames = dict(plugin=module, id="frames", version=1)
     with serve("formats,file.read,file.write,document.read,timeline.read,commands,timeline.write",
-               "--plugins", str(providers), "--enable-plugin", module, "--plugin-grants", "formats") as (one, two):
+               "--plugins", str(providers), "--enable-plugin", module, "--plugin-grants", "formats,ui") as (one, two):
         assert len(one.drawings(2)) == 15
         path = directory / "track.srv"
         ctx = one.context()

@@ -379,7 +379,7 @@ void App::light_preferences(Box area) {
         rebuild = true;
     };
     ui::Widget modal{Dlg, 0, ui::Kind::Modal, {(area.w - w) / 2, (area.h - h) / 2, w, h}, 45};
-    modal.radius = 18;
+    modal.radius = ui::design::radius.dialog;
     modal.translucent = preferences_.placement != GlassPlacement::Off;
     auto finish = [this, close](SettingsChoice choice) {
         if (choice == SettingsChoice::Discard) {
@@ -514,7 +514,7 @@ float App::light_toolbar(Box b) {
     pos += 5;
     ui::Widget scrub{opacity_text, PanelScroll, ui::Kind::Button, slot(primary - 6 * unit - 11), 0,
                      !has && !all_opacity ? "—" : std::to_string(value) + "%"};
-    scrub.font_size = 12;
+    scrub.font_size = ui::design::type.caption.size;
     scrub.tip = tr("light.scrub");
     scrub.enabled = has || all_opacity;
     scrub.on_event = [this, value, down = std::make_shared<float>()](auto&, auto widget, const auto& e) {
@@ -740,7 +740,7 @@ float App::light_toolbar(Box b) {
         scrub.enabled = !group.empty();
         scrub.tip = tr("light.transform_scrub");
         scrub.accessible_name = caption;
-        scrub.font_size = 12;
+        scrub.font_size = ui::design::type.caption.size;
         scrub.on_event = [this, n, group, pivot, view, initial, angle, scale, format,
                           down = std::make_shared<ui::Point>()](auto& s, ui::Id id, const ui::Event& e) mutable {
             if (group.empty())
@@ -845,7 +845,7 @@ void App::light_table_panel(ui::Rect b) {
         const float top = toolbar + group * (heights[0] + 5);
         const float height = heights[group];
         ui::Widget region{section, PanelScroll, ui::Kind::Panel, {6, top, w, height}};
-        region.radius = 10;
+        region.radius = ui::design::radius.panel;
         region.control_glass =
             preferences_.placement == GlassPlacement::Panels ||
             ((panels.layout.liquid || panels.floating) && preferences_.placement != GlassPlacement::Off);
@@ -963,7 +963,7 @@ void App::light_table_panel(ui::Rect b) {
                 self.text = tr("light.working") + " · " + d.name;
                 self.tip = tr("light.workingHint");
                 self.accessible_name = self.text;
-                self.font_size = 12;
+                self.font_size = ui::design::type.caption.size;
                 rows->attach(self, {group, i}, true);
                 put(std::move(self));
                 button(
@@ -1054,7 +1054,7 @@ void App::light_table_panel(ui::Rect b) {
                             0,
                             (ref.tracked ? tr("light.auto") + " · " : "") + name_tag};
             name.plain = true;
-            name.font_size = 12;
+            name.font_size = ui::design::type.caption.size;
             name.align = ui::Align::Left;
             name.selected = ref.key() == reference_to_move && ref.scope == selected_light;
             name.on_event = [this, ref](auto&, auto, const auto& e) {

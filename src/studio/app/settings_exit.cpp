@@ -55,10 +55,10 @@ auto environment_fields(auto& p) {
     return std::tie(p.language, p.snap, p.placement, p.cursors, p.bridge_drag_gaps, p.trackpad_pan, p.trackpad_rotate,
                     p.trackpad_zoom, p.trackpad_swipe, p.suggest_mapping, p.reopen, p.write_back, p.autosave_seconds,
                     p.every_step, p.implicit_canvas, p.physical_width, p.exponential_size, p.brush_size_base, p.history,
-                    p.live_antialias, p.auto_shadow, p.shadow_tool, p.canvas_antialias, p.cache_policy, p.film_cache,
-                    p.gpu_exposures, p.exposure_cache, p.four_point, p.drag_align, p.skip_align_preview, p.direct_half,
-                    p.inbetween.values, p.extra_onions, p.keep_all_previews, p.saved_minimum_width, p.light, p.vertical,
-                    p.vsync, p.glass, p.appearance, p.paper_alignment);
+                    p.plugin_preferences, p.live_antialias, p.auto_shadow, p.shadow_tool, p.canvas_antialias,
+                    p.cache_policy, p.film_cache, p.gpu_exposures, p.exposure_cache, p.four_point, p.drag_align,
+                    p.skip_align_preview, p.direct_half, p.inbetween.values, p.extra_onions, p.keep_all_previews,
+                    p.saved_minimum_width, p.light, p.vertical, p.vsync, p.glass, p.appearance, p.paper_alignment);
 }
 auto compact_fields(auto& p) {
     auto& l = p.liquid;
@@ -198,6 +198,10 @@ bool App::environment_changed() const {
     if (!environment_edit)
         return false;
     const auto& start = *environment_edit;
+#ifndef RETAS_MOBILE
+    if (sdk_preferences_dirty())
+        return true;
+#endif
     return !preferences_.same_environment(start.before) || appearance != start.appearance ||
            wallpaper.image != start.wallpaper.image ||
            (!appearance.system_theme && window->scene().theme() != start.theme) ||
@@ -253,6 +257,11 @@ void App::restore_environment(const EnvironmentEdit& start) {
 bool App::finish_environment(Choice choice) {
     if (background_job.valid() || !environment_edit)
         return false;
+    auto candidate = preferences_.plugin_preferences;
+#ifndef RETAS_MOBILE
+    if (choice != Choice::Discard && !sdk_collect_preferences(candidate))
+        return false;
+#endif
     auto remember = environment_checkpoint(choice);
     if (choice == Choice::Discard) {
         if (environment_changed())
@@ -260,8 +269,20 @@ bool App::finish_environment(Choice choice) {
         else if (!temporary_environment)
             preferences_.held.erase(Area::Environment);
     } else {
-        if (!valid_sheet_color() || !apply_autosave_interval() || !apply_performance())
+        auto reveal = [this](unsigned page) {
+#ifndef RETAS_MOBILE
+            sdk_settings_tab = false;
+#endif
+            settings_page = page;
+            rebuild = true;
             return false;
+        };
+        if (!valid_sheet_color())
+            return reveal(7);
+        if (!apply_autosave_interval())
+            return reveal(3);
+        if (!apply_performance())
+            return reveal(6);
         const bool changed = environment_changed();
         if (choice == Choice::Save || changed) {
             if (!appearance.system_theme)
@@ -273,11 +294,20 @@ bool App::finish_environment(Choice choice) {
         if (choice == Choice::Save) {
             if (!input_error && !opts.settings.empty())
                 write_input_settings(keys, options);
-            save_display_preferences();
+            // The settings file publishes the entire environment atomically.
+            // Do not expose a rejected plugin draft to a later save or retry.
+            preferences_.plugin_preferences.swap(candidate);
+            try {
+                save_display_preferences();
+            } catch (...) {
+                preferences_.plugin_preferences.swap(candidate);
+                throw;
+            }
             temporary_environment.reset();
             temporary_settings.erase(Area::Environment);
             message(tr("dialogs.preferences_saved"));
         } else if (changed) {
+            preferences_.plugin_preferences = std::move(candidate);
             if (!temporary_environment)
                 temporary_environment = std::move(environment_edit);
             temporary_settings.insert(Area::Environment);
@@ -286,7 +316,11 @@ bool App::finish_environment(Choice choice) {
             preferences_.held.erase(Area::Environment);
     }
     environment_edit.reset();
+#ifndef RETAS_MOBILE
+    sdk_close_preferences();
+#endif
     if (choice != Choice::Discard) {
+        plugins.configure(preferences_.plugin_preferences);
         apply_paper_alignment();
         configure_history();
         if (remember)

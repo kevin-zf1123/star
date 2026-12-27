@@ -103,7 +103,7 @@ void catalog(App& app, const Handle& m, float w, float h) {
                 0,
                 m->folder.empty() ? tr("backup.folder_error") : utf8(m->folder)};
     path.tip = path.text;
-    path.font_size = 12;
+    path.font_size = ui::design::type.caption.size;
     app.put(std::move(path));
     const auto create = command(app, m, [&app](Manager& v) { v.capture(app); });
     auto kind = m->kind;
@@ -390,8 +390,9 @@ void comparison_panel(App& app, const Handle& m, float w, float h) {
                        bad = !item.available](auto& p, Rect r) {
             auto c = ui::palette(app.scene().theme());
             auto label = warning ? tr("backup.conflict") + " · " + section : bad ? tr("backup.missing") : section;
-            p.text({r.x + 7, r.y + 1, r.w - 11, 19}, label, warning || bad ? ui::Color::rgb(0xe78332) : c.secondary,
-                   11);
+            p.text({r.x + 7, r.y + 1, r.w - 11, 19}, label,
+                   warning || bad ? ui::design::colors(app.scene().theme()).warning : c.secondary,
+                   ui::design::type.micro);
             p.text({r.x + 7, r.y + 19, r.w - 11, 24}, title, c.ink, 13);
         };
         title.on_event = [&app, m, i](auto& scene, Id, const ui::Event& ev) {
@@ -408,7 +409,6 @@ void comparison_panel(App& app, const Handle& m, float w, float h) {
             Widget cell{id + (first ? 1 : 2), Body, Type::Button, {3 + name + (first ? 0 : col + 8), y + 2, col, 42}};
             cell.selected = item.selected == side;
             cell.enabled = item.available && item.different;
-            cell.radius = 7;
             cell.tip = cell.accessible_name = item.title + "  ·  " + text;
             cell.paint = [&app, text, selected = cell.selected, enabled = cell.enabled](auto& p, Rect r) {
                 auto c = ui::palette(app.scene().theme());
@@ -443,7 +443,6 @@ void comparison_panel(App& app, const Handle& m, float w, float h) {
                     0,
                     tr("backup.conflict") + " " + counter + "   " + c.caption};
         note.tip = note.text;
-        note.font_size = 13;
         app.put(std::move(note));
         auto choices = c.solutions;
         choices.insert(choices.begin(), tr("backup.choose_solution"));
@@ -482,7 +481,7 @@ void Manager::panel(App& app, Rect screen) {
     const auto w = std::min(screen.w - 20, comparison ? 990.f : 840.f),
                h = std::min(screen.h - 20, comparison ? 685.f : 574.f);
     Widget panel{Panel, 0, Type::Modal, {(screen.w - w) / 2, (screen.h - h) / 2, w, h}, 90};
-    panel.radius = 17;
+    panel.radius = ui::design::radius.dialog;
     auto close = [&app, self] {
         if (app.dialog)
             return;

@@ -266,6 +266,16 @@ Preferences Preferences::read(const fs::path& path) {
 Preferences config::decode_preferences(const Json& j) {
     Preferences prefs;
     prefs.language = j.value("language", prefs.language);
+    if (auto it = j.find("pluginSettings"); it != j.end() && it->is_object()) {
+        for (const auto& [id, record] : it->items()) {
+            if (!record.is_object() || id.empty() || id.size() > 128 ||
+                id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != id.npos)
+                continue;
+            auto text = record.dump();
+            if (text.size() <= 65536)
+                prefs.plugin_preferences.emplace(id, std::move(text));
+        }
+    }
     if (auto it = j.find("backupFolder"); it != j.end() && it->is_string()) {
         const auto& text = it->get_ref<const std::string&>();
         if (text.find('\0') == text.npos && path_of(text).is_absolute())
@@ -702,6 +712,9 @@ Json config::encode_preferences(const Preferences& p, Json j) {
     validate(p.glass);
     j["application"] = "STAR";
     j["language"] = p.language;
+    j["pluginSettings"] = Json::object();
+    for (auto& [id, record] : p.plugin_preferences)
+        j["pluginSettings"][id] = Json::parse(record);
     if (!p.backup_folder.empty())
         j["backupFolder"] = utf8(p.backup_folder);
     j["traceColors"] = p.trace_colors;

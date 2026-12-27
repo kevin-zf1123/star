@@ -2,7 +2,7 @@
 
 [English](providers.md) · [构建](README.zh.md) · [编辑器方法](operations.zh.md) · [远程画卡](remote.zh.md)
 
-扩展接收 `invoke` 调用，参数为 `params:{id,kind,input}`。返回一个对象，二进制方法另带一段字节。C++17 适配器 [star_provider.hpp](include/retas/star_provider.hpp) 用 `const star_host_v2&` 构造扩展实例，并调用其 `star::Result invoke(star::Packet)` 方法。适配器复制输入、捕获异常，并在卸载时释放实例。[摄影表检查器](examples/sheet.cpp)提供完整实现。
+扩展接收 `invoke` 调用，参数为 `params:{id,kind,input,settings?}`。[声明设置页](settings.zh.md)的模块每次调用都会收到自身的 `settings.values`。后台任务和媒体流使用启动时的快照。返回一个对象，二进制方法另带一段字节。C++17 适配器 [star_provider.hpp](include/retas/star_provider.hpp) 用 `const star_host_v2&` 构造扩展实例，并调用其 `star::Result invoke(star::Packet)` 方法。适配器复制输入、捕获异常，并在卸载时释放实例。[摄影表检查器](examples/sheet.cpp)提供完整实现。
 
 本页每个客户端请求都要在顶层传入 `session`。选择扩展时还要在顶层提供 `plugin,id,version`，三个字段共同标识一个接口。通过 `extensions.list` 发现可用项。客户端取得相应权限后可直接调用公开项，编辑器可通过声明的 UI 调用私有项。版本不符返回状态 7。目标、输入或本次启用失效时，应丢弃旧结果并重新读取。
 
@@ -70,7 +70,7 @@ print(page["preview"]["markers"])
 - `stream.read {stream}` 的 `state` 为 `more`、`packet` 或 `end`。完整包还包括 `pts,samples,bytes`。原生调用方可以传 `binary:true`。JSON-RPC 在消耗数据前拒绝这个选项。`stream.apply {stream,pts,target}` 需要文档读写权限，将最近解码的视频帧写入已核验绘画平面的左上角。
 - `stream.close` 通知编解码器收尾，STAR 关闭暂存文件后以独占创建方式发布非空结果。其他程序抢先创建的同名文件会保留。`stream.cancel` 放弃该流。关闭或取消均使句柄失效。处理过程中的编码错误、卸载和 300 秒空闲也可能使句柄失效。每个镜头最多同时打开四条流，每包上限为 16 MiB。
 
-以下示例需要在演示宿主中启用 `studio.sample.media`，授予客户端 `formats,file.write,document.read,timeline.read`，使用尚未占用的绝对路径。宿主和客户端可以位于不同工作目录。
+在演示宿主中用 `--plugin-grants formats,ui` 启用 `studio.sample.media`。授予客户端 `formats,file.write,document.read,timeline.read`，使用尚未占用的绝对路径。WAV 设置页可选择下一次解码时每个包每声道读取 1024、2048 或 4096 个采样。宿主和客户端可以位于不同工作目录。
 
 ```python
 from pathlib import Path

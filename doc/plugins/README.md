@@ -1,6 +1,6 @@
 # STAR extension architecture
 
-[中文](zh/README.md) · [Native contract](abi.md) · [Production and synchronization](production.md) · [Editor and providers](editor.md) · [Delivery plan](plan.md) · [Installed SDK guide](../../sdk/README.md)
+[中文](zh/README.md) · [Native contract](abi.md) · [Preferences and packages](../../sdk/settings.md) · [Production and synchronization](production.md) · [Editor and providers](editor.md) · [Delivery plan](plan.md) · [Installed SDK guide](../../sdk/README.md)
 
 The editor owns the open cut, its histories and publication of results. A native extension, an external program and a batch client use the same operations on that cut. The contracts here specify the design target. Discover the operations available on a particular host with `system.describe` and use the installed headers for binary compatibility.
 
@@ -38,7 +38,7 @@ The [workbench](../../src/studio/app/app.hpp) moves a cut and its outstanding jo
 
 | Consumer | Entry and authority | Example |
 | --- | --- | --- |
-| Installed native module | A user enables a manifest. STAR loads the DLL, dylib or shared object in its own helper by default. Explicit trust applies to one in-process activation. | A pressure processor and a layer inspector |
+| Installed native module | A user enables a manifest. STAR loads the DLL, dylib or shared object in its own helper by default. The manager records approval for the local folder choice, exact code and manifest, grants and execution mode. An explicit CLI activation lasts for one launch. | A pressure processor and a layer inspector |
 | External application | The user starts the local endpoint with a token and explicit grants. The application authenticates each JSON-RPC request. | A production sheet assigns drawings and consumes completion changes |
 | Batch operator | A command-line host opens a project and executes the same methods without a window. A Python client can script either host. | Inspect every cut, run an operator and write a new delivery file |
 

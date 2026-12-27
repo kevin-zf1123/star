@@ -1,8 +1,8 @@
 # STAR 桌面 SDK
 
-[English](README.md) · [方法和数据格式](operations.zh.md) · [扩展接口](providers.zh.md) · [远程画卡](remote.zh.md) · [C ABI](include/retas/star.h) · [C++ 包装](include/retas/star.hpp) · [Python 客户端](python/star_sdk.py)
+[English](README.md) · [方法和数据格式](operations.zh.md) · [扩展接口](providers.zh.md) · [设置与打包](settings.zh.md) · [远程画卡](remote.zh.md) · [C ABI](include/retas/star.h) · [C++ 包装](include/retas/star.hpp) · [Python 客户端](python/star_sdk.py)
 
-安装的扩展由一个原生动态库和一份 UTF-8 清单组成，放在用户选择的目录。用户启动监听器后，其他应用也可以在本机调用 STAR。两条路径都操作当前聚焦的镜头。无界面程序 `star_sdk_host` 可以打开一个镜头执行自动化操作。
+可在 **插件管理器** 中安装 ZIP，或选择包含原生动态库和 UTF-8 清单的目录。macOS 默认使用运行中的应用包同级的 `plugins/`，个人偏好保存在用户的 STAR 配置中。用户启动监听器后，其他应用也可以在本机调用 STAR。两条路径都操作当前聚焦的镜头。无界面程序 `star_sdk_host` 可以打开一个镜头执行自动化操作。
 
 ## 构建示例
 
@@ -26,7 +26,7 @@ cmake --build build/client
 | `providers` | [审片](examples/pipeline.cpp) | 先启用画稿实验室，再浏览墨水色卡、定位空曝光并校验候选命令。 |
 | `providers` | [远程画卡任务](examples/remote.cpp) | 将资产绑定到个人分支，将检查点文件放入队列，供独立传输服务取用。 |
 
-可先检查目录，不加载代码。然后在桌面扩展管理器中选择目录，查看权限，在独立进程中启用。打开扩展面板选择插件提供的面板。注册命令可用于菜单、快捷键编辑器和自动动作。
+可先检查目录，不加载代码。在 **插件管理器** 里点 **插件目录** 选择手动安装的模块目录。选中一行，点 **启用**，再点 **应用更改 > 应用**，逐项确认权限。默认在独立进程中加载。代码、清单、权限、运行方式和目录选择均一致时，编辑器会复用本机授权。打开扩展面板选择插件提供的面板。注册命令可用于菜单、快捷键编辑器和自动动作。
 
 ```sh
 star_sdk_host --plugins build/client/providers --check
@@ -34,6 +34,8 @@ STAR --demo --plugins build/client/providers
 ```
 
 启动时显式启用示例可传入 `--enable-plugin studio.sample.workbench` 和 `--plugin-grants ui,commands,document.read,document.write,production.read,events,tools,filters,formats,services,jobs,storage`。单独的启用记录无法给 ABI 2 模块增加权限。`--trusted-plugin` 仅在本次启用时申请进程内加载。两种模式都以相同的系统账号执行原生代码。独立进程可以隔离崩溃，不提供文件或网络沙箱。请只安装可信来源的代码。
+
+打开 **偏好设置 > 插件**，或在 **插件管理器** 中双击已启用且提供设置页的插件。[声明指南](settings.zh.md)说明了分页、带类型的选项、条件控件、安装、依赖和授权。可参考[画稿实验室](examples/workbench.json.in)、[流式媒体](examples/media.json.in)和[远程画卡](examples/remote.json.in)的完整声明。批处理调用可加 `star_sdk_host --settings /absolute/path/to/settings.json` 测试保存的配置。
 
 ### 创建 C 模块
 
@@ -103,7 +105,7 @@ star_plugin_load_v2(const star_host_v2* host, star_plugin_v2* result);
 
 ## ABI 1
 
-[原版头文件](include/retas/plugin.h)与[清单](examples/pen-guide.json.in)使用 `retas_plugin_load`。扫描选中目录本层以 `.retas-plugin.json` 结尾的文件。ID 唯一。库必须是与清单同目录的普通文件。加载器拒绝带目录的库名和符号链接。扫描失败保留当前模块，扫描成功卸载当前模块。缺少独立宿主不会自动退回进程内。
+[原版头文件](include/retas/plugin.h)与[清单](examples/pen-guide.json.in)使用 `retas_plugin_load`。目录扫描覆盖本层的 `*.retas-plugin.json` 文件和管理器安装的 `*.star-plugin` 目录。ID 唯一。库必须是与清单同目录的普通文件。加载器拒绝带目录的库名和符号链接。扫描失败保留当前模块，扫描成功卸载当前模块。缺少独立宿主不会自动退回进程内。
 
 - `ui` 在加载阶段注册按钮、滑杆和下拉列表。ID 非零且唯一。宿主复制标签、提示和菜单文字。滑杆端点必须有限且严格递增。下拉项从零计数。
 - `commands` 可在激活回调中请求上一张、下一张、撤销、重做、钢笔、橡皮擦或油漆桶。

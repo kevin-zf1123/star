@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "preferences.hpp"
 #include "../paths.hpp"
 #include <charconv>
 #include <csignal>
@@ -39,7 +40,7 @@ fs::path binary_folder(const char* raw) {
 int run(int argc, char** argv) {
     EndpointOptions endpoint;
     auto token = take_token();
-    fs::path project_path, plugins_path, state_path,
+    fs::path project_path, plugins_path, state_path, settings_path,
         helper = binary_folder(argv[0]) /
 #ifdef _WIN32
                  "retas_extension_host.exe";
@@ -66,6 +67,8 @@ int run(int argc, char** argv) {
             project_path = path_of(value());
         else if (option == "--sdk-state")
             state_path = path_of(value());
+        else if (option == "--settings")
+            settings_path = path_of(value());
         else if (option == "--plugins")
             plugins_path = path_of(value());
         else if (option == "--enable-plugin")
@@ -79,9 +82,10 @@ int run(int argc, char** argv) {
         else if (option == "--check")
             check = true;
         else if (option == "--help") {
-            std::cout << "star_sdk_host (--project path | --demo) --sdk-grants list [--sdk-port N] "
-                         "[--plugins path --enable-plugin id --plugin-grants list] [--sdk-state directory]\n"
-                         "star_sdk_host --plugins path --check\n";
+            std::cout
+                << "star_sdk_host (--project path | --demo) --sdk-grants list [--sdk-port N] "
+                   "[--plugins path --enable-plugin id --plugin-grants list] [--sdk-state directory] [--settings profile.json]\n"
+                   "star_sdk_host --plugins path --check\n";
             return 0;
         } else
             throw std::invalid_argument("Unknown option");
@@ -121,6 +125,14 @@ int run(int argc, char** argv) {
     };
     Plugins plugins({{}, {}, {}, call, [&](uint64_t activation) { session.unload(activation); }}, helper);
     view.plugins = &plugins;
+    if (!settings_path.empty()) {
+        constexpr size_t limit = 32 * 1024 * 1024;
+        auto bytes = read_packet_file(settings_path, limit);
+        auto profile = parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, limit);
+        require(profile.value("application", "") == "STAR", "Expected a STAR profile");
+        if (profile.contains("pluginSettings"))
+            plugins.configure(preference_records(profile.at("pluginSettings")));
+    }
     if (!plugins_path.empty())
         plugins.scan(plugins_path);
     for (auto& id : enable)

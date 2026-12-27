@@ -50,13 +50,13 @@ with closing(Repository(Path(sys.argv[1]))) as repo:
 PY
 ```
 
-For desktop use, set `STAR_REMOTE_OUTBOX` before launching STAR. Enable the plugin with `ui,commands,document.read,events,file.read,file.write`. Open its panel and choose **Bind remote asset**. Enter an asset ID, a personal branch and a base revision. Create the asset in the reference repository with the same base. Bindings are per activation, cut and drawing. Use `unbind` to stop capturing future saves. Already accepted captures keep the previous binding.
+Enable the plugin with `ui,commands,document.read,events,file.read,file.write`. In **Settings > Plugins > Remote drawing tasks > Outbox and commits**, choose an existing private outbox. Leave the field empty to use `STAR_REMOTE_OUTBOX` from the launch environment. The plugin resolves the folder when binding a drawing. Rebind to change the destination of future captures. Open its panel and choose **Bind remote asset**. Enter an asset ID, a personal branch and a base revision. Create the asset in the reference repository with the same base. Bindings are per activation, cut and drawing. Use `unbind` to stop capturing future saves. Already accepted captures keep the previous binding.
 
 | Action | Durable effect |
 | --- | --- |
 | Save the drawing | The save intent freezes a snapshot. Local disk publication has its own outcome. STAR sends a begin event and up to 1 MiB per chunk. The plugin publishes `drawing.spider` before `checkpoint.json`. |
 | `queue` | Capture a snapshot immediately without a local document save. The native packet limit is 16 MiB. Use regular Save for larger drawings. |
-| `commit` | Queue `commit.json` for the latest completed save if the drawing is still current. After 30 seconds without another observed edit the plugin also queues an idle commit. It keeps older snapshots without advancing from them. |
+| `commit` | Queue `commit.json` for the latest completed save if the drawing is still current. With **Commit when idle** enabled, the plugin also queues a commit after the configured idle time of 5 to 300 seconds, default 30. It keeps older snapshots without advancing from them. |
 | `status` | Report the current binding and the newest local capture and commit. `receipt` reflects the local peer's last acknowledgment, or null before sync. |
 | `sync` | Store complete snapshots first. Apply commits in dependency order. An unknown parent leaves the operation pending for the next sync. Replaying a committed ID with identical data returns the same revision. |
 | `fork` | Create a named branch from an existing revision. Concurrent edits against a stale personal head are kept on a new branch. Later dependent commits follow that branch. |

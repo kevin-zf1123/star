@@ -646,7 +646,7 @@ void App::main_document_tabs(Box b) {
         tab.radius = 6;
         tab.accessible_name = tab.tip = title;
         tab.text = (id ? "" : tr("views.main") + " · ") + name;
-        tab.font_size = 12;
+        tab.font_size = ui::design::type.caption.size;
         main_tab_buttons[id] = tab.id;
         if (id)
             dock_handle(std::move(tab), Grip::Tab, id, ui::DockLayout::document, 0);

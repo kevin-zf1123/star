@@ -505,7 +505,7 @@ void App::subtool_panel(Box bounds) {
                 Widget control{
                     id, PanelScroll, Kind::Button, {4 + (i % columns) * dx, top + (i / columns) * 31, dx - 2, 29}};
                 control.selected = selected;
-                control.radius = 4;
+                control.radius = ui::design::radius.item;
                 control.tip = control.accessible_name = t.title;
                 control.paint = [this, name = t.title, icon = symbol(t.box.owner), selected,
                                  style = mark_for(keys, t.key)](auto& p, Box r) {

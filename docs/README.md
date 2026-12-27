@@ -2,7 +2,7 @@
 
 [简体中文](zh/README.zh.md)
 
-[Build and run](../README.md) · [Studio guide](studio.md) · [Command line](command-line.md) · [Extension SDK](../sdk/README.md) · [Verification](verification.md)
+[Build and run](../README.md) · [Studio guide](studio.md) · [Command line](command-line.md) · [Extension SDK](../sdk/README.md) · [Verification](verification.md) · [Interface design](interface.md)
 
 ## Start here
 

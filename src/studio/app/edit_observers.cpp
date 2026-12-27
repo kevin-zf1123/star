@@ -628,7 +628,7 @@ void App::history_settings(ui::Rect r) {
     constexpr ui::Id body = 38901;
     const auto w = r.w - 44;
     auto& options = preferences_.history;
-    put({body, Dlg, ui::Kind::Group, {17, 57, r.w - 27, r.h - 126}});
+    put({body, SettingsBody, ui::Kind::Group, {17, 57, r.w - 27, r.h - 126}});
     const auto half = (w - 8) / 2;
     glass_toggle(38902, body, {0, 0, std::min(264.f, w), 35}, tr("history.enabled"), options.enabled, [this] {
         preferences_.history.enabled = !preferences_.history.enabled;

@@ -1,8 +1,23 @@
 {
   "abi":2, "version":1,
   "id":"studio.sample.media", "title":"Streaming media",
+  "author": "STAR SDK",
+  "tags": ["Media","Formats"],
   "library":"$<TARGET_FILE_NAME:star_sample_media>",
-  "capabilities":["formats"],
+  "capabilities":["formats","ui"],
+  "settings":{
+    "version":1,
+    "title":{"en":"Streaming media","zh-Hans":"流式媒体","ja":"ストリーミングメディア"},
+    "panels":[{
+      "id":"wave","title":{"en":"WAV decoding","zh-Hans":"WAV 解码","ja":"WAV デコード"},
+      "sections":[{"items":[{
+        "key":"blockFrames","type":"integer","default":4096,
+        "title":{"en":"Samples per channel and packet","zh-Hans":"每包每声道采样数","ja":"パケットあたりのチャンネル別サンプル数"},
+        "choices":[{"value":1024,"title":"1024"},{"value":2048,"title":"2048"},{"value":4096,"title":"4096"}],
+        "ux":{"control":"segments","help":{"en":"Applies to the next stream you open.","zh-Hans":"从下一次打开的媒体流开始生效。","ja":"次に開くストリームから適用します。"}}
+      }]}]
+    }]
+  },
   "contributes":[
     {"kind":"codec","id":"wave","title":"PCM16 WAV","stream":true,"public":true},
     {"kind":"container","id":"frames","title":"Straight RGBA sequence","stream":true,"public":true}

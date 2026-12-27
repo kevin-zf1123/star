@@ -15,12 +15,12 @@ namespace retas::studio {
 inline void paint_list_row(spiderui::Painter& p, spiderui::Rect r, const spiderui::Palette& c, bool selected,
                            std::size_t index) {
     if (selected)
-        p.control(r, c.hover, 5, true, c.accent, 1);
+        p.control(r, c.hover, spiderui::design::radius.row, true, c.accent, spiderui::design::space.hairline);
     else if (index & 1) {
         auto stripe = c.panel;
         if (p.has_material())
             stripe.a = .18f;
-        p.box(r, stripe, 4);
+        p.box(r, stripe, spiderui::design::radius.item);
     }
 }
 

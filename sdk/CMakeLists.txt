@@ -17,5 +17,6 @@ install(DIRECTORY python/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/python F
 install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/examples
   FILES_MATCHING PATTERN "*.c" PATTERN "*.cpp" PATTERN "*.json.in" PATTERN "CMakeLists.txt")
 install(FILES README.md README.zh.md operations.md operations.zh.md providers.md providers.zh.md
-  remote.md remote.zh.md DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk)
+  remote.md remote.zh.md settings.md settings.zh.md settings.schema.json
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/include)

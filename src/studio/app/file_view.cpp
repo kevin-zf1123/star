@@ -1288,7 +1288,7 @@ void App::file_workspace(Rect b) {
                                  ? tr("files.selected") + std::to_string(pane.count()) + "  ·  " + tr("files.tip")
                                  : tr("files.tip");
         Widget status{FileLabel, FileArea, Kind::Label, {10, y, w - 20, 22}, 0, summary};
-        status.font_size = 11;
+        status.font_size = ui::design::type.micro.size;
         status.tip = summary;
         put(std::move(status));
         if (w >= 469)
@@ -1715,7 +1715,7 @@ void App::file_editor(Rect screen) {
     if (v.organizing() && !v.conflict()) {
         const float w = std::min(312.f, screen.w - 20);
         Widget modal{Dlg, 0, Kind::Modal, {(screen.w - w) * .5f, (screen.h - 70) * .5f, w, 70}, 32};
-        modal.radius = 14;
+        modal.radius = ui::design::radius.dialog;
         put(std::move(modal));
         label(dynamic_id++, Dlg, {10, 10, w - 20, 50}, tr("files.in_progress"), 14, ui::Align::Center);
         return;

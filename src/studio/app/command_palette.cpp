@@ -11,7 +11,7 @@ void App::open_command_bar(BarTarget target) {
         scene().dismiss();
     command_ui.group.reset();
     command_ui.drag.reset();
-    command_ui.editor.emplace().bar = target;
+    command_ui.editor = BarInteraction::Editor{.bar = target};
     command_editor_items();
     rebuild = true;
 }
@@ -25,65 +25,6 @@ using Box = ui::Rect;
 using State = BarInteraction;
 constexpr auto none = State::none;
 constexpr Id panel = 41122, list = 41124, search = 41125;
-// The palette can mix CJK names, file extensions and Latin tool names.
-// Split on code point boundaries, preferring a space before a format name.
-struct Caption {
-    std::string first, second;
-    float size{11};
-};
-Caption tile_caption(std::string_view text, float width) {
-    auto advance = [](unsigned char c) {
-        if ((c & 0xc0) == 0x80)
-            return 0.f;
-        if (c >= 0x80)
-            return 1.f;
-        if (c == ' ' || c == 'i' || c == 'l' || c == '.')
-            return .34f;
-        if (c == 'm' || c == 'w' || (c >= 'A' && c <= 'Z'))
-            return .8f;
-        return .61f;
-    };
-    float total = 0;
-    for (auto c : text)
-        total += advance(c);
-    if (total * 11 <= width)
-        return {std::string(text)};
-    std::size_t split = 0;
-    float left = 0, score = total + 4, longest = total;
-    for (std::size_t i = 1; i < text.size(); ++i) {
-        left += advance(text[i - 1]);
-        const auto next = static_cast<unsigned char>(text[i]);
-        if (!advance(next) || text[i] == ' ' || text[i] == '.' || text.substr(i).starts_with("…"))
-            continue;
-        const bool space = text[i - 1] == ' ';
-        const bool word = next < 128 && static_cast<unsigned char>(text[i - 1]) < 128;
-        const auto span = std::max(left, total - left);
-        float cost = span + (space ? 0.f : word ? 3.f : .75f);
-        if (cost < score) {
-            score = cost;
-            split = i;
-            longest = span;
-        }
-    }
-    const auto size = std::clamp(width / std::max(1.f, longest), 10.f, 11.f);
-    auto part = [&](std::string_view label) {
-        while (!label.empty() && label.back() == ' ')
-            label.remove_suffix(1);
-        float length = 0;
-        for (auto c : label)
-            length += advance(c);
-        if (length * size <= width)
-            return std::string(label);
-        std::size_t i = 0;
-        float used = 1;
-        while (i < label.size() && (used + advance(label[i])) * size <= width)
-            used += advance(label[i++]);
-        return std::string(label.substr(0, i)) + "…";
-    };
-    if (!split)
-        return {part(text), {}, size};
-    return {part(text.substr(0, split)), part(text.substr(split)), size};
-}
 bool match(std::string_view value, std::string_view query) {
     auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : int(c); };
     return query.empty() || std::search(value.begin(), value.end(), query.begin(), query.end(),
@@ -164,14 +105,14 @@ void App::command_palette(Box safe) {
     start = clamp(start);
     Widget popup{panel, 0, Kind::Panel, {start.x, start.y, w, h}, 32};
     popup.translucent = preferences_.placement != GlassPlacement::Off;
-    popup.radius = 19;
+    popup.radius = ui::design::radius.dialog;
     put(std::move(popup));
     Widget header{41123, panel, Kind::Canvas, {9, 6, w - 55, 33}};
     header.accessible_name = tr(target == BarTarget::Main ? "bar.edit" : "bar.editSelection");
     header.paint = [this, name = header.accessible_name](auto& p, Box b) {
         auto c = ui::palette(scene().theme());
         glyph(p, {b.x, b.y, 22, b.h}, Glyph::Drag, c.secondary, 16);
-        p.text({b.x + 25, b.y, b.w - 25, b.h}, name, c.ink, 16);
+        p.text({b.x + 25, b.y, b.w - 25, b.h}, name, c.ink, ui::design::type.heading);
     };
     header.on_event = [this, clamp](auto& s, Id, const auto& ev) {
         if (!command_ui.editor)
@@ -203,7 +144,7 @@ void App::command_palette(Box safe) {
         rebuild = true;
     });
     Widget example{41127, panel, Kind::Panel, {12, 44, w - 24, 40}};
-    example.radius = 18;
+    example.radius = ui::design::radius.pill(example.bounds.w, example.bounds.h);
     example.translucent = preferences_.placement == GlassPlacement::Panels;
     put(std::move(example));
     command_strip(target, 41127, {3, 0, w - 30, 40}, true);
@@ -242,9 +183,10 @@ void App::command_palette(Box safe) {
     });
     if (std::exchange(editor.focus_search, false))
         scene().focus(search);
-    const float width = w - 34;
-    const int columns = std::max(2, int(width / 91));
-    const float step = width / columns;
+    const float width = w - 2 * ui::design::space.inset - ui::design::controls(scene().density()).scroll_hit;
+    const auto tiles = ui::design::grid(width, ui::design::type.body.size * 7, 0);
+    const int columns = tiles.columns;
+    const float step = tiles.cell;
     put({list, panel, Kind::Group, {12, 130, w - 24, h - 210}});
     std::vector<std::string> sections;
     std::map<std::string, std::vector<const State::Choice*>> groups;
@@ -260,8 +202,8 @@ void App::command_palette(Box safe) {
     auto tile = [&](Id id, Id host, Box box, BarItem item, std::string title, bool compact) {
         Widget button{id, host, Kind::Button, box};
         button.tip = button.accessible_name = title;
-        button.radius = compact ? 15 : 10;
-        const auto lines = compact ? Caption{} : tile_caption(title, box.w - 9);
+        button.radius = compact ? ui::design::radius.pill(box.w, box.h) : ui::design::radius.panel;
+        const auto lines = compact ? ui::design::Caption{} : ui::design::tile_caption(title, box.w - 9);
         button.paint = [this, item, lines, compact](auto& p, Box b) {
             auto c = ui::palette(scene().theme());
             if (compact) {

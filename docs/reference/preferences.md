@@ -10,6 +10,47 @@ On leaving a changed settings page, choose whether to discard the changes, use t
 
 [STAR](../../src/studio/app/main.cpp) accepts `--settings file` to select a JSON file and `--history N` to set the history depth independently. [Settings storage](../../src/studio/app/settings.cpp) uses `STAR/settings.json` under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and an absolute `$XDG_CONFIG_HOME` or `~/.config` on Linux. See the [exit prompt](../../src/studio/app/settings_exit.cpp) for how each choice applies.
 
+## Manage desktop plugins
+
+Open **Plugin Manager** from Home, **Window > Plugin Manager** or **Settings > Plugins**. The factory shortcut is **Command + Shift + J** on macOS and **Ctrl + Shift + J** on other desktops. Your assigned shortcut works both on Home and inside a project. Commands that require an open drawing stay visible and dimmed on Home.
+
+Double-click an enabled plugin with preferences or select it and click **Open settings**. Search by plugin, page or field. The arrow keys, mouse wheel and scrollbar navigate the list. A narrow window uses a page selector. The editor keeps drafts while you switch pages or return to **Environment**.
+
+**Reset page** affects only the current page. Choose **Save settings**, **This session** or **Cancel** for the whole preferences draft. Correct validation or disk errors and retry. The previous values remain active until submission succeeds. Plugin authors can [declare controls in a manifest](../../sdk/settings.md).
+
+### Install, activate or change versions
+
+1. On macOS keep `STAR.app` beside `plugins/`, for example in `/Applications/star/`. The default folder follows the running bundle after a move or rename. **Plugin folder > Choose folder** stages a different location. Applying the change stops current plugins and leaves the old folder in place. The `--plugins` launch option takes precedence.
+2. Click **Install from ZIP** to select one or more packages or drop them on the list. A collection can contain individual ZIPs or several manifest/library pairs. New plugins start disabled. For an existing ID, open **Plugin details** to compare releases before upgrading, downgrading or replacing a package.
+3. Select a row and click **Enable**, **Disable** or **Remove plugin**. Use the checkboxes for batch actions. The header checkbox selects visible rows. Enabling a consumer includes its compatible required providers. Disabling or removing one also stops its required dependents. Optional providers may be absent. Removing a managed package preserves personal settings. Removing a loose installation leaves its library in place. Withdrawing a pending import keeps the existing installation.
+4. The seven columns show the plugin, installed version, current state, pending change, dependencies, tags and authors. Click a heading to sort and click again to reverse. Drag a divider to resize a column or double-click the divider to fit the contents. Scroll sideways on narrow screens and scroll the action area separately on short screens.
+5. Choose **Apply changes** to review the complete draft, including hidden rows. Click **Apply** and check the grants. **Back** clears approvals from this review. Closing a dirty manager offers **Keep editing** or **Discard**. Native plugins run under the current OS account. A separate process limits crash propagation but retains access to local files. Approve only trusted code.
+
+STAR remembers enabled plugins in the local profile. It checks the directory selection, manifest, code, grants and execution mode at startup. A changed plugin stays disabled until reviewed. **Rescan** reloads the selected catalog and restores valid approvals. Without a persistent profile, you can activate an existing plugin for the session. Installing, replacing and removing plugins require a writable profile and plugin folder.
+
+### Tags and filters
+
+Select **Edit tags**. Enter one complete label and press Return or **Add**. Spaces, commas, slashes and non-Latin text belong to the label. Remove a label with its close button. **Use original tags** restores the manifest values. Click **OK** and then **Apply changes**. Personal tags are stored separately, so editing them leaves the package and its approval unchanged.
+
+**Filter** opens a separate dialog. Choose a provider to show it and its direct and indirect dependents, or right-click a provider for the same action. Only providers referenced by other listed plugins appear in the dropdown. Check tags and authors in **Include** and **Exclude**. Each group combines all of its checks with one AND or OR rule. The defaults require all included values and discard any excluded match. The selected provider stays visible. **OK** applies the filter, **Cancel** keeps the previous filter and **Clear filters** restores the full list without changing the sort.
+
+### Back up and restore
+
+Apply or discard pending changes before creating a backup. Choose a new filename. Right-click a row for a single-plugin backup. **Back up all plugins** includes every installed plugin, even those hidden by the filter. **Settings backups** offers selected and all-plugin preferences. **Verify files** checks the installed manifests, libraries and retained packages.
+
+| Control for one plugin / all plugins | Contents | When to use it |
+| --- | --- | --- |
+| **Save settings** / **All settings** | A `.settings.json` file with each ID, title, release, personal tags, declared settings, enabled state and requested mode. | Restore preferences for locally installed plugins. |
+| **Back up this plugin** / **Back up all plugins** | A `.backup.zip` with `star-plugins.json` and one ZIP under `packages/` per plugin. Each entry records the package SHA-256. | Move to another machine or restore a specific release. |
+
+Full backups preserve each original ZIP. For loose files the manager repacks the manifest and library and marks the entry `repacked`. A backup can include personal paths. Check the destinations before use. External assets, private service data, credentials managed elsewhere and local execution approvals stay outside the backup.
+
+Choose **Restore backup** and select a backup. For a multi-plugin backup, check the entries you want and click **Restore selected only**. Open **Plugin details** to skip an individual entry or clear **Restore these settings** to keep local values and personal tags. If the backup has no saved values for an item, the corresponding option resets it to defaults. Check the planned enabled state before applying.
+
+- For a different installed release, choose **Use backup version**, **Keep local, disable** or **Skip**. Skipping preserves the installed version and state. A same-version reinstall can repair a modified library or rebuild the original package cache.
+- If a required plugin is missing, import a compatible package or keep its consumer disabled. For conflicts, disable one side and review linked changes. A damaged or incompatible package must be skipped or removed from the draft. Cancel to leave everything unchanged.
+- An activation or save failure rolls back the pending installation and retains the previous running modules. If another program interferes with file recovery, STAR reports the directory holding the originals. Resolve that file conflict before retrying. A second STAR instance attempting to change the same folder must wait for the first operation to finish.
+
 ## Edit a tool preset from the command line
 
 Run from the repository root with `paintman_process` built. The first command starts with defaults. The second reads the result, changes one field and merges it back into the same file. The last opens and closes the writer without adding records, leaving the file untouched.

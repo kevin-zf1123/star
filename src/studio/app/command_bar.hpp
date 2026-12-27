@@ -1,5 +1,6 @@
 #pragma once
 #include <spiderui/ui.hpp>
+#include <spiderui/motion.hpp>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -55,7 +56,7 @@ struct BarInteraction {
         bool preview{}, group{};
         Id surface{}, view{}, track{}, back{}, forward{};
         bool vertical{}, fixed{};
-        float offset{}, limit{}, step{34};
+        float offset{}, limit{}, step{spiderui::design::controls().tool};
     };
     struct Spot {
         BarTarget target{};
@@ -72,6 +73,7 @@ struct BarInteraction {
         Time press{}, lifted{}, scrolled{};
         bool mobile{}, armed{}, moved{}, cancelled{};
         std::optional<Spot> destination;
+        spiderui::Motion lift{spiderui::design::press};
     };
     struct Editor {
         BarTarget bar{};
@@ -114,7 +116,6 @@ struct BarInteraction {
     std::optional<Drag> drag;
     std::array<float, 4> offsets{};
     Id suppress{}, group_root{};
-    float lift{};
     Rect safe;
     std::vector<Choice> choices;
     std::vector<spiderui::MenuItem> menus;

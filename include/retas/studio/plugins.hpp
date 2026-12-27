@@ -1,6 +1,7 @@
 #pragma once
 #include <retas/star.hpp>
 #include <string_view>
+#include <map>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -9,6 +10,11 @@
 #include <vector>
 
 namespace retas::studio {
+using PluginPreferences = std::map<std::string, std::string>;
+namespace sdk {
+struct PreferenceSchema;
+struct PackageDetails;
+}  // namespace sdk
 enum class PluginMode { SeparateProcess, TrustedInProcess };
 struct Contribution {
     std::string plugin, id, kind, title, slot, command, topic, descriptor;
@@ -32,6 +38,11 @@ struct PluginInfo {
     std::string manifest;
     std::vector<Contribution> contributions;
     std::uint64_t activation{};
+    std::shared_ptr<const sdk::PreferenceSchema> preferences;
+    std::string settings;
+    std::filesystem::path manifest_file;
+    std::string fingerprint, archive_id;
+    std::shared_ptr<const sdk::PackageDetails> details;
 };
 struct Control {
     std::string plugin;
@@ -58,6 +69,11 @@ public:
     Plugins& operator=(const Plugins&) = delete;
     // Discovery only reads manifests. No module is loaded until explicitly enabled.
     void scan(const std::filesystem::path&);
+    void configure(const PluginPreferences&);
+    const std::filesystem::path& directory() const;
+    // Publish the selected catalog and activations together. A failed callback
+    // leaves the previous modules alive, including their activation identities.
+    void apply(const std::filesystem::path&, std::span<const PluginInfo> order, const std::function<void()>& publish);
     std::vector<PluginInfo> entries() const;
     std::vector<Control> controls() const;
     void enable(std::string_view id, unsigned granted, PluginMode mode = PluginMode::SeparateProcess);

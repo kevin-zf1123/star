@@ -68,13 +68,17 @@ A call sends `{"method":"project.get","params":{}}`. A provider receives `{"meth
 }
 ```
 
-Scan the selected directory for `*.retas-plugin.json`. Each library is a regular file beside its manifest. Check paths again on enable. IDs are 1-128 ASCII letters, digits, dots, underscores or hyphens. The catalog key is the pair `(plugin,id)`. Within a plugin all contribution IDs are unique. Versions are positive integers, default 1. An optional `requires` array contains `{plugin,id,version,optional}` for services. The named provider must already be active at that exact interface version unless optional. The host leaves enablement and trust choices to the user. Unloading a provider makes subsequent calls unavailable until it returns. Reject cycles at dispatch.
+The desktop catalog reads loose `*.retas-plugin.json` files and the single manifest inside each managed `<archive SHA-256>.star-plugin` directory. A library is a regular sibling file. The host validates its path and manifest on discovery. At activation the loader checks the manifest and code fingerprint again and loads a private copy of the verified bytes. IDs contain 1–128 ASCII letters, digits, dots, underscores or hyphens. Contribution IDs are unique within a plugin. The catalog uses `(plugin,id)` for lookup.
+
+A package `version` is a positive integer or one to three unsigned numeric components separated by dots. A contribution version is an independent positive integer, default 1. Each `requires` entry names a plugin and can narrow the selection with release ranges or a published service ID and exact service version. Required providers activate first. An unmet optional requirement leaves its consumer active, while calls to the incompatible service return `STAR_UNSUPPORTED`. The [manifest guide](../../sdk/settings.md) defines range endpoints, conflicts and display metadata.
 
 A `command` can set `requiresGrants` to a subset of its module's declared capabilities. The host requires that subset in addition to `commands` for discovery and execution. The same check applies to actions, service calls that delegate to a command and direct invocation. For example, a remote binding command can require file write permission even when its only editor request reads a document.
 
-Display all requested grants before enabling a module. An old settings entry containing only a module ID cannot grant ABI 2 access. Require explicit approval or a separately configured allowlist covering the entire current grant set, including on CLI activation and preference restore. Test a restored profile after adding a write grant.
+Before activation the desktop manager shows the requested mode and grants. Its local `pluginManager` record ties the approval to the folder selection, plugin ID, joint fingerprint of the normalized manifest and native code, full grant set and execution mode. A change to any of these requires approval. The automatic macOS folder follows the running bundle. An explicit folder selection uses its canonical path. Restoring a backup supplies the desired state, never execution authority. The CLI checks the explicit startup allowlist independently.
 
-Validate the whole catalog before replacing it. A failed scan leaves active modules intact. During enable the helper checks the selected manifest against the parent's definition. The parent remains authoritative for contributions and capability checks. Publish only after a successful handshake. Remove contributions on disable, rescan or detected disconnection. Reject management calls during activation. Activation identities separate late results from a newly loaded copy.
+A failed scan preserves live modules. A successful scan unloads them. The desktop manager reactivates approved entries in dependency order. The helper verifies the parent’s manifest, fingerprint, ABI and grants. The parent owns contribution registration and capability checks. Each activation has its own identity. Disable, rescan and detected disconnection withdraw its contributions. Management operations are rejected during activation.
+
+The installer locks the selected directory across verification, file staging, activation, profile publication and rollback. It holds the old modules until the replacement catalog can load. Before publishing the profile it checks the identity of every installed entry, including disabled packages. If a load or write fails, the host restores the catalog and attempts to move each original back in reverse order. If another writer occupies a rollback path, the host retains the staging directory and reports its location. The transaction covers the host's files and activations. It cannot undo arbitrary native code side effects or recover automatically from abrupt process termination.
 
 | Grants | Purpose |
 | --- | --- |
@@ -88,6 +92,12 @@ Validate the whole catalog before replacing it. A failed scan leaves active modu
 | `file.read`, `file.write` | Request named import or new export through the host. A path requires the corresponding grant. |
 
 A capability limits calls through STAR. Raw device, GPU, process and network access by a native library falls under its OS identity. Expose those facilities through owned adapters when the host can enforce their lifecycle. The public interface uses data packets for inputs and outputs.
+
+## Preferences
+
+The host reads a module's optional `settings` declaration during discovery. The [declaration and examples](../../sdk/settings.md) define the panel, section, typed field and UX objects. A declaring provider receives `params.settings:{version,values}` alongside `id,kind,input`. All values belong to that plugin. The editor owns the draft and validation, and publishes the snapshot after the user accepts it. Jobs and streams retain the opening snapshot. An additive button with `settingsPanel` opens the named local page.
+
+The private `settings.changed` subscription requires `ui` and `events`. The host dispatches it once when a live module's resolved snapshot changes, outside cut event replay and with zero editor grants. `system.describe` exposes supported control names and the snapshot limit. The C function tables are unchanged.
 
 ## Execution, services and jobs
 

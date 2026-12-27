@@ -412,6 +412,15 @@ struct Run {
         layout();
         require(badge.visible() && s().hit(center(s().bounds(21001))) == 21001, "compact version button lost its pin");
         image("home-narrow");
+        for (auto id : {21006, 21007, 21008})
+            require(s().hit(center(s().bounds(id))) == ui::Id(id), "short launcher hid a secondary action");
+        s().resize(480, 360);
+        layout();
+        ui::Event wheel{Input::Wheel, Device::Mouse};
+        wheel.position = center(s().bounds(Home::actions));
+        wheel.wheel = {0, -4};
+        s().dispatch(wheel);
+        require(s().hit(center(s().bounds(21008))) == 21008, "settings unreachable after scrolling a short window");
         s().resize(prior_view.w, prior_view.h);
         s().set_theme(prior_theme);
         layout();
@@ -5255,7 +5264,7 @@ struct Run {
                 require(a.command_ui.drag && !a.command_ui.drag->armed, "touch moved a command before the hold");
                 a.update_bar_controls(now + 430ms);
                 a.update_bar_controls(now + 514ms);
-                require(a.command_ui.drag && a.command_ui.drag->armed && a.command_ui.lift > 0,
+                require(a.command_ui.drag && a.command_ui.drag->armed && a.command_ui.drag->lift.value() > 0,
                         "hold did not lift the toolbar control");
                 image("command-lift");
             }
@@ -5354,6 +5363,18 @@ struct Run {
             require(std::ranges::any_of(a.command_ui.choices, [&](auto& entry) { return entry.category == i; }),
                     "missing command category");
         image("command-catalog");
+        auto wheel = [&](Id host, P delta, bool touchpad = false) {
+            ui::Event event{touchpad ? Input::Pan : Input::Wheel, touchpad ? Device::Trackpad : Device::Mouse};
+            event.position = center(s().bounds(host));
+            event.wheel = delta;
+            s().dispatch(event);
+        };
+        wheel(41124, {0, -1});
+        const auto offset = s().scroll_y(41124);
+        require(offset > 0, "wheel did not reach the command catalog");
+        wheel(41124, {0, 11}, true);
+        require(s().scroll_y(41124) == offset - 11 && contents() == original_main,
+                "trackpad did not scroll the catalog independently of the command bar");
         auto search_for = [&](std::string text) {
             s().set_text(41125, text);
             auto f = s().get(41125).on_event;
@@ -5441,12 +5462,6 @@ struct Run {
         a.panels.layout.bars.main = many;
         a.panels.layout.panels.at(view).scroll = 0;
         layout();
-        auto wheel = [&](Id host, P delta, bool touchpad = false) {
-            ui::Event event{touchpad ? Input::Pan : Input::Wheel, touchpad ? Device::Trackpad : Device::Mouse};
-            event.position = center(s().bounds(host));
-            event.wheel = delta;
-            s().dispatch(event);
-        };
         auto first = bar(main);
         require(first.limit > 0 && first.cells.size() == many.size() && !first.vertical && first.offset == 0,
                 "narrow command bar discarded actions");
@@ -6173,6 +6188,264 @@ struct Run {
         a.zoom = old_zoom;
         a.liquid = {};
         a.choose_layout(std::move(original));
+        layout();
+    }
+    void push_droplets() {
+        stage = "live droplet contacts, constrained neighbours and spring return";
+        const auto saved = a.panels.layout;
+        const auto reduce = a.preferences_.liquid.reduce_motion;
+        auto deck = StudioLayout::standard();
+        deck.liquid = true;
+        const auto first = deck.orb(Panel::Layers, {{.25f, .50f}, 34});
+        const auto second = deck.orb(Panel::Navigator, {{.50f, .50f}, 36});
+        const auto third = deck.orb(Panel::Wheel, {{.70f, .50f}, 32});
+        a.liquid = {};
+        a.choose_layout(std::move(deck));
+        a.preferences_.liquid.reduce_motion = false;
+        layout();
+        wait_for_drawings();
+        auto& free = a.liquid.free;
+        auto& homes = a.panels.layout.orbs;
+        auto& poses = a.liquid.poses;
+        auto anchor = [&](Id id) { return poses.at(id).anchor; };
+        auto dist = [](P x, P y) { return std::hypot(x.x - y.x, x.y - y.y); };
+        auto measure = [&] {
+            for (auto& [id, view] : a.liquid.handles) {
+                auto& shape = poses.at(id).contour;
+                require(s().bounds(view) == shape.bounds(), "hit bounds lagged moving surface");
+                for (auto& [other, _] : a.liquid.handles)
+                    if (other > id) {
+                        auto& peer = poses.at(other).contour;
+                        auto common = shape.bounds().clipped(peer.bounds());
+                        for (float y = common.y + .15f; y < common.y + common.h; y += .75f)
+                            for (float x = common.x + .15f; x < common.x + common.w; x += .75f)
+                                if (shape.depth({x, y}) > .025f && peer.depth({x, y}) > .025f)
+                                    throw std::runtime_error("intersecting droplets " + std::to_string(id) + "/" +
+                                                             std::to_string(other) + " during " + stage);
+                    }
+            }
+        };
+        const auto mid = anchor(second);
+        auto put_at = [&](Id id, P at) {
+            homes.at(id).relative = {(at.x - free.x) / free.w, (at.y - free.y) / free.h};
+        };
+        put_at(first, {mid.x - 125, mid.y});
+        put_at(third, {mid.x + 74, mid.y});
+        layout();
+        const auto rest = anchor(first), adjacent = anchor(third);
+        const auto initial = homes.at(second).relative;
+        const auto start = Clock::now();
+        pointer(Input::Down, Device::Mouse, rest);
+        require(a.liquid.contact && a.liquid.contact->view == first && !a.liquid.contact->resize,
+                "primary drag not captured");
+        for (unsigned i = 1; i <= 24; ++i) {
+            const P at{std::lerp(rest.x, mid.x, float(i) / 24), mid.y};
+            pointer(Input::Move, Device::Mouse, at);
+            a.update_liquid(start + std::chrono::milliseconds(i * 8));
+            require(dist(anchor(first), at) < .1f, "driver drifted from pointer");
+            measure();
+        }
+        const auto shifted = anchor(second);
+        require(shifted.x > mid.x + 38 && anchor(third).x > adjacent.x + 20 && homes.at(second).relative == initial,
+                "a chain did not yield without overwriting the saved home");
+        require(poses.at(first).squeeze.x > .04f && poses.at(second).squeeze.x < -.04f,
+                "contact faces did not compress during drag");
+        require(s().hit(shifted) == a.liquid.handles.at(second), "pushed neighbour lost its hit target");
+        image("droplets-pushed");
+        pointer(Input::Move, Device::Mouse, rest);
+        pointer(Input::Up, Device::Mouse, rest);
+        auto end = a.liquid.drop_tick;
+        a.update_liquid(end + 16ms);
+        measure();
+        require(dist(anchor(second), mid) > 4 && dist(anchor(second), mid) < dist(shifted, mid),
+                "neighbour did not spring home over time");
+        image("droplets-returning");
+        for (int i = 2; i < 60; ++i) {
+            a.update_liquid(end + std::chrono::milliseconds(i * 16));
+            measure();
+        }
+        require(dist(anchor(second), mid) < .05f && dist(anchor(third), adjacent) < .05f &&
+                    homes.at(second).relative == initial,
+                "collision left the saved layout displaced");
+        image("droplets-restored");
+        stage = "swept drag and cancel";
+        pointer(Input::Down, Device::Mouse, rest);
+        pointer(Input::Move, Device::Mouse, {mid.x + 175, mid.y});
+        measure();
+        require(dist(anchor(second), mid) > 20, "a fast crossing tunneled through the middle droplet");
+        s().cancel_capture();
+        layout();
+        a.update_liquid(a.liquid.drop_tick + 1s);
+        measure();
+        require(dist(anchor(first), rest) < .1f && dist(anchor(second), mid) < .1f,
+                "cancelling a crossing did not restore both homes");
+        stage = "delayed final fling frame";
+        put_at(first, {mid.x - 305, mid.y});
+        put_at(second, mid);
+        put_at(third, {mid.x, mid.y + 185});
+        layout();
+        const auto launch = anchor(first);
+        auto fling = [&](Input phase, int millis, float dx) {
+            ui::Event e{phase, Device::Mouse, 18};
+            e.button = 1;
+            e.position = {launch.x + dx, launch.y};
+            e.time_ns = std::uint64_t(millis) * 1000000;
+            s().dispatch(e);
+        };
+        fling(Input::Down, 1500, 0);
+        fling(Input::Move, 1540, 85);
+        fling(Input::Up, 1560, 130);
+        require(a.liquid.flights.contains(first), "missing flight on quick outward throw");
+        auto flight = a.liquid.flights.at(first);
+        layout();
+        auto arrival = flight.launch +
+                       std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(flight.seconds)) + 1ms;
+        a.update_liquid(arrival);
+        measure();
+        require(!a.liquid.flights.contains(first) && dist(anchor(second), mid) > 8,
+                "final flight frame skipped a neighbour");
+        a.update_liquid(arrival + 1s);
+        measure();
+        require(dist(anchor(second), mid) < .1f, "swept neighbour did not recover after a flight");
+        put_at(first, rest);
+        put_at(third, adjacent);
+        stage = "live size and reduced motion";
+        a.preferences_.liquid.reduce_motion = true;
+        put_at(first, {mid.x - 85, mid.y});
+        layout();
+        auto origin = anchor(first);
+        pointer(Input::Down, Device::Mouse, {origin.x + 33, origin.y});
+        require(a.liquid.contact && a.liquid.contact->resize, "rim did not capture resize");
+        pointer(Input::Move, Device::Mouse, {origin.x + 81, origin.y});
+        measure();
+        require(poses.at(first).radius > 75 && dist(anchor(second), mid) > 5,
+                "resized volume did not displace its neighbour");
+        s().cancel_capture();
+        layout();
+        measure();
+        require(dist(anchor(second), mid) < .1f, "reduced motion kept a stale collision offset");
+        stage = "flick a displaced neighbour";
+        homes.at(first).relative = initial;
+        a.liquid.driver = first;
+        layout();
+        measure();
+        auto neighbour = anchor(second);
+        require(dist(neighbour, mid) > 20, "overlap at rest did not displace the second control");
+        pointer(Input::Down, Device::Mouse, neighbour);
+        require(a.liquid.contact && a.liquid.contact->view == second, "displaced control could not be grabbed");
+        a.update_liquid(Clock::now());
+        measure();
+        require(dist(anchor(second), neighbour) < .1f, "grabbing the displaced control moved it under the pointer");
+        auto swipe = P{neighbour.x, neighbour.y + 34};
+        pointer(Input::Move, Device::Mouse, swipe);
+        pointer(Input::Up, Device::Mouse, swipe);
+        require(homes.at(second).relative == initial, "short action persisted the neighbour's temporary offset");
+        homes.at(second).open = false;
+        put_at(first, rest);
+        layout();
+        measure();
+        require(dist(anchor(second), mid) < .1f, "displaced neighbour could not return after a short action");
+        stage = "three collinear droplets compressed into a wall";
+        const auto edge = free.x + free.w;
+        for (auto id : {first, second, third})
+            homes.at(id).radius = 34;
+        put_at(first, {edge - 205, mid.y});
+        put_at(second, {edge - 108, mid.y});
+        put_at(third, {edge - 34, mid.y});
+        layout();
+        measure();
+        pointer(Input::Down, Device::Mouse, anchor(first));
+        pointer(Input::Move, Device::Mouse, {edge - 112, mid.y});
+        measure();
+        auto trapped = anchor(second);
+        for (unsigned n = 0; n < 4; ++n) {
+            a.update_liquid(Clock::now() + std::chrono::milliseconds(20 * n));
+            measure();
+            require(dist(anchor(second), trapped) < .15f, "a trapped neighbour switched sides while held");
+        }
+        image("droplets-crowded");
+        const auto quiet = a.liquid.drop_tick;
+        for (int i = 1; i <= 12; ++i)
+            a.update_liquid(quiet + std::chrono::milliseconds(i * 16));
+        require(a.liquid.settled_frames >= 4 && dist(anchor(second), trapped) < .15f,
+                "stationary contact never settled");
+        s().cancel_capture();
+        layout();
+        stage = "coincident anchors and wet rim";
+        for (auto id : {first, second, third})
+            put_at(id, mid);
+        layout();
+        measure();
+        require(dist(anchor(second), mid) > 5 || dist(anchor(third), mid) > 5, "coincident anchors stayed coincident");
+        for (auto id : {first, second, third})
+            homes.at(id).relative = {0, .53f};
+        a.liquid.fold_edges = false;
+        layout();
+        measure();
+        image("droplets-wall");
+        a.liquid.fold_edges = true;
+        a.view_pointer.reset();
+        layout();
+        a.update_liquid(Clock::now() + 1s);
+        measure();
+        for (auto id : {first, second, third})
+            require(poses.at(id).submerged > .95f, "collision pulled a tucked control off the wall");
+        stage = "satellites avoid a displaced neighbour";
+        auto fan = StudioLayout::standard();
+        fan.liquid = true;
+        auto light = fan.orb(Panel::LightTable, {{.25f, .5f}, 34});
+        auto neighbour_id = fan.orb(Panel::Layers, {{.25f, .5f}, 34});
+        a.liquid = {};
+        a.choose_layout(std::move(fan));
+        a.liquid.active = a.liquid.driver = light;
+        layout();
+        auto lamp = anchor(light);
+        P target{lamp.x + 4 * std::sqrt(8.f / 9), lamp.y - 4.f / 3};
+        put_at(neighbour_id, target);
+        layout();
+        measure();
+        require(s().hit(anchor(neighbour_id)) == a.liquid.handles.at(neighbour_id),
+                "satellite masked a displaced neighbour");
+        for (auto widget : a.liquid.satellites.at(light)) {
+            auto b = s().bounds(widget);
+            auto where = center(b);
+            auto p = anchor(neighbour_id);
+            require(dist(where, p) > b.w * .5f + drop_reach(poses.at(neighbour_id), {where.x - p.x, where.y - p.y}),
+                    "a satellite still overlapped its neighbour's contour");
+        }
+        image("droplets-satellites");
+        stage = "satellite arc reaches the last free screen column";
+        const auto prior = s().viewport();
+        s().resize(480, 360);
+        auto rim = StudioLayout::standard();
+        rim.liquid = true;
+        const auto front = rim.orb(Panel::LightTable, {{.49f, .50f}, 34});
+        const auto middle = rim.orb(Panel::Layers, {{.72f, .43f}, 50});
+        const auto wall = rim.orb(Panel::Wheel, {{1.f, .43f}, 34});
+        a.liquid = {};
+        a.choose_layout(std::move(rim));
+        a.liquid.active = a.liquid.driver = front;
+        layout();
+        put_at(front, {free.x + free.w * .5f - 5, free.y + free.h * .5f});
+        put_at(middle, {free.x + free.w * .5f + 97, free.y + free.h * .5f - 24});
+        put_at(wall, {free.x + free.w - 34, free.y + free.h * .5f - 24});
+        layout();
+        measure();
+        image("droplets-satellite-wall");
+        for (auto id : {front, middle, wall}) {
+            auto p = anchor(id);
+            require(s().hit(p) == a.liquid.handles.at(id), "edge-clamped satellite covered a droplet");
+            for (auto widget : a.liquid.satellites.at(front)) {
+                auto b = s().bounds(widget);
+                auto q = center(b);
+                require(dist(p, q) > b.w * .5f + drop_reach(poses.at(id), {q.x - p.x, q.y - p.y}),
+                        "clamped satellite overlapped a wet rim");
+            }
+        }
+        s().resize(prior.w, prior.h);
+        a.liquid = {};
+        a.preferences_.liquid.reduce_motion = reduce;
+        a.choose_layout(saved);
         layout();
     }
     void surface() {
@@ -10784,9 +11057,16 @@ struct Run {
                 if (c.updated_key == a.project.key(owner))
                     for (auto& part : c.updates) {
                         const auto r = part.area;
+                        // The renderer draws each update over the assembled
+                        // frame. A transparent sample retains the pixel below.
                         for (int y = 0; y < r.height; ++y)
-                            std::copy_n(part.image->rgba.data() + std::size_t(y) * r.width * 4, r.width * 4,
-                                        bytes.data() + 4 * (std::size_t(r.y + y) * w + r.x));
+                            for (int x = 0; x < r.width; ++x) {
+                                const auto src = part.image->rgba.data() + 4 * (std::size_t(y) * r.width + x);
+                                if (!src[3])
+                                    continue;
+                                require(src[3] == 255, "partial alpha in a replacement patch");
+                                std::copy_n(src, 4, bytes.data() + 4 * (std::size_t(r.y + y) * w + r.x + x));
+                            }
                     }
                 return bytes;
             };
@@ -20827,6 +21107,16 @@ struct Run {
             require(lens.point == old, "picker kept lagging after reentry");
             lens.track(old, false, t + 2s, true);
             require(!lens.gain && !lens.moving, "reduced motion left a pending lens");
+            lens.track(target, true, t + 3s, false);
+            lens.advance(t + 3040ms, false);
+            auto reversing = lens.gain;
+            lens.track(old, false, t + 3040ms, false);
+            require(!lens.advance(t + 3030ms, false) && lens.gain == reversing,
+                    "out-of-order picker tick advanced the animation");
+            lens.track(old, true, t + 3060ms, false);
+            lens.track(target, true, t + 3070ms, false);
+            lens.advance(t + 3570ms, false);
+            require(!lens.moving && lens.point == target && lens.gain == 1, "picker lost the last coalesced target");
         }
     }
     void scroll_satellites() {
@@ -23602,6 +23892,7 @@ struct Run {
         workspace_swipe();
         gesture_tests();
         surface();
+        push_droplets();
         bubbles();
         xsheet();
         input();
@@ -23970,6 +24261,7 @@ int main(int argc, char** argv) {
                     r.gesture_tests();
                     r.surface();
                     r.liquid_contacts();
+                    r.push_droplets();
                     r.picker_reentry();
                     r.bubbles();
                     r.scroll_satellites();

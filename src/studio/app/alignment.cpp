@@ -285,7 +285,7 @@ void App::apply_paper_alignment() {
 void App::alignment_settings(Box box) {
     constexpr Id body = 28840;
     const auto w = box.w - 54;
-    put({body, Dlg, Kind::Group, {22, 57, box.w - 31, box.h - 126}});
+    put({body, SettingsBody, Kind::Group, {22, 57, box.w - 31, box.h - 126}});
     const float label_width = std::min(178.f, w * .46f);
     auto field = [&](float y, const char* key) {
         label(dynamic_id++, body, {0, y, label_width - 6, 32}, tr(key), 13);
