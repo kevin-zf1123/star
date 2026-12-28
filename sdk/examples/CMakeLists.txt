@@ -16,9 +16,13 @@ file(GENERATE OUTPUT "$<TARGET_FILE_DIR:retas_sample_plugin>/pen-guide.retas-plu
 find_package(nlohmann_json 3.11 CONFIG QUIET)
 if(TARGET nlohmann_json::nlohmann_json)
   enable_language(CXX)
+  # CMake generates every manifest at configure time. Consumers that scan
+  # the shared directory need the library for every entry, even in targeted builds.
+  add_custom_target(star_sample_providers)
   function(star_example name)
     set(target "star_sample_${name}")
     add_library(${target} MODULE "${name}.cpp")
+    add_dependencies(star_sample_providers ${target})
     target_compile_features(${target} PRIVATE cxx_std_17)
     target_compile_definitions(${target} PRIVATE RETAS_PLUGIN_IMPLEMENTATION)
     target_link_libraries(${target} PRIVATE RetasSDK::Plugin nlohmann_json::nlohmann_json)

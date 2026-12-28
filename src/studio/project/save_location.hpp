@@ -8,6 +8,11 @@
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include <sys/mount.h>
 #elif defined(_WIN32)
+// Drive classification needs only the base Win32 API. Pulling in RPC also
+// defines "small", which collides with spiderUI's spacing member.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
