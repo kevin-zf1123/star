@@ -8,7 +8,7 @@ STAR 是以数位笔为主要输入的动画编辑器。原画和动画人员需
 
 C++23 前端管理工作区、命令绑定、视图 ID、分工用色和画稿模型。C++20 的 spiderUI 提供视觉角色、密度尺寸、输入分发、菜单几何、文字缓存、动效通道和 GPU 绘制。插件提供控件的名称、值域和回调。STAR 负责排布，控件与内置操作共用一条处理路径。
 
-使用 spiderUI 0.9 以及配套的 C++ 头文件和二进制库。[后端配置](../../cmake/Backends.cmake)接受已安装的 SDK 或本地源码目录。并行开发时可传入独立检出目录。按[构建指南](../../README.md#use-a-prebuilt-sdk)准备 SDL3、libpng、JPEG、WebP、nlohmann_json 和宿主着色器工具。
+使用 spiderUI 0.9.1 的窗口接口以及配套的 C++ 头文件和二进制库。[后端配置](../../cmake/Backends.cmake)接受已安装的 SDK 或本地源码目录。并行开发时可传入独立检出目录。按[构建指南](../../README.md#use-a-prebuilt-sdk)准备 SDL3、libpng、JPEG、WebP、nlohmann_json 和宿主着色器工具。
 
 ```sh
 cmake -S . -B build/design -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -18,7 +18,7 @@ cmake --build build/design --target RetasStudio retas_studio_workbench
 build/design/STAR --fresh-profile --demo
 ```
 
-[依赖构建脚本](../../tools/ci/dependencies.py)从环境变量读取 `STAR_SPIDERUI_SOURCE_DIR`。直接构建时，CMake 接受上例中的缓存变量，也能使用已安装的兼容包。使用仓库锁定的子模块时，构建器将源码复制到构建目录，再在副本上应用[设计与动效补丁](../../tools/ci/spiderui-design.patch)。源码分发包同时包含子模块和补丁，构建过程保留检出目录的原始内容。
+[依赖构建脚本](../../tools/ci/dependencies.py)从环境变量读取 `STAR_SPIDERUI_SOURCE_DIR`。直接构建时，CMake 接受上例中的缓存变量，也能使用已安装的兼容包。构建器把仓库锁定的子模块复制到构建目录，依次应用[设计与动效补丁](../../tools/ci/spiderui-design.patch)和[窗口与弹出菜单补丁](../../tools/ci/spiderui-window.patch)。指定 0.9.0 设计分支源码时只需第二份补丁。源码分发包包含两份补丁，构建器保留检出目录的原始内容。
 
 ## 工作区如何使用令牌
 
@@ -42,7 +42,9 @@ build/design/STAR --fresh-profile --demo
 | 状态栏宽度依次低于 940、650、465 | 依次让出扩展视图操作、缓存文字和内存显示的空间。宽度至少 318 时可用图标访问缓存。 |
 | 桌面任一方向不足 480 × 360，移动端不足 300 × 300 | 提示放大窗口，保留保存的分栏树。 |
 
-命令、下拉列表和提示使用各窗口的安全区。精简模式下玻璃边缘可以延伸到屏幕物理边界。操作控件保留内边距。拖动和转屏期间仍按当前布局和滚动位置判断命中。
+Windows 和其他由应用绘制标题栏的桌面平台把[一级菜单](../../src/studio/app/menu.cpp)放在标题栏左侧，每项使用独立的玻璃胶囊。窗口拖动区从菜单右侧开始，标题在剩余空间内居中，空间不足时显示省略号。macOS 使用系统菜单。移动平台和使用系统标题栏的桌面平台在安全区内单独排一行菜单。
+
+精简模式隐藏主窗口的标题、拖动区和窗口按钮。画稿向外延伸到这片区域，[CanvasFrame](../../src/studio/app/canvas.cpp) 保持纸张的位置和缩放，液滴接触边界跟随窗口四边。命令、下拉列表和提示使用各窗口的安全区。移动面板时，属于该面板的弹出菜单会关闭。快捷键下拉框打开后，背后的液滴仍可移动，下拉框保持打开。
 
 ## 交互和动效
 

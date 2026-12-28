@@ -155,6 +155,8 @@ void App::insert_film(const LightSlot& slot, ReferenceKey row, std::optional<Ref
         project.move_reference(row, *from, slot.scope, slot.gap, slot.above);
         if (checked_lights.erase({*from, row}))
             checked_lights.insert({slot.scope, row});
+        if (light_anchor == LightKey{*from, row})
+            light_anchor = LightKey{slot.scope, row};
     } else {
         row = project.reference(std::array{id}, slot.scope).front().key();
         forget_light_checks();

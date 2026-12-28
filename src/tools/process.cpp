@@ -371,6 +371,7 @@ ProcessSettings ProcessSettings::from(const ToolRecipe& item) {
     ProcessSettings s;
     s.input = item.input;
     s.output = item.output;
+    s.plane_light = item.output == Output::PickPlane;
     s.area = item.area;
     s.diameter = item.size;
     s.millimeters = 25.4 * item.size / 200;

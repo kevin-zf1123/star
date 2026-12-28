@@ -502,7 +502,9 @@ elseif(NOT APPLE)
   find_path(STUDIO_LCMS_INCLUDE lcms2.h)
   find_library(STUDIO_LCMS_LIBRARY NAMES lcms2 liblcms2)
   if(STUDIO_LCMS_INCLUDE AND STUDIO_LCMS_LIBRARY)
-    target_include_directories(retas_studio_frontend PRIVATE "${STUDIO_LCMS_INCLUDE}")
+    # An SDK prefix can also contain older UI headers. Prefer the selected
+    # spiderUI target when it is built from source.
+    target_include_directories(retas_studio_frontend SYSTEM PRIVATE "${STUDIO_LCMS_INCLUDE}")
     target_link_libraries(retas_studio_frontend PRIVATE "${STUDIO_LCMS_LIBRARY}")
     target_compile_definitions(retas_studio_frontend PRIVATE RETAS_USE_LCMS=1)
   endif()

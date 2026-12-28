@@ -402,7 +402,7 @@ void App::timeline_zoom_changed(Id view, std::size_t count) {
         if (total > 1 && slider && s.contains(slider) && s.captured() != slider)
             s.set_value(slider, 1 - std::log(double(count)) / std::log(double(total)));
     };
-    update(panels.control(view, 20740).value_or(0), panels.control(view, 20741).value_or(0));
+    update(panels.control(view, 20740).value_or(0), 0);
     if (timing_options && timing_view == view)
         update(20750, 20751);
 }
@@ -484,29 +484,33 @@ void App::timeline_controls(Id view, Id parent, Box b) {
         base + 2, parent, {b.x, b.y, 46, b.h}, tr("timeline.visible"), v.play_visible,
         [this, view] { play_visible_range(view, !panels.layout.panels.at(view).play_visible); }, true,
         tr("timeline.visible_tip"), view, Glyph::ReelSize);
-    if (b.w < 107)
+    // Precise span entry belongs in timeline settings. On the timeline
+    // itself the entire space after the playback switch controls zoom.
+    const bool edit_span = parent != PanelScroll && b.w >= 107;
+    if (edit_span) {
+        Widget field{base + 1, parent, Kind::TextField, {b.x + b.w - 47, b.y, 47, b.h}, 0, std::to_string(shown)};
+        field.tip = field.accessible_name = tr("timeline.span");
+        field.on_event = [this, view](auto& s, Id id, const auto& e) {
+            if (!(e.type == ui::Input::KeyDown && e.key == ui::Key::Return) && e.type != ui::Input::Blur)
+                return;
+            if (!s.contains(id) || !panels.layout.panels.contains(view))
+                return;
+            auto& panel = panels.layout.panels.at(view);
+            const auto text = s.get(id).text;
+            std::size_t count{};
+            auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), count);
+            if (err == std::errc{} && end == text.data() + text.size() && count) {
+                if (count != panel.shown)
+                    timeline_span(view, count);
+            } else
+                s.set_text(id, std::to_string(panel.shown));
+        };
+        put(field);
+    }
+    const float width = b.w - (edit_span ? 100.f : 49.f);
+    if (width < 41 || total == 1)
         return;
-    Widget field{base + 1, parent, Kind::TextField, {b.x + b.w - 47, b.y, 47, b.h}, 0, std::to_string(shown)};
-    field.tip = field.accessible_name = tr("timeline.span");
-    field.on_event = [this, view](auto& s, Id id, const auto& e) {
-        if (!(e.type == ui::Input::KeyDown && e.key == ui::Key::Return) && e.type != ui::Input::Blur)
-            return;
-        if (!s.contains(id) || !panels.layout.panels.contains(view))
-            return;
-        auto& panel = panels.layout.panels.at(view);
-        const auto text = s.get(id).text;
-        std::size_t count{};
-        auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), count);
-        if (err == std::errc{} && end == text.data() + text.size() && count) {
-            if (count != panel.shown)
-                timeline_span(view, count);
-        } else
-            s.set_text(id, std::to_string(panel.shown));
-    };
-    put(field);
-    if (b.w < 141 || total == 1)
-        return;
-    Widget scale{base, parent, Kind::Slider, {b.x + 49, b.y, b.w - 100, b.h}};
+    Widget scale{base, parent, Kind::Slider, {b.x + 49, b.y, width, b.h}};
     scale.tip = scale.accessible_name = tr("timeline.zoom");
     scale.value = 1 - std::log(double(shown)) / std::log(double(total));
     scale.on_event = [this, view, total](auto& s, Id id, const auto& e) {
@@ -1990,7 +1994,6 @@ void App::time_grid(Box b) {
                                 std::to_string(g.frame + 1) + tr("timeline.double_click_to_jump"));
                 }
                 redraw(Timeline);
-                redraw(20604);
                 rebuild = true;
             }
         }
@@ -2169,65 +2172,6 @@ void App::track_display(Id parent, Box b) {
         row = timeline_selection.begin()->first;
         exposure = timeline_selection.begin()->second;
     }
-    if (b.w >= 221 && preferences_.timeline_thumbnails) {
-        Widget preview{20604, parent, Kind::Canvas, {x, b.y, 40, b.h}};
-        preview.tip = tr(bank == ScoreBank::Derived ? "versions.thumbTip" : "pager.drag_thumbnail");
-        preview.accessible_name = preview.tip;
-        preview.on_event = [this, serial = project_serial, down = ui::Point{}, source = DrawingId{},
-                            moved = false](auto&, Id id, const ui::Event& e) mutable {
-            using enum ui::Input;
-            if (e.type == Cancel || e.type == Blur || serial != project_serial || motion || !project.sheet()) {
-                if (source)
-                    clear_film_drop();
-                source = 0;
-                moved = false;
-                return;
-            }
-            if (e.type == Down) {
-                auto cell = std::pair{timeline_row(), frame};
-                if (!xview.open && timeline_selection.size() == 1)
-                    cell = *timeline_selection.begin();
-                if (cell.first >= project.timeline_tracks() ||
-                    cell.second >= std::size_t(project.sheet()->data().general.frame_count))
-                    return;
-                down = e.position;
-                source = project.displayed(bank, cell.first, cell.second).value_or(0);
-                moved = false;
-            }
-            if (!source || (e.type != Move && e.type != Up))
-                return;
-            moved |= std::hypot(e.position.x - down.x, e.position.y - down.y) > ui::TapOptions{}.travel;
-            if (moved)
-                move_film(source, e, e.type == Up);
-            if (e.type == Up) {
-                if (!moved && bank == ScoreBank::Derived) {
-                    auto cell = !xview.open && timeline_selection.size() == 1 ? *timeline_selection.begin()
-                                                                              : TimelineCell{timeline_row(), frame};
-                    display_menu(id, e.position, cell.first, cell.second);
-                }
-                source = 0;
-                moved = false;
-            }
-        };
-        preview.paint = [this](auto& p, Box r) {
-            if (!project.sheet())
-                return;
-            std::pair<std::size_t, std::size_t> cell{timeline_row(), motion ? motion_frame : frame};
-            if (!motion && !xview.open && timeline_selection.size() == 1)
-                cell = *timeline_selection.begin();
-            if (cell.first >= project.timeline_tracks() ||
-                cell.second >= std::size_t(project.sheet()->data().general.frame_count))
-                return;
-            auto source = project.displayed(bank, cell.first, cell.second);
-            if (source) {
-                auto image = preview_hint(*source, appearance.crop_timeline);
-                if (image)
-                    p.image(fit(r.inset(1), image->width, image->height), image);
-            }
-        };
-        put(std::move(preview));
-        x += 44;
-    }
     const auto done = bank == ScoreBank::Derived && row < project.sheet()->data().derived_layers.size()
                           ? completion_at(row, exposure)
                           : nullptr;
@@ -2235,13 +2179,7 @@ void App::track_display(Id parent, Box b) {
         20600, parent, {x, b.y, 26, b.h}, Glyph::Check, tr("work.toggle_tip"), [this] { mark_complete(); },
         done && done->complete, !motion && bank == ScoreBank::Derived && !busy(), 15);
     x += 29;
-    const auto label_width = std::clamp(b.w - 62.f, 36.f, 49.f);
-    glass_toggle(
-        20601, parent, {x, b.y, label_width, b.h}, tr(all ? "track.all" : "track.solo"), all,
-        [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, !motion,
-        tr(both_banks ? "mix.combinedHint" : "track.edit"), 0, all ? Glyph::Layers : Glyph::File);
-    x += label_width + 5;
-    const bool room = b.w >= 172;
+    const bool room = b.w >= 137;
     const auto edge = b.x + b.w - (room ? 79 : 29);
     if (room)
         timeline_background_button(parent, {edge + 31, b.y, 48, b.h});
@@ -2385,7 +2323,7 @@ void App::timeline(Box b) {
         return;
     // Reserve space for scope before adding navigation and the readouts.
     // A narrow vertical timeline can use its height for a full zoom row.
-    const bool inline_controls = !portrait && b.w >= 845;
+    const bool inline_controls = !portrait && b.w >= 745;
     // Two header rows, bottom padding, a ruler, a scrubber and room for a thumbnail.
     constexpr float two_rows = 60 + 4 + 20 + 13 + 20;
     const auto& footage = project.media().tracks();
@@ -2404,12 +2342,12 @@ void App::timeline(Box b) {
     const float button_left = media ? b.w - 116 : add ? b.w - 87 : settings;
     const bool stage_button = row_width >= 460;
     const float left_limit = button_left - (track_controls ? 29.f : 0.f) - (stage_button ? 30.f : 0.f);
-    const auto navigation = footage.empty() ? 169 : 169 + 136;
-    const float short_width = left_limit >= navigation + 174 ? 170 : left_limit >= navigation + 112 ? 108 : 48;
+    const auto navigation = footage.empty() ? 169 : 169 + 84;
+    const float short_width = left_limit >= navigation + 143 ? 139 : left_limit >= navigation + 102 ? 98 : 48;
     const float scope_left = short_controls ? std::max(33.f, left_limit - short_width - 4) : left_limit;
     const bool direct_preview = short_controls && scope_left >= 65;
-    const bool direct_toggles = direct_preview && scope_left >= 221 && !footage.empty();
-    const float available = inline_controls ? b.w - 596 : scope_left - (direct_toggles ? 136 : direct_preview ? 32 : 3);
+    const bool direct_background = direct_preview && scope_left >= 169 && !footage.empty();
+    const float available = inline_controls ? b.w - 496 : scope_left - (direct_background ? 84 : direct_preview ? 32 : 3);
     // The same fixed-width switch is used in horizontal and vertical strips.
     const float mode_width = available >= 117 ? 84.f : available >= 80 ? std::min(55.f, available - 33) : 0.f;
     const float header_end = available - mode_width;
@@ -2512,16 +2450,10 @@ void App::timeline(Box b) {
     const auto scope_width = separate ? b.w - 10 : b.w >= 395 ? 172.f : 48.f;
     if (direct_preview)
         track_preview_button(PanelScroll, {scope_left - 31, 0, 28, 29});
-    if (direct_toggles) {
-        const bool all = preferences_.all_tracks;
-        glass_toggle(
-            20601, PanelScroll, {scope_left - 134, 1, 49, 27}, tr(all ? "track.all" : "track.solo"), all,
-            [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, !motion,
-            tr(both_banks ? "mix.combinedHint" : "track.edit"), 0, all ? Glyph::Layers : Glyph::File);
+    if (direct_background)
         timeline_background_button(PanelScroll, {scope_left - 82, 1, 48, 27});
-    }
     if (inline_controls)
-        track_display(PanelScroll, {b.w - 414, 1, 233, 27});
+        track_display(PanelScroll, {b.w - 345, 1, 164, 27});
     else if (stacked)
         track_display(PanelScroll, {5, 32, b.w - 10, 26});
     else if (second_row && !separate)
@@ -2553,7 +2485,7 @@ void App::timeline(Box b) {
                                    : Box{x, b.h - 17, 55, 13};
     paper_controls(row, full_paper_row);
     if (inline_controls)
-        timeline_controls(view, PanelScroll, {b.w - 590, 1, 170, 27});
+        timeline_controls(view, PanelScroll, {b.w - 490, 1, 139, 27});
     else if (short_controls)
         timeline_controls(view, PanelScroll, {scope_left, 1, short_width, 27});
     else

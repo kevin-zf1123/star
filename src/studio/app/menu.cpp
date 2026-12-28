@@ -421,13 +421,64 @@ void App::command_menu(ui::Id id, std::vector<ui::MenuItem> items) {
         }
     });
 }
-void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
-    auto x = safe.x + 5;
-    const float width = std::min(99.f, (safe.w - 10) / std::max<std::size_t>(1, groups.size()));
+namespace {
+constexpr float menu_gap = 4;
+float caption_width(const ui::MenuItem& group) {
+    return std::max(22.f, ui::design::label_width(group.title));
+}
+float menu_span(const std::vector<ui::MenuItem>& groups) {
+    float width = menu_gap;
+    for (const auto& group : groups)
+        width += caption_width(group) + 22 + menu_gap;
+    return width;
+}
+}  // namespace
+float App::menu_width() {
+    if (command_ui.menus.empty())
+        command_ui.menus = menu_contents();
+    return menu_span(command_ui.menus);
+}
+void App::menu_bar(ui::Rect bar, std::vector<ui::MenuItem> groups) {
+    if (bar.empty() || groups.empty())
+        return;
+    const auto desired = menu_span(groups);
+    const float count = float(groups.size());
+    const float gap = desired <= bar.w ? menu_gap : 2.f;
+    float labels = desired - 22 * count - menu_gap * (count + 1);
+    const float available = std::max(1.f, bar.w - gap * (count + 1));
+    const bool narrow = labels * ui::design::type.micro.size / ui::design::type.body.size + 10 * count > available;
+    auto caption = [&](const ui::MenuItem& group) {
+        if (narrow && group.title == tr("workspace.timing_sheet"))
+            return tr("xsheet.title");
+        if (narrow && group.title == tr("key_manager.drawing"))
+            return tr("reference.drawing");
+        return group.title;
+    };
+    auto measure = [&](const ui::MenuItem& group) { return std::max(22.f, ui::design::label_width(caption(group))); };
+    if (narrow) {
+        labels = 0;
+        for (const auto& group : groups)
+            labels += measure(group);
+    }
+    const float padding = std::clamp((available - labels) / count, 10.f, 22.f);
+    const float scale = std::clamp((available - padding * count) / labels, .1f, 1.f);
+    const float font = std::max(10.f, ui::design::type.body.size * scale);
+    auto x = bar.x + gap;
     for (auto& group : groups) {
+        const float width = measure(group) * scale + padding;
+        const ui::Rect box{x, bar.y, width, bar.h};
+        ui::Widget capsule{dynamic_id++, 0, ui::Kind::Canvas, box, 12};
+        capsule.hit_test = [](auto, auto) { return false; };
+        capsule.paint = [this](auto& p, ui::Rect b) { p.capsule(b, ui::palette(scene().theme()).panel); };
+        put(std::move(capsule));
         const auto id = dynamic_id++;
-        ui::Widget w{id, 0, ui::Kind::Button, {x, safe.y + 1, width - 2, 27}, 13, group.title};
+        ui::Widget w{id, 0, ui::Kind::Button, box, 13, caption(group)};
         w.plain = true;
+        w.radius = bar.h * .5f;
+        w.font_size = font;
+        w.accessible_name = group.title;
+        if (w.text != group.title || width < caption_width(group) + 6)
+            w.tip = group.title;
         w.enabled = group.enabled;
         w.monochrome_ink = true;
         w.on_event = [this, items = std::move(group.children)](auto&, ui::Id id, const ui::Event& event) {
@@ -435,7 +486,7 @@ void App::menu_bar(ui::Rect safe, std::vector<ui::MenuItem> groups) {
                 command_menu(id, items);
         };
         put(std::move(w));
-        x += width;
+        x += width + gap;
     }
 }
 bool App::home_command(std::string_view name) const {

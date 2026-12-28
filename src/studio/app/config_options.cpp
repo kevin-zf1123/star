@@ -1,4 +1,5 @@
 #include "config_comparison.hpp"
+#include "plane_pick.hpp"
 #include <algorithm>
 #include <cstdio>
 
@@ -74,6 +75,17 @@ const std::map<std::string_view, std::string_view> titles{{"language", "locale.t
                                                           {"directory", "cache.location"},
                                                           {"allTracks", "cache.all_tracks"},
                                                           {"onionExtraLimit", "onion.limit"},
+                                                          {"hoverPicker", "hover.title"},
+                                                          {"targetLayers", "pickPlane.scope"},
+                                                          {"nearest", "pickPlane.mode"},
+                                                          {"planeLight", "pickPlane.light"},
+                                                          {"omitSelf", "studioTools.omitSelf"},
+                                                          {"diameter", "studioTools.radius"},
+                                                          {"omitDraft", "studioTools.omitDraft"},
+                                                          {"omitLocked", "studioTools.omitLocked"},
+                                                          {"omitText", "studioTools.omitText"},
+                                                          {"omitPaper", "studioTools.omitPaper"},
+                                                          {"omitBalloons", "studioTools.omitBalloon"},
                                                           {"onionSteps", "key_manager.adjacent_exposures"},
                                                           {"showOtherTracks", "track.all"},
                                                           {"otherTrackOpacity", "backup.track_opacity"},
@@ -203,6 +215,12 @@ std::string describe(const std::string& path, const Json& value) {
         return tr(anchor_names[value.get<unsigned>()]);
     if (path == "/light")
         return tr(value.get<bool>() ? "dialogs.light" : "dialogs.dark");
+    if (path == "/hoverPicker/targetLayers" && value.is_number_integer() && value >= 0 && value <= 5)
+        return plane_pick::scopes().at(value.get<unsigned>());
+    if (path == "/hoverPicker/nearest" && value.is_boolean())
+        return plane_pick::modes().at(value.get<bool>());
+    if (path == "/hoverPicker/diameter" && value.is_number_integer())
+        return value.dump() + " px";
     if (path == "/vertical")
         return tr(value.get<bool>() ? "dialogs.vertical" : "dialogs.horizontal");
     if (path == "/canvasAntialias")

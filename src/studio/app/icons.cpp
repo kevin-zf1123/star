@@ -820,12 +820,10 @@ struct Icon : symbols::Ink {
             edge({8, 3}, {8, 21});
             break;
         case Film:
-            // Animation cel with the two slots and round centre hole of a
-            // registration bar. Keep the rest of the sheet unobstructed.
-            rect(1.8f, 4, 20.4f, 16, 1.55f);
-            edge({5, 7.8f}, {7.6f, 7.8f}, 1.9f);
-            dot(12, 7.8f, 2.35f);
-            edge({16.4f, 7.8f}, {19, 7.8f}, 1.9f);
+            // Three offset cels. Leave the occluded edges out at small sizes.
+            line({{2, 12}, {2, 4}, {3, 3}, {14, 3}});
+            line({{6, 16}, {6, 8}, {7, 7}, {18, 7}});
+            rect(10, 11, 12, 10, 1.5f);
             break;
         case Bulb:
             arc(12, 9, 7, -225, 45);
@@ -908,6 +906,11 @@ struct Icon : symbols::Ink {
             arc(12, 12, 8, 213, 505);
             line({{5, 3}, {5, 8}, {10, 8}});
             rect(9, 9, 6, 6, 1);
+            break;
+        case Multiply:
+            arc(12, 12, 9.5f);
+            edge({8.5f, 8.5f}, {15.5f, 15.5f}, 2);
+            edge({15.5f, 8.5f}, {8.5f, 15.5f}, 2);
             break;
         case Close:
             edge({6, 6}, {18, 18}, 2);

@@ -12,7 +12,7 @@ class LayerRows : public std::enable_shared_from_this<LayerRows> {
         Id widget{};
         float top{}, bottom{};
         std::uint64_t layer{}, plane{}, group{};
-        bool enabled{}, primary{}, current_plane{};
+        bool enabled{}, primary{}, current_owner{};
         auto key() const { return std::array{layer, plane, group}; }
     };
     struct Sweep {
@@ -85,11 +85,17 @@ class LayerRows : public std::enable_shared_from_this<LayerRows> {
         if (group)
             c.groups.insert(group);
         else if (auto* active = d.active_plane()) {
-            const auto uid = d.layers.at(d.current_layer).common.runtime_identity;
+            const auto& layer = d.layers.at(d.current_layer);
+            const auto uid = layer.common.runtime_identity;
             const bool extra = !c.groups.empty() ||
                                std::ranges::any_of(c.layers, [uid](auto id) { return id != uid; }) ||
                                std::ranges::any_of(c.planes, [uid](auto pair) { return pair.first != uid; });
-            if (std::ranges::any_of(c.planes, [uid](auto pair) { return pair.first == uid; })) {
+            // An explicit owner check includes every plane even when no other
+            // layer is marked. Other checks only imply the plane under the brush.
+            if (brush_on_plane(layer) && c.layers.contains(uid)) {
+                std::erase_if(c.planes, [uid](auto pair) { return pair.first == uid; });
+            } else if ((brush_on_plane(layer) && extra) ||
+                       std::ranges::any_of(c.planes, [uid](auto pair) { return pair.first == uid; })) {
                 c.planes.emplace(uid, active->common.runtime_identity);
                 if (!extra && c.planes.size() == 1)
                     c.planes.clear();
@@ -191,6 +197,11 @@ class LayerRows : public std::enable_shared_from_this<LayerRows> {
 public:
     LayerRows(App& a, Id v, Id list, std::function<bool()> guard)
         : app(a), view(v), port(list), ready(std::move(guard)) {}
+    bool brush_on_plane(const Layer& layer) const {
+        return layer.planes.size() > 1 && layer.current_plane >= 0 &&
+               std::size_t(layer.current_plane) < layer.planes.size() &&
+               app.mask_target != layer.common.runtime_identity;
+    }
     void finish_column(float h, float x, float width) {
         content = h;
         if (rows.empty())
@@ -217,10 +228,10 @@ public:
         app.put(std::move(strip));
     }
     std::size_t add(ui::Rect box, bool enabled, std::uint64_t layer, std::uint64_t plane, std::uint64_t group,
-                    bool primary, bool current_plane = false) {
+                    bool primary, bool current_owner = false) {
         const auto index = rows.size();
         auto& row = rows.emplace_back(app.dynamic_id++, box.y, box.y + box.h, layer, plane, group, enabled, primary,
-                                      current_plane);
+                                      current_owner);
         ui::Widget button{row.widget, 27201, ui::Kind::Button, box};
         button.plain = true;
         button.radius = box.w * .5f;
@@ -262,9 +273,10 @@ public:
         auto& anchor = app.panels.layout.panels.at(view).check_anchor;
         if (range) {
             auto base = std::ranges::find(rows, anchor, &Row::key);
+            if (base == rows.end() && !rows.at(index).plane)
+                base = std::ranges::find(rows, true, &Row::current_owner);
             if (base == rows.end())
-                base = rows.at(index).plane ? std::ranges::find(rows, true, &Row::current_plane)
-                                            : std::ranges::find(rows, true, &Row::primary);
+                base = std::ranges::find(rows, true, &Row::primary);
             const auto first = base == rows.end() ? index : std::size_t(base - rows.begin());
             paint_range(first, index, true, !add);
         } else {

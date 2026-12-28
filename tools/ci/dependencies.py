@@ -60,18 +60,19 @@ def fetch(name, directory):
     return destination
 
 
-def studio_ui(directory):
+def studio_ui(directory, source=UI):
     """Prepare the UI sources without changing a checked-out submodule."""
     def ready(root):
         return all((root / "include/spiderui" / name).is_file() for name in ("design.hpp", "motion.hpp"))
 
-    if ready(UI):
-        return UI
-    if os.getenv("STAR_SPIDERUI_SOURCE_DIR"):
+    design = ready(source)
+    if design and "title_menu(" in (source / "include/spiderui/window.hpp").read_text(encoding="utf-8"):
+        return source
+    if not design and source != ROOT / "external/spiderUI":
         raise ValueError("STAR_SPIDERUI_SOURCE_DIR needs a spiderUI 0.9 checkout")
-    if not (UI / "CMakeLists.txt").is_file():
+    if not (source / "CMakeLists.txt").is_file():
         raise ValueError("Initialize external/spiderUI or select a spiderUI 0.9 checkout")
-    patch = Path(__file__).with_name("spiderui-design.patch").resolve()
+    patches = ["spiderui-window.patch"] if design else ["spiderui-design.patch", "spiderui-window.patch"]
     directory = directory.resolve()
     directory.mkdir(exist_ok=True, parents=True)
     target = directory / "spiderUI-design"
@@ -79,9 +80,11 @@ def studio_ui(directory):
     # complete UI rebuild on every reconfigure. This also works in source ZIPs.
     with tempfile.TemporaryDirectory(dir=directory) as temporary:
         tree = Path(temporary) / "ui"
-        shutil.copytree(UI, tree, ignore=shutil.ignore_patterns(".git", "build", "build-*", ".DS_Store"))
-        subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=tree, check=True,
-                       env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
+        shutil.copytree(source, tree, ignore=shutil.ignore_patterns(".git", "build", "build-*", ".DS_Store"))
+        for name in patches:
+            patch = Path(__file__).with_name(name).resolve()
+            subprocess.run(["git", "apply", "--no-index", str(patch)], cwd=tree, check=True,
+                           env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
         if not ready(tree):
             raise ValueError("Incomplete spiderUI 0.9 sources")
         for file in tree.rglob("*"):
@@ -302,6 +305,7 @@ class SDK:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--spiderui-source":
-        raise SystemExit("usage: dependencies.py --spiderui-source BUILD_DIRECTORY")
-    print(studio_ui(Path(sys.argv[2])).as_posix())
+    if len(sys.argv) not in (3, 4) or sys.argv[1] != "--spiderui-source":
+        raise SystemExit("usage: dependencies.py --spiderui-source BUILD_DIRECTORY [SOURCE_DIRECTORY]")
+    source = Path(sys.argv[3]).expanduser().resolve() if len(sys.argv) == 4 and sys.argv[3] else UI
+    print(studio_ui(Path(sys.argv[2]), source).as_posix())

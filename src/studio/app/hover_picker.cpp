@@ -1,5 +1,7 @@
+#include "../../tools/layer_reference.hpp"
 #include "../../tools/vector/vector_sweep.hpp"
 #include "app.hpp"
+#include "plane_pick.hpp"
 #include "../../tools/process_geometry.hpp"
 #include <algorithm>
 #include <chrono>
@@ -8,8 +10,8 @@
 #include <cstring>
 
 // Original matching and vote rules by Richard, retas-patches 1.1.3.
-// Only the platform-independent algorithms are shared. The source of a
-// sample is STAR's composed canvas, including live updates and references.
+// Keep directional trace matching on the drawing. Registered sheets are
+// sampled before their display tint, blend and opacity are applied.
 #define PLANE_SELECTION_SKIP_LEGACY_MATCH
 #include "../extensions/hover_picker/gesture_match.h"
 #include "../extensions/hover_picker/stroke_match.h"
@@ -46,6 +48,55 @@ unsigned sample(const ui::Picture& picture, int x, int y) {
     const auto* p = picture->rgba.data() + 4 * (std::size_t(y) * picture->width + x);
     return p[3] ? (unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | p[2] : UINT32_MAX;
 }
+// Projected shots can use a perspective camera, for which the ordinary
+// affine paper transform alone cannot map a screen point to the editing cel.
+struct SampleSpace {
+    const App& app;
+    std::optional<Homography> from_stage;
+    explicit SampleSpace(const App& host) : app(host) {
+        if (app.projected_canvas)
+            from_stage = app.projected_canvas->active.placement().inverse();
+    }
+    std::optional<ToolPoint> map(ui::Point point, bool clip = true) const {
+        const auto& base = app.project.active().document->data.base;
+        ToolPoint result{};
+        if (from_stage) {
+            const auto& shot = *app.projected_canvas;
+            const auto& paper = shot.view.paper;
+            const auto local = shot.view.transform.unmap(point);
+            if (paper.empty() || (clip && !paper.contains(local)))
+                return {};
+            const double unit = shot.space.width / double(paper.w);
+            auto p = from_stage->project({(local.x - paper.x) * unit, (local.y - paper.y) * unit});
+            if (!p)
+                return {};
+            result = {p->x, p->y};
+        } else {
+            const auto& paper = app.paper;
+            if (paper.empty())
+                return {};
+            const auto local = app.paper_transform.unmap(point);
+            result = {(local.x - paper.x) * base.width() / double(paper.w),
+                      (local.y - paper.y) * base.height() / double(paper.h)};
+        }
+        if (clip && !(result.x >= 0 && result.y >= 0 && result.x < base.width() && result.y < base.height()))
+            return {};
+        return result;
+    }
+    // The hover target is specified in screen points. A magnified paper
+    // pixel may fill the entire probe. Keep it as one exact texel in that case.
+    void footprint(ui::Point tip, ToolPoint& at, ProcessSettings& p) const {
+        const auto across = map({tip.x + 1, tip.y}, false);
+        const auto down = map({tip.x, tip.y + 1}, false);
+        if (across && down) {
+            auto dx = std::hypot(across->x - at.x, across->y - at.y);
+            auto dy = std::hypot(down->x - at.x, down->y - at.y);
+            p.diameter = std::clamp(p.diameter * std::max(dx, dy), 1., 2048.);
+        }
+        if (p.diameter == 1 && p.input == Form::Point)
+            at = {std::floor(at.x) + .5, std::floor(at.y) + .5};
+    }
+};
 }  // namespace picker
 
 struct App::HoverPicker {
@@ -58,12 +109,28 @@ struct App::HoverPicker {
     ui::Point at;
     ui::Rect panel;
     std::array<unsigned, PLANE_COUNT> colors{};
-    std::array<std::size_t, PLANE_COUNT> planes{};
+    ProcessSettings options;
+    plane_pick::Query query;
+    std::size_t first{};
     bool shown{}, fill{}, press{};
     int confirmed{-1}, clicked_row{-1};
     picker::Selection selection{};
     picker::TracePath path{};
     float row{27};
+    int page(std::size_t index) {
+        const auto start = index / PLANE_COUNT * PLANE_COUNT;
+        if (first != start || !active) {
+            first = start;
+            active = 0;
+            for (std::size_t n = 0; n < PLANE_COUNT && first + n < query.targets.size(); ++n) {
+                colors[n] = query.targets[first + n].rgb;
+                active |= 1u << n;
+            }
+            path = {};
+            picker::open_selection(&selection, -1);
+        }
+        return int(index - first);
+    }
     int swatch() const {
         if (!shown || !panel.contains(at))
             return -1;
@@ -79,23 +146,45 @@ struct App::HoverPicker {
                : picker::trace_display_candidate(&selection) == selection.locked_line ? selection.locked_line
                                                                                       : -1;
     }
-    int probe(App& app, int dx, int dy, bool& strong) const {
+    int probe(App& app, int dx, int dy, bool& strong) {
         using namespace picker;
-        const auto& d = app.project.active().document->data;
-        auto& cache = app.cache.at(key.id);
+        const SampleSpace space(app);
+        auto point = space.map(at);
+        if (!point)
+            return -1;
+        const auto drawing = app.cache.find(key.id);
+        // Live stroke tiles are display composites. They can still contain
+        // a reference in its previous position while a full render is queued.
+        // Rebuild the hit test from actual planes during that interval.
+        const bool pending = drawing == app.cache.end() || drawing->second.key != key ||
+                             !drawing->second.updates.empty();
+        const bool scoped = !fill && (pending || plane_pick::exact_probe(options));
+        if (scoped || options.plane_light) {
+            auto effective = options;
+            space.footprint(at, *point, effective);
+            const auto mode = scoped ? plane_pick::Query::Hover : plane_pick::Query::LightOnly;
+            if (auto hit = query.match(app, std::span{&*point, 1}, effective, mode)) {
+                strong = true;
+                return page(*hit);
+            }
+            if (scoped)
+                return -1;
+        }
+        if (drawing == app.cache.end())
+            return -1;
+        const auto& cache = drawing->second;
         auto pixel = [&](int u, int v) {
-            auto atLocal = app.paper_transform.unmap({at.x + u, at.y + v});
-            if (!app.paper.contains(atLocal))
+            const auto position = space.map({at.x + u, at.y + v});
+            if (!position)
                 return UINT32_MAX;
-            int x = int((atLocal.x - app.paper.x) * d.base.width() / app.paper.w);
-            int y = int((atLocal.y - app.paper.y) * d.base.height() / app.paper.h);
+            const int x = int(position->x), y = int(position->y);
             if (cache.updated_key == key)
                 for (auto it = cache.updates.rbegin(); it != cache.updates.rend(); ++it) {
                     auto c = sample(it->image, x - it->area.x, y - it->area.y);
                     if (c != UINT32_MAX)
                         return c;
                 }
-            return sample(app.assembled, x, y);
+            return sample(cache.picture, x, y);
         };
         std::array<picker::Sample, RescueCapacity> samples{};
         int count = 0;
@@ -201,8 +290,10 @@ bool App::sweep_color(const ui::Event& e) {
         return true;
     }
     const auto& owner = d.layers[d.current_layer];
-    if (owner.opaque || owner.common.flags[0] || !owner.common.flags[1] || !owner.common.opacity ||
-        !owner.appearance.visible()) {
+    auto pick = plane_pick::popup(preferences_.hover);
+    pick.omit_locked = true;
+    if (!pick.all_layers && (owner.opaque || excluded_reference(owner, pick) || !owner.common.flags[1] ||
+                             !owner.common.opacity || !owner.appearance.visible())) {
         if (e.type == Up) {
             finish();
             message(tr("pager.no_match"));
@@ -221,19 +312,45 @@ bool App::sweep_color(const ui::Event& e) {
     if (owner.family == 0x10040000 && !paper.empty()) {
         scan.last = e.position;
         if (e.type == Up) {
-            const auto pt = paper_transform.unmap(e.position);
+            const picker::SampleSpace space(*this);
+            auto pt = space.map(e.position);
             finish();
-            ProcessSettings pick;
-            pick.input = Form::Point;
-            pick.diameter = 3;
-            pick_planes(
-                ToolPath{{(pt.x - paper.x) * d.base.width() / paper.w, (pt.y - paper.y) * d.base.height() / paper.h}},
-                pick);
+            if (pt) {
+                space.footprint(e.position, *pt, pick);
+                pick_planes(std::span{&*pt, 1}, pick);
+            }
         }
         return true;
     }
+    bool sampled = false;
+    const bool scoped = plane_pick::exact_probe(pick);
+    if (!paper.empty() && (scoped || (pick.plane_light && !light_hidden && project.has_light_tables()))) {
+        pick.input = Form::Line;
+        const picker::SampleSpace space(*this);
+        const auto start = space.map(scan.last, false);
+        auto end = space.map(e.position, false);
+        if (!start || !end) {
+            finish();
+            return true;
+        }
+        space.footprint(e.position, *end, pick);
+        const std::array path{*start, *end};
+        if (!scan.query) {
+            scan.query = std::make_shared<plane_pick::Query>();
+            scan.query->collect(*this, pick, true);
+        }
+        auto& query = *scan.query;
+        auto mode = scoped ? plane_pick::Query::Hover : plane_pick::Query::LightOnly;
+        if (auto match = query.match(*this, path, pick, mode)) {
+            const auto& target = query.targets[*match];
+            scan.layer = target.owner;
+            scan.plane = target.child;
+            scan.tint = target.rgb;
+            sampled = true;
+        }
+    }
     auto it = cache.find(id);
-    if (it != cache.end() && it->second.picture && !paper.empty()) {
+    if (!sampled && !scoped && it != cache.end() && it->second.picture && !paper.empty()) {
         auto& c = it->second;
         auto from = paper_transform.unmap(scan.last), to = paper_transform.unmap(e.position);
         auto dx = (to.x - from.x) * d.base.width() / paper.w, dy = (to.y - from.y) * d.base.height() / paper.h;
@@ -340,11 +457,14 @@ bool App::sweep_color(const ui::Event& e) {
     scene().invalidate(Canvas);
     if (e.type == Up) {
         const auto selected = scan.plane;
+        const auto layer = scan.layer.value_or(d.current_layer);
         finish();
         if (selected) {
-            if (owner.current_plane != int(*selected))
-                project.select_plane(d.current_layer, *selected);
-            message(tr("pager.picked") + " " + std::to_string(owner.planes.size() - *selected));
+            if (layer != std::size_t(d.current_layer) || owner.current_plane != int(*selected)) {
+                project.select_plane(layer, *selected);
+                resolve_tool();
+            }
+            message(tr("pager.picked") + " " + std::to_string(d.layers.at(layer).planes.size() - *selected));
             refresh();
         } else
             message(tr("pager.no_match"));
@@ -352,9 +472,9 @@ bool App::sweep_color(const ui::Event& e) {
     return true;
 }
 bool App::begin_hover(const ui::Event& e) {
-    if (hover_picker || !project.active_id() || project.blank() || !cursor || point_path || xview.open || motion ||
+    if (hover_picker || !project.editable() || !cursor || point_path || xview.open || motion ||
         !scene().contains(Canvas) || !scene().bounds(Canvas).contains(*cursor) ||
-        !paper.contains(paper_transform.unmap(*cursor)))
+        !picker::SampleSpace(*this).map(*cursor))
         return false;
     auto& data = project.active().document->data;
     auto* p = data.active_plane();
@@ -363,6 +483,7 @@ bool App::begin_hover(const ui::Event& e) {
     auto& layer = data.layers.at(data.current_layer);
     auto state = std::make_shared<HoverPicker>();
     auto& h = *state;
+    h.options = plane_pick::popup(preferences_.hover);
     h.fill = layer.family == 0x10040000;
     int selected = -1;
     if (h.fill) {
@@ -382,24 +503,22 @@ bool App::begin_hover(const ui::Event& e) {
             add(c);
         for (int i = 0; i < PLANE_COUNT; ++i) {
             h.colors[i] = swatches.at(i);
+            h.query.targets.push_back({0, 0, h.colors[i], true});
             if (h.colors[i] == ink_colors[ink_index])
                 selected = i;
             h.active |= 1u << i;
         }
-    } else if (layer.family == 0x22100000 || layer.family == 0x24400000 || layer.family == 0x12000200 ||
-               layer.family == 0x14002000) {
-        for (std::size_t n = 0; n < PLANE_COUNT && n < layer.planes.size(); ++n) {
-            auto i = layer.planes.size() - 1 - n;
-            const auto& child = layer.planes[i];
-            if (child.opaque ||
-                (child.family != 0x21210001 && child.family != 0x21220001 && child.family != 0x11210001 &&
-                 child.family != 0x11220001 && child.family != 0x11240001))
-                continue;
-            h.colors[n] = picker::rgb(child.common.color);
-            h.planes[n] = i;
-            h.active |= 1u << n;
-            if (i == std::size_t(layer.current_plane))
-                selected = int(n);
+    } else {
+        h.query.collect(*this, h.options, true);
+        const auto& list = h.query.targets;
+        if (!list.empty()) {
+            const auto active = std::ranges::find_if(list, [&](const auto& t) {
+                return t.owner == std::size_t(data.current_layer) && t.child == std::size_t(layer.current_plane);
+            });
+            if (active != list.end())
+                selected = h.page(std::size_t(active - list.begin()));
+            else
+                h.page(0);
         }
     }
     if (!h.active) {
@@ -436,8 +555,11 @@ void App::end_hover(bool accept) {
         return;
     if (h->fill)
         set_color(h->colors[slot]);
-    else if (int(h->planes[slot]) != d.layers.at(d.current_layer).current_plane) {
-        project.select_plane(d.current_layer, h->planes[slot]);
+    else {
+        const auto& target = h->query.targets.at(h->first + slot);
+        if (target.owner == std::size_t(d.current_layer) && int(target.child) == d.layers.at(d.current_layer).current_plane)
+            return;
+        project.select_plane(target.owner, target.child);
         resolve_tool();
         refresh();
     }
@@ -457,7 +579,7 @@ void App::hover_tick(Clock::time_point now) {
     h.next = now + picker::tick;
     const auto bounds = scene().bounds(Canvas);
     if (!h.shown) {
-        if (!bounds.contains(h.at) || !paper.contains(paper_transform.unmap(h.at)) || bounds.h <= 8) {
+        if (!bounds.contains(h.at) || !picker::SampleSpace(*this).map(h.at) || bounds.h <= 8) {
             end_hover(false);
             return;
         }
@@ -475,11 +597,12 @@ void App::hover_tick(Clock::time_point now) {
     if (h.confirmed >= 0 || !picker::allows_hover(&h.selection, int(h.at.x), int(h.at.y)))
         return;
     const auto previous = h.selection.candidate;
+    const auto page = h.first;
     if (auto n = h.swatch(); n >= 0) {
         h.path = {};
         picker::clear_line(&h.selection);
         h.selection.candidate = n;
-    } else if (cache.contains(h.key.id) && assembled) {
+    } else {
         auto ms = picker::clock_ms(now);
         int dx = 0, dy = 0;
         bool strong = false;
@@ -490,7 +613,7 @@ void App::hover_tick(Clock::time_point now) {
         else
             picker::follow_trace(&h.selection, &h.path, seen, strong, int(h.at.x), int(h.at.y), ms);
     }
-    if (previous != h.selection.candidate)
+    if (previous != h.selection.candidate || page != h.first)
         scene().invalidate(Canvas);
 }
 bool App::hover_input(const ui::Event& e) {

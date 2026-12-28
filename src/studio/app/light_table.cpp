@@ -53,20 +53,74 @@ void App::sync_light_fields(std::span<const Reference> values) {
 void App::forget_light_checks() {
     checked_owner = project.active_id();
     checked_lights.clear();
+    light_anchor.reset();
 }
 void App::check_light(const Reference& ref) {
+    if (ref.id == project.active_id())
+        return;
     if (checked_owner != project.active_id())
         forget_light_checks();
     const LightKey key{ref.scope, ref.key()};
+    light_anchor = key;
     if (!checked_lights.erase(key)) {
         checked_lights.insert(key);
         choose_reference(ref);
-    } else if (!checked_lights.empty()) {
+    } else if (!checked_lights.empty() && !checked_lights.contains({selected_light, reference_to_move})) {
         const auto [scope, id] = *checked_lights.begin();
         if (auto next = project.reference_info(id, scope))
             choose_reference(*next);
     }
     rebuild = true;
+}
+void App::select_light_row(const Reference& ref, unsigned mods, Id view, bool checkbox) {
+    if (ref.id == project.active_id() || !project.reference_info(ref.key(), ref.scope))
+        return;
+    if (checked_owner != project.active_id())
+        forget_light_checks();
+    mods |= liquid.modifiers.held;
+    const bool extend = mods & ui::Shift;
+    const bool add = mods & (ui::Control | ui::Command);
+    const LightKey key{ref.scope, ref.key()}, current{selected_light, reference_to_move};
+    if (!extend && !add) {
+        if (checkbox)
+            check_light(ref);
+        else {
+            forget_light_checks();
+            light_anchor = key;
+            choose_reference(ref);
+        }
+        return;
+    }
+    // Walk the visible stack, not drawing numbers. Repeated registrations
+    // have independent keys and the working sheet is never a reference.
+    std::vector<LightKey> order;
+    const auto& folded = panels.layout.panels.at(view).light_folded;
+    for (auto scope : {local, shared})
+        if (!folded[scope == shared])
+            for (const auto& row : project.light_rows(scope))
+                if (row.id != project.active_id())
+                    order.emplace_back(scope, row.key());
+    auto last = std::ranges::find(order, key);
+    if (last == order.end())
+        return;
+    auto first = std::ranges::find(order, light_anchor.value_or(current));
+    if (first == order.end())
+        first = std::ranges::find(order, current);
+    if (first == order.end())
+        first = last;
+    if (add && checked_lights.empty() && std::ranges::find(order, current) != order.end())
+        checked_lights.insert(current);
+    if (!extend) {
+        check_light(ref);
+        return;
+    }
+    light_anchor = *first;
+    if (!add)
+        checked_lights.clear();
+    if (last < first)
+        std::swap(first, last);
+    checked_lights.insert(first, std::next(last));
+    choose_reference(ref);
 }
 std::vector<Reference> App::reference_group() const {
     std::vector<Reference> group;
@@ -177,7 +231,10 @@ void App::change_reference(DrawingId id) {
     if (!project.replace_reference(ref->key(), id, ref->scope))
         return;
     const bool checked = checked_lights.erase({ref->scope, ref->key()});
+    const bool anchored = light_anchor == LightKey{ref->scope, ref->key()};
     ref->id = id;
+    if (anchored)
+        light_anchor = LightKey{ref->scope, ref->key()};
     if (checked)
         checked_lights.insert({ref->scope, ref->key()});
     choose_reference(*ref);
@@ -557,11 +614,11 @@ float App::light_toolbar(Box b) {
     }
     const bool ready = project.active_id() && !project.blank() && !motion;
     const auto group = reference_group();
-    // The registration tools form one strip. Keep the toggle beside the
-    // flipper and give all five actions the same hit area on a narrow iPad.
-    const auto strip = std::min(w, 279.f);
-    const auto gap = strip >= 230 ? 9.f : 4.f;
-    const auto cell = (strip - 52 - 2 * gap) / 5;
+    // Keep both switches reachable even with the detailed toolbar closed.
+    const bool wrap_switches = w < 270;
+    const auto strip = std::min(w, 300.f);
+    const auto gap = strip >= 230 ? 6.f : 4.f;
+    const auto cell = (strip - (wrap_switches ? 0 : 108) - 2 * gap) / 5;
     pos = 6 + (w - strip) * .5f;
     auto action = [&] {
         auto r = Box{pos, y, cell, 41};
@@ -613,9 +670,24 @@ float App::light_toolbar(Box b) {
     };
     const bool pager_enabled = (ready || shown) && !xview.open && !file_view.open;
     icon(20423, PanelScroll, action(), Glyph::LightPager, tr("pager.light"), toggle, shown, pager_enabled, 19);
+    if (wrap_switches) {
+        pos = 6 + (w - 108) / 2;
+        y += 37;
+    }
     glass_toggle(
         20424, PanelScroll, {pos, y + 6, 52, 29}, tr("pager.through"), project.light_display().show_all,
         [this] { toggle_page_others(); }, ready, tr("pager.through_hint"), view, Glyph::Layers);
+    glass_toggle(
+        20428, PanelScroll, {pos + 56, y + 6, 52, 29}, tr("light.multiply"), preferences_.table.multiply,
+        [this] {
+            auto next = preferences_;
+            next.table.multiply = !next.table.multiply;
+            if (!opts.settings.empty() && !settings_error)
+                next.save(opts.settings);
+            preferences_.table.multiply = next.table.multiply;
+            refresh_light();
+        },
+        !motion, tr("light.multiply"), view, Glyph::Multiply);
     y += 45;
     if (!v.light_expanded)
         return y;
@@ -827,6 +899,8 @@ void App::light_table_panel(ui::Rect b) {
             return;
         if (checked_lights.erase({before, ref.key()}))
             checked_lights.insert({after, ref.key()});
+        if (light_anchor == LightKey{before, ref.key()})
+            light_anchor = LightKey{after, ref.key()};
         auto& expanded = panels.layout.panels.at(view).light_detail;
         if (expanded[from.lane] == ref.registration && from.lane != to.lane) {
             expanded[from.lane] = 0;
@@ -1017,15 +1091,15 @@ void App::light_table_panel(ui::Rect b) {
                 if (checked)
                     glyph(painter, box, Glyph::Check, colors.on_accent, 12);
             };
-            check.on_event = [this, ref](auto&, auto, const auto& event) {
+            check.on_event = [this, ref, view](auto&, auto, const auto& event) {
                 if (event.type == ui::Input::Action)
-                    check_light(ref);
+                    select_light_row(ref, event.modifiers, view, true);
             };
             put(std::move(check));
             const auto name_x = line >= 260 ? 99.f : 77.f;
             ui::Widget pic{base + 1, body, ui::Kind::Button, {51, y + 4, name_x - 55, 34}};
             pic.plain = true;
-            pic.selected = reference_to_move == ref.key() && ref.scope == selected_light;
+            pic.selected = checked || (reference_to_move == ref.key() && ref.scope == selected_light);
             pic.tip = d.name + " · " + tr("light.drag");
             pic.accessible_name = d.name;
             pic.paint = [this, ref](auto& p, ui::Rect r) {
@@ -1038,15 +1112,15 @@ void App::light_table_panel(ui::Rect b) {
                 auto w = hint->width * fit, h = hint->height * fit;
                 p.image({r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h}, hint, ref.visible ? 1.f : .44f);
             };
-            pic.on_event = [this, ref](auto&, auto, const auto& e) {
-                if (e.type != ui::Input::Action)
-                    return;
-                choose_reference(ref);
+            auto select = [this, ref, view](auto&, auto, const auto& e) {
+                if (e.type == ui::Input::Action)
+                    select_light_row(ref, e.modifiers, view, false);
             };
+            pic.on_event = select;
             rows->attach(pic, {group, i}, true);
             put(std::move(pic));
-            const bool compact_row = line < 226;
-            auto right = compact_row ? line : line - 27.f;
+            const bool compact_row = line < 250;
+            auto right = compact_row ? line : line - 50.f;
             ui::Widget name{base + 2,
                             body,
                             ui::Kind::Button,
@@ -1056,26 +1130,24 @@ void App::light_table_panel(ui::Rect b) {
             name.plain = true;
             name.font_size = ui::design::type.caption.size;
             name.align = ui::Align::Left;
-            name.selected = ref.key() == reference_to_move && ref.scope == selected_light;
-            name.on_event = [this, ref](auto&, auto, const auto& e) {
-                if (e.type == ui::Input::Action)
-                    choose_reference(ref);
-            };
+            name.selected = checked || (ref.key() == reference_to_move && ref.scope == selected_light);
+            name.on_event = select;
             rows->attach(name, {group, i});
             put(std::move(name));
             const auto mix_id = reference_row(3 + group, ordinal);
             const bool multiply = ref.multiply.value_or(preferences_.table.multiply);
-            button(
-                mix_id, body, {compact_row ? line - 25 : line - 78, compact_row ? y + 41 : y + 5, 25, 26}, "×",
+            glass_toggle(
+                mix_id, body, {compact_row ? line - 47 : line - 101, compact_row ? y + 40 : y + 5, 47, 27},
+                tr("light.rowMultiply"), multiply,
                 [this, ref, multiply] {
                     auto value = ref;
                     value.multiply = !multiply;
                     if (project.configure_reference(value))
                         refresh_light();
                 },
-                multiply, true, tr("light.rowMultiply"));
+                true, tr("light.rowMultiply"), view, Glyph::Multiply);
             float sy = y + (compact_row ? 42.f : 23.f), sx = compact_row ? 4.f : name_x;
-            const auto end = compact_row ? line - 28.f : right - 54.f;
+            const auto end = compact_row ? line - 50.f : right - 54.f;
             label(base + 3, body, {end - 43, sy, 43, 20}, std::to_string(ref.opacity) + "%", 11, ui::Align::Right);
             ui::Widget fade{base + 4, body, ui::Kind::Slider, {sx, sy - 2, std::max(18.f, end - sx - 44), 24}};
             fade.maximum = 100;

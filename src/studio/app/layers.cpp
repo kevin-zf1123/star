@@ -1240,7 +1240,9 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                     false, true, 13);
             }
             const bool primary = !state.editing_group && int(i) == data.current_layer;
-            const auto choice = checks->add({check_x, y, mark, row_height}, edit && !l.opaque, uid, 0, 0, primary);
+            const bool plane_target = primary && checks->brush_on_plane(l);
+            const auto choice = checks->add({check_x, y, mark, row_height}, edit && !l.opaque, uid, 0, 0,
+                                            primary && !plane_target, primary);
             auto line = decoded(l.common.name, project.encoding());
             const auto kind = symbols::describe(l);
             if (line.empty())
@@ -1385,7 +1387,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
                 visibility(i, j, bool(plane.common.flags[1]), height);
                 const auto plane_choice =
                     checks->add({check_x, y, mark, height}, edit && !l.opaque && !plane.opaque, uid,
-                                plane.common.runtime_identity, 0, false, primary && int(j) == l.current_plane);
+                                plane.common.runtime_identity, 0, plane_target && int(j) == l.current_plane);
                 Widget w{dynamic_id++,
                          27201,
                          Kind::Button,

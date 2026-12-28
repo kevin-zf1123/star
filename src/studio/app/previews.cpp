@@ -447,7 +447,6 @@ void App::update_previews() {
             if (scene().contains(host) && documents.contains(view) && documents.at(view).drawing == key.id)
                 scene().invalidate(host);
         redraw(TimeStart);
-        redraw(20604);
         redraw(Film);
         redraw(BrowserGrid);
         redraw(SubviewImage);

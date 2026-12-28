@@ -58,7 +58,8 @@ auto environment_fields(auto& p) {
                     p.plugin_preferences, p.live_antialias, p.auto_shadow, p.shadow_tool, p.canvas_antialias,
                     p.cache_policy, p.film_cache, p.gpu_exposures, p.exposure_cache, p.four_point, p.drag_align,
                     p.skip_align_preview, p.direct_half, p.inbetween.values, p.extra_onions, p.keep_all_previews,
-                    p.saved_minimum_width, p.light, p.vertical, p.vsync, p.glass, p.appearance, p.paper_alignment);
+                    p.saved_minimum_width, p.light, p.vertical, p.vsync, p.glass, p.appearance, p.paper_alignment,
+                    p.hover);
 }
 auto compact_fields(auto& p) {
     auto& l = p.liquid;

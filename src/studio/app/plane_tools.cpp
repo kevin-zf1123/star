@@ -1,6 +1,8 @@
 #include "app.hpp"
+#include "plane_pick.hpp"
 #include "rgb_hex.hpp"
 #include "../drawing_planes.hpp"
+#include "../render/reference_sample.hpp"
 #include "../../tools/layer_reference.hpp"
 #include "../../tools/process_geometry.hpp"
 #include "retas/layer_plane.hpp"
@@ -316,7 +318,6 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
     auto& data = project.active().document->data;
     if (data.current_layer < 0 || std::size_t(data.current_layer) >= data.layers.size())
         return;
-    const PickMask mask(input, cfg, data.base);
     const auto& current = data.layers[data.current_layer];
     if (current.family == 0x10040000) {
         // Read the uncomposited back paint, without the boundary, paper,
@@ -332,6 +333,16 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
         const auto& favorites = preferences_.liquid.favorites;
         auto palette =
             favorites.empty() ? std::span<const unsigned>(drawing_colors) : std::span<const unsigned>(favorites);
+        if (cfg.plane_light) {
+            plane_pick::Query light;
+            for (auto rgb : palette)
+                light.targets.push_back({0, 0, rgb, true});
+            if (auto slot = light.match(*this, input, cfg, plane_pick::Query::LightOnly)) {
+                set_color(palette[*slot]);
+                return;
+            }
+        }
+        const PickMask mask(input, cfg, data.base);
         std::vector<PlaneHit> hits;
         for (auto rgb : palette)
             hits.push_back({0, 0, rgb});
@@ -385,11 +396,27 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
             message(tr("pickPlane.none"));
         return;
     }
-    const auto checks = checked_art();
+    plane_pick::Query query;
+    query.collect(*this, cfg, false);
+    if (auto index = query.match(*this, input, cfg, plane_pick::Query::Tool)) {
+        const auto& chosen = query.targets[*index];
+        project.select_plane(chosen.owner, chosen.child);
+        message(plane_title(chosen.owner, chosen.child));
+        resolve_tool();
+        rebuild = true;
+    } else
+        message(tr("pickPlane.none"));
+}
+
+void plane_pick::Query::collect(const App& app, const ProcessSettings& cfg, bool lines_only) {
+    targets.clear();
+    prepared.clear();
+    const auto& data = app.project.active().document->data;
+    const auto& current = data.layers.at(data.current_layer);
+    const auto& checks = app.checked_art();
     auto selected = cfg.all_layers && cfg.source == FillSource::Selected && !checks.empty()
                         ? selected_art(data, checks, ArtUse::Clipboard)
                         : ArtTargets{};
-    std::vector<PlaneHit> all;
     for (std::size_t i = data.layers.size(); i-- > 0;) {
         auto& l = data.layers[i];
         const bool self = &l == &current;
@@ -412,14 +439,33 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
                 it != selected.end() && std::ranges::find(it->second, j) == it->second.end())
                 continue;
             bool ink = p.family == 0x21210001 || p.family == 0x21220001 || is_line_bitmap(p.family);
-            if (!ink && (!p.raster || !p.raster->can_edit()))
+            if (!ink && (lines_only || !p.raster || !p.raster->can_edit()))
                 continue;
-            PlaneHit hit{i, j, trace_color(p.common.color)};
-            hit.ink = ink;
-            all.push_back(hit);
+            targets.push_back({i, j, trace_color(p.common.color), ink});
         }
     }
-    const bool point = cfg.input == Form::Point;
+}
+
+std::optional<std::size_t> plane_pick::Query::match(const App& app, std::span<const ToolPoint> input,
+                                                     const ProcessSettings& cfg, Mode mode) {
+    if (targets.empty() || input.empty())
+        return {};
+    const auto& project = app.project;
+    const bool table = cfg.plane_light && !app.light_hidden && project.table_opacity() &&
+                       (project.has_light_tables() || app.in_light_page());
+    if (mode == LightOnly && !table)
+        return {};
+    const auto& data = project.active().document->data;
+    const PickMask mask(input, cfg, data.base);
+    if (mask.bounds.width <= 0 || mask.bounds.height <= 0)
+        return {};
+    std::vector<PlaneHit> all;
+    all.reserve(targets.size());
+    for (const auto& target : targets) {
+        auto& h = all.emplace_back(target.owner, target.child, target.rgb);
+        h.ink = target.ink;
+    }
+    const bool point = mode == Tool && cfg.input == Form::Point;
     const float inside = mask.interior ? .01f : point ? .72f : float(mask.radius);
     auto best = [&]() -> const PlaneHit* {
         const PlaneHit* winner = nullptr;
@@ -433,41 +479,47 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
         }
         return winner;
     };
-    if (cfg.plane_light && !all.empty()) {
-        for (const auto& ref : reference_targets()) {
-            if (!ref.visible || !ref.opacity || ref.id == project.active_id())
+    if (table) {
+        std::vector<ReferenceSampler> sheets;
+        for (const auto& ref : app.reference_targets()) {
+            // Ignore synthetic onion skins. The flipper's starting sheet is
+            // the only temporary reference that contributes original colors.
+            if ((!ref.registration && !app.in_light_page()) || !ref.visible ||
+                ref.opacity * project.table_opacity() < 50 || ref.id == project.active_id())
                 continue;
-            auto it = cache.find(ref.id);
-            if (it == cache.end() || !it->second.picture || !project.current(it->second.key))
+            auto it = app.cache.find(ref.id);
+            if (it == app.cache.end() || !it->second.picture || !project.current(it->second.key))
                 continue;
             const auto& picture = *it->second.picture;
             const auto& source = it->second.pixels;
             if (source.size() != std::size_t(picture.width) * picture.height)
                 continue;
-            auto inverse = ref.matrix().inverse();
+            ReferenceView view{int(picture.width), int(picture.height), source};
+            view.pose = ref.pose;
+            view.warp = ref.warp;
+            view.flip_x = ref.flip_x;
+            view.flip_y = ref.flip_y;
+            view.high_quality = app.preferences_.table.quality;
+            sheets.emplace_back(view);
+        }
+        // Resolve stack priority per pixel. Ink near the perimeter on a local
+        // sheet must not hide a direct hit on a shared registration.
+        if (!sheets.empty())
             mask.visit([&](Rect b, const auto& distances) {
                 for (std::size_t k = 0; k < distances.size(); ++k) {
                     if (!std::isfinite(distances[k]))
                         continue;
-                    auto q = inverse.project({b.x + .5 + (k % b.width), b.y + .5 + (k / b.width)});
-                    if (!q || q->x < 0 || q->y < 0 || q->x >= picture.width || q->y >= picture.height)
-                        continue;
-                    auto x = unsigned(q->x), y = unsigned(q->y);
-                    if (ref.flip_x)
-                        x = picture.width - 1 - x;
-                    if (ref.flip_y)
-                        y = picture.height - 1 - y;
-                    // The display image includes the paper or checkerboard.
-                    // Recover ink using its actual coverage so pastel and
-                    // antialiased lines keep their original saturation.
-                    auto pixel = light_table_straight(source[std::size_t(y) * picture.width + x]);
-                    if (!pixel.a || std::min({pixel.r, pixel.g, pixel.b}) > 247)
-                        continue;
-                    const int rgb[] = {pixel.r, pixel.g, pixel.b};
-                    PlaneHit* nearest = nullptr;
-                    int cost = INT_MAX;
-                    for (auto& h : all)
-                        if (h.ink) {
+                    const double x = b.x + .5 + k % b.width, y = b.y + .5 + k / b.width;
+                    for (const auto& sheet : sheets) {
+                        const auto pixel = light_table_straight(sheet.at(x, y));
+                        if (!pixel.a || std::min({pixel.r, pixel.g, pixel.b}) > 247)
+                            continue;
+                        const int rgb[] = {pixel.r, pixel.g, pixel.b};
+                        PlaneHit* nearest = nullptr;
+                        int cost = INT_MAX;
+                        for (auto& h : all) {
+                            if (!h.ink)
+                                continue;
                             int d = 0;
                             for (int c = 0; c < 3; ++c) {
                                 int delta = rgb[c] - int((h.rgb >> (16 - 8 * c)) & 255);
@@ -478,45 +530,53 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
                                 cost = d;
                             }
                         }
-                    if (nearest)
-                        nearest->sample(pixel.a, distances[k], inside);
+                        if (nearest)
+                            nearest->sample(pixel.a, distances[k], inside);
+                        break;
+                    }
                 }
             });
-            if (best())
-                break;
+    }
+    if (!best() && mode != LightOnly) {
+        for (auto& h : all) {
+            const auto index = std::size_t(&h - all.data());
+            auto prepare = [&] {
+                // Preserve the native vector graph. Its plane references use the original indices.
+                DocumentData view;
+                view.base = data.base;
+                view.dga = data.dga;
+                view.current_layer = 0;
+                auto& layer = view.layers.emplace_back(data.layers[h.owner]);
+                layer.common.flags[1] = 1;
+                layer.appearance.group = 0;
+                layer.current_plane = int(h.child);
+                for (std::size_t n = 0; n < layer.planes.size(); ++n)
+                    layer.planes[n].common.flags[1] = (n == h.child);
+                PreviewOptions opt;
+                opt.drawing_vector_antialias = true;
+                opt.drawing_plane_inks = true;
+                return PreviewScene(view, nullptr, {}, opt);
+            };
+            auto visit = [&](const PreviewScene& source) {
+                mask.visit([&](Rect b, const auto& distances) {
+                    auto raster = source.render_layers(b);
+                    const auto& pixels = raster.pixels();
+                    for (std::size_t k = 0; k < pixels.size(); ++k)
+                        if (std::isfinite(distances[k]))
+                            h.sample(pixels[k].a, distances[k], inside);
+                });
+            };
+            if (mode == Hover && index < 16) {
+                auto entry = prepared.find(index);
+                if (entry == prepared.end())
+                    entry = prepared.emplace(index, prepare()).first;
+                visit(entry->second);
+            } else
+                visit(prepare());
         }
     }
-    if (!best())
-        for (auto& h : all) {
-            // Preserve the native vector graph. Its plane references use the original indices.
-            DocumentData view;
-            view.base = data.base;
-            view.dga = data.dga;
-            view.current_layer = 0;
-            auto& layer = view.layers.emplace_back(data.layers[h.owner]);
-            layer.common.flags[1] = 1;
-            layer.appearance.group = 0;
-            layer.current_plane = int(h.child);
-            for (std::size_t n = 0; n < layer.planes.size(); ++n)
-                layer.planes[n].common.flags[1] = (n == h.child);
-            PreviewOptions opt;
-            opt.drawing_vector_antialias = true;
-            opt.drawing_plane_inks = true;
-            PreviewScene source(view, nullptr, {}, opt);
-            mask.visit([&](Rect b, const auto& distances) {
-                auto raster = source.render_layers(b);
-                const auto& pixels = raster.pixels();
-                for (std::size_t k = 0; k < pixels.size(); ++k)
-                    if (std::isfinite(distances[k]))
-                        h.sample(pixels[k].a, distances[k], inside);
-            });
-        }
-    if (auto chosen = best()) {
-        project.select_plane(chosen->owner, chosen->child);
-        message(plane_title(chosen->owner, chosen->child));
-        resolve_tool();
-        rebuild = true;
-    } else
-        message(tr("pickPlane.none"));
+    if (auto chosen = best())
+        return std::size_t(chosen - all.data());
+    return {};
 }
 }  // namespace retas::studio

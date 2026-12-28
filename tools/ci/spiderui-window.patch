@@ -1,0 +1,284 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ cmake_minimum_required(VERSION 3.25)
+-project(spiderUI VERSION 0.9.0 LANGUAGES CXX)
++project(spiderUI VERSION 0.9.1 LANGUAGES CXX)
+ include(GNUInstallDirs)
+ include(CMakePackageConfigHelpers)
+ option(SPIDERUI_EXAMPLES "Build the component gallery" OFF)
+diff --git a/include/spiderui/window.hpp b/include/spiderui/window.hpp
+--- a/include/spiderui/window.hpp
++++ b/include/spiderui/window.hpp
+@@ -71,6 +71,9 @@
+     virtual bool pointer_image(Picture, Picture, int, int) { return false; }
+     virtual void pointer_visible(bool) {}
+     virtual void show_decorations(bool) {}
++    // Reserve client title-bar space for application menu buttons. A zero
++    // request releases the strip. An empty result uses a separate menu row.
++    virtual Rect title_menu(float) { return {}; }
+     // Keep the previous image stationary during a system orientation animation.
+     virtual void hold_rotation_frame(bool) {}
+     // Optional integration with the platform menu bar. Shortcut text is
+diff --git a/src/window.cpp b/src/window.cpp
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -1095,7 +1095,7 @@
+         if (SDL_GetWindowSafeArea(win(), &safe) && safe.w > 0 && safe.h > 0)
+             area = Rect{safe.x * coordinate_scale_, safe.y * coordinate_scale_, safe.w * coordinate_scale_,
+                         safe.h * coordinate_scale_}.clipped(view);
+-        if (controls_) {
++        if (controls_ && controls_->visible()) {
+             const auto inset = std::max(0.f, detail::WindowControls::grip_bottom - area.y);
+             area.y += inset;
+             area.h = std::max(0.f, area.h - inset);
+@@ -1179,9 +1179,23 @@
+             uikit_->hold_rotation_frame(enabled);
+     }
+ #endif
++    Rect title_menu(float width) override {
++        if (!controls_)
++            return {};
++        return controls_->reserve_menu(scene_.viewport(), width);
++    }
+     void show_decorations(bool show) override {
+-        if (controls_)
+-            return;
++        if (controls_) {
++            if (controls_->visible() != show) {
++                if (window_drag_) {
++                    window_drag_.reset();
++                    SDL_CaptureMouse(false);
++                }
++                controls_->show(show);
++                scene_.invalidate_surface(0);
++            }
++            return;
++        }
+ #if defined(__ANDROID__)
+         if (fullscreen() == show)
+             SDL_SetWindowFullscreen(win(), !show);
+@@ -1377,7 +1391,7 @@
+         if (!scene_.contacts_active() && !scene_.captured())
+             uikit_->accessibility(scene_.accessibility(), scene_.popup() != 0);
+ #endif
+-        const auto strip = controls_ ? controls_->backdrop(scene_.viewport()) : Rect{};
++        const auto strip = controls_ && controls_->visible() ? controls_->backdrop(scene_.viewport()) : Rect{};
+         auto frame = scene_.paint(scale_, 0, false, strip);
+         if (cb.prepare_frame)
+             cb.prepare_frame(*this, frame);
+diff --git a/src/window_controls.hpp b/src/window_controls.hpp
+--- a/src/window_controls.hpp
++++ b/src/window_controls.hpp
+@@ -13,6 +13,9 @@
+     };
+     enum class Layout { Mac, Windows, Right };
+     explicit WindowControls(Layout layout) : layout_(layout) {}
++    void show(bool);
++    bool visible() const { return visible_; }
++    Rect reserve_menu(Rect, float);
+     Rect bounds(Rect view) const;
+     static constexpr float grip_bottom = 36;
+     Rect grip(Rect view) const;
+@@ -27,6 +30,9 @@
+
+ private:
+     Layout layout_;
++    bool visible_{true};
++    float menu_width_{};
++    Rect menu(Rect) const;
+     Part at(int index) const;
+     Part over_{Part::Outside}, held_{Part::Outside};
+     bool option_{}, double_click_{};
+diff --git a/src/window_controls.cpp b/src/window_controls.cpp
+--- a/src/window_controls.cpp
++++ b/src/window_controls.cpp
+@@ -21,7 +21,8 @@
+         base.a = .16f;
+         p.glass(box, base, box.h * .5f, Glass{});
+     }
+-    p.text({box.x + 10, box.y, box.w - 20, box.h}, text, caption_ink(theme), design::type.body, Align::Center);
++    const auto label = design::ellipsize(text, box.w - 20, design::type.body.size);
++    p.text({box.x + 10, box.y, box.w - 20, box.h}, label, caption_ink(theme), design::type.body, Align::Center);
+ }
+ }  // namespace
+ WindowControls::Part WindowControls::at(int index) const {
+@@ -31,15 +32,45 @@
+         return mac[2 - index];
+     return layout_ == Layout::Mac ? mac[index] : right[index];
+ }
++void WindowControls::show(bool value) {
++    if (visible_ == value)
++        return;
++    visible_ = value;
++    menu_width_ = 0;
++    over_ = held_ = Part::Outside;
++    compositor_time_ = 0;
++    double_click_ = false;
++}
++Rect WindowControls::reserve_menu(Rect view, float width) {
++    menu_width_ = visible_ && std::isfinite(width) ? std::max(0.f, width) : 0;
++    return menu(view);
++}
++Rect WindowControls::menu(Rect view) const {
++    if (!visible_ || layout_ == Layout::Mac || menu_width_ <= 0)
++        return {};
++    const float x = view.x + margin;
++    const float room = bounds(view).x - x - std::clamp(view.w * .135f, 64.f, 235.f) - margin;
++    if (room < 240)
++        return {};
++    return {x, view.y + 5, std::min(room, menu_width_), 27};
++}
+ Rect WindowControls::bounds(Rect view) const {
++    if (!visible_)
++        return {};
+     constexpr float width = 3 * pitch + design::space.unit;
+     return {view.x + (layout_ == Layout::Mac ? margin : view.w - margin - width), view.y + design::space.tight, width,
+             design::controls().button};
+ }
+ Rect WindowControls::grip(Rect view) const {
+-    const float gap = bounds(view).w + margin;
+-    return {view.x + (layout_ == Layout::Mac ? gap : 5.f), view.y + 5,
+-            std::max(0.f, view.w - gap - 5), grip_bottom - 5};
++    if (!visible_)
++        return {};
++    const auto buttons = bounds(view);
++    const auto strip = menu(view);
++    const float from = layout_ == Layout::Mac ? buttons.x + buttons.w
++                       : strip.empty()       ? view.x + 5
++                                             : strip.x + strip.w + 3;
++    const float to = layout_ == Layout::Mac ? view.x + view.w - 5 : buttons.x;
++    return {from, view.y + 5, std::max(0.f, to - from), grip_bottom - 5};
+ }
+ WindowControls::Part WindowControls::hit(Rect view, Point at) const {
+     const auto box = bounds(view);
+@@ -88,7 +119,7 @@
+ }
+ WindowControls::Response WindowControls::input(Rect view, const Event& e, bool busy, bool fullscreen) {
+     Response r;
+-    if (e.type == Input::WindowBlur || e.type == Input::Cancel || busy) {
++    if (!visible_ || e.type == Input::WindowBlur || e.type == Input::Cancel || busy) {
+         r.changed = over_ != Part::Outside || held();
+         over_ = held_ = Part::Outside;
+         compositor_time_ = 0;
+@@ -142,10 +173,14 @@
+     return r;
+ }
+ void WindowControls::paint(Frame& frame, Theme theme, bool zoomed, bool fullscreen, std::string_view title) const {
++    if (!visible_)
++        return;
+     const auto c = palette(theme);
+     const auto view = frame.viewport;
+     const auto pad = bounds(view).w + margin + 7;
+-    caption(frame, {view.x + pad, view.y + 4, view.w - 2 * pad, 28}, title, c.background, theme);
++    const auto strip = menu(view);
++    const float start = strip.empty() ? view.x + pad : strip.x + strip.w + margin;
++    caption(frame, {start, view.y + 4, view.x + view.w - pad - start, 28}, title, c.background, theme);
+     Painter p(frame, frame.viewport);
+     const auto box = bounds(frame.viewport);
+     Glass rim;
+diff --git a/tests/placement.cpp b/tests/placement.cpp
+--- a/tests/placement.cpp
++++ b/tests/placement.cpp
+@@ -30,6 +30,30 @@
+         const Point close{leftSide ? 24.f : 1000.f, 24};
+         const Point grip{leftSide ? 96.f : 928.f, 24};
+         const Point near{close.x, 7};
++        if (!leftSide) {
++            const auto strip = buttons.reserve_menu(area, 584);
++            const Point file{strip.x + 16, strip.y + 14};
++            require(strip.w == 584 && strip.clipped(buttons.grip(area)).empty() &&
++                        !input(Input::Down, file).consumed && !input(Input::Up, file).consumed &&
++                        buttons.edge(area, file, false) == SDL_HITTEST_NORMAL &&
++                        !buttons.compositor_press(area, file, 123),
++                    "header menu intercepted by window drag");
++            Frame joined{area};
++            buttons.paint(joined, Theme::Light, false, false, "A long document title");
++            auto title = std::ranges::find(joined.draws, Primitive::Text, &Draw::kind);
++            require(title != joined.draws.end() && title->rect.x > strip.x + strip.w &&
++                        title->rect.x + title->rect.w < buttons.bounds(area).x,
++                    "title overlaps menu or window buttons");
++            auto narrow = buttons.reserve_menu({0, 0, 480, 360}, 820);
++            require(narrow.w >= 240 && narrow.w < 400, "no room to drag the small window");
++        }
++        buttons.show(false);
++        Frame compact{area};
++        buttons.paint(compact, Theme::Light, false, false, "Compact");
++        require(compact.draws.empty() && buttons.grip(area).empty() && !input(Input::Down, close).consumed &&
++                    !input(Input::Down, grip).consumed && buttons.edge(area, grip, false) == SDL_HITTEST_NORMAL,
++                "hidden header intercepted top-edge input");
++        buttons.show(true);
+         for (bool zoomed : {false, true}) {
+             for (float x : {120.f, 440.f, 512.f, 584.f, 918.f}) {
+                 require(buttons.edge(area, {x, 7}, zoomed) == SDL_HITTEST_DRAGGABLE &&
+diff --git a/tests/title_apple.mm b/tests/title_apple.mm
+--- a/tests/title_apple.mm
++++ b/tests/title_apple.mm
+@@ -90,6 +90,13 @@
+                 throw std::runtime_error("native titlebar intercepted the client header");
+         }
+         if (++frames == 1) {
++            auto original = win.safe_area();
++            win.show_decorations(false);
++            if (original.y < 36 || win.safe_area().y >= original.y || win.safe_area().h <= original.h)
++                throw std::runtime_error("hidden client header still occupies the drawing area");
++            win.show_decorations(true);
++            if (win.safe_area() != original)
++                throw std::runtime_error("client header not restored");
+             win.show_decorations(false);
+             win.scene().set_theme(Theme::Light);
+             win.scene().invalidate();
+diff --git a/src/scene.cpp b/src/scene.cpp
+--- a/src/scene.cpp
++++ b/src/scene.cpp
+@@ -474,8 +474,10 @@
+         positions_valid = false;
+         if (inside(hover, id))
+             hover = 0;
+-        close_tip();
+-        close_popup();
++        if (inside(tip, id))
++            close_tip();
++        if (inside(popup, id))
++            close_popup();
+         refresh(id);
+         reconcile();
+         return true;
+@@ -1280,7 +1282,12 @@
+     auto& w = p_->get(id);
+     if (w.bounds == r)
+         return;
+-    dismiss();
++    // Background animation must not dismiss an unrelated menu or drop-down.
++    // Moving its anchor or an ancestor still invalidates the popup geometry.
++    if (p_->inside(p_->tip, id))
++        p_->close_tip();
++    if (p_->inside(p_->popup, id))
++        p_->close_popup();
+     if (w.kind == Kind::Modal)
+         invalidate();
+     else
+diff --git a/tests/scene.cpp b/tests/scene.cpp
+--- a/tests/scene.cpp
++++ b/tests/scene.cpp
+@@ -741,6 +741,19 @@
+     tab.key = Key::Return;
+     s.dispatch(tab);
+     check(s.popup() == 6, "popup opened");
++    s.put({9100, 0, Kind::Group, {320, 60, 60, 40}});
++    const auto choices = s.popup_bounds();
++    s.set_bounds(9100, {331, 60, 60, 40});
++    check(s.popup() == 6 && s.popup_bounds() == choices, "unrelated panel animation closed the drop-down");
++    s.set_vertical_scroll(9100, 180, 50);
++    check(s.popup() == 6 && s.popup_bounds() == choices, "background scrolling closed the drop-down");
++    s.remove(9100);
++    const auto area = s.get(1).bounds;
++    s.set_bounds(1, {area.x + 10, area.y, area.w, area.h});
++    check(!s.popup(), "popup retained a stale anchor after its owner moved");
++    s.set_bounds(1, area);
++    s.dispatch(tab);
++    check(s.popup() == 6, "popup did not reopen after the owner returned");
+     tab.key = Key::Down;
+     s.dispatch(tab);
+     tab.key = Key::Return;

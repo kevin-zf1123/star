@@ -571,6 +571,19 @@ Preferences config::decode_preferences(const Json& j) {
             c.directory = path_of(dir);
     }
     prefs.extra_onions = unsigned(std::clamp(j.value("onionExtraLimit", 3), 3, 5));
+    if (auto it = j.find("hoverPicker"); it != j.end() && it->is_object()) {
+        auto& pick = prefs.hover;
+        pick.scope = unsigned(std::clamp(it->value("targetLayers", 0), 0, 5));
+        pick.diameter = unsigned(std::clamp(it->value("diameter", int(pick.diameter)), 1, 2048));
+        pick.nearest = it->value("nearest", false);
+        pick.light = it->value("planeLight", true);
+        pick.omit_self = it->value("omitSelf", false);
+        pick.omit_draft = it->value("omitDraft", false);
+        pick.omit_locked = it->value("omitLocked", false);
+        pick.omit_text = it->value("omitText", false);
+        pick.omit_paper = it->value("omitPaper", true);
+        pick.omit_balloons = it->value("omitBalloons", false);
+    }
     if (j.contains("onionSteps")) {
         const auto selected = j.at("onionSteps").get<std::set<int>>();
         unsigned previous{}, next{};
@@ -916,6 +929,16 @@ Json config::encode_preferences(const Preferences& p, Json j) {
                         {"lookahead", p.cache_policy.lookahead},
                         {"allTracks", p.cache_policy.all_tracks}};
     j["onionExtraLimit"] = p.extra_onions;
+    j["hoverPicker"] = {{"targetLayers", p.hover.scope},
+                        {"diameter", p.hover.diameter},
+                        {"nearest", p.hover.nearest},
+                        {"planeLight", p.hover.light},
+                        {"omitSelf", p.hover.omit_self},
+                        {"omitDraft", p.hover.omit_draft},
+                        {"omitLocked", p.hover.omit_locked},
+                        {"omitText", p.hover.omit_text},
+                        {"omitPaper", p.hover.omit_paper},
+                        {"omitBalloons", p.hover.omit_balloons}};
     j["onionSteps"] = p.onion_steps;
     j["animationNumbering"] = p.numbering == NumberingOrder::KeyNumber ? "keyNumber" : "appearance";
     j["showOtherTracks"] = p.all_tracks;

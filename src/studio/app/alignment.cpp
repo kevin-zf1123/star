@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "plane_pick.hpp"
 #include <algorithm>
 #include <charconv>
 #include <numbers>
@@ -394,14 +395,49 @@ void App::alignment_settings(Box box) {
         [this] { exit_environment([this] { start_alignment(); }); }, false, bool(alignment_pair()[1]));
     button(3686, body, {(w + 6) / 2, 379, (w - 6) / 2, 32}, tr("tasks.title"),
            [this] { exit_environment([this] { show_panel(Panel::Tasks); }); });
-    label(39849, body, {0, 424, w, 26}, tr("placement.defaults"), 14);
+    auto& pick = preferences_.hover;
+    label(39840, body, {0, 424, w, 26}, tr("hover.title"), 14);
+    dropdown(39841, body, field(454, "pickPlane.scope"), plane_pick::scopes(), pick.scope, [this](auto n) {
+        preferences_.hover.scope = unsigned(n);
+        rebuild = true;
+    });
+    dropdown(39842, body, field(492, "pickPlane.mode"), plane_pick::modes(), pick.nearest,
+             [this](auto n) { preferences_.hover.nearest = n != 0; });
+    const int per_line = w >= 540 ? 2 : 1;
+    const auto pitch_x = (w + 16) / per_line;
+    const float column = pitch_x - 16;
+    auto flag = [&](Id id, unsigned index, const char* key, bool HoverOptions::*member, bool enabled = true) {
+        const float x = (index % per_line) * pitch_x, y = 568 + (index / per_line) * 38;
+        glass_toggle(id, body, {x, y, column, 30}, tr(key), pick.*member,
+                     [this, member] {
+                         auto& value = preferences_.hover.*member;
+                         value = !value;
+                         rebuild = true;
+                     }, enabled, tr(key));
+    };
+    auto size = field(530, "studioTools.radius");
+    size.w = std::max(36.f, size.w - 64);
+    slider(39832, body, size, 0, 11, std::log2(pick.diameter), [this](double value) {
+        preferences_.hover.diameter = unsigned(std::lround(std::exp2(value)));
+        scene().set_text(39833, std::to_string(preferences_.hover.diameter) + " px");
+    });
+    label(39833, body, {w - 64, 530, 64, 32}, std::to_string(pick.diameter) + " px", 12, ui::Align::Right);
+    flag(39843, 0, "pickPlane.light", &HoverOptions::light);
+    flag(39844, 1, "studioTools.omitSelf", &HoverOptions::omit_self, pick.scope != 0);
+    flag(39834, 2, "studioTools.omitDraft", &HoverOptions::omit_draft);
+    flag(39835, 3, "studioTools.omitLocked", &HoverOptions::omit_locked);
+    flag(39836, 4, "studioTools.omitText", &HoverOptions::omit_text);
+    flag(39837, 5, "studioTools.omitPaper", &HoverOptions::omit_paper);
+    flag(39838, 6, "studioTools.omitBalloon", &HoverOptions::omit_balloons);
+    const float placement = 574 + ((7 + per_line - 1) / per_line) * 38;
+    label(39849, body, {0, placement, w, 26}, tr("placement.defaults"), 14);
     constexpr std::array names{"placement.newLight", "placement.newVideo", "placement.newImage", "placement.track"};
     constexpr std::array members{&PaperAlignment::light, &PaperAlignment::video, &PaperAlignment::image,
                                  &PaperAlignment::track};
     const int columns = w >= 540 ? 4 : w >= 260 ? 2 : 1;
     const float col = w / columns, side = std::min(102.f, col - 4);
     for (int i = 0; i < 4; ++i) {
-        const float x = (i % columns) * col, y = 453 + (i / columns) * (side + 40);
+        const float x = (i % columns) * col, y = placement + 29 + (i / columns) * (side + 40);
         const auto title = tr(names[i]);
         const auto member = members[i];
         label(39850 + 10 * i, body, {x, y, col, 25}, title, 12, ui::Align::Center);
@@ -411,7 +447,7 @@ void App::alignment_settings(Box box) {
                         rebuild = true;
                     });
     }
-    scene().set_vertical_scroll(body, 460 + (4 / columns) * (side + 40), registration_scroll, 38);
+    scene().set_vertical_scroll(body, placement + 36 + (4 / columns) * (side + 40), registration_scroll, 38);
 }
 void App::alignment_ratios(Box row, bool quick) {
     const auto& a = *alignment;

@@ -107,6 +107,7 @@
 !tools/ci/sdl-pencil.patch
 !tools/ci/sdl-wayland.patch
 !tools/ci/spiderui-design.patch
+!tools/ci/spiderui-window.patch
 !tools/ci/sdl-pen-batch.h
 !tools/android/AndroidManifest.xml
 !tools/android/*.java

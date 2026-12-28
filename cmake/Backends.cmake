@@ -1,17 +1,16 @@
 if(RETAS_BUILD_STUDIO OR STAR_PLATFORM_TEXT)
   set(STAR_SPIDERUI_SOURCE_DIR "" CACHE PATH "Build a local spiderUI checkout in place of the installed package")
   if(NOT STAR_SPIDERUI_SOURCE_DIR)
-    find_package(spiderUI 0.9.0 CONFIG QUIET)
-    if(NOT spiderUI_FOUND)
-      find_program(STUDIO_PYTHON NAMES python3 python REQUIRED)
-      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        tools/ci/dependencies.py tools/ci/spiderui-design.patch external/spiderUI/CMakeLists.txt)
-      execute_process(COMMAND "${STUDIO_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/dependencies.py"
-        --spiderui-source "${CMAKE_CURRENT_BINARY_DIR}/sources"
-        OUTPUT_VARIABLE STAR_SPIDERUI_SOURCE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-    endif()
+    find_package(spiderUI 0.9.1 CONFIG QUIET)
   endif()
-  if(STAR_SPIDERUI_SOURCE_DIR)
+  if(NOT TARGET spiderUI::spiderUI)
+    find_program(STUDIO_PYTHON NAMES python3 python REQUIRED)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      tools/ci/dependencies.py tools/ci/spiderui-design.patch tools/ci/spiderui-window.patch
+      external/spiderUI/CMakeLists.txt)
+    execute_process(COMMAND "${STUDIO_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/dependencies.py"
+      --spiderui-source "${CMAKE_CURRENT_BINARY_DIR}/sources" "${STAR_SPIDERUI_SOURCE_DIR}"
+      OUTPUT_VARIABLE STAR_SPIDERUI_SOURCE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     add_subdirectory("${STAR_SPIDERUI_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/spiderUI" EXCLUDE_FROM_ALL)
   endif()
 endif()

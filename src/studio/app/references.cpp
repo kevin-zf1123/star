@@ -109,6 +109,8 @@ void App::update_pin(DrawingId id) {
         subview = next;
     if (reference_to_move.drawing == id)
         reference_to_move.drawing = next;
+    if (light_anchor && light_anchor->second.drawing == id)
+        light_anchor->second.drawing = next;
     std::set<LightKey> moved;
     for (auto [scope, row] : checked_lights) {
         if (row.drawing == id)

@@ -699,14 +699,17 @@ void App::track_preview_panel() {
     icon(TrackFlyoutClose, TrackFlyout, {width - 42, 6, 34, 34}, Glyph::Close, tr("dialogs.done"), close);
     const auto all = preferences_.all_tracks;
     const auto backdrop = separate_background();
-    const float master_x = backdrop ? 177.f : 125.f;
-    button(
-        TrackFlyoutAll, TrackFlyout, {12, 45, backdrop ? 79.f : 103.f, 32}, tr(all ? "track.all" : "track.solo"),
-        [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, all, true,
-        tr(both_banks ? "mix.combinedHint" : "track.edit"));
+    const bool icons_only = width < 365;
+    const float toggle_width = icons_only ? 52.f : 115.f;
+    const float master_x = 22 + toggle_width + (backdrop ? 79 : 0);
+    glass_toggle(
+        TrackFlyoutAll, TrackFlyout, {12, 46, toggle_width, 29}, tr(all ? "track.all" : "track.solo"), all,
+        [this] { change_tracks(!preferences_.all_tracks, preferences_.background_opacity, true); }, true,
+        tr(both_banks ? "mix.combinedHint" : "track.edit"), 0,
+        icons_only ? std::optional{all ? Glyph::Layers : Glyph::File} : std::nullopt);
     if (backdrop)
         button(
-            TrackFlyoutBackground, TrackFlyout, {96, 45, 74, 32}, tr("film.bg"),
+            TrackFlyoutBackground, TrackFlyout, {17 + toggle_width, 45, 74, 32}, tr("film.bg"),
             [this] { toggle_timeline_background(); }, timeline_background(), true, tr("mix.backdrop"));
 
     // Repaint the artwork during the drag. Commit a single preference

@@ -618,7 +618,6 @@ void App::motion_seek(std::size_t next) {
         }
     if (scene().contains(Canvas))
         scene().invalidate(Canvas);
-    redraw(20604);
     redraw(TimeStart);
     redraw(Timeline);
 }

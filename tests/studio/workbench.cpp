@@ -3574,6 +3574,39 @@ struct Run {
         a.closed_tabs.clear();
         layout();
     }
+    void compact_header() {
+        stage = "expand the drawing under a hidden title without moving the paper";
+        a.set_compact(false);
+        layout();
+        wait_for_drawings();
+        auto view = s().viewport();
+        auto inset = a.window->safe_area();
+        require(inset.y >= 36, "client header missing in the standard workspace");
+        a.zoom_at(center(a.canvas_view), 1.6);
+        a.pan = {47, -12};
+        a.angle = 17;
+        layout();
+        (void)s().paint();
+        const auto position = a.paper_transform.map({a.paper.x + 23, a.paper.y + 34});
+        const auto paper = a.paper;
+        const auto scale = a.zoom;
+        a.set_compact(true, false);
+        layout();
+        (void)s().paint();
+        require(a.window->safe_area().y < inset.y && a.liquid.walls == view && s().bounds(Canvas) == view,
+                "compact canvas or its top wall still stops below the header");
+        require(a.paper == paper && position == a.paper_transform.map({a.paper.x + 23, a.paper.y + 34}) &&
+                    a.zoom == scale,
+                "compact mode refit or recentered the paper");
+        a.toggle_top_menu();
+        layout();
+        require(a.liquid.walls == view && a.paper == paper, "opening the command bar changed the outer walls");
+        a.set_compact(false, false);
+        layout();
+        require(a.window->safe_area() == inset && a.paper == paper && a.zoom == scale, "return from compact mode");
+        a.reset_view();
+        layout();
+    }
     void compact_keys() {
         stage = "toggle compact view and its top menu";
         auto previous = a.keys;
@@ -3591,6 +3624,31 @@ struct Run {
         require(a.liquid.menu && s().contains(TopMenu) && !a.hide_panels && s().contains(LiquidExit),
                 "compact Tab did not open the menu");
         image("compact-top");
+        stage = "change the shortcut scope while the compact top menu is visible";
+        a.open_shortcuts();
+        layout();
+        for (auto device : {Device::Mouse, Device::Pen, Device::Touch}) {
+            click(911, device);
+            require(!a.liquid.handles.empty(), "no background droplet while editing shortcuts");
+            const auto orb = a.liquid.handles.begin()->second;
+            auto moving = s().get(orb).bounds;
+            moving.x += 1.5f;
+            s().set_bounds(orb, moving);
+            a.idle();
+            auto choices = s().popup_bounds();
+            require(s().popup() == 911 && !choices.empty(), "compact shortcut scopes did not open");
+            const auto next = a.key_editor->category == 1 ? 3 : 1;
+            const auto frame = s().paint();
+            auto item = std::ranges::find_if(frame.draws, [&](const auto& d) {
+                return d.text == s().get(911).items.at(next) && choices.contains(center(d.rect));
+            });
+            require(item != frame.draws.end(), "compact shortcut choice obscured");
+            press_at(center(item->rect), 0, device);
+            require(!s().popup() && a.key_editor->category == std::size_t(next), "shortcut scope ignored the click");
+        }
+        a.exit_bindings();
+        layout();
+        stage = "toggle compact view and its top menu";
         ui::Event held{Input::KeyDown, Device::Keyboard};
         held.key = Key::Tab;
         held.repeat = true;
@@ -4213,6 +4271,24 @@ struct Run {
         a.set_timeline_edit(editing);
         layout();
     }
+    void prepare_camera_exposure() {
+        // Switching projects can leave a cancelled job in flight. The normal
+        // idle loop retires it before prefetching the new paper.
+        auto finish = [&] {
+            if (a.warming.valid()) {
+                require(a.warming.wait_for(30s) == std::future_status::ready, "camera preparation timed out");
+                a.finish_exposures();
+            }
+        };
+        finish();
+        a.prefetch_motion(false);
+        finish();
+        if (!a.exposure_error.empty())
+            throw std::runtime_error("camera preview failed: " + a.exposure_error);
+        require(a.exposure_current(), "stale camera render request");
+        require(bool(a.warmed), "camera frame preparation was cancelled");
+        a.update_canvas_exposure();
+    }
     void light_stroke_pixels() {
         stage = "stable light-table sampling through live and committed tiles";
         a.set_compact(false);
@@ -4270,13 +4346,10 @@ struct Run {
             s().invalidate();
             s().paint();
             if (camera) {
-                a.prefetch_motion(false);
-                if (a.warming.valid())
-                    a.warming.wait();
-                a.finish_exposures();
-                a.update_canvas_exposure();
-                require(a.projected_canvas && a.canvas_exposure && a.canvas_exposure->image,
-                        "camera exposure was not ready for the patch test");
+                prepare_camera_exposure();
+                require(bool(a.projected_canvas), "missing active camera projection for the patch test");
+                require(bool(a.canvas_exposure), "camera did not publish the stopped exposure");
+                require(bool(a.canvas_exposure->image), "camera frame did not reach the display cache");
             }
             auto& c = a.cache.at(a.project.active_id());
             auto display = [&] {
@@ -4418,11 +4491,7 @@ struct Run {
         require(doc.can_undo() && pixels.pixel(140, 76).a && pixels.pixel(140, 84).a && !pixels.pixel(160, 90).a,
                 "drawing used the camera or screen position as a source pixel");
         wait_for_drawings();
-        a.prefetch_motion(false);
-        if (a.warming.valid())
-            a.warming.wait();
-        a.finish_exposures();
-        a.update_canvas_exposure();
+        prepare_camera_exposure();
         require(a.canvas_exposure && a.canvas_exposure->image && a.canvas_exposure->image->width == 320,
                 "the stopped exposure did not reach the workspace");
         auto stopped = a.canvas_exposure->key;
@@ -5823,6 +5892,7 @@ struct Run {
         auto* slot = a.keys.edit_slot("studio/pickLayer/plane");
         require(slot && slot->output() && slot->output()->output == Output::PickPlane, "switch plane subtool");
         auto& cfg = slot->options.process;
+        require(cfg.plane_light && a.preferences_.hover.light, "new plane pickers must use light table ink");
         cfg.all_layers = true;
         cfg.input = Form::Box;
         a.pick_planes(ToolPath{{20, 10}, {100, 64}}, cfg);
@@ -5854,6 +5924,7 @@ struct Run {
             auto& external = *a.project.drawing(ref).document;
             auto color = make_layer(external.data.base, {});
             color.planes.front().raster->set_pixel(62, 49, Pixel::rgba8(255, 144, 144));
+            color.planes.front().raster->set_pixel(85, 60, Pixel::rgba8(255, 144, 144));
             external.insert_layer(external.data.layers.size(), std::move(color), "Pale red reference");
             a.add_reference(ref, ReferenceScope::Drawing);
             auto placed = *a.project.reference_info(ref, ReferenceScope::Drawing);
@@ -5872,6 +5943,155 @@ struct Run {
             a.pick_planes(ToolPath{{74.5, 56.5}}, reference);
             require(drawing.data.current_layer == int(at) && drawing.data.layers[at].current_plane == 1,
                     "light-table tint or normalization changed the original pastel line color");
+            stage = "F8 and compact line sweep read untinted registered ink and respect the environment setting";
+            auto reset = [&] {
+                a.project.select_plane(at, 3);
+                a.refresh();
+                layout();
+                wait_for_drawings();
+                (void)s().paint();
+            };
+            auto point = [&](float x) {
+                return a.paper_transform.map({a.paper.x + a.paper.w * x / drawing.data.base.width(),
+                                              a.paper.y + a.paper.h * 56.5f / drawing.data.base.height()});
+            };
+            auto hover_at = [&](P position, bool commit) {
+                pointer(Input::Move, Device::Pen, position);
+                key(Key::F8);
+                require(bool(a.hover_picker), "F8 did not open over the transformed registration");
+                a.hover_tick(Clock::now() + 60ms);
+                a.hover_tick(Clock::now() + 100ms);
+                require(drawing.data.layers.at(at).current_plane == 3, "hover committed before key release");
+                if (!commit)
+                    key(Key::Escape);
+                ui::Event up{Input::KeyUp, Device::Keyboard};
+                up.key = Key::F8;
+                a.keyboard(up);
+                require(!a.hover_picker, "F8 failed to close");
+            };
+            auto hover = [&](bool commit) { hover_at(point(74.5f), commit); };
+            reset();
+            hover(false);
+            require(drawing.data.layers.at(at).current_plane == 3, "cancelling a reference hit switched planes");
+            hover(true);
+            require(drawing.data.layers.at(at).current_plane == 1, "F8 ignored the original pale red light-table pixel");
+            reset();
+            a.preferences_.hover.light = false;
+            hover(true);
+            require(drawing.data.layers.at(at).current_plane == 3, "disabled light-table pick sampled the composite");
+            a.preferences_.hover.light = true;
+            a.toggle_auto_pick();
+            layout();
+            pointer(Input::Down, Device::Pen, point(67));
+            pointer(Input::Move, Device::Pen, point(81));
+            pointer(Input::Up, Device::Pen, point(81));
+            require(!a.liquid.picking && drawing.data.layers.at(at).current_plane == 1,
+                    "compact sweep skipped the registered sheet between two pen samples");
+            reset();
+            const auto opacity = a.project.table_opacity();
+            a.project.table_opacity(0);
+            hover(true);
+            require(drawing.data.layers.at(at).current_plane == 3, "invisible reference won a hover pick");
+            a.project.table_opacity(opacity);
+            external.transact("Two neighboring green samples", [](auto& data) {
+                for (const auto x : {61, 63})
+                    data.layers.back().planes.front().raster->set_pixel(x, 49, Pixel::rgba8(0, 128, 0));
+            });
+            a.request(ref, true);
+            reset();
+            require(a.project.current(a.cache.at(ref).key), "reference preview did not reach the edited revision");
+            // Cover the three adjacent cel pixels at the current display scale.
+            a.preferences_.hover.diameter = unsigned(std::ceil(3 * a.paper.w / drawing.data.base.width()));
+            hover(true);
+            require(drawing.data.layers.at(at).current_plane == 0, "coverage did not prefer two green samples");
+            reset();
+            a.preferences_.hover.nearest = true;
+            hover(true);
+            require(drawing.data.layers.at(at).current_plane == 1, "nearest did not prefer the central sample");
+            reset();
+            auto& base = drawing.data.layers.front();
+            base.appearance.reference = true;
+            a.preferences_.hover.scope = 2;
+            a.preferences_.hover.omit_self = true;
+            hover(true);
+            require(drawing.data.current_layer == 0, "reference-layer scope did not switch owners on release");
+            a.preferences_.hover = {};
+            stage = "shared light-table ink remains under the pen after independent paper and reference moves";
+            const auto old_table = a.preferences_.table;
+            a.preferences_.table.quality = true;
+            a.preferences_.table.multiply = true;
+            a.project.clear_references();
+            auto shared = a.project.reference(std::array{ref}, ReferenceScope::Shared).front();
+            a.onion = false;
+            shared.tint = 0x00cc44;
+            shared.mode = PreviewReferenceMode::Monotone;
+            a.set_compact(true, false);
+            a.reset_view();
+            a.pan = {12, -14};
+            a.angle = 19;
+            a.flip_x = true;
+            auto probe = [&](int x, int y, bool visible) {
+                a.project.configure_reference(shared);
+                reset();
+                // Use the visible compositor as the oracle, independently of
+                // the picker's source-pixel transform and palette matching.
+                const PreviewPixel white{255, 255, 255, 255};
+                std::array<PreviewPixel, 1> pixel{white};
+                layer_references(pixel, {x, y, 1, 1}, a.references());
+                require((pixel.front() != white) == visible, "fixture disagrees with visible reference coverage");
+                auto cursor = a.paper_transform.map(
+                    {a.paper.x + a.paper.w * (x + .5f) / drawing.data.base.width(),
+                     a.paper.y + a.paper.h * (y + .5f) / drawing.data.base.height()});
+                require(s().hit(cursor) == Canvas, "fixture tip outside the exposed canvas");
+                hover_at(cursor, true);
+                return drawing.data.layers.at(at).current_plane;
+            };
+            // One pale red pixel at (85, 60) moves to (150, 90).
+            shared.pose = {1, 0, 65, 30};
+            require(probe(150, 90, true) == 1 && probe(85, 60, false) == 3,
+                    "shared sheet was sampled at its unregistered position");
+            shared.flip_x = shared.flip_y = true;
+            shared.pose = {0, 1, 150.5 + external.data.base.height() - 60.5,
+                           90.5 - external.data.base.width() + 85.5};
+            require(probe(150, 90, true) == 1, "rotated and mirrored reference missed the displayed pixel");
+            shared.flip_x = shared.flip_y = false;
+            const double w = 1 + .0009 * 85.5 - .0006 * 60.5;
+            shared.warp = {{1, .10, 0, .07, .93, 0, .0009, -.0006, 1}};
+            shared.pose = {1, 0, 150.5 - (85.5 + .1 * 60.5) / w, 90.5 - (.07 * 85.5 + .93 * 60.5) / w};
+            require(probe(150, 90, true) == 1, "perspective reference missed the displayed pixel");
+            shared.warp = {};
+            shared.pose = {.45, 0, 150.85 - .45 * 85.5, 90.5 - .45 * 60.5};
+            const auto reduced = probe(150, 90, true);
+            shared.pose = {1, 0, 65, 30};
+            a.zoom = 4;
+            const auto blank = probe(152, 90, false);
+            if (reduced != 1 || blank != 3)
+                throw std::runtime_error("shared reference at fractional scale and magnified blank: " +
+                                         std::to_string(reduced) + ", " + std::to_string(blank));
+            // A tile painted while the registration was at its former position
+            // must not supply ink after moving the sheet.
+            auto& cached = a.cache.at(a.project.active_id());
+            const auto old_key = cached.updated_key;
+            auto patch = std::make_shared<ui::Image>(1, 1);
+            patch->rgba = {255, 144, 144, 255};
+            cached.updates.push_back({{152, 90, 1, 1}, patch});
+            cached.updated_key = a.project.key(a.project.active_id());
+            auto empty = a.paper_transform.map({a.paper.x + a.paper.w * 152.5f / drawing.data.base.width(),
+                                                a.paper.y + a.paper.h * 90.5f / drawing.data.base.height()});
+            hover_at(empty, true);
+            cached.updates.pop_back();
+            cached.updated_key = old_key;
+            require(drawing.data.layers.at(at).current_plane == 3, "F8 picked a stale reference from a stroke tile");
+            auto neighbor = a.project.reference(std::array{ref}, ReferenceScope::Drawing).front();
+            neighbor.pose = {1, 0, 90, 41};
+            a.project.configure_reference(neighbor);
+            a.preferences_.hover.diameter = unsigned(std::ceil(5 * a.paper.w / drawing.data.base.width()));
+            a.preferences_.hover.nearest = true;
+            require(probe(150, 90, true) == 1, "nearby local sheet obscured a direct hit on the shared sheet");
+            a.preferences_.hover = {};
+            a.set_compact(false, false);
+            a.reset_view();
+            a.preferences_.table = old_table;
         }
         a.load(cut());
         layout();
@@ -6130,6 +6350,9 @@ struct Run {
         auto desk = StudioLayout::standard();
         const auto corner = desk.orb(Panel::Wheel, {{0, 0}, 45});
         const auto top = desk.orb(Panel::Subview, {{.235f, 0}, 46});
+        const auto bottom = desk.orb(Panel::Layers, {{.6f, 1}, 34});
+        const auto west = desk.orb(Panel::Subtools, {{0, .5f}, 32});
+        const auto east = desk.orb(Panel::Properties, {{1, .5f}, 32});
         const auto one = desk.orb(Panel::Layers, {{.49f, .44f}, 42});
         const auto two = desk.orb(Panel::Navigator, {{.68f, .44f}, 42});
         desk.liquid = true;
@@ -6151,6 +6374,16 @@ struct Run {
         auto& bend = poses.at(corner);
         auto reach = 1.97f * bend.radius;
         auto walls = a.liquid.walls;
+        const auto viewport = s().viewport();
+        for (auto [id, edge] : std::array<std::pair<Id, P>, 4>{{
+                 {top, {fixed.anchor.x, viewport.y + 1}},
+                 {west, {viewport.x + 1, poses.at(west).anchor.y}},
+                 {east, {viewport.x + viewport.w - 1, poses.at(east).anchor.y}},
+                 {bottom, {poses.at(bottom).anchor.x, viewport.y + viewport.h - 1}},
+             }})
+            require(poses.at(id).contour.contains(edge) && s().hit(edge) == a.liquid.handles.at(id),
+                    "compact droplet did not reach the actual window edge");
+        image("compact-four-edges");
         require(bend.contour.contains({walls.x + reach, walls.y + 1}) &&
                     bend.contour.contains({walls.x + 1, walls.y + reach}),
                 "corner did not meet both walls");
@@ -6716,7 +6949,6 @@ struct Run {
             return *button;
         };
         control(20740);
-        control(20741);
         auto toggle = control(20742);
         click(toggle);
         require(a.panels.layout.panels.at(timing).play_visible, "side timeline scope did not turn on");
@@ -12725,8 +12957,7 @@ struct Run {
             throw std::runtime_error("no fresh ruler while zoom slider is down");
         };
         auto check_pitch = [&](std::size_t count) {
-            require(s().captured() == scale && state.shown == count && a.frame == 10 &&
-                        s().get(a.panels.control(view, 20741).value()).text == std::to_string(count),
+            require(s().captured() == scale && state.shown == count && a.frame == 10,
                     "slider did not publish visible count while dragging");
             auto r = red_bounds();
             require(std::abs(r.w - (grid.w - 60) / count) < .01f &&
@@ -14201,6 +14432,47 @@ struct Run {
         click(SettingsClose);
         require(!a.shortcuts_open && !a.settings_prompt, "clean shortcut panel asked to save");
 
+        stage = "environment plane picker settings, discard and persistence";
+        a.settings_page = 5;
+        a.modal_settings = true;
+        layout();
+        auto show_picker = [&] {
+            ui::Event wheel{Input::Wheel, Device::Mouse};
+            wheel.position = center(s().bounds(28840));
+            wheel.wheel.y = -10;
+            s().dispatch(wheel);
+        };
+        show_picker();
+        require(s().get(39843).selected && !s().get(39844).enabled, "initial picker source and scope");
+        click(39843);
+        click(SettingsClose);
+        click(SettingsDiscard);
+        require(a.preferences_.hover.light, "discard kept the new picker source");
+        a.modal_settings = true;
+        layout();
+        show_picker();
+        click(39841);
+        auto list = s().popup_bounds();
+        require(!list.empty(), "no list of eligible layer scopes");
+        press_at({list.x + 35, list.y + 46});
+        require(a.preferences_.hover.scope == 1 && s().get(39844).enabled, "visible-layer scope");
+        click(39844);
+        click(39843);
+        click(39835);
+        click(39834);
+        click(39832);
+        click(39842);
+        list = s().popup_bounds();
+        press_at({list.x + 35, list.y + 46});
+        a.advance_switches(Clock::now() + 1s);
+        image("hover-sources");
+        click(SettingsClose);
+        click(SettingsSave);
+        auto picked = Preferences::read(a.opts.settings).hover;
+        require(picked.scope == 1 && picked.nearest && picked.omit_self && !picked.light && picked.omit_locked &&
+                    picked.omit_draft && picked.diameter > 10,
+                "saved plane-picker fields did not round-trip");
+        a.preferences_.hover = {};
         a.settings_page = 2;
         a.modal_settings = true;
         layout();
@@ -16140,8 +16412,13 @@ struct Run {
         image("completion-folded");
         click(CanvasCompletion, Device::Touch);
         layout();
-        require(badge().w == shown.w && !a.work_job.valid() && !a.completion_at(0, 0)->complete,
-                "first touch changed completion");
+        finish();
+        require(badge().w == shown.w && a.completion_at(0, 0)->complete,
+                "one touch on the folded badge did not toggle completion");
+        press_at({badge().x + badge().w - 21, center(badge()).y}, 0, Device::Pen);
+        finish();
+        require(!a.completion_at(0, 0)->complete && a.completion_at(0, 3)->complete,
+                "tapping the task name did not toggle just the current drawing");
         expire();
         pointer(Input::Move, Device::Mouse, center(badge()), 74);
         layout();
@@ -16887,6 +17164,12 @@ struct Run {
         constexpr PreviewPixel yellow{255, 255, 0, 255}, cyan{0, 255, 255, 255}, green{0, 255, 0, 255};
         require(project.light_rows(local).front().id == first && sample() == green,
                 "working row or default multiply missing");
+        auto master = [&] { return a.panels.control(view, 20428).value(); };
+        click(master(), Device::Mouse);
+        require(!a.preferences_.table.multiply && sample() == cyan && !s().get(master()).selected,
+                "collapsed toolbar did not switch the light table to native blending");
+        click(master(), Device::Pen);
+        require(a.preferences_.table.multiply && sample() == green, "multiply switch did not restore the overlay");
         auto paint = [&] {
             if (a.rebuild)
                 layout();
@@ -16905,6 +17188,21 @@ struct Run {
         project.move_reference(copy.key(), local, local, 0, true);
         a.choose_reference(copy);
         layout();
+        const auto name = [&](Id offset) { return center(s().bounds(control(0, offset))); };
+        press_at(name(2));
+        press_at(name(17), ui::Command);
+        require(a.reference_group().size() == 2 && s().get(control(0, 13)).selected &&
+                    s().get(control(0, 29)).selected, "Command-click merged duplicate registrations");
+        press_at(name(2), ui::Control);
+        require(a.reference_group().size() == 1 && a.reference_group().front().key() == beneath.key(),
+                "Ctrl-click did not remove just the first registration");
+        press_at(name(1));
+        press_at(name(18), ui::Shift);
+        require(a.reference_group().size() == 2 && a.checked_lights.size() == 2,
+                "Shift did not select both registrations across the working sheet");
+        press_at(name(2));
+        require(a.checked_lights.empty() && a.reference_group().front().key() == copy.key(),
+                "plain row click retained a multi-selection");
         const auto mixed = a.references();
         require(mixed.size() == 2 && mixed[0].owner.id == second && mixed[1].owner.id == second &&
                     mixed[0].pose.x == 0 && mixed[0].blend == ReferenceBlend::Multiply &&
@@ -17341,9 +17639,11 @@ struct Run {
             }
         }
         a.paper_transform = transform;
-        click(control(20601), Device::Mouse);
+        click(control(TrackDisplay), Device::Mouse);
+        click(TrackFlyoutAll, Device::Mouse);
         require(!a.preferences_.all_tracks && pixels() == empty && a.other_exposures().empty(), "CLIP solo");
-        click(control(20601), Device::Mouse);
+        click(TrackFlyoutAll, Device::Mouse);
+        click(TrackFlyoutClose, Device::Mouse);
         click(control(TimelineBackground), Device::Mouse);
         require(!a.timeline_background() && pixels() == empty, "CLIP background remained visible");
         click(control(TimelineBackground), Device::Mouse);
@@ -18342,6 +18642,50 @@ struct Run {
         require(!a.motion && a.frame == last, "end of range did not return to editing");
         a.loop_motion = old_loop;
         layout();
+    }
+    void current_layer_checks() {
+        stage = "check every plane of the current drawing layer, refine and clear the checks";
+        a.set_compact(false);
+        a.hide_panels = false;
+        a.load(Project::create(128, 96, 144, 1, true));
+        StudioLayout desk;
+        const auto view = desk.make(Panel::Layers);
+        desk.dock.dock(view, ui::DockLayout::document, ui::DockEdge::Right, .31f);
+        a.choose_layout(std::move(desk));
+        layout();
+        auto& data = a.project.active().document->data;
+        const auto current = data.current_layer;
+        const auto& owner = data.layers.at(current);
+        const auto plane = owner.current_plane;
+        const auto uid = owner.common.runtime_identity;
+        require(owner.planes.size() > 2, "expected a drawing with several trace planes");
+        auto position = [&](const char* name) {
+            for (const auto& [_, id] : a.panels.controls.at(view)) {
+                const auto& w = s().get(id);
+                if (w.accessible_name == tr(name) || w.tip == tr(name))
+                    return center(s().bounds(id));
+            }
+            throw std::runtime_error(std::string("Missing layer control ") + name);
+        };
+        auto targets = [&] { return selected_art(data, a.checked_art(), ArtUse::Clipboard).at(current); };
+        auto parent = position("area.layer");
+        require(position("layers.activeCheck").y > parent.y, "brush did not mark the current child plane");
+        press_at(parent, 0, Device::Touch);
+        require(a.checked_art().layers.contains(uid) && targets().size() == owner.planes.size(),
+                "checking only the active owner failed to include its other planes");
+        press_at(position("area.plane"), 0, Device::Pen);
+        require(!a.checked_art().layers.contains(uid) && targets().size() + 1 == owner.planes.size() &&
+                    std::ranges::count(targets(), plane) == 1,
+                "refining the checked owner lost the active plane");
+        press_at(parent);
+        require(targets().size() == owner.planes.size(), "parent check did not restore the full layer");
+        press_at(position("layers.fold_planes"));
+        press_at(parent);
+        require(a.checked_art().empty() && targets() == std::vector<std::size_t>{std::size_t(plane)},
+                "clearing the folded layer did not return to its brush plane");
+        press_at(parent);
+        require(targets().size() == owner.planes.size() && data.current_layer == current && owner.current_plane == plane,
+                "folding removed the owner checkbox or moved the brush");
     }
     void layer_thumbnail_input() {
         stage = "layer checks, range selection and thumbnail actions";
@@ -24256,6 +24600,7 @@ int main(int argc, char** argv) {
                     r.evicted_playback();
                     r.playback_tests();
                 } else if (on_orbs) {
+                    r.compact_header();
                     r.compact_keys();
                     r.workspace_swipe();
                     r.gesture_tests();
@@ -24275,6 +24620,7 @@ int main(int argc, char** argv) {
                     app.choose_tool(Tool::Pen, "pen/normal");
                     r.layout();
                     r.pen_diagnostics();
+                    r.current_layer_checks();
                     r.layer_thumbnail_input();
                     r.folders_and_mattes();
                     r.size_lock_and_focus();
@@ -24338,6 +24684,7 @@ int main(int argc, char** argv) {
         ui::WindowOptions w;
         w.width = 1366;
         w.height = 934;
+        w.client_frame = on_orbs;
         w.hidden = !windows;
         if (windows) {
             w.low_latency = true;

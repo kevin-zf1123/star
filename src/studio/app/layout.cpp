@@ -179,7 +179,7 @@ void App::put(Widget widget) {
                 if (e.type == ui::Input::Move || e.type == ui::Input::Down)
                     last_pointer = e.position;
                 if (view && local != ColorMode && !(local >= 27241 && local <= 27247) && local != 26803 &&
-                    local != 20740 && local != 20741 && local != 842 && local != SubviewSheetBox + 2 &&
+                    local != 20740 && local != 842 && local != SubviewSheetBox + 2 &&
                     local != BrowserFolders && local != BrowserScale && local != BrowserName &&
                     e.type == ui::Input::Change && s.contains(id) &&
                     panels.layout.panels.at(view).kind != Panel::Assignments &&
@@ -840,17 +840,17 @@ void App::layout() {
         return;
     }
     sync_inspection();
-#ifdef RETAS_MOBILE
-    if (!home.visible && liquid.borderless != panels.layout.liquid) {
-        liquid.borderless = panels.layout.liquid;
+    const bool compact = !home.visible && panels.layout.liquid;
+    if (liquid.borderless != compact) {
+        liquid.borderless = compact;
         window->show_decorations(!liquid.borderless);
     }
-#endif
 #if defined(__APPLE__) && !defined(RETAS_MOBILE)
     const float menu_height = 0;
 #else
-    const float menu_height =
-        home.visible || (panels.layout.liquid ? liquid.menu : !hide_panels) ? chrome::workspace.status_height : 0.f;
+    const bool show_menu = home.visible || (compact ? liquid.menu : !hide_panels);
+    const auto header = window->title_menu(show_menu && !compact ? menu_width() : 0);
+    const float menu_height = show_menu && header.empty() ? chrome::workspace.status_height : 0.f;
 #endif
     const auto area = workspace_area(v, window->safe_area(), menu_height);
 #ifdef RETAS_MOBILE
@@ -859,11 +859,7 @@ void App::layout() {
 #endif
     // Draw the rim all the way to the physical window edge. Popup lists
     // and the menu bar still use their inset layout and do not cover cutouts.
-#ifdef RETAS_MOBILE
-    liquid.walls = panels.layout.liquid && !home.visible ? v : area.safe;
-#else
-    liquid.walls = area.safe;
-#endif
+    liquid.walls = compact ? v : area.safe;
     liquid.safe = liquid.walls.inset(chrome::workspace.safe_inset);
     if (!home.visible && panels.layout.liquid && menu_height)
         liquid.safe = area.content.inset(chrome::workspace.safe_inset);
@@ -1017,8 +1013,8 @@ void App::layout() {
     if (opts.capture.empty())
         update_menus(area.safe);
 #else
-    if (menu_height > 0)
-        update_menus(area.safe);
+    if (show_menu)
+        update_menus(header.empty() ? Box{area.safe.x, area.safe.y + 1, area.safe.w, menu_height - 2} : header);
 #endif
     std::erase_if(gallery.images, [&](auto& row) {
         return std::ranges::none_of(panels.layout.panels, [&](auto& pair) {

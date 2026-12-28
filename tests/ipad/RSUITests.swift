@@ -22,7 +22,7 @@ final class RSUITests: XCTestCase {
         case lightOrb = 14508, alignShortcut = 14506, poseShortcut = 14507
         case foldLocal = 18474, foldShared = 18475
         case alignButton = 18456, poseButton = 20422, alignApply = 15812, cancelPose = 24302, panelCorner = 757
-        case registerNeighbors = 20418, showLightStrip = 20423, throughAll = 20424
+        case registerNeighbors = 20418, showLightStrip = 20423, throughAll = 20424, lightMultiply = 20428
         case lightTint = 20425, lightMono = 15661, lightHalf = 15662
         case cancelTint = 15607, applyTint = 15608, hexColor = 15610, blueChip = 15624
         case trackMode = 14512, lightMode = 14513, oneExposure = 14514, tableThrough = 14515
@@ -48,9 +48,9 @@ final class RSUITests: XCTestCase {
         case customizeBar = 41120, customizeSelection = 41121
         case closeCommandBar = 41126, commandDivider = 41131, commandColor = 41132
         case commandRemove = 41138, restoreCommands = 41139
-        case keyboardSettings = 117
+        case keyboardSettings = 117, shortcutScope = 911
         case paperEye = 23761, paperOpacity = 23762, paperPercent = 23763
-        case zoom = 20740, span = 20741, playView = 20742
+        case zoom = 20740, playView = 20742
         case first = 853, last = 854, startPlay = 863, playScope = 21733, hint = 861
         case ring = 14500, next = 14812, xsheet = 14813
         case grid = 15001, paperTab = 15003, project = 15004
@@ -769,6 +769,29 @@ final class RSUITests: XCTestCase {
         XCTAssertTrue(item(.customizeSelection).waitForNonExistence(timeout: 4))
     }
 
+    func testCompactShortcutScope() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--fresh-profile", "--compact", "--language", "en", "--demo"]
+        app.launch()
+        ready(.lightOrb).tap()
+        ready(.lightMultiply)
+        ready(.compactExit).tap()
+        let menu = app.buttons["File"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        XCTAssertTrue(menu.isHittable)
+        revealCommand(.keyboardSettings).tap()
+        for name in ["Pop-up panels", "Tools", "Main menu"] {
+            let scope = ready(.shortcutScope)
+            XCTAssertTrue(scope.isHittable)
+            scope.tap()
+            let option = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 3))
+            option.tap()
+            XCTAssertEqual(ready(.shortcutScope).value as? String, name)
+        }
+    }
+
     func testHardwareKeysInEditors() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -806,8 +829,8 @@ final class RSUITests: XCTestCase {
         ready(.timeline).tap()
         let slider = ready(.zoom)
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let shown = Int(ready(.span).value as? String ?? "") ?? 0
-        XCTAssertTrue((1..<7).contains(shown))
+        let level = Double(ready(.zoom).value as? String ?? "") ?? -1
+        XCTAssertTrue((0.3...0.7).contains(level))
         ready(.playView).tap()
         XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: true, timeout: 3))
         ready(.playbackOptions).tap()
@@ -819,7 +842,7 @@ final class RSUITests: XCTestCase {
         ready(.shadow).tap()
         let first = try XCTUnwrap(Int(ready(.first).value as? String ?? ""))
         let last = try XCTUnwrap(Int(ready(.last).value as? String ?? ""))
-        XCTAssertEqual(last - first + 1, shown)
+        XCTAssertEqual(last - first + 1, Int(pow(7.0, 1.0 - level).rounded()))
         XCTAssertTrue(ready(.hint).label.contains("\(first) – \(last)"))
         ready(.playScope).tap()
         XCTAssertFalse(ready(.playScope).isSelected)
@@ -844,6 +867,12 @@ final class RSUITests: XCTestCase {
         ready(.lightOrb).tap()
         let local = ready(.foldLocal)
         let shared = ready(.foldShared)
+        let multiply = ready(.lightMultiply)
+        let original = multiply.isSelected
+        multiply.tap()
+        XCTAssertTrue(multiply.wait(for: \.isSelected, toEqual: !original, timeout: 3))
+        multiply.tap()
+        XCTAssertTrue(multiply.wait(for: \.isSelected, toEqual: original, timeout: 3))
         let initialLocal = local.label
         let initialShared = shared.label
         let below = shared.frame.midY
@@ -974,8 +1003,8 @@ final class RSUITests: XCTestCase {
         let zoom = ready(.zoom)
         XCTAssertLessThan(zoom.frame.maxX, paper.frame.midX)
         zoom.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let frames = Int(ready(.span).value as? String ?? "") ?? 0
-        XCTAssertTrue((1..<7).contains(frames))
+        let level = Double(ready(.zoom).value as? String ?? "") ?? -1
+        XCTAssertTrue((0.3...0.7).contains(level))
         ready(.playView).tap()
         XCTAssertTrue(ready(.playView).wait(for: \.isSelected, toEqual: true, timeout: 3))
         ready(.playView).tap()

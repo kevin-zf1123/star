@@ -129,6 +129,16 @@ struct LightEditor {
     std::array<std::string, 3> fields;
     std::string error;
 };
+namespace plane_pick {
+struct Query;
+}
+struct HoverOptions {
+    static constexpr unsigned default_diameter = 5;
+    unsigned scope{}, diameter{default_diameter};
+    bool nearest{}, light{true}, omit_self{};
+    bool omit_draft{}, omit_locked{}, omit_text{}, omit_paper{true}, omit_balloons{};
+    bool operator==(const HoverOptions&) const = default;
+};
 struct InbetweenRatios {
     static constexpr std::size_t limit = 64;
     std::vector<std::string> values{"1/3", "1/2", "2/3", "1/4", "3/4", "1/5", "2/5", "3/5",
@@ -199,6 +209,7 @@ struct Preferences {
     bool timeline_edits{}, timeline_solo{};
     unsigned background_opacity{100};
     LightOptions table;
+    HoverOptions hover;
     LiquidSettings liquid;
     ui::Glass glass = [] {
         ui::Glass result;
@@ -529,6 +540,7 @@ struct ProjectSession {
     bool all_opacity{};
     using LightKey = std::pair<ReferenceScope, ReferenceKey>;
     std::set<LightKey> checked_lights;
+    std::optional<LightKey> light_anchor;
     DrawingId checked_owner{};
     ReferenceKey reference_to_move{};
     double zoom{1};
@@ -692,7 +704,8 @@ struct App : ProjectSession {
     void poll_recent();
     void locate_manually(const fs::path&, bool directory);
     ui::MenuItem recent_menu() const;
-    void menu_bar(ui::Rect safe, std::vector<ui::MenuItem>);
+    float menu_width();
+    void menu_bar(ui::Rect, std::vector<ui::MenuItem>);
     void command_menu(ui::Id, std::vector<ui::MenuItem>);
     std::future<void> retiring;
     std::uint64_t last_use{};
@@ -2110,6 +2123,8 @@ struct App : ProjectSession {
         ui::Point last;
         std::optional<std::size_t> plane;
         unsigned tint{};
+        std::optional<std::size_t> layer;
+        std::shared_ptr<plane_pick::Query> query;
     };
     std::optional<ColorSweep> color_sweep;
     std::shared_ptr<HoverPicker> hover_picker;
@@ -2699,6 +2714,7 @@ struct App : ProjectSession {
     std::vector<Reference> drag_references;
     std::vector<Reference> reference_group() const;
     void check_light(const Reference&);
+    void select_light_row(const Reference&, unsigned, ui::Id view, bool checkbox);
     void forget_light_checks();
     void transform_lights(const Reference&, double, double);
 

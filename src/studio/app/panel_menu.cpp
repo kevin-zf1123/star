@@ -247,7 +247,10 @@ void App::save_workspace(WorkspaceAction action, std::string name) {
             // View IDs belong to a layout. A delayed command, color menu
             // or resize contact must never address another layout's view.
             command_ui = {};
+            const bool borderless = liquid.borderless;
             liquid = {};
+            // The native window still has the previous layout's header state.
+            liquid.borderless = borderless;
             if (incoming->metric) {
                 options.physical_width = preferences_.physical_width = *incoming->metric;
                 size_steps = {};

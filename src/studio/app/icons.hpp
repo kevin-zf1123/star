@@ -167,7 +167,8 @@ enum class Glyph {
     StandCamera,
     SelectPage,
     InvertArea,
-    Deselect
+    Deselect,
+    Multiply
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);

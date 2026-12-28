@@ -8,7 +8,7 @@ STAR is a pen-first animation editor. A drawing artist needs predictable pen con
 
 The C++23 frontend owns workspace state, command bindings, view IDs, assigned colors and the drawing model. The C++20 spiderUI library owns the visual roles, density metrics, input routing, menu geometry, text caches, motion channels and GPU painting. A plugin provides the name, range and callback for a control. STAR chooses its position and uses the same widget path as built-in actions.
 
-Use spiderUI 0.9 with matching C++ headers and binaries. The [backend configuration](../cmake/Backends.cmake) accepts an installed SDK or a local source directory. For parallel development pass a separate checkout. Keep SDL3, libpng, JPEG, WebP, nlohmann_json and host shader tools available as described in the [build guide](../README.md#use-a-prebuilt-sdk).
+Use the spiderUI 0.9.1 window interface with matching C++ headers and binaries. The [backend configuration](../cmake/Backends.cmake) accepts an installed SDK or a local source directory. For parallel development pass a separate checkout. Keep SDL3, libpng, JPEG, WebP, nlohmann_json and host shader tools available as described in the [build guide](../README.md#use-a-prebuilt-sdk).
 
 ```sh
 cmake -S . -B build/design -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -18,7 +18,7 @@ cmake --build build/design --target RetasStudio retas_studio_workbench
 build/design/STAR --fresh-profile --demo
 ```
 
-The [dependency builder](../tools/ci/dependencies.py) accepts `STAR_SPIDERUI_SOURCE_DIR` in its environment. Direct CMake builds accept the cache variable shown above and can use a compatible installed package. With the pinned submodule, the builder copies the sources to the build tree and applies [the design and motion patch](../tools/ci/spiderui-design.patch) there. A source distribution carries both the submodule and the patch. The checkout stays unchanged.
+The [dependency builder](../tools/ci/dependencies.py) accepts `STAR_SPIDERUI_SOURCE_DIR` in its environment. Direct CMake builds accept the cache variable shown above and can use a compatible installed package. The builder prepares the pinned submodule in the build tree, applying the [design and motion patch](../tools/ci/spiderui-design.patch) followed by the [window and popup patch](../tools/ci/spiderui-window.patch). An explicit 0.9.0 design checkout only needs the second patch. Source distributions carry both patches. The builder leaves the checkout untouched.
 
 ## Map the workspace to the tokens
 
@@ -42,7 +42,9 @@ The shared `spiderui::design` roles live in `include/spiderui/design.hpp` of the
 | Status width below 940, 650, 465 | Release space used by the extended view controls, cache text and memory display. The cache has an icon from 318 points. |
 | Desktop below 480 × 360 or mobile below 300 × 300 on either axis | Request a larger workspace. Retain the saved tree. |
 
-Use each surface's safe area for commands, dropdowns and tooltips. In compact mode the glass rim can extend to the physical display boundary. The controls remain inset. Input hit areas follow the layout and current scroll, including during drag and orientation changes.
+On Windows and other desktops with a client-drawn title bar, [the menu](../src/studio/app/menu.cpp) reserves the left side of the header for individual glass capsules. Window dragging starts beyond that strip. The host centers the title in the remaining space and shortens it if necessary. macOS uses the system menu. Mobile devices and desktops without a client frame use a row inside the safe area.
+
+In compact mode the main window hides its title, drag area and window buttons. The drawing extends under that area. [CanvasFrame](../src/studio/app/canvas.cpp) preserves the paper transform while the four contact boundaries follow the outer window edges. Commands, dropdowns and tooltips use each surface's safe area. A moving panel dismisses a popup anchored in that panel. An unrelated droplet can continue moving behind a shortcut dropdown without closing it.
 
 ## Interaction and motion
 

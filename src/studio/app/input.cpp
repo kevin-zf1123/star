@@ -499,7 +499,7 @@ ProcessSettings read_process(const ToolRecipe& desc, const Json& cfg) {
     s.diagonal = cfg.value("diagonal", s.diagonal);
     s.all_layers = cfg.value("allLayers", s.all_layers);
     s.plane_nearest = cfg.value("planeNearest", false);
-    s.plane_light = cfg.value("planeLight", false);
+    s.plane_light = cfg.value("planeLight", s.plane_light);
     s.plane_hidden = cfg.value("planeHidden", false);
     s.source = FillSource(integer("source", unsigned(s.source), 0, 3));
     s.closed = ClosedTarget(integer("closed", unsigned(s.closed), 0, 9));

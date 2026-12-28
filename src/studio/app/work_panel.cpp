@@ -201,7 +201,7 @@ void App::canvas_completion(Id parent, Rect r) {
         p.text({mark.x + side + 6, b.y, b.w - side - 21, b.h}, label, done && !compact ? accent : ink, 12, ui::Align::Left);
     };
     box.on_event = [this, current, serial = project_serial, expected = task ? task->id : std::string{},
-                    compact, expanded](auto& scene, Id id, const auto& e) {
+                    compact](auto&, Id, const auto& e) {
         if (project_serial != serial || current != project.active_id())
             return;
         if (compact) {
@@ -220,11 +220,6 @@ void App::canvas_completion(Id parent, Rect r) {
                     rebuild = true;
                 }
             }
-            // A tap on the closed badge only discloses the task. Keep the
-            // larger text area safe from accidental completion edits.
-            if (e.type != ui::Input::Action || !expanded ||
-                (e.device != ui::Device::Keyboard && e.position.x > scene.bounds(id).x + 37))
-                return;
         }
         if (e.type != ui::Input::Action)
             return;

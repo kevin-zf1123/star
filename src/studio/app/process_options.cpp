@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "eraser_options.hpp"
+#include "plane_pick.hpp"
 #include "tool_palette.hpp"
 #include "../../tools/process_geometry.hpp"
 #include "../render/warp_gpu.hpp"
@@ -786,25 +787,17 @@ void App::process_options(Tool group, float w, float& y) {
     if (route == Output::PickPlane) {
         property_group("studioTools.pickPlane");
         property_key("pickPlane.scope");
-        dropdown(25540, PropertyBody, {12, y, w, 32},
-                 {tr("pickPlane.current"), tr("pickPlane.visible"), tr("studioTools.references"),
-                  tr("studioTools.checked"), tr("studioTools.group"), tr("pickPlane.all")},
-                 !cfg.all_layers    ? 0
-                 : cfg.plane_hidden ? 5
-                                    : unsigned(cfg.source) + 1,
+        dropdown(25540, PropertyBody, {12, y, w, 32}, plane_pick::scopes(), plane_pick::scope(cfg),
                  [this, key](auto n) {
                      if (auto s = keys.edit_slot(key)) {
-                         auto& p = s->options.process;
-                         p.all_layers = n != 0;
-                         p.plane_hidden = n == 5;
-                         p.source = (n >= 1 && n <= 4) ? FillSource(n - 1) : FillSource::All;
+                         plane_pick::set_scope(s->options.process, unsigned(n));
                          queue_input_settings();
                          rebuild = true;
                      }
                  });
         y += 36;
         property_key("pickPlane.mode");
-        dropdown(25541, PropertyBody, {12, y, w, 32}, {tr("pickPlane.cover"), tr("pickPlane.near")}, cfg.plane_nearest,
+        dropdown(25541, PropertyBody, {12, y, w, 32}, plane_pick::modes(), cfg.plane_nearest,
                  [this, key](auto n) {
                      if (auto s = keys.edit_slot(key)) {
                          s->options.process.plane_nearest = n != 0;

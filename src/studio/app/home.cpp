@@ -881,8 +881,11 @@ void App::home_page(Box b) {
 #else
     constexpr float action_rows = 11;
 #endif
-    const float pitch =
-        portrait ? 48.f : std::clamp(action_height / action_rows, lower.button + design::space.tight, 48.f);
+    // Let the gaps shrink before the action shelf starts scrolling. A
+    // separate system menu row can occupy most of the remaining margin.
+    const float gap = low ? std::clamp(action_height / action_rows - lower.button, 0.f, design::space.tight)
+                          : design::space.tight;
+    const float pitch = portrait ? 48.f : std::clamp(action_height / action_rows, lower.button + gap, 48.f);
     const float action_width =
         side - (pitch * action_rows > action_height && !portrait ? chrome::controls.scroll_hit : 0);
     put({Home::actions, 0, Kind::Group, {b.x, b.y + top_actions, side, action_height}});
@@ -893,7 +896,7 @@ void App::home_page(Box b) {
         Box bounds = portrait ? Box{design::space.inset + slot % 2 * cell, (slot / 2) * pitch,
                                     cell - design::space.tight, chrome::touch.button}
                               : Box{design::space.inset, action_y, action_width - 2 * design::space.inset,
-                                    pitch - design::space.tight};
+                                    pitch - gap};
         Widget button{id, Home::actions, Kind::Button, bounds};
         button.radius = design::radius.panel;
         button.plain = !main;
