@@ -1086,7 +1086,7 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             then = now;
             const auto point = list->press->point;
             if (checks->scroll_at(point, dt) && list->press) {
-                list->target = list->locate(scene(), point);
+                list->target = list->locate(scene(), point, list->press->source);
                 if (scene().contains(list->marker))
                     scene().invalidate(list->marker);
             }

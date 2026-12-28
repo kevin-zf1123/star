@@ -7296,6 +7296,13 @@ struct Run {
         require(a.project.active_id() == owner && scoped(local, second) && scoped(shared, third) &&
                     !scoped(local, third),
                 "local and shared references leaked");
+        for (const auto scope : {local, shared}) {
+            const auto body = s().bounds(id(light, scope == local ? 18466 : 18467));
+            const auto slot = a.light_slot({body.x + body.w * .5f, body.y + 2}, 0);
+            require(slot && slot->scope == scope && slot->visual_gap == 0 && slot->gap == 0 &&
+                        slot->above == (scope == local),
+                    "external film drop missed the first gap of a populated light table");
+        }
         click(id(light, 18457));
         require(a.project.following() && scoped(local, original) && !scoped(shared, original),
                 "tracked original landed in shared table");

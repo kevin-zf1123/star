@@ -54,18 +54,20 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
     std::optional<Slot> target;
     bool suppress{};
 
-    std::optional<Slot> locate(const spiderui::Scene& scene, spiderui::Point point) const {
+    // A filmstrip or gallery drop has no source row in the receiving panel.
+    std::optional<Slot> locate(const spiderui::Scene& scene, spiderui::Point point, std::optional<Slot> source) const {
         for (const auto& [id, list] : lanes) {
-            if (!cross_lanes && id != press->source.lane)
+            const bool crossing = source && source->lane != id;
+            if (crossing && !cross_lanes)
                 continue;
             const auto box = scene.bounds(list.port);
             if (!box.contains(point) || list.edges.empty())
                 continue;
             const auto y = point.y - box.y + scene.scroll_y(list.port);
-            const auto extra = id == press->source.lane ? 3.f : std::max(3.f, list.heading);
+            const auto extra = crossing ? std::max(3.f, list.heading) : 3.f;
             if (!list.fill_port && (y < list.edges.front() - extra || y > list.edges.back() + 3))
                 continue;
-            if (id != press->source.lane && accepts && !accepts(press->source, id))
+            if (crossing && accepts && !accepts(*source, id))
                 continue;
             std::size_t gap{};
             while (gap + 1 < list.edges.size() && y >= (list.edges[gap] + list.edges[gap + 1]) * .5f)
@@ -96,7 +98,8 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
                 if (e.type != Cancel &&
                     std::hypot(e.position.x - drag.down.x, e.position.y - drag.down.y) > ui::drag_threshold(e.device))
                     drag.moved = true;
-                const auto next = drag.moved && e.type != Cancel ? self->locate(s, e.position) : std::nullopt;
+                const auto next =
+                    drag.moved && e.type != Cancel ? self->locate(s, e.position, drag.source) : std::nullopt;
                 if (self->drag_out && (drag.moved || e.type == Cancel))
                     self->drag_out(drag.source, e, bool(next));
                 if (e.type == Move) {

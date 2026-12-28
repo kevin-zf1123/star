@@ -928,7 +928,8 @@ void App::light_table_panel(ui::Rect b) {
         auto target = *panels.control(view, section);
         light_drop_targets.emplace(target, std::pair{view, scope});
         table_gaps[target] = [this, rows, scope](ui::Point p) {
-            if (auto gap = rows->locate(scene(), p); gap && bool(gap->lane) == (scope == ReferenceScope::Shared))
+            if (auto gap = rows->locate(scene(), p, std::nullopt);
+                gap && bool(gap->lane) == (scope == ReferenceScope::Shared))
                 return gap->gap;
             if (scope == ReferenceScope::Drawing && project.active_id() && !project.blank())
                 return project.working_sheet().above + 1;
