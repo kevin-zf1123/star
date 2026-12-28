@@ -57,6 +57,15 @@ void App::sdk_start_plugins() {
         std::error_code ec;
         if (!automatic.empty() && fs::is_directory(fs::symlink_status(automatic, ec)))
             opts.plugins = automatic;
+#if defined(_WIN32)
+        // Portable distributions can include manager packages. An existing
+        // personal plugin directory or an explicit choice takes precedence.
+        else if (auto bundled = opts.worker.parent_path() / "plugins";
+                 !opts.worker.empty() && fs::is_directory(fs::symlink_status(bundled, ec))) {
+            opts.plugins = std::move(bundled);
+            opts.discovered_plugins = true;
+        }
+#endif
     }
     if (opts.plugins.empty()) {
         if (!opts.activate.empty())

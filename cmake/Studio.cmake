@@ -186,10 +186,11 @@ else()
   add_executable(retas_render_worker src/studio/render/main.cpp)
   target_link_libraries(retas_render_worker PRIVATE retas_studio)
   add_subdirectory(sdk/examples)
+  add_subdirectory(sdk/advanced-time-sheet)
   target_sources(retas_studio PRIVATE
     src/studio/process/channel.cpp src/studio/render/ipc.cpp src/studio/render/worker.cpp
     src/studio/plugins/manager.cpp src/studio/plugins/bridge.cpp src/studio/plugins/protocol.cpp
-    src/studio/plugins/session.cpp src/studio/plugins/production.cpp src/studio/plugins/endpoint.cpp
+    src/studio/plugins/session.cpp src/studio/plugins/production.cpp src/studio/plugins/endpoint.cpp src/studio/plugins/companion.cpp
     src/studio/plugins/document.cpp src/studio/plugins/artwork.cpp src/studio/plugins/extensions.cpp src/studio/plugins/timeline.cpp
     src/studio/plugins/sequence.cpp src/studio/plugins/images.cpp src/studio/plugins/tools.cpp src/studio/plugins/files.cpp
     src/studio/plugins/streams.cpp src/studio/plugins/services.cpp src/studio/plugins/preferences.cpp
@@ -648,7 +649,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   install(TARGETS RetasStudio BUNDLE DESTINATION .)
   return()
 endif()
-add_dependencies(RetasStudio retas_render_worker retas_extension_host star_sdk_host)
+add_dependencies(RetasStudio retas_render_worker retas_extension_host star_sdk_host star_advanced_time_sheet)
 if(WIN32)
   enable_language(RC)
   string(REPLACE "." "," studio_win_version "${RETAS_STUDIO_MARKETING_VERSION}")

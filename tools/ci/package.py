@@ -1,4 +1,5 @@
 """Create a self-contained ZIP tree, then smoke-test the extracted programs."""
+import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
@@ -51,6 +52,24 @@ def runtime_dlls():
         yield redist / name
 
 
+def stage_timesheet(app, directory, host):
+    """Make a removable, disabled manager installation with its original ZIP."""
+    root = app / "sdk/advanced-time-sheet/plugin"
+    manifest = root / "advanced-time-sheet.retas-plugin.json"
+    with tempfile.TemporaryDirectory() as work:
+        archive = Path(work) / "advanced-time-sheet.zip"
+        run(sys.executable, ROOT / "sdk/python/star_plugin.py", "pack", manifest, archive, "--host", host)
+        target = directory / (hashlib.sha256(archive.read_bytes()).hexdigest() + ".star-plugin")
+        target.mkdir(parents=True)
+        with zipfile.ZipFile(archive) as package:
+            for name in package.namelist():
+                if Path(name).name != name:
+                    raise ValueError("Expected a flat plugin package")
+                (target / name).write_bytes(package.read(name))
+        shutil.copyfile(archive, target / ".star-original.zip")
+    run(host, "--check", "--plugins", directory, stdout=subprocess.DEVNULL)
+
+
 def stage(sdk, package, mobile_app, *, with_sources=False):
     app = sdk.build / "app"
     notices = package / "LICENSE"
@@ -70,9 +89,14 @@ def stage(sdk, package, mobile_app, *, with_sources=False):
     if sdk.ios:
         shutil.copytree(mobile_app, package / "STAR.app", symlinks=True)
         return Path("STAR.app/STAR")
+    source = ROOT / "sdk/advanced-time-sheet"
+    shutil.copyfile(source / "LICENSE.txt", notices / "AdvancedTimeSheet.txt")
+    for name in ("README.md", "README.zh.md"):
+        shutil.copyfile(source / name, package / name.replace("README", "AdvancedTimeSheet"))
     if sdk.apple:
         run(sys.executable, ROOT / "tools/macos/package_studio.py", app, package / "star",
             "--sdk", sdk.prefix, "--notices", sdk.notices)
+        stage_timesheet(app, package / "star/plugins", app / "star_sdk_host")
         return Path("star/STAR.app/Contents/MacOS/STAR")
     suffix = ".exe" if sdk.windows else ""
     for exe in ("STAR", "retas_render_worker", "retas_extension_host"):
@@ -81,12 +105,18 @@ def stage(sdk, package, mobile_app, *, with_sources=False):
     for lang in ("en", "ja", "zh-Hans"):
         shutil.copyfile(app / "locales" / (lang + ".msgpack"), package / "locales" / (lang + ".msgpack"))
     if sdk.windows:
+        stage_timesheet(app, package / "plugins", app / "star_sdk_host.exe")
+        run(sys.executable, source / "build_editor.py", package / "advanced-time-sheet")
         shutil.copy2(sdk.prefix / "bin/SDL3.dll", package)
         for dll in runtime_dlls():
             shutil.copy2(dll, package)
         for cmd in ("STAR-CPU.cmd", "STAR-Compatible.cmd", "STAR-Check.cmd"):
             text = (ROOT / "tools/windows" / cmd).read_text(encoding="ascii")
             (package / cmd).write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+    else:
+        run(sys.executable, ROOT / "sdk/python/star_plugin.py", "pack",
+            app / "sdk/advanced-time-sheet/plugin/advanced-time-sheet.retas-plugin.json",
+            package / "advanced-time-sheet.zip", "--host", app / "star_sdk_host")
     return Path("STAR" + suffix)
 
 
@@ -97,6 +127,20 @@ def verify(path, executable, sdk, temporary, *, with_sources=False):
             raise ValueError("Duplicate or damaged ZIP entries")
         required = ["README.md", "LICENSE/STAR.txt", "LICENSE/spiderUI.txt", "LICENSE/PhotoSpider.txt",
                     "LICENSE/HoverPlanePicker.txt", "CHANGELOG", executable.as_posix()]
+        if not sdk.mobile:
+            required.extend(("LICENSE/AdvancedTimeSheet.txt", "AdvancedTimeSheet.md", "AdvancedTimeSheet.zh.md"))
+            if sdk.windows or sdk.apple:
+                prefix = "star/plugins/" if sdk.apple else "plugins/"
+                originals = [n for n in bundle.namelist() if n.startswith(prefix) and n.endswith("/.star-original.zip")]
+                if len(originals) != 1:
+                    raise ValueError("Expected one bundled manager package")
+                required.append(originals[0])
+            else:
+                required.append("advanced-time-sheet.zip")
+            if sdk.windows:
+                required.extend(("advanced-time-sheet/AdvancedTimeSheet.exe",
+                                 "advanced-time-sheet/AdvancedTimeSheetRecent64.dll",
+                                 "advanced-time-sheet/AdvancedTimeSheet.Aqua.zip", "advanced-time-sheet/LICENSE.txt"))
         if with_sources:
             required.extend(("sourcecode/CMakeLists.txt", "sourcecode/external/spiderUI/src/window.cpp",
                              "sourcecode/external/photospider/LICENSE", "sourcecode/tools/ci/build.py"))

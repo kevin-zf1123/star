@@ -1170,13 +1170,22 @@ void Project::finish_production(WrittenProduction result) {
     production_ = std::move(result.updated);
     production_notice_.clear();
 }
-void Project::attach_production(const fs::path& source) {
+void Project::attach_production(const fs::path& source, std::string_view expected_project) {
     if (!sheet() || !ats(source))
         throw std::invalid_argument("Choose a .ats.json sidecar for an open sheet");
     auto parsed = Production::read(read_file(source));
+    if (!expected_project.empty() && parsed.project_id() != expected_project)
+        throw std::invalid_argument("ATS project ID differs from the attached project");
     if (!parsed.fits(sheet()->data(), encoding()))
         throw std::invalid_argument("ATS layer order, duration or fps differs from the sheet");
-    production_path_ = fs::absolute(source).lexically_normal();
+    auto path = fs::absolute(source).lexically_normal();
+    if (production_ && path == production_path_ && parsed.original() == production_->original()) {
+        // A companion also observes STAR's own writes on disk. Keep the
+        // immutable source so a verified echo cannot issue another revision.
+        production_notice_.clear();
+        return;
+    }
+    production_path_ = std::move(path);
     production_ = std::move(parsed);
     production_notice_.clear();
 }

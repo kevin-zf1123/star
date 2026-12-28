@@ -30,8 +30,9 @@ constexpr std::string_view names[] = {"ui",
                                       "formats",
                                       "jobs",
                                       "file.read",
-                                      "file.write"};
-static_assert((1u << (std::size(names) - 1)) == STAR_FILE_WRITE);
+                                      "file.write",
+                                      "companion"};
+static_assert((1u << (std::size(names) - 1)) == STAR_COMPANION);
 const std::map<std::string_view, unsigned> kinds{{"command", RETAS_COMMANDS},
                                                  {"button", RETAS_UI},
                                                  {"toggle", RETAS_UI},

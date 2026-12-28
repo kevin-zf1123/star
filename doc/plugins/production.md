@@ -2,7 +2,7 @@
 
 [中文](zh/production.md) · [Architecture](README.md) · [Dispatch](abi.md)
 
-The first client is Richard's 高级律表. A producer assigns A1 through A15 once. STAR displays the assignment in its existing canvas, Xsheet, timeline and work panel. Checking or unchecking A3 in STAR updates the other application. This contract specifies the STAR side. Confirm the peer's ID fields, authentication, supported transport, renumbering and conflict UX with Richard before claiming interoperability.
+The [Advanced Time Sheet plugin](../../sdk/advanced-time-sheet/README.md) by richard uses the same ATS as the native work panel. A producer assigns A1 through A15 once. STAR displays the assignment in its existing canvas, Xsheet, timeline and work panel. Checking or unchecking A3 in STAR updates the other application. On Windows the editor and STAR check the same session, project ID and sidecar. Other desktop platforms can reload a saved sidecar from the plugin panel.
 
 ## Identity and snapshots
 
@@ -29,7 +29,7 @@ All project operations after `project.get` take `session`. Any enabled caller ca
 | `project.seek` | `drawing` or `bank,track,frame` | Current context. Requires navigation through `commands`. |
 | `production.get` | `offset?,limit?,revision?` | `project,revision,cursor,people,tasks,totals,note,total,next`. Limit defaults to 100 and caps at 500. Later pages require the same revision. |
 | `production.resolve` | `revision,timeline,bank,cells:[{track,frame}]` | Resolve 1-512 cells in order through the current assignment grid. Return `state,id` per cell. |
-| `production.attach` | `path` | Validate the ATS against the active sheet, then bind. Requires `file.read`. |
+| `production.attach` | `path?,project?` | Validate timing, layer order and the optional project ID before binding. Without a path, reload the current identified ATS. An identical reload keeps the revision. Requires `file.read`. |
 | `production.create` | `request,path?` | Create from the current sheet at a new sidecar location. A specified path requires `file.write`. |
 | `production.identify` | `request,revision` | Assign a generated project ID only if none exists. |
 | `production.people` | `project,request,revision` and one of `person:{id,name,color}` or `remove:id` | Add, rename, recolor or remove an unused person. Color is `#RRGGBB`. |
@@ -88,6 +88,12 @@ Scope request keys to session and authenticated client or module. Retain at leas
 On each successful production publication, append `production.changed` with `seq,origin,request,revision` and changed records or `reset:true` for a full refresh. Native controls use origin `star`. Origins use `client:<client>` and `plugin:<id>` for those callers. A native `event` contribution declares `topic:"production.changed"` or `topic:"production.receipt"` and follows the [delivery rules](abi.md#subscriptions). A subscriber acknowledges its own origin without sending the event back. Inverse edits, including unchecking a task, are new publications with their own IDs. File publication is outside drawing undo. To reverse an assignment send the inverse conditional patch using the last published values as preconditions.
 
 Keep 256 recent events per cut. A read without cursor starts at the current tip. On a gap, wrong epoch, future sequence or changed cut, fetch a new snapshot. Paginate against the same revision and consume events after the first page's cursor. If the snapshot becomes stale, discard the partial pages. Advance past unauthorized entries without returning their data. Long-offline consumers reconcile by ID, including removals. Native sheet remapping and ATS attachment invalidate prior matches and trigger refresh. The transport implements subscription by cursor polling, allowing the client to disconnect between reads.
+
+## Plugin-launched applications
+
+An activated plugin with `companion`, `production.read` and `file.read` requests a private listener with [`companion.open`](../../sdk/operations.md#open-a-companion-for-one-cut). The cut owns the listener. The host grants one client access to the same identified sidecar for task reads, guarded reload, drawing navigation and light table registration within the caller's permissions. It records the origin as `companion:<activation>:<client>`. Only the native caller receives the temporary credential. The plugin revokes the connection with `companion.close` or by unloading.
+
+The Windows editor saves the ATS through its revision-checked writer. STAR reloads only that path and verifies its project ID before replacing the in-memory source. The editor checks the resulting snapshot against the disk revision. A no-op task receipt describes the in-memory value. It cannot certify that an external writer left the file unchanged.
 
 ## Local protocol
 

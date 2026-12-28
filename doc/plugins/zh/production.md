@@ -2,7 +2,7 @@
 
 [English](../production.md) · [架构](README.md) · [分派](abi.md)
 
-第一位接入方是 Richard 的「高级律表」。制作人员一次分配 A1 到 A15。STAR 在原有画布、摄影表、时间轴和任务面板显示分配结果。在 STAR 勾选或取消勾选 A3 后，另一端同步更新。本契约规定 STAR 一侧的行为。实际互通前需与 Richard 核对对端 ID 字段、认证、传输方式、改号规则和冲突交互。
+richard 的[高级摄影表插件](../../../sdk/advanced-time-sheet/README.zh.md)与原生任务面板使用同一份 ATS。制作人员一次分配 A1 到 A15。STAR 在原有画布、摄影表、时间轴和任务面板显示分配结果。在 STAR 勾选或取消勾选 A3 后，另一端同步更新。Windows 编辑器与 STAR 核对同一会话、工程 ID 和附属文件。其他桌面平台可通过插件面板手动刷新已保存的律表。
 
 ## 身份和快照
 
@@ -29,7 +29,7 @@
 | `project.seek` | `drawing` 或 `bank,track,frame` | 当前上下文。跳转需要 `commands`。 |
 | `production.get` | `offset?,limit?,revision?` | `project,revision,cursor,people,tasks,totals,note,total,next`。默认每页 100 条，最多 500 条，后续页要求相同修订。 |
 | `production.resolve` | `revision,timeline,bank,cells:[{track,frame}]` | 按顺序用当前分配表解析 1 到 512 个单元格，每格返回 `state,id`。 |
-| `production.attach` | `path` | 检查 ATS 与当前表是否匹配，再关联。需要 `file.read`。 |
+| `production.attach` | `path?,project?` | 核对时序、图层顺序和可选的工程 ID 后关联。省略路径会刷新带工程 ID 的现有 ATS。内容不变时保留当前修订。需要 `file.read`。 |
 | `production.create` | `request,path?` | 按当前摄影表生成新附属文件。指定路径需要 `file.write`。 |
 | `production.identify` | `request,revision` | 仅在缺少工程 ID 时生成并写入。 |
 | `production.people` | `project,request,revision` 和 `person:{id,name,color}` 或 `remove:id` | 新增、改名、修改颜色或删除未使用人员。颜色为 `#RRGGBB`。 |
@@ -88,6 +88,12 @@
 成功发布后追加 `production.changed`，包含 `seq,origin,request,revision` 和变化记录，或用 `reset:true` 要求完整刷新。原生控件的来源为 `star`，客户端和模块的来源分别为 `client:<client>` 和 `plugin:<id>`。原生 `event` 扩展声明 `topic:"production.changed"` 或 `topic:"production.receipt"`，遵循[投递规则](abi.md#订阅)。订阅者确认自己发起的事件，不反向重复发送。取消勾选等反向操作是具有独立 ID 的新发布。文件发布不进入画张撤销。撤回分配时，以上次发布结果为前置条件发送反向修改。
 
 每个镜头保留最近 256 条事件。无游标时从当前末尾开始。存在缺口、时期不符、序号超前或镜头变化时，重新获取快照。按同一修订分页，从第一页游标之后消费事件。快照失效时丢弃未完成的分页。跳过无权读取的事件，同时推进游标。长时间离线后按 ID 核对，也处理已删除项目。摄影表重新映射和 ATS 关联会使原有匹配失效并触发刷新。订阅以轮询游标实现，客户端两次读取之间可以断开。
+
+## 插件启动的外部程序
+
+启用的插件取得 `companion`、`production.read` 和 `file.read` 后，可通过 [`companion.open`](../../../sdk/operations.zh.md#为一个镜头连接外部程序) 申请由当前镜头持有的专用监听端口。在调用方权限内，宿主允许指定客户端读取任务、校验后刷新同一份带工程 ID 的附属文件、跳转画张和增删透光台登记。事件来源为 `companion:<activation>:<client>`。只有原生调用方收到临时凭据。插件可通过 `companion.close` 或卸载撤销连接。
+
+Windows 编辑器校验文件修订后写入 ATS。STAR 只重新读取这一文件，并在替换内存中的制作数据前校验工程 ID。编辑器对照磁盘修订核查返回的快照。无需修改的任务回执反映内存中的值，无法证明外部程序没有改写文件。
 
 ## 本地协议
 

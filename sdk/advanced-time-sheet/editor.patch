@@ -1,0 +1,36 @@
+--- a/Editor.cs
++++ b/Editor.cs
+@@ -12,2 +12,3 @@
+     {
++        private static StarSession starSession;
+         private static readonly Color Ink = Color.FromArgb(34, 44, 53);
+@@ -58,2 +59,3 @@
+         {
++            starSession = new StarSession();
+             bool recentTest = args.Length == 2 && args[0] == "--recent-smoke-test";
+--- a/DrawingHost.cs
++++ b/DrawingHost.cs
+@@ -24,2 +24,8 @@
+             routeVersion++;
++            var hosted=starSession?.Bind(projectPath,Current.ProjectId,Current.Native?.Target);
++            if (hosted!=null)
++            {
++                sessions[projectPath]=hosted;
++                selected=true;
++            }
+             starSelected=selected;
+--- a/StarDesktop.cs
++++ b/StarDesktop.cs
+@@ -27,2 +27,3 @@
+         private object session;
++        internal string ExpectedSession { get; set; }
+         private readonly Process process;
+@@ -111,2 +112,3 @@
+             if (!context.TryGetValue("session",out var active) || !(active is string key) || key.Length==0 ||
++                (ExpectedSession!=null && !Equals(ExpectedSession,active)) ||
+                 (session!=null && !Equals(session,active)))
+@@ -149,3 +151,3 @@
+                 StartSession(context);
+-                if (context["project"]!=null && !Equals(context["project"],Project))
++                if ((ExpectedSession!=null || context["project"]!=null) && !Equals(context["project"],Project))
+                     throw Problem("当前镜头与所选工程不一致。");

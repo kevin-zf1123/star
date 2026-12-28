@@ -74,6 +74,11 @@ add_test(NAME star_sdk_peer COMMAND "${STUDIO_PYTHON}" -B "${CMAKE_CURRENT_SOURC
   $<TARGET_FILE:star_sdk_host> "${CMAKE_CURRENT_SOURCE_DIR}/sdk/python" $<TARGET_FILE_DIR:star_sample_workbench>)
 add_test(NAME star_sdk_remote COMMAND "${STUDIO_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio/sdk_remote.py"
   $<TARGET_FILE:star_sdk_host> "${CMAKE_CURRENT_SOURCE_DIR}/sdk/python" $<TARGET_FILE_DIR:star_sample_workbench>)
+add_custom_target(star_sdk_timesheet DEPENDS star_advanced_time_sheet star_sdk_host star_sdk_observer)
+add_test(NAME star_sdk_timesheet COMMAND "${STUDIO_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio/sdk_timesheet.py"
+  $<TARGET_FILE:star_sdk_host> "${CMAKE_CURRENT_SOURCE_DIR}/sdk/python"
+  $<TARGET_FILE_DIR:star_advanced_time_sheet> $<TARGET_FILE:star_sdk_observer>)
+set_tests_properties(star_sdk_timesheet PROPERTIES TIMEOUT 60)
 set_tests_properties(star_sdk_manager star_sdk_packages star_sdk_preferences star_sdk_desktop star_sdk_contracts star_sdk_providers star_sdk_peer star_sdk_remote PROPERTIES TIMEOUT 60)
 add_executable(retas_studio_exposure tests/studio/exposure.cpp)
 target_link_libraries(retas_studio_exposure PRIVATE retas_studio nlohmann_json::nlohmann_json)
@@ -223,7 +228,7 @@ add_test(NAME retas_studio_configuration COMMAND retas_studio_configuration)
 add_executable(retas_studio_cache tests/studio/cache.cpp)
 target_link_libraries(retas_studio_cache PRIVATE retas_studio_frontend)
 add_test(NAME retas_studio_cache COMMAND retas_studio_cache)
-add_custom_target(retas_studio_tests DEPENDS star_sdk_manager star_sdk_packages star_sdk_preferences star_sdk_desktop star_sdk_providers star_sdk_contracts retas_studio_output retas_studio_spider retas_studio_effects retas_studio_sut retas_studio_session retas_studio_cache retas_studio_configuration retas_studio_clip
+add_custom_target(retas_studio_tests DEPENDS star_sdk_timesheet star_sdk_manager star_sdk_packages star_sdk_preferences star_sdk_desktop star_sdk_providers star_sdk_contracts retas_studio_output retas_studio_spider retas_studio_effects retas_studio_sut retas_studio_session retas_studio_cache retas_studio_configuration retas_studio_clip
   retas_studio_project retas_studio_package retas_studio_files retas_studio_finish retas_studio_plugins retas_studio_exposure retas_studio_save_location retas_studio_workbench
   retas_studio_production retas_studio_brush retas_studio_ink retas_studio_review
   retas_studio_warp_curve retas_studio_brush_cache retas_studio_appearance retas_studio_layered retas_studio_versions retas_studio_timeline_move retas_studio_processing retas_studio_gesture retas_studio_drawing_history retas_studio_projection retas_studio_desktop retas_studio_colors retas_studio_delivery retas_studio_media retas_studio_decoder retas_studio_print)

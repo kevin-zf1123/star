@@ -125,6 +125,15 @@ struct Session::State {
     void deliver_checkpoint(View&);
     std::deque<Receipt> receipts;
     std::optional<Receipt> pending;
+    struct Companion {
+        std::string client, project;
+        std::filesystem::path path;
+        std::unique_ptr<Endpoint> endpoint;
+        Clock::time_point expires;
+    };
+    std::map<uint64_t, Companion> companions;
+    star::Result companion(View&, const PluginCaller&, const std::string&, const Json&);
+    void poll_companions(Session&, View&);
     std::map<std::string, std::unique_ptr<PendingJob>> jobs;
     std::map<std::string, std::shared_ptr<CodecStream>> streams;
     void expire_streams(uint64_t activation = 0);

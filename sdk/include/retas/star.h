@@ -31,7 +31,8 @@ enum star_capability {
     STAR_FORMATS = 1u << 15,
     STAR_JOBS = 1u << 16,
     STAR_FILE_READ = 1u << 17,
-    STAR_FILE_WRITE = 1u << 18
+    STAR_FILE_WRITE = 1u << 18,
+    STAR_COMPANION = 1u << 19
 };
 
 /* All slices are borrowed for one call. JSON is a UTF-8 object without a terminator. */

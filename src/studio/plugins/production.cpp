@@ -261,11 +261,18 @@ star::Result Session::State::production(View& v, const PluginCaller& caller, con
         return result({{"cells", std::move(resolved)}, {"revision", revision}});
     }
     if (method == "production.attach") {
-        fields(args, {"session", "path"});
+        fields(args, {"session", "path", "project"});
         writable(v);
-        auto path = path_of(string(args.at("path")));
+        auto path = args.contains("path") ? path_of(string(args.at("path"))) : p.production_path();
+        require(!path.empty(), "No attached ATS", STAR_UNSUPPORTED);
         require(fs::is_regular_file(fs::symlink_status(path)), "Expected a regular ATS file");
-        p.attach_production(path);
+        auto expected = args.contains("project") ? string(args.at("project")) : std::string{};
+        if (!args.contains("path")) {
+            require(prod && !prod->project_id().empty(), "Identify the attached ATS before refreshing", STAR_CONFLICT);
+            current(expected.empty() || expected == prod->project_id());
+            expected = prod->project_id();
+        }
+        p.attach_production(path, expected);
         observe(p, caller);
         if (v.attached)
             v.attached();

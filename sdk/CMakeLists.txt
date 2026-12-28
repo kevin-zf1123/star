@@ -16,6 +16,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RetasSDKConfigVersion.cmake" DESTINAT
 install(DIRECTORY python/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/python FILES_MATCHING PATTERN "*.py")
 install(DIRECTORY examples/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/examples
   FILES_MATCHING PATTERN "*.c" PATTERN "*.cpp" PATTERN "*.json.in" PATTERN "CMakeLists.txt")
+install(DIRECTORY advanced-time-sheet/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/advanced-time-sheet
+  FILES_MATCHING PATTERN "*.cpp" PATTERN "*.cs" PATTERN "*.json.in" PATTERN "CMakeLists.txt"
+  PATTERN "README*.md" PATTERN "LICENSE.txt" PATTERN "editor.patch" PATTERN "build_editor.py")
 install(FILES README.md README.zh.md operations.md operations.zh.md providers.md providers.zh.md
   remote.md remote.zh.md settings.md settings.zh.md settings.schema.json
   DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk)

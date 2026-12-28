@@ -4,6 +4,8 @@
 
 Install a ZIP in **Plugin Manager** or select a directory containing a native library and its UTF-8 manifest. On macOS the default `plugins/` directory is beside the running app bundle. Personal preferences stay in the user's STAR profile. STAR also accepts local calls from a separate application when the user starts a listener. Both paths operate on the same focused cut. The headless program `star_sdk_host` opens one cut for automation.
 
+The [Advanced Time Sheet integration](advanced-time-sheet/README.md) shows a production panel, typed settings and a Windows editor that connects to an open cut. Windows uses the distributed `plugins` folder when no explicit or personal plugin directory takes precedence.
+
 ## Build the examples
 
 From the source SDK directory, use CMake 3.25 or later, Ninja and a C11 compiler for the editor's platform and architecture. The ABI 2 examples also use C++17 and the CMake package for nlohmann_json 3.11 or later. Without that package the examples build only the C pen guide. The public C and C++ headers have no JSON dependency.

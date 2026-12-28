@@ -17,6 +17,10 @@ Extract the complete ZIP before launching STAR. Start with **Project > Open samp
 
 On macOS copy the whole `star` folder to `/Applications` or another location. Move `STAR.app` with its sibling `plugins/` folder. Keep the existing plugins when updating the app. Personal preferences live in `~/Library/Application Support/STAR/`.
 
+桌面版附带 richard 的高级摄影表插件。在「环境设置 > 插件」中启用并确认权限。Windows 请保留 `STAR.exe` 旁的 `advanced-time-sheet/` 目录，编辑器需要 .NET Framework 4.8。Linux 和 FreeBSD 请用插件管理器安装 `advanced-time-sheet.zip`。
+
+Desktop builds include the Advanced Time Sheet plugin by richard. Enable it in **Settings > Plugins** and review its permissions. On Windows keep `advanced-time-sheet/` beside `STAR.exe`. The editor requires .NET Framework 4.8. On Linux and FreeBSD install `advanced-time-sheet.zip` through Plugin Manager.
+
 操作步骤见[中文指南](../../docs/zh/studio.zh.md)。常规分发包包含程序、资源和许可文件。需要源码时，请使用递归检出，或在干净的仓库中用 `--package --with-sources` 生成含两个子模块的分发包。
 
 See the [English guide](../../docs/studio.md) and [build instructions](../../README.md). Runtime ZIPs contain the programs, resources and notices. To include both submodules under `sourcecode/external/`, use `--package --with-sources` from a clean checkout.

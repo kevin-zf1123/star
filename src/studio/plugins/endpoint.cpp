@@ -189,7 +189,7 @@ struct Endpoint::State {
     explicit State(EndpointOptions options) : config(std::move(options)) {
         require(config.token.size() >= 32 && config.token.size() <= 4096,
                 "Set STAR_SDK_TOKEN to a 32-4096 byte secret");
-        require(config.port > 0 && config.port <= 65535 && config.grants, "Specify --sdk-port and --sdk-grants");
+        require(config.port <= 65535 && config.grants, "Specify --sdk-port and --sdk-grants");
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -198,11 +198,26 @@ struct Endpoint::State {
             ::bind(listener.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
             ::listen(listener.fd, 16) != 0)
             throw std::runtime_error("Cannot start local SDK endpoint");
+        if (!config.port) {
+            // Only an explicit companion request uses automatic allocation. Keep
+            // the socket bound between selecting the port and handing it off.
+#ifdef _WIN32
+            int length = sizeof(address);
+#else
+            socklen_t length = sizeof(address);
+#endif
+            if (::getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &length) != 0)
+                throw std::runtime_error("Cannot determine SDK port");
+            config.port = ntohs(address.sin_port);
+        }
     }
 };
 Endpoint::Endpoint(EndpointOptions config) : state_(std::make_unique<State>(std::move(config))) {
 }
 Endpoint::~Endpoint() = default;
+unsigned Endpoint::port() const {
+    return state_->config.port;
+}
 void Endpoint::poll(const Handler& handler) {
     auto& s = *state_;
     while (s.clients.size() < 16) {

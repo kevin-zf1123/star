@@ -1,0 +1,53 @@
+{
+  "abi": 2,
+  "id": "advanced-time-sheet",
+  "title": "高级摄影表 · Advanced Time Sheet",
+  "author": "richard",
+  "version": "1.6.54",
+  "description": "关联 ATS 制作任务、查看进度、定位未完成画张。Link an ATS, inspect progress and find unfinished drawings.",
+  "tags": ["摄影表", "制作管理", "ATS", "Production"],
+  "library": "$<TARGET_FILE_NAME:star_advanced_time_sheet>",
+  "capabilities": ["ui", "commands", "production.read", "production.write", "timeline.read", "file.read"@ats_grants@],
+  "settings": {
+    "version": 1,
+    "title": {"zh-Hans":"高级摄影表","en":"Advanced Time Sheet","ja":"拡張タイムシート"},
+    "panels": [{
+      "id": "link",
+      "title": {"zh-Hans":"律表联动","en":"Sheet connection","ja":"タイムシート連携"},
+      "sections": [{
+        "title": {"zh-Hans":"关联与刷新","en":"Link and refresh","ja":"関連付けと更新"},
+        "items": [
+          {"key":"useFile","type":"boolean","default":false,
+           "title":{"zh-Hans":"指定 ATS 文件","en":"Choose an ATS file","ja":"ATS ファイルを指定"},
+           "ux":{"help":{"zh-Hans":"关闭时刷新当前工程已关联的律表。仅在执行关联与刷新时读取。","en":"Leave off to reload the current link. The plugin reads the file on Link and refresh.","ja":"オフの場合は現在の関連付けを更新します。"}}},
+          {"key":"path","type":"string","default":"",
+           "title":{"zh-Hans":"律表文件","en":"Time sheet","ja":"タイムシート"},
+           "ux":{"control":"file","placeholder":"*.ats.json","visibleWhen":{"key":"useFile","equals":true}}}
+        ]
+      },{
+        "title":{"zh-Hans":"下一张未完成","en":"Next unfinished drawing","ja":"次の未完了の動画"},
+        "items":[
+          {"key":"role","type":"string","default":"all",
+           "title":{"zh-Hans":"作画分类","en":"Drawing type","ja":"作画区分"},
+           "choices":[{"value":"all","title":{"zh-Hans":"全部","en":"All","ja":"すべて"}},
+                      {"value":"key","title":{"zh-Hans":"原画","en":"Key","ja":"原画"}},
+                      {"value":"inbetween","title":{"zh-Hans":"动画","en":"In-between","ja":"動画"}}],
+           "ux":{"control":"segments"}},
+          {"key":"wrap","type":"boolean","default":true,
+           "title":{"zh-Hans":"到末尾后从头查找","en":"Wrap at the end","ja":"末尾から先頭に戻る"}}
+        ]
+      }]
+    }]
+  },
+  "contributes": [
+    {"kind":"panel","id":"sheet","title":"高级摄影表 · ATS"},
+    {"kind":"button","id":"settings","title":"联动设置 · Settings","slot":"sheet","settingsPanel":"link"},
+    {"kind":"command","id":"refresh","title":"关联与刷新 · Link and refresh","requiresGrants":["production.read","production.write","file.read"],"public":true},
+    {"kind":"button","id":"reload","title":"关联与刷新 · Link and refresh","slot":"sheet","command":"refresh"},
+@ats_launcher@
+    {"kind":"command","id":"status","title":"查看制作进度 · Progress","requiresGrants":["production.read"],"public":true},
+    {"kind":"command","id":"next","title":"下一张未完成 · Next unfinished","requiresGrants":["production.read","timeline.read"],"public":true},
+    {"kind":"button","id":"progress","title":"查看制作进度 · Progress","slot":"sheet","command":"status"},
+    {"kind":"button","id":"locate","title":"下一张未完成 · Next unfinished","slot":"sheet","command":"next"}
+  ]
+}

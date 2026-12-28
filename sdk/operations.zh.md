@@ -117,7 +117,7 @@ star.request("document.history", target=edit["target"], redo=False)
 
 `production.read` 启用 `production.get` 和 `production.resolve`。快照含工程 ID、修订、游标、人员、任务及统计。延长与重复曝光共用同一任务。用 `revision,timeline,bank,cells:[{track,frame}]` 解析最多 512 个指定单元格。`project.seek` 使用运行时画张 ID 或表别、轨道和帧，需要 `commands`。权限允许时，`project.get` 返回可见画张、选区和匹配的任务。
 
-修改需申请 `production.write`。用 `production.attach {path}` 和 `file.read` 关联已有附属文件。用 `production.create {request,path?}` 创建，显式指定路径还需 `file.write`。附属文件缺少工程 ID 时用 `production.identify {request,revision}`。`production.people` 需要工程、请求、修订和 `person:{id,name,color}` 或 `remove:id`。存在使用中或已退役分配的人员不可删除。
+修改需申请 `production.write`。用 `production.attach {path?,project?}` 和 `file.read` 关联已有附属文件。指定工程 ID 时，文件中的 ID 必须匹配。省略路径会按现有工程 ID 刷新已关联文件。文件内容逐字节相同时保留当前修订。用 `production.create {request,path?}` 创建，显式指定路径还需 `file.write`。附属文件缺少工程 ID 时用 `production.identify {request,revision}`。`production.people` 需要工程、请求、修订和 `person:{id,name,color}` 或 `remove:id`。存在使用中或已退役分配的人员不可删除。
 
 ```python
 from star_sdk import Client
@@ -137,6 +137,14 @@ if tasks:
 监听器每条 TCP 连接接收一行 UTF-8，最大 1 MiB。发送带 ID、方法和 `params:{token,client,args}` 的 JSON-RPC 2.0 对象。此路径只返回 JSON。通过 `events.read {cursor?,limit?}` 或 `Client.changes` 订阅。日志保留 256 条记录。遇到状态 3 时重新获取快照。`Client.reconcile` 在返回刷新数据前核查工程身份。调用客户端可通过 `client:<name>` 识别自身来源。原生控件为 `star`，模块为 `plugin:<id>`。反向操作有独立请求 ID。
 
 Python 发布操作丢失回执时，`UncertainPublication` 保留 `request_id` 和 `session`。重发前用该请求 ID 和原会话查询 `Client.receipt`。会话变化后要先核对当前状态。
+
+### 为一个镜头连接外部程序
+
+已启用的插件取得 `companion`、`file.read` 和 `production.read` 后，可以为工程包外已保存且带工程 ID 的 ATS 调用 `companion.open {session,client,reuse?}`。宿主绑定临时 IPv4 回环端口，返回 `{port,token,session,project,path,sheet}`。请仅向目标程序私下传递凭据，避免写入命令行、日志、设置或公开命令结果。[高级摄影表插件](advanced-time-sheet/README.zh.md) 使用子进程专属环境，编辑器启动时即清除传入的环境变量。
+
+外部程序使用上文的 JSON-RPC 请求格式和指定的客户端名，可调用 `system.describe`、`project.get`、`project.drawings`、`production.get` 和 `light.get` 查询状态，使用 `project.seek` 跳转画张、`production.attach` 刷新同一份附属文件、`light.add` 和 `light.remove` 增删透光台登记。每项操作还需调用插件具备对应权限。外部程序不能切换文件或工程。事件来源为 `companion:<activation>:<client>`。
+
+每个镜头最多同时保留四条联动连接，每个插件实例一条。重新建立连接会使旧凭据失效。传入 `reuse:true` 且同一连接仍有效时，宿主返回 `{existing:true}`，不重复返回凭据。首次连接限时 60 秒，之后闲置 15 分钟失效。调用 `companion.close {session}` 可撤销连接。停用插件、关闭镜头或更换关联也会终止连接。命令行客户端不能创建联动连接。
 
 ## 保存事件与远程任务
 

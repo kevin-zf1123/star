@@ -61,6 +61,7 @@ class Endpoint {
 public:
     explicit Endpoint(EndpointOptions);
     ~Endpoint();
+    unsigned port() const;
     void poll(const std::function<star::Result(const PluginCaller&, const star::Packet&)>&);
 };
 std::string take_token();

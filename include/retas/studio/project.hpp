@@ -893,7 +893,7 @@ public:
     const std::filesystem::path& production_path() const { return production_path_; }
     std::future<WrittenProduction> save_production_async(WorkEdits, std::filesystem::path copy = {}) const;
     void finish_production(WrittenProduction);
-    void attach_production(const std::filesystem::path&);
+    void attach_production(const std::filesystem::path&, std::string_view expected_project = {});
     void export_assignment(const std::filesystem::path&, std::size_t track, std::size_t frame, std::string_view id,
                            const std::optional<std::string>& assignee, bool complete);
     bool stroke(DrawingKey, const StylosPenSettings&, std::uint64_t color, std::span<const VectorBrushStrokeSample>,

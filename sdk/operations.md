@@ -117,7 +117,7 @@ For persistent per-project data use `scope:{kind,project,owner}` with `productio
 
 `production.read` enables `production.get` and `production.resolve`. The snapshot includes project ID, revision, cursor, people, tasks and totals. Holds and repeats share a task. Resolve up to 512 explicit cells with `revision,timeline,bank,cells:[{track,frame}]`. Use `project.seek` with a runtime drawing ID or bank, track and frame. It needs `commands`. `project.get` includes the visible drawing, selection and matched task when permitted.
 
-Request `production.write` for changes. Attach an existing sidecar with `production.attach {path}` and `file.read`. Create with `production.create {request,path?}`, adding `file.write` for an explicit path. Use `production.identify {request,revision}` for a sidecar without a project ID. `production.people` requires project, request, revision and one of `person:{id,name,color}` or `remove:id`. A person with an active or retired assignment cannot be removed.
+Request `production.write` for changes. Use `production.attach {path?,project?}` with `file.read` to attach a sidecar. The optional project ID must match the file. Omit the path to reload the identified sidecar with its current ID. A byte-identical reload preserves its revision. Create with `production.create {request,path?}`, adding `file.write` for an explicit path. Use `production.identify {request,revision}` for a sidecar without a project ID. `production.people` requires project, request, revision and one of `person:{id,name,color}` or `remove:id`. A person with an active or retired assignment cannot be removed.
 
 ```python
 from star_sdk import Client
@@ -137,6 +137,14 @@ Use `IdMap` from the Python client to bind native project, person and task IDs t
 The listener accepts one UTF-8 line per TCP connection, limited to 1 MiB. Send a JSON-RPC 2.0 object with ID, method and `params:{token,client,args}`. Only JSON results are available on this route. Subscribe through `events.read {cursor?,limit?}`, or `Client.changes`. The journal contains 256 records. Handle status 3 by reading a new snapshot. `Client.reconcile` checks the project identity before returning refreshed data. The originating client can recognize `client:<name>`. Native controls use `star` and modules use `plugin:<id>`. An inverse edit gets its own request ID.
 
 When a Python publication loses its reply, `UncertainPublication` retains `request_id` and `session`. Query `Client.receipt` with that request ID and the original session before resubmitting. A new session requires reconciliation.
+
+### Open a companion for one cut
+
+An active plugin with `companion`, `file.read` and `production.read` can call `companion.open {session,client,reuse?}` for a saved, identified ATS outside a package. The host binds an ephemeral IPv4 loopback port and returns `{port,token,session,project,path,sheet}`. Pass the credential privately to the intended application. Keep it out of command lines, logs, settings and public command results. The [Advanced Time Sheet plugin](advanced-time-sheet/README.md) supplies a child-only environment and clears it on startup.
+
+Use the JSON-RPC envelope described above with the specified client name. The companion may inspect `system.describe`, `project.get`, `project.drawings`, `production.get` and `light.get`, seek with `project.seek`, reload the same sidecar with `production.attach` and change registrations with `light.add` and `light.remove`. Each operation also requires its normal grants from the invoking plugin. The companion cannot switch files or projects. Event origins use `companion:<activation>:<client>`.
+
+The host accepts four companion connections per cut, one per plugin activation. Opening another replaces the previous credential. With `reuse:true`, the host returns `{existing:true}` for the same live link without returning its credential. A new link allows 60 seconds for first contact, then 15 minutes of inactivity. Call `companion.close {session}` to revoke it. Disabling the plugin, closing the cut or changing the attachment also ends the link. A CLI client cannot create a companion.
 
 ## Save events and remote tasks
 

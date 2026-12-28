@@ -186,6 +186,10 @@ CMakeUserPresets.json
 !sdk/**/CMakeLists.txt
 !sdk/**/*.cmake.in
 !sdk/**/*.json.in
+!sdk/advanced-time-sheet/*.cs
+!sdk/advanced-time-sheet/*.patch
+!sdk/advanced-time-sheet/README*.md
+!sdk/advanced-time-sheet/LICENSE.txt
 !sdk/README*.md
 !sdk/operations*.md
 !sdk/providers*.md

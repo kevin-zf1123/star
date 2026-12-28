@@ -16,6 +16,7 @@ TESTS = (
     "retas_studio_clip", "retas_studio_decoder", "retas_studio_gesture",
     "retas_studio_processing", "retas_studio_timeline_move", "retas_studio_versions", "retas_studio_ink",
     "retas_studio_workbench", "retas_studio_configuration", "retas_studio_score_audio",
+    "star_sdk_timesheet", "star_sdk_manager",
 )
 
 

@@ -20,6 +20,8 @@ constexpr Method methods[] = {{"system.describe", 0},
                               {"production.get", STAR_PRODUCTION_READ},
                               {"production.resolve", STAR_PRODUCTION_READ},
                               {"production.attach", production_edit | STAR_FILE_READ},
+                              {"companion.open", STAR_COMPANION | STAR_FILE_READ | STAR_PRODUCTION_READ},
+                              {"companion.close", STAR_COMPANION},
                               {"production.create", production_edit},
                               {"production.identify", production_edit},
                               {"production.patch", production_edit},
@@ -310,6 +312,7 @@ void Session::State::deliver_checkpoint(View& v) {
 void Session::maintain() {
     state_->poll_jobs();
     state_->expire_streams();
+    std::erase_if(state_->companions, [](const auto& item) { return item.second.expires <= Clock::now(); });
 }
 void Session::discard(const PluginCaller& owner, std::string_view job) {
     auto& jobs = state_->jobs;
@@ -325,12 +328,14 @@ void Session::poll(View& v) {
         next.cancel(v.plugins);
     }
     maintain();
+    state_->poll_companions(*this, v);
     state_->deliver(v);
     state_->deliver_checkpoint(v);
 }
 void Session::unload(uint64_t activation) {
     auto& s = *state_;
     s.expire_streams(activation);
+    s.companions.erase(activation);
     std::erase_if(s.jobs, [&](auto& item) {
         return item.second->provider == activation || item.second->owner.activation == activation;
     });
@@ -360,7 +365,7 @@ star::Result Session::call(View& v, const PluginCaller& caller, const star::Pack
             fields(args, {});
             Json available = Json::array();
             for (auto& m : methods)
-                if (caller.has(m.grant))
+                if (caller.has(m.grant) && (!(m.grant & STAR_COMPANION) || caller.activation))
                     available.push_back(m.name);
             return result(
                 {{"abi", 2},
@@ -441,6 +446,8 @@ star::Result Session::State::dispatch(View& v, const PluginCaller& caller, const
         return result(event_page(args, caller));
     if (method.starts_with("production."))
         return production(v, caller, method, args);
+    if (method.starts_with("companion."))
+        return companion(v, caller, method, args);
     if (method.starts_with("document.") || method == "object.get")
         return document(v, caller, method, args, data);
     if (method == "timeline.media" || method == "timeline.preview" || method == "timeline.plan" ||
