@@ -2155,8 +2155,13 @@ struct App : ProjectSession {
     bool save_after_contact(std::string_view);
     std::unique_ptr<StrokeQueue::Contact> gesture;
     std::deque<std::function<void()>> deferred;
+    struct ClipboardWork;
+    std::future<std::shared_ptr<ClipboardWork>> clipboard_work;
+    bool queue_clipboard(std::string_view);
+    void poll_clipboard();
     bool releasing() const {
-        return (gesture && gesture->releasing()) || (free_transform && free_transform->after_commit);
+        return clipboard_work.valid() || (gesture && gesture->releasing()) ||
+               (free_transform && free_transform->after_commit);
     }
     void drain_input();
     void show_stroke(StrokeQueue::Update, DrawingKey);

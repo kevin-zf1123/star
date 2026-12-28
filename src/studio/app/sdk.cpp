@@ -7,9 +7,9 @@ namespace retas::studio {
 sdk::View App::sdk_view() {
     sdk::View view{project, work_job, &plugins, bank, track, frame, unbound};
     view.desktop = true;
-    view.busy = busy() || gesture || dragging || helper_drag || dialog || opening.valid() || motion || playing ||
-                home.visible || file_view.open || canvas_size || free_transform || point_path || configuration ||
-                shortcuts_open || stage_editor || filter_editor || sdk_timing || sdk_form;
+    view.busy = busy() || gesture || releasing() || dragging || helper_drag || dialog || opening.valid() || motion ||
+                playing || home.visible || file_view.open || canvas_size || free_transform || point_path ||
+                configuration || shortcuts_open || stage_editor || filter_editor || sdk_timing || sdk_form;
     view.coordinates = [this](sdk::View& view) {
         view.bank = bank;
         view.track = track;

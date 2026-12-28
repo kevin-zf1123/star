@@ -13,7 +13,7 @@ For a whole drawing layer or folder, check it in **Layers** and choose **Edit > 
 | **Convert and paste** | Opens a dialog to name the destination and choose from compatible new layers and planes. STAR checks that the drawing is still current, applies the conversion on a copy and finishes the paste before replacing the drawing. |
 | **File > New from clipboard** | Creates a separate picture. If the system clipboard revision still matches the STAR copy, STAR flattens its packet to a 32-bit picture sized to the capture frame. Otherwise it requests an image from the system clipboard. |
 
-The first two commands call `Document::paste_settled`. Creation, selection and writeback form one undo step. For example, copy part of the main line in a vector drawing. Pasting as new creates a sibling plane on a compatible active drawing layer. Undo removes that plane. To color the copied lines with an existing trace ink, select that trace plane and paste to the current plane.
+The first two commands use `Document::paste_settled` or publish a prepared drawing plane through the same history transaction. Creation, selection and writeback form one undo step. For example, copy part of the main line in a vector drawing. Pasting as new creates a sibling plane on a compatible active drawing layer. Undo removes that plane. To color the copied lines with an existing trace ink, select that trace plane and paste to the current plane.
 
 The drawing paste commands use STAR's stored packet. Copying an image in another application does not replace that packet. While the timing sheet is open, Cut, Copy and Paste act on cells and use a separate clipboard.
 
@@ -55,6 +55,8 @@ void paste_on_current_plane(retas::Document& doc) {
 A null packet means Copy was unavailable. A packet without layers means the operation found no transferable content. Copy leaves source pixels in place and adds no artwork history. Copying existing floating content clones all children, preserves the original frame and omits the current displacement. Cutting a live image exports it and removes it without painting it back.
 
 ### Determine which planes contribute
+
+For a large ordinary vector plane, the [Studio clipboard worker](../../src/studio/app/drawing_clipboard.cpp) reads a private snapshot. It uses the stroke index to collect connected lines near a selection and splits them at its boundary. When cutting, it prepares both the packet and the remaining artwork before publishing either. The editor checks the cut, drawing revision, layer, plane and selection again on the window thread. A changed target invalidates the result. A queued paste waits for the preceding clipboard operation.
 
 For whole drawing layers, the [drawing clipboard](../../src/document/selection/clipboard_stack.cpp) keeps the native graph and the selected folder tree. A plane-only copy follows the chosen lines to their models, vertices and width records. When appending to a populated layer, STAR shifts incoming IDs and rebinds material strokes. Pasting a stack assigns fresh layer and folder IDs. Internal mask references follow the new IDs. A mask whose local source was omitted keeps its captured pixels.
 

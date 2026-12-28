@@ -3448,6 +3448,7 @@
   "transform.cancelled": "Free Transform canceled.",
   "layers.reorder_locked": "Unlock the layer or plane before moving it.",
   "layers.reorder_plane": "Reorder planes",
+  "layers.transfer_plane": "Move plane to another drawing layer",
   "layers.drag_owner": "Drag a layer heading to reorder it. On touchscreens, drag the grip on the right.",
   "browser.files": "Files",
   "browser.photos": "Photos",

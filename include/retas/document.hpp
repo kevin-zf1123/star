@@ -22,6 +22,7 @@ struct Payload;
 }
 namespace selection_copy_detail {
 struct AppendedStack;
+struct PreparedPaste;
 }
 namespace adjust_render_detail {
 struct TableCache;
@@ -470,6 +471,7 @@ struct BatchContentTarget {
     const vector_draw_history_detail::EncodedDrawing* original_drawing{};
 };
 class Document {
+    friend struct selection_copy_detail::PreparedPaste;
     friend class MaskRelocation;
     friend class FloatingTransformSession;
     friend class FrameMoveSession;

@@ -294,22 +294,72 @@ VectorLineArchive selected_graph(const VectorLineArchive& graph, std::span<const
 }  // namespace
 
 void retain_drawing_planes(Layer& owner, std::span<const std::size_t> planes) {
-    auto graph = decode_vector_line_archive(owner);
-    std::vector<Lists> lists;
-    std::vector<Plane> selected;
-    for (auto i : planes) {
-        lists.emplace_back(owner.planes.at(i));
-        selected.push_back(std::move(owner.planes[i]));
+    // Trace planes often surround a single nonempty main plane. In that
+    // case its graph can be shared without decoding every curve in it.
+    std::vector<bool> keep(owner.planes.size());
+    for (auto index : planes)
+        keep.at(index) = true;
+    bool split = false;
+    for (std::size_t i = 0; i < keep.size() && !split; ++i) {
+        if (keep[i] || owner.planes[i].raster)
+            continue;
+        Lists old(owner.planes[i]);
+        split = !old.lines.empty() || !old.vertices.empty() || !old.models.empty();
     }
-    auto subset = selected_graph(graph, lists);
-    subset.header_suffix = std::move(graph.header_suffix);
-    subset.body_suffix = std::move(graph.body_suffix);
-    subset.layer_suffix = std::move(graph.layer_suffix);
-    subset.high_water = graph.high_water;
+    if (split) {
+        auto graph = decode_vector_line_archive(owner);
+        std::vector<Lists> lists;
+        for (auto i : planes)
+            if (!owner.planes.at(i).raster)
+                lists.emplace_back(owner.planes.at(i));
+        auto subset = selected_graph(graph, lists);
+        subset.header_suffix = std::move(graph.header_suffix);
+        subset.body_suffix = std::move(graph.body_suffix);
+        subset.layer_suffix = std::move(graph.layer_suffix);
+        subset.high_water = graph.high_water;
+        owner.specific = encode_vector_line_archive(subset);
+    }
+    std::vector<Plane> selected;
+    for (auto i : planes)
+        selected.push_back(std::move(owner.planes.at(i)));
     owner.planes = std::move(selected);
     owner.current_plane = 0;
-    owner.specific = encode_vector_line_archive(subset);
     owner.runtime_vector_high_water = {};
+}
+
+bool clear_drawing_planes(Layer& owner, std::span<const std::size_t> planes) {
+    std::vector<bool> remove(owner.planes.size());
+    for (auto i : planes)
+        remove.at(i) = true;
+    std::vector<std::size_t> remaining;
+    bool changed = false;
+    for (std::size_t i = 0; i < remove.size(); ++i) {
+        if (!remove[i]) {
+            remaining.push_back(i);
+            continue;
+        }
+        const auto& p = owner.planes[i];
+        if (p.opaque || p.raster || (p.family != 0x21210001 && p.family != 0x21220001))
+            throw std::invalid_argument("layers.copy_restricted");
+        changed |= bool(p.ink) || !vector_line_plane_references(p).empty();
+    }
+    if (!changed)
+        return false;
+    auto rest = owner;
+    retain_drawing_planes(rest, remaining);
+    owner.specific = std::move(rest.specific);
+    owner.runtime_vector_high_water = {};
+    for (auto i : planes) {
+        auto& p = owner.planes[i];
+        Lists refs(p);
+        refs.vertices.clear();
+        refs.models.clear();
+        refs.lines.clear();
+        refs.publish(p);
+        p.ink.reset();
+        p.common.flags[3] = 0;
+    }
+    return true;
 }
 
 // Duplicate only the selected plane's ownership graph. Identity domains

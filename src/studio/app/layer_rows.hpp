@@ -128,18 +128,8 @@ class LayerRows : public std::enable_shared_from_this<LayerRows> {
             return true;
         const float dt = std::clamp(std::chrono::duration<float>(now - sweep->scrolled).count(), 0.f, .06f);
         sweep->scrolled = now;
-        const auto box = scene.bounds(port);
-        const float edge = std::min(36.f, box.h * .25f);
-        if (edge <= 0 || content <= box.h)
-            return true;
-        const float y = sweep->point.y - box.y;
-        const float speed = std::clamp(y < edge ? (y - edge) / edge : (y - box.h + edge) / edge, -1.f, 1.f);
-        if (y < edge || y > box.h - edge) {
-            const float old = scene.scroll_y(port);
-            scene.set_vertical_scroll(port, content, old + 460 * dt * speed, 30);
-            if (sweep && scene.scroll_y(port) != old)
-                extend();
-        }
+        if (scroll_at(sweep->point, dt) && sweep)
+            extend();
         return true;
     }
     void input(std::size_t index, Id id, const ui::Event& e) {
@@ -195,6 +185,18 @@ class LayerRows : public std::enable_shared_from_this<LayerRows> {
     }
 
 public:
+    bool scroll_at(ui::Point point, float dt) {
+        auto& scene = app.scene();
+        const auto box = scene.bounds(port);
+        const float edge = std::min(36.f, box.h * .25f);
+        const float y = point.y - box.y;
+        if (edge <= 0 || content <= box.h || (y >= edge && y <= box.h - edge))
+            return false;
+        const float speed = std::clamp(y < edge ? (y - edge) / edge : (y - box.h + edge) / edge, -1.f, 1.f);
+        const float old = scene.scroll_y(port);
+        scene.set_vertical_scroll(port, content, old + 460 * dt * speed, 30);
+        return scene.scroll_y(port) != old;
+    }
     LayerRows(App& a, Id v, Id list, std::function<bool()> guard)
         : app(a), view(v), port(list), ready(std::move(guard)) {}
     bool brush_on_plane(const Layer& layer) const {

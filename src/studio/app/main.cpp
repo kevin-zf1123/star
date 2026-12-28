@@ -128,6 +128,8 @@ int App::run() {
         if (sdk_endpoint || sdk_session)
             due = std::min(due, Clock::now() + std::chrono::milliseconds(25));
 #endif
+        if (clipboard_work.valid())
+            due = std::min(due, Clock::now() + std::chrono::milliseconds(8));
         return due;
     };
     cb.key = [this](auto&, const auto& e) {

@@ -4,6 +4,7 @@
 #include "layer_rows.hpp"
 #include "filter_icons.hpp"
 #include "../../tools/layer_actions.hpp"
+#include "../../tools/layer_merge.hpp"
 #include "app.hpp"
 #include "retas/layer_plane.hpp"
 #include "retas/stylos_vector_layer.hpp"
@@ -1072,13 +1073,55 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
         resolve_tool();
         refresh();
     };
-    rows->copy = [this, ready, duplicate](PanelRows::Slot from, PanelRows::Slot to, unsigned flags) {
-        if (!ready() || from.lane != to.lane || !from.lane || !duplicate(flags))
+    rows->cross_lanes = data.dga;
+    rows->drag_out = [this, ready, checks, weak = rows->weak_from_this()](auto, const ui::Event& e, bool) {
+        if (e.type != ui::Input::Move || sweep_layer_checks)
+            return;
+        sweep_layer_checks = [this, ready, checks, weak, id = scene().captured(),
+                              then = Clock::now()](auto now) mutable {
+            auto list = weak.lock();
+            if (!list || !list->press || scene().captured() != id || !ready())
+                return false;
+            const float dt = std::clamp(std::chrono::duration<float>(now - then).count(), 0.f, .06f);
+            then = now;
+            const auto point = list->press->point;
+            if (checks->scroll_at(point, dt) && list->press) {
+                list->target = list->locate(scene(), point);
+                if (scene().contains(list->marker))
+                    scene().invalidate(list->marker);
+            }
+            return true;
+        };
+    };
+    rows->accepts = [this, ready](PanelRows::Slot from, std::size_t lane) {
+        if (!ready() || !from.lane || !lane)
+            return false;
+        const auto& d = project.active().document->data;
+        const auto& source = d.layers.at(from.lane - 1);
+        return !d.unrestored_external_content && from.gap < source.planes.size() &&
+               layer_merge::can_transfer_plane(source, source.planes.size() - 1 - from.gap, d.layers.at(lane - 1));
+    };
+    rows->copy = [this, view, ready, duplicate](PanelRows::Slot from, PanelRows::Slot to, unsigned flags) {
+        if (!ready() || !from.lane || !to.lane)
+            return false;
+        const bool copy = duplicate(flags);
+        if (from.lane == to.lane && !copy)
             return false;
         cancel_transform();
         auto& doc = *project.active().document;
         const auto count = doc.data.layers.at(from.lane - 1).planes.size();
-        duplicate_plane_entry(doc, from.lane - 1, count - 1 - from.gap, count - to.gap);
+        if (from.lane == to.lane)
+            duplicate_plane_entry(doc, from.lane - 1, count - 1 - from.gap, count - to.gap);
+        else {
+            const auto& dest = doc.data.layers.at(to.lane - 1);
+            const auto uid = dest.common.runtime_identity;
+            transfer_plane_entry(doc, from.lane - 1, count - 1 - from.gap, to.lane - 1, dest.planes.size() - to.gap,
+                                 copy);
+            auto& panel = panels.layout.panels.at(view);
+            panel.folded_layers.erase(uid);
+            panel.editing_group = 0;
+            reset_art_checks();
+        }
         mask_target = 0;
         resolve_tool();
         refresh();
@@ -1373,12 +1416,13 @@ void App::layer_contents(Box b, Id port, float width, bool compact, bool edit) {
             }
             put(std::move(owner));
             y += row_height + 1;
+            if (foldable)
+                rows->lanes[i + 1] = {port, {y}, false, row_height + 1};
             if (folded || !foldable) {
                 y += 3;
                 stack->entries.back().bottom = y;
                 continue;
             }
-            rows->lanes[i + 1] = {port, {y}, false};
             for (std::size_t j = l.planes.size(); j-- > 0;) {
                 const auto& plane = l.planes[j];
                 const float child = left + std::clamp(width - left - 60, 0.f, 13.f);

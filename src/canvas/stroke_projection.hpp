@@ -13,6 +13,9 @@ struct StrokeProjection {
     static PreviewImage reference(const PreviewScene&, const DocumentData& original, const DocumentData& filtered,
                                   Rect region, std::stop_token);
     static bool supports(const PreviewScene&, std::size_t layer, std::size_t plane);
+    // Borrowed for the lifetime of the immutable scene. Composite materials
+    // and detail planes must use the full renderer.
+    static const Raster* drawing_mask(const PreviewScene&, std::size_t layer, std::size_t plane);
     static PreviewScene append(const PreviewScene&, const vector_render_detail::StoredLinePlane&, std::size_t layer,
                                std::size_t plane, std::vector<TileCoord>&);
     static PreviewScene append(const PreviewScene&, const Layer& line, std::size_t layer, std::size_t plane);

@@ -9,5 +9,5 @@ bool append_line(Layer& target, const Layer& line);
 // Append the independent graph of a copied drawing plane. Existing target
 // records retain their IDs. Return the offsets for material brush bindings.
 using PoolOffsets = std::array<std::int64_t, 6>;
-bool append_plane_graph(Layer& target, const Layer& source, PoolOffsets& offsets);
+bool append_plane_graph(Layer& target, const Layer& source, PoolOffsets& offsets, bool target_ink = false);
 }  // namespace retas::ink_detail

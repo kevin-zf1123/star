@@ -3,6 +3,8 @@
 #include "rgb_hex.hpp"
 #include "../drawing_planes.hpp"
 #include "../render/reference_sample.hpp"
+#include "../../canvas/stroke_projection.hpp"
+#include "../../tools/vector/drawing_index.hpp"
 #include "../../tools/layer_reference.hpp"
 #include "../../tools/process_geometry.hpp"
 #include "retas/layer_plane.hpp"
@@ -411,6 +413,7 @@ void App::pick_planes(std::span<const ToolPoint> input, const ProcessSettings& c
 void plane_pick::Query::collect(const App& app, const ProcessSettings& cfg, bool lines_only) {
     targets.clear();
     prepared.clear();
+    drawing.reset();
     const auto& data = app.project.active().document->data;
     const auto& current = data.layers.at(data.current_layer);
     const auto& checks = app.checked_art();
@@ -538,8 +541,75 @@ std::optional<std::size_t> plane_pick::Query::match(const App& app, std::span<co
             });
     }
     if (!best() && mode != LightOnly) {
+        const auto scene = app.strokes.drawing_scene(project);
+        const auto spatial = app.strokes.spatial(project);
         for (auto& h : all) {
             const auto index = std::size_t(&h - all.data());
+            const auto& owner = data.layers[h.owner];
+            const auto& c = owner.common;
+            const auto& child = owner.planes[h.child];
+            // For a plain drawing the single-child compositor reads just
+            // this mask. The prepared scene already contains the same AA2
+            // samples, including the last stroke and its fractional edges.
+            if ((owner.family == 0x22100000 || owner.family == 0x24400000) && c.opacity == 100 && c.opacity_mode == 1 &&
+                c.resolution == data.base.dpi && c.depth == 32 && !owner.appearance.draws_effect() && !child.ink &&
+                !child.raster && (child.family == 0x21210001 || child.family == 0x21220001)) {
+                const auto* coverage = scene ? StrokeProjection::drawing_mask(*scene, h.owner, h.child) : nullptr;
+                std::optional<Raster> nearby;
+                if (!coverage && spatial && int(h.owner) == data.current_layer) {
+                    // Raw-pixel display does not have a prepared AA2 mask.
+                    // Use the pen's spatial index to rasterize the probe only.
+                    const auto left = std::int64_t(mask.bounds.x) - c.x;
+                    const auto top = std::int64_t(mask.bounds.y) - c.y;
+                    const auto right = std::min<std::int64_t>(c.width, left + mask.bounds.width);
+                    const auto bottom = std::min<std::int64_t>(c.height, top + mask.bounds.height);
+                    if (right <= 0 || bottom <= 0 || left >= c.width || top >= c.height)
+                        continue;
+                    Rect box{int(std::max<std::int64_t>(0, left)), int(std::max<std::int64_t>(0, top))};
+                    box.width = int(right) - box.x;
+                    box.height = int(bottom) - box.y;
+                    auto lines = spatial->render(h.child, drawing_edit::grid(box, 1));
+                    if (lines.lines.strokes.empty())
+                        continue;
+                    VectorRenderContext context{c.width, c.height, 32, c.resolution, 16, {}, std::nullopt, 2};
+                    nearby = vector_render_detail::render_stored_line_mask(lines, context, {});
+                    coverage = &*nearby;
+                }
+                if (!coverage && !c.flags[0] && std::ranges::all_of(owner.planes, [](const Plane& p) {
+                        return !p.ink && (p.family == 0x21210001 || p.family == 0x21220001);
+                    })) {
+                    // Before priming has finished, decode a shared owner once
+                    // instead of rebuilding its full graph for every child.
+                    if (!drawing || drawing_owner != h.owner) {
+                        DocumentData view;
+                        view.base = data.base;
+                        view.dga = data.dga;
+                        view.current_layer = 0;
+                        auto& layer = view.layers.emplace_back(owner);
+                        layer.common.flags[1] = 1;
+                        for (auto& p : layer.planes)
+                            p.common.flags[1] = 1;
+                        PreviewOptions opt;
+                        opt.retain_edit_buffers = opt.drawing_plane_inks = opt.drawing_vector_antialias = true;
+                        drawing.emplace(view, nullptr, nullptr, opt);
+                        drawing_owner = h.owner;
+                    }
+                    coverage = StrokeProjection::drawing_mask(*drawing, 0, h.child);
+                }
+                if (coverage) {
+                    mask.visit([&](Rect b, const auto& distances) {
+                        for (std::size_t k = 0; k < distances.size(); ++k) {
+                            if (!std::isfinite(distances[k]))
+                                continue;
+                            auto x = std::int64_t(b.x) + int(k % b.width) - c.x;
+                            auto y = std::int64_t(b.y) + int(k / b.width) - c.y;
+                            if (x >= 0 && y >= 0 && x < coverage->width && y < coverage->height)
+                                h.sample(coverage->pixel(int(x), int(y)).a / 257, distances[k], inside);
+                        }
+                    });
+                    continue;
+                }
+            }
             auto prepare = [&] {
                 // Preserve the native vector graph. Its plane references use the original indices.
                 DocumentData view;

@@ -4150,30 +4150,46 @@ bool Document::paste_clipboard(const SelectionCopyPacket& holder, bool local, co
     });
     return true;
 }
+void selection_copy_detail::PreparedPaste::publish(Document& doc, const SelectionCopyPacket& packet,
+                                                   std::optional<Layer> lines, const std::string& label) {
+    // A plane or stack and the selection it creates must undo together.
+    doc.prepare_selection_command(label, {}, [&](Document& staged, std::uint64_t&, std::uint64_t&) {
+        auto area = selection_copy_detail::stack_selection(packet, staged.data, staged.region_selection);
+        if (lines) {
+            area.vector_flags = staged.region_selection.vector_flags;
+            area.carrier_dpi = staged.region_selection.carrier_dpi;
+        }
+        staged.select_region(std::move(area), label);
+        staged.transact(label, [&](auto& next) {
+            if (lines)
+                next.layers.at(next.current_layer) = std::move(*lines);
+            else
+                selection_copy_detail::append_stack(next, packet);
+        });
+        auto& change = staged.undo_.back();
+        Document::StackEdit edit;
+        if (staged.data.layers.size() > change.data.layers.size()) {
+            edit.appended = std::make_shared<const selection_copy_detail::AppendedStack>(change.data);
+            change.data = {};
+        }
+        change.runtime = std::move(edit);
+        auto group =
+            std::make_shared<const Document::CompoundEdit>(Document::CompoundEdit{std::move(staged.undo_), {}});
+        staged.undo_.clear();
+        staged.undo_.push_back(
+            {DocumentData{}, label, doc.revision_, HistorySelection::RestoreSnapshot, std::move(group)});
+    });
+}
 bool Document::paste_settled(const SelectionCopyPacket& packet, const std::string& label,
                              const FloatingTarget* target) {
     require_no_floating_transform();
     if (!packet.layers || packet.layers->empty())
         return false;
-    if (!target && !has_floating_selection() && selection_copy_detail::can_paste_stack(packet, data)) {
-        // A complete, in-process drawing can settle without an intermediate
-        // floating graph. Keep the selection and every inserted folder in one edit.
-        prepare_selection_command(label, {}, [&](Document& staged, std::uint64_t&, std::uint64_t&) {
-            staged.select_region(selection_copy_detail::stack_selection(packet, staged.data, staged.region_selection),
-                                 label);
-            staged.transact(label, [&](auto& next) { selection_copy_detail::append_stack(next, packet); });
-            auto& change = staged.undo_.back();
-            StackEdit edit;
-            if (staged.data.layers.size() > change.data.layers.size()) {
-                edit.appended = std::make_shared<const selection_copy_detail::AppendedStack>(change.data);
-                change.data = {};
-            }
-            change.runtime = std::move(edit);
-            auto group = std::make_shared<const CompoundEdit>(CompoundEdit{std::move(staged.undo_), {}});
-            staged.undo_.clear();
-            staged.undo_.push_back({DocumentData{}, label, revision_, HistorySelection::RestoreSnapshot,
-                                    std::move(group)});
-        });
+    std::optional<Layer> lines;
+    if (!has_floating_selection() && !vector_indication_active)
+        lines = selection_copy_detail::paste_lines(packet, data, target);
+    if (lines || (!target && !has_floating_selection() && selection_copy_detail::can_paste_stack(packet, data))) {
+        selection_copy_detail::PreparedPaste::publish(*this, packet, std::move(lines), label);
         return true;
     }
     FloatingSelection exported;

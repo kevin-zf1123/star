@@ -1105,6 +1105,7 @@ void App::idle() {
     for (auto& [_, other] : parked)
         poll_shadows(other);
     preview_gesture();
+    poll_clipboard();
     drain_input();
     update_previews();
     update_liquid();

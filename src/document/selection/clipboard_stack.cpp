@@ -246,10 +246,13 @@ std::shared_ptr<const SelectionCopyPacket> copy_stack(const DocumentData& data, 
     return packet;
 }
 
-std::shared_ptr<const SelectionCopyPacket> bind_folders(const DocumentData& data, const Checks& groups,
-                                                        std::shared_ptr<const SelectionCopyPacket> source) {
-    if (groups.empty() || !source || !source->layers || !source->sources ||
-        source->sources->size() != source->layers->size())
+std::shared_ptr<const SelectionCopyPacket> bind_selection(const DocumentData& data, const Checks& groups,
+                                                          std::shared_ptr<const SelectionCopyPacket> source) {
+    if (!source || !source->layers || !source->sources || source->sources->size() != source->layers->size())
+        return source;
+    const bool plane = groups.empty() && data.dga && source->layers->size() == 1 && drawing(source->layers->front()) &&
+                       source->layers->front().planes.size() == 1 && !source->layers->front().planes.front().ink;
+    if (groups.empty() && !plane)
         return source;
     std::map<Id, std::size_t> by_id;
     for (std::size_t i = 0; i < data.layers.size(); ++i)
@@ -259,8 +262,9 @@ std::shared_ptr<const SelectionCopyPacket> bind_folders(const DocumentData& data
         order.push_back(by_id.at(owner.owner));
     auto stack = std::make_shared<LayerStack>();
     folders_for(data, groups, order, *stack);
-    if (stack->groups.empty())
+    if (!plane && stack->groups.empty())
         return source;
+    stack->plane = plane;
     auto result = std::make_shared<SelectionCopyPacket>(*source);
     stack->layers = result->layers;
     stack->frame = result->capture_frame;
@@ -268,10 +272,59 @@ std::shared_ptr<const SelectionCopyPacket> bind_folders(const DocumentData& data
     return result;
 }
 
+// A clipped drawing already owns a complete, independent graph. On a
+// matching grid append its records directly, without validating and then
+// materializing a temporary floating selection over the entire destination.
+std::optional<Layer> paste_lines(const SelectionCopyPacket& packet, const DocumentData& d,
+                                 const FloatingTarget* target) {
+    if (!packet.stack || !packet.stack->plane || !packet.layers || packet.layers->size() != 1 ||
+        packet.layers->front().planes.size() != 1 || packet.stack->layers != packet.layers ||
+        packet.stack->frame != packet.capture_frame || !d.dga || d.unrestored_external_content ||
+        !sibling(d, *packet.stack))
+        return {};
+    const auto& owner = d.layers.at(d.current_layer);
+    const auto& source = packet.layers->front();
+    const auto& plane = source.planes.front();
+    const auto r = packet.capture_frame;
+    if (!same_space(owner.common, source.common) || owner.common.resolution != d.base.dpi || r.x < 0 || r.y < 0 ||
+        std::int64_t(r.x) + r.width > d.base.width() || std::int64_t(r.y) + r.height > d.base.height() ||
+        !typed(owner) || plane.common.resolution != owner.common.resolution * 16 ||
+        owner.planes.size() >= std::size_t(INT_MAX))
+        return {};
+    if (packet.stack->whole && !target) {
+        Layer next = owner;
+        insert_plane(next, source);
+        return next;
+    }
+    if (plane.ink)
+        return {};
+    if (target) {
+        if (target->layer != std::size_t(d.current_layer) || target->plane != std::size_t(owner.current_plane))
+            return {};
+        const auto& current = owner.planes.at(target->plane);
+        if (current.ink || current.common.flags[0] || !current.common.flags[1] ||
+            current.common.resolution != plane.common.resolution || current.common.opacity_mode == 4)
+            return {};
+    }
+    Layer next = owner;
+    if (!target) {
+        auto fresh = make_plane(owner, plane.family, plane.common.name, plane.common.color);
+        next.current_plane = int(next.planes.size());
+        for (auto& p : next.planes)
+            p.common.flags[2] = 0;
+        fresh.common.flags[2] = 1;
+        next.planes.push_back(std::move(fresh));
+    }
+    ink_detail::PoolOffsets offsets{};
+    if (!ink_detail::append_plane_graph(next, source, offsets, true))
+        return {};
+    return next;
+}
+
 bool can_paste_stack(const SelectionCopyPacket& packet, const DocumentData& d) {
     if (!packet.stack || !packet.layers || packet.layers->empty() || packet.stack->layers != packet.layers ||
         packet.capture_frame != packet.stack->frame || packet.stack->parents.size() != packet.layers->size() ||
-        d.unrestored_external_content)
+        d.unrestored_external_content || (packet.stack->plane && !packet.stack->whole))
         return false;
     const auto& source = packet.layers->front();
     if (sibling(d, *packet.stack)) {

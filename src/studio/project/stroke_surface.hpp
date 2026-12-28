@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <future>
 #include <chrono>
 #include "retas/studio/gesture.hpp"
@@ -22,6 +23,9 @@ struct StrokeSurface {
     bool defer_display{};
     std::optional<StrokeTiles::Damage> updates;
     std::weak_ptr<WarpSampler> sampler;
+    // Priming writes base on the stamp worker. Once published, that surface
+    // is immutable and all subsequent contacts write their own surfaces.
+    std::atomic_bool published{};
     std::shared_ptr<const PreviewScene> base;
     std::shared_ptr<const PreviewScene> result;
     using Scene = std::shared_ptr<const PreviewScene>;

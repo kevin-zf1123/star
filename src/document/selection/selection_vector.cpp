@@ -518,7 +518,7 @@ Layer capture_vector_move(Layer& remainder, const Layer& source, const std::vect
                     const bool keep =
                         marked ? std::ranges::any_of(to.line(clone).members,
                                                      [&](auto m) { return bool(to.model(m.model).flags & 0x10000u); })
-                               : Graph(output, to.budget).line_matches(to.line(clone), scope, true, to.budget);
+                               : vector_graph_detail::line_matches(to, to.line(clone), scope, true);
                     if (!keep) {
                         if (selection.vector_flags & 1u)
                             vector_eraser_detail::retain_point_selection(to, i, clone, scope);
@@ -536,13 +536,13 @@ Layer capture_vector_move(Layer& remainder, const Layer& source, const std::vect
                 copy_line(to, input, id);
                 erase_line(from, id);
             } else {
-                Graph graph(input, from.budget);
                 const bool marked = !(selection.vector_flags & 1u);
                 const bool admitted =
                     marked ? std::ranges::any_of(
                                  from.line(id).members,
                                  [&](auto member) { return bool(from.model(member.model).flags & 0x10000u); })
-                           : graph.line_matches(from.line(id), scope, bool(selection.vector_flags & 4u), from.budget);
+                           : vector_graph_detail::line_matches(from, from.line(id), scope,
+                                                               bool(selection.vector_flags & 4u));
                 if (admitted) {
                     captured = true;
                     if (selection.vector_flags & 1u)

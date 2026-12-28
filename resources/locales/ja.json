@@ -3448,6 +3448,7 @@
   "transform.cancelled": "自由変形を取り消しました。",
   "layers.reorder_locked": "移動するレイヤーまたはプレーンのロックを解除してください。",
   "layers.reorder_plane": "プレーンの順序を変更",
+  "layers.transfer_plane": "別のベクターレイヤーへプレーンを移動",
   "layers.drag_owner": "レイヤー名をドラッグして順序を変更します。タッチ操作では右端のハンドルをドラッグします。",
   "browser.files": "ファイル",
   "browser.photos": "写真",

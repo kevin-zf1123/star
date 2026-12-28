@@ -3448,6 +3448,7 @@
   "transform.cancelled": "已取消自由变换。",
   "layers.reorder_locked": "请先解锁要移动的图层或平面。",
   "layers.reorder_plane": "调整平面顺序",
+  "layers.transfer_plane": "移动平面到其他矢量图层",
   "layers.drag_owner": "拖动图层标题排序。触屏请拖右侧抓手。",
   "browser.files": "文件",
   "browser.photos": "相册",

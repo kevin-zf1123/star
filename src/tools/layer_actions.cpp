@@ -390,6 +390,18 @@ void duplicate_plane_entry(Document& doc, std::size_t layer, std::size_t index, 
         l.common.flags[2] = 1;
     });
 }
+void transfer_plane_entry(Document& doc, std::size_t layer, std::size_t index, std::size_t destination, std::size_t gap,
+                          bool copy) {
+    settled_folder_edit(doc);
+    if (doc.data.unrestored_external_content || !doc.data.dga)
+        throw std::invalid_argument("layers.reorder_locked");
+    doc.transact(copy ? "@layers.copy_plane" : "@layers.transfer_plane", [&](DocumentData& d) {
+        layer_merge::transfer_plane(d.layers.at(layer), index, d.layers.at(destination), gap, copy);
+        for (std::size_t i = 0; i < d.layers.size(); ++i)
+            d.layers[i].common.flags[2] = i == destination;
+        d.current_layer = int(destination);
+    });
+}
 void move_layer_entry(Document& doc, std::uint64_t folder, std::size_t layer, std::uint64_t destination,
                       std::size_t gap, bool copy) {
     settled_folder_edit(doc);

@@ -45,6 +45,8 @@ struct Query {
     enum Mode { Tool, Hover, LightOnly };
     std::vector<Target> targets;
     std::map<std::size_t, PreviewScene> prepared;
+    std::optional<PreviewScene> drawing;
+    std::size_t drawing_owner{};
     void collect(const App&, const ProcessSettings&, bool lines_only);
     std::optional<std::size_t> match(const App&, std::span<const ToolPoint>, const ProcessSettings&, Mode);
 };

@@ -602,7 +602,7 @@ struct Editor {
 // cursors belong to the caller and persist across all cuts in one operation.
 void normalize(Editor&, int line, const std::map<int, std::size_t>& line_planes);
 void weld(Editor&, int keep_vertex, int drop_vertex);
-bool line_matches(Editor&, const VectorLine&, const Scope&);
+bool line_matches(Editor&, const VectorLine&, const Scope&, bool all = false);
 void clear_endpoint(Editor&, int model, bool at_start);
 void split_subcurve(Editor&, int subcurve, float parameter, P point, bool copy_stored_width = false);
 // 59C4E0 followed by545800. Only remaining members are deeply released.

@@ -2,6 +2,7 @@
 #include "gesture.hpp"
 #include <chrono>
 #include <functional>
+#include <future>
 
 namespace retas::drawing_edit {
 class Index;
@@ -54,7 +55,10 @@ public:
     ~StrokeQueue();
     StrokeQueue(const StrokeQueue&) = delete;
     StrokeQueue& operator=(const StrokeQueue&) = delete;
-    std::shared_ptr<const drawing_edit::Index> spatial(Project&) const;
+    using Spatial = std::shared_ptr<const drawing_edit::Index>;
+    Spatial spatial(const Project&, std::shared_future<Spatial>* pending = nullptr) const;
+    // A ready, revision-matched AA2 drawing. Picking never waits for priming.
+    std::shared_ptr<const PreviewScene> drawing_scene(const Project&) const;
     Document::SelectionEffect select_region(Project&, RegionSelection, const std::string& label);
     enum class HistoryStep { Undo, Redo };
     void history_step(Project&, HistoryStep);

@@ -48,7 +48,7 @@ struct Origin {
     bool antialias{};
     bool operator==(const Origin&) const = default;
 };
-Origin origin(Project& p, bool aa) {
+Origin origin(const Project& p, bool aa) {
     const auto& d = p.active().document->data;
     return {p.key(p.active_id()), d.layers.at(d.current_layer).common.runtime_identity, aa};
 }
@@ -475,6 +475,7 @@ struct StrokeQueue::Worker {
                 try {
                     stream->surface->base =
                         prepare(*stream->preload, stream->source.antialias, stream->stop_prepare.get_token());
+                    stream->surface->published.store(true, std::memory_order_release);
                 } catch (const std::exception&) { /* ordinary rendering will report any unsupported source */
                 }
                 continue;
@@ -511,12 +512,24 @@ void StrokeQueue::shutdown() {
     worker_.reset();
 }
 StrokeQueue::~StrokeQueue() = default;
-std::shared_ptr<const drawing_edit::Index> StrokeQueue::spatial(Project& p) const {
-    if (!p.active_id() || !worker_->next_surface || !p.current(worker_->target.key) ||
+std::shared_ptr<const PreviewScene> StrokeQueue::drawing_scene(const Project& p) const {
+    if (!worker_ || !worker_->target.antialias || !worker_->next_surface || !p.active_id() ||
+        !p.current(worker_->target.key) || worker_->prepared_owner.lock() != p.active().document ||
+        !worker_->next_surface->published.load(std::memory_order_acquire))
+        return {};
+    return worker_->next_surface->base;
+}
+StrokeQueue::Spatial StrokeQueue::spatial(const Project& p, std::shared_future<Spatial>* pending) const {
+    if (pending)
+        *pending = {};
+    if (!worker_ || !p.active_id() || !worker_->next_surface || !p.current(worker_->target.key) ||
         worker_->prepared_owner.lock() != p.active().document || !p.active().document->data.active_plane() ||
         origin(p, worker_->target.antialias) != worker_->target)
         return {};
-    return worker_->next_surface->index.load();
+    const auto& index = worker_->next_surface->index;
+    if (pending)
+        *pending = index.pending;
+    return index.load();
 }
 Document::SelectionEffect StrokeQueue::select_region(Project& p, RegionSelection next, const std::string& label) {
     auto& doc = *p.active().document;
@@ -812,6 +825,7 @@ std::optional<StrokeQueue::Update> StrokeQueue::Contact::poll(Project& p) {
             doc->can_undo() && !doc->vector_indication_active)
             worker->peer = {worker->next_surface, HistoryStep::Undo};
         ready->base = std::move(ready->result);
+        ready->published.store(true, std::memory_order_release);
         ready->index.store(std::move(ready->revised));
         worker->target = origin(p, stream_->style.live_antialias);
         worker->prepared_owner = doc;

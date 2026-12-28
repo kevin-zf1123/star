@@ -2235,6 +2235,14 @@ bool StrokeProjection::supports(const PreviewScene& scene, std::size_t layer, st
     return slot != scene.impl_->coverage.end() && plane < slot->second->planes.size() &&
            slot->second->planes[plane].alpha.width > 0;
 }
+const Raster* StrokeProjection::drawing_mask(const PreviewScene& scene, std::size_t layer, std::size_t plane) {
+    const auto slot = scene.impl_->coverage.find(layer);
+    if (slot == scene.impl_->coverage.end() || slot->second->detail || slot->second->oversample != 2 ||
+        plane >= slot->second->planes.size())
+        return nullptr;
+    const auto& child = slot->second->planes[plane];
+    return child.alpha.width && !child.material ? &child.alpha : nullptr;
+}
 PreviewScene StrokeProjection::append(const PreviewScene& scene, const Layer& line, std::size_t layer,
                                       std::size_t plane) {
     std::vector<TileCoord> changed;

@@ -121,6 +121,7 @@ struct Run {
         while (a.releasing()) {
             a.poll_transform();
             a.preview_gesture();
+            a.poll_clipboard();
             a.drain_input();
             if (Clock::now() - start > std::chrono::seconds(30))
                 throw std::runtime_error("Stroke did not publish");
@@ -11567,6 +11568,20 @@ struct Run {
         auto& doc = *a.project.active().document;
         const auto main = std::size_t(doc.data.layers[0].current_plane);
         const auto source = brush::drawing_strokes(doc.data.layers[0], main);
+        {
+            ProcessSettings pick;
+            pick.input = Form::Point;
+            pick.diameter = 2;
+            pick.plane_light = false;
+            const auto other = main ? 0u : 1u;
+            a.project.select_plane(0, other);
+            a.pick_planes(ToolPath{{100.5, 55.5}}, pick);
+            require(doc.data.layers[0].current_plane == int(main), "visible main line not picked");
+            a.project.select_plane(0, other);
+            a.pick_planes(ToolPath{{100.5, 75.5}}, pick);
+            require(doc.data.layers[0].current_plane == int(other), "blank accepted a nearby line");
+            a.project.select_plane(0, main);
+        }
         auto spot = [&](float x, float y) {
             return a.paper_transform.map({a.paper.x + a.paper.w * x / 300.f, a.paper.y + a.paper.h * y / 180.f});
         };
@@ -11608,6 +11623,29 @@ struct Run {
                 for (const auto& span : line.spans)
                     require(std::min(span.x0, span.x1) >= 78 * 16 && std::max(span.x0, span.x1) <= 167 * 16,
                             "clipboard retained a line beyond the selection");
+            {
+                auto pasted = doc;
+                const auto before = pasted.data.layers[0].planes.size();
+                require(pasted.paste_settled(*a.clipboard, "paste clipped lines") &&
+                            pasted.data.layers[0].planes.size() == before + 1 &&
+                            brush::drawing_strokes(pasted.data.layers[0], before).size() == 2 &&
+                            brush::drawing_strokes(pasted.data.layers[0], main) == source &&
+                            pasted.region_selection.document_bounds() == a.clipboard->capture_frame,
+                        "clipped paste missed the source frame or damaged its sibling");
+                const auto added = brush::drawing_strokes(pasted.data.layers[0], before);
+                pasted.undo();
+                require(pasted.data.layers[0].planes.size() == before && pasted.region_selection.state == mask.state &&
+                            pasted.region_selection.document_bounds() == mask.document_bounds() &&
+                            pasted.region_selection.vector_flags == mask.vector_flags,
+                        "clipped paste undo did not restore the selection");
+                for (int y = 0; y < 180; ++y)
+                    for (int x = 0; x < 300; ++x)
+                        require(pasted.region_selection.coverage_document(x, y) == mask.coverage_document(x, y),
+                                "clipped paste undo changed selection coverage");
+                pasted.redo();
+                require(brush::drawing_strokes(pasted.data.layers[0], before) == added,
+                        "clipped paste redo lost the independent stroke identities");
+            }
             choose(1);
             require(highlight(50, 55) && highlight(125, 55) && highlight(122, 82) && !highlight(125, 137),
                     "whole intersecting line highlight did not extend past the mask");
@@ -11706,6 +11744,115 @@ struct Run {
         a.options = std::move(previous);
         a.choose_layout(StudioLayout::standard());
         layout();
+    }
+    void queued_drawing_clipboard() {
+        stage = "large drawing clipboard order, selection history and stale cuts";
+        a.load(Project::create(320, 190, 144, 2, true));
+        const auto implicit = std::exchange(a.preferences_.implicit_canvas, true);
+        const auto flags = std::exchange(a.preferences_.line_selection, 0x321u);
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.select_tool(Tool::Pen);
+        layout();
+        wait_for_drawings();
+        auto& doc = *a.project.active().document;
+        auto& data = doc.data;
+        const auto layer = std::size_t(data.current_layer);
+        const auto plane = std::size_t(data.layers.at(layer).current_plane);
+        StylosPenSettings pen;
+        pen.width_px = 3;
+        pen.sampling = false;
+        for (double y : {50., 140.}) {
+            std::vector<VectorBrushStrokeSample> line;
+            for (int x = 25; x < 270; x += 6)
+                line.push_back({{double(x), y}, 1});
+            require(a.project.stroke(a.project.key(a.project.active_id()), pen, pack_ink(0), line),
+                    "large clipboard fixture");
+        }
+        doc.transact("dense drawing", [layer](auto& d) {
+            auto graph = decode_vector_line_archive(d.layers[layer]);
+            graph.layer_suffix.resize(320 * 1024, 0x35);
+            d.layers[layer].specific = encode_vector_line_archive(graph);
+        });
+        a.refresh();
+        layout();
+        wait_for_drawings();
+        const auto before = data.layers[layer].planes.size();
+        const auto original = brush::drawing_strokes(data.layers[layer], plane);
+        for (bool aa : {false, true}) {
+            a.strokes.prime(a.project, aa);
+            auto deadline = Clock::now() + 5s;
+            while (aa ? !a.strokes.drawing_scene(a.project) : !a.strokes.spatial(a.project)) {
+                require(Clock::now() < deadline, "drawing did not become available for plane picking");
+                std::this_thread::yield();
+            }
+            ProcessSettings picker;
+            picker.input = Form::Point;
+            picker.diameter = 2;
+            picker.plane_light = false;
+            a.project.select_plane(layer, plane ? 0 : 1);
+            a.pick_planes(ToolPath{{120.5, 50.5}}, picker);
+            require(data.layers[layer].current_plane == int(plane), "prepared plane hit missed a visible line");
+        }
+        a.clipboard.reset();
+        ui::Event shortcut{Input::KeyDown, Device::Keyboard};
+        shortcut.modifiers = ui::Control;
+        shortcut.key = Key('C');
+        require(a.keyboard(shortcut), "large drawing copy shortcut");
+        shortcut.key = Key('V');
+        require(a.keyboard(shortcut), "immediate paste shortcut");
+        settle_ink();
+        require(data.layers[layer].planes.size() == before + 1 &&
+                    brush::drawing_strokes(data.layers[layer], before).size() == original.size() &&
+                    !doc.has_floating_selection(),
+                "immediate paste used an old clipboard");
+        doc.undo();
+        require(data.layers[layer].planes.size() == before && !doc.region_selection.active(),
+                "queued paste did not undo as one step");
+        a.select_region(rectangle_selection({85, 28, 65, 58}, {}, {320, 190}), "clip");
+        const auto selection = doc.region_selection;
+        a.refresh();
+        layout();
+        wait_for_drawings();
+        require(a.edit_command("EDIT_CUT"), "cut selected lines");
+        settle_ink();
+        const auto fragments = brush::drawing_strokes(data.layers[layer], plane);
+        require(a.clipboard && a.clipboard->layers && fragments.size() == 3 &&
+                    brush::drawing_strokes(a.clipboard->layers->front(), 0).size() == 1 &&
+                    doc.region_selection == selection,
+                "large vector cut lost retained or exported lines");
+        doc.undo();
+        require(brush::drawing_strokes(data.layers[layer], plane) == original && doc.region_selection == selection,
+                "large cut did not undo with the original selection");
+        require(a.edit_command("EDIT_SELECTPASTE"), "paste into selected drawing plane");
+        settle_ink();
+        require(data.layers[layer].planes.size() == before &&
+                    brush::drawing_strokes(data.layers[layer], plane).size() == original.size() + 1,
+                "large targeted paste missed its owner");
+        doc.undo();
+        a.select_region(cleared_selection(), "deselect");
+        require(a.edit_command("EDIT_CUT"), "full drawing cut");
+        settle_ink();
+        require(brush::drawing_strokes(data.layers[layer], plane).empty() && !doc.region_selection.active(),
+                "full cut left records or an implicit selection");
+        ProcessSettings picker;
+        picker.input = Form::Point;
+        picker.plane_light = false;
+        a.project.select_plane(layer, plane ? 0 : 1);
+        a.pick_planes(ToolPath{{120.5, 50.5}}, picker);
+        require(data.layers[layer].current_plane != int(plane), "plane pick read the pre-cut drawing surface");
+        a.project.select_plane(layer, plane);
+        doc.undo();
+        const auto saved = a.clipboard;
+        require(a.edit_command("EDIT_CUT"), "stale cut");
+        a.seek(1);
+        settle_ink();
+        require(a.clipboard == saved && brush::drawing_strokes(data.layers[layer], plane) == original &&
+                    a.project.active().document.get() != &doc,
+                "stale cut crossed a drawing change");
+        a.preferences_.implicit_canvas = implicit;
+        a.preferences_.line_selection = flags;
+        a.refresh();
     }
     void deferred_line_highlight() {
         stage = "paste a large drawing, switch away and return to the selected lines";
@@ -18686,6 +18833,54 @@ struct Run {
         press_at(parent);
         require(targets().size() == owner.planes.size() && data.current_layer == current && owner.current_plane == plane,
                 "folding removed the owner checkbox or moved the brush");
+        stage = "drag a trace plane to another drawing layer";
+        a.reset_art_checks();
+        auto& doc = *a.project.active().document;
+        const auto n = owner.planes.size();
+        move_layer_entry(doc, 0, current, 0, current + 1, true);
+        const auto top = std::size_t(doc.data.current_layer);
+        const auto ink = doc.data.layers[top].planes[n - 2].common.runtime_identity;
+        a.refresh();
+        layout();
+        wait_for_drawings();
+        auto drag_plane = [&](bool folded) {
+            ui::Rect from{}, to{};
+            for (const auto& [_, id] : a.panels.controls.at(view)) {
+                const auto& w = s().get(id);
+                if (w.kind != ui::Kind::Button)
+                    continue;
+                if (w.accessible_name.starts_with(std::to_string(top + 1) + "." + std::to_string(n - 1) + " "))
+                    from = s().bounds(id);
+                if (folded && w.tip.ends_with("  ·  " + tr("layers.drag_owner")) && s().bounds(id).y > to.y)
+                    to = s().bounds(id);
+                if (!folded && w.accessible_name.starts_with("1." + std::to_string(n) + " "))
+                    to = s().bounds(id);
+            }
+            require(from.w > 0 && to.w > 0, "missing drawing plane or destination");
+            auto end = center(to);
+            if (!folded)
+                end.y = to.y + to.h - 3;
+            pointer(Input::Down, Device::Pen, center(from));
+            pointer(Input::Move, Device::Pen, end);
+            pointer(Input::Up, Device::Pen, end);
+            layout();
+            wait_for_drawings();
+        };
+        for (bool folded : {true, false}) {
+            drag_plane(folded);
+            require(data.current_layer == current && data.layers[top].planes.size() == n - 1 &&
+                        data.layers[current].planes.size() == n + 1 &&
+                        data.active_plane()->common.runtime_identity == ink &&
+                        data.layers[current].current_plane == int(n - !folded) &&
+                        !a.panels.layout.panels.at(view).folded_layers.contains(uid),
+                    "plane drag missed a different vector layer or merged two equal colors");
+            require(a.command(RETAS_UNDO) == RETAS_OK && data.layers[top].planes.size() == n &&
+                        data.layers[top].planes[n - 2].common.runtime_identity == ink &&
+                        data.layers[current].planes.size() == n,
+                    "cross-layer move undo");
+            layout();
+            wait_for_drawings();
+        }
     }
     void layer_thumbnail_input() {
         stage = "layer checks, range selection and thumbnail actions";
@@ -24278,6 +24473,7 @@ struct Run {
         correction_clear();
         implicit_canvas();
         copy_drawing_folders();
+        queued_drawing_clipboard();
         deferred_line_highlight();
         line_selection_modes();
         video_holds();
@@ -24559,6 +24755,7 @@ int main(int argc, char** argv) {
                     r.tool_detail();
                     r.shelf_tools();
                     r.copy_drawing_folders();
+                    r.queued_drawing_clipboard();
                     r.deferred_line_highlight();
                     r.line_selection_modes();
                     app.load(cut());

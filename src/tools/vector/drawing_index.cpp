@@ -411,6 +411,20 @@ Lines Index::region(VectorBounds b) const {
     data_->root->query(b, [&](Hit h) { data_->rows.at(h.line).tree->query(b, [&](Hit h) { out.insert(h.line); }); });
     return out;
 }
+bool Index::isolate(Layer& owner, std::size_t plane, bool keep) const {
+    if (owner.planes.size() != data_->order.size() || plane >= owner.planes.size())
+        return false;
+    Lines selected;
+    for (std::size_t i = 0; i < data_->order.size(); ++i)
+        if ((i == plane) == keep)
+            selected.insert(data_->order[i].begin(), data_->order[i].end());
+    for (auto id : selected)
+        for (auto other : data_->rows.at(id).piece->neighbors)
+            if (!selected.contains(other))
+                return false;
+    data_->write(owner, &selected);
+    return true;
+}
 Workspace Index::extract(const Document& doc, Lines selected, std::optional<std::size_t> layer) const {
     std::vector<int> todo(selected.begin(), selected.end());
     for (std::size_t i = 0; i < todo.size(); ++i)

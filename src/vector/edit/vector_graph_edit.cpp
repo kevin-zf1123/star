@@ -182,26 +182,29 @@ std::map<int, std::size_t> drawing_plane_owners(const Layer& source, const Vecto
 std::uint64_t drawing_parse_work(const Layer& owner, std::stop_token stop) {
     return vector_archive_detail::drawing_decode_cost(owner, max_drawing_records, retas::capacity::counter, stop).work;
 }
-bool line_matches(Editor& e, const VectorLine& line, const Scope& scope) {
+bool line_matches(Editor& e, const VectorLine& line, const Scope& scope, bool all) {
     if (!scope.configured)
         return true;
-    if (!overlap(line.archived_bounds, scope.bounds))
+    if (!overlap(line.archived_bounds, scope.bounds) || line.members.empty())
         return false;
     for (const auto member : line.members) {
         const auto& model = e.model(member.model);
         const auto& b = model.scalars;
-        if (!overlap({b[0], b[1], b[2], b[3]}, scope.bounds))
+        if (!overlap({b[0], b[1], b[2], b[3]}, scope.bounds)) {
+            if (all)
+                return false;
             continue;
+        }
         for (int id : model.subcurves) {
             const auto& sub = e.sub(id);
             const auto& a = e.vertex(sub.vertex_a);
             const auto& z = e.vertex(sub.vertex_b);
             const Curve curve{{a.x, a.y}, {sub.control_x, sub.control_y}, {z.x, z.y}, bool(model.flags & 1)};
-            if (curve_matches(curve, scope, false, e.budget, e.platform))
-                return true;
+            if (curve_matches(curve, scope, all, e.budget, e.platform) != all)
+                return !all;
         }
     }
-    return false;
+    return all;
 }
 namespace {
 VectorPoint point(const VectorVertex& p) {

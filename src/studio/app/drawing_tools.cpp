@@ -753,6 +753,10 @@ void App::new_from_clipboard() {
     }
 }
 bool App::edit_command(std::string_view command) {
+    if (clipboard_work.valid()) {
+        deferred.emplace_back([this, action = std::string(command)] { edit_command(action); });
+        return true;
+    }
     if (!project.editable() || gesture || helper_drag || opening.valid())
         return false;
     auto& doc = *project.active().document;
@@ -767,6 +771,8 @@ bool App::edit_command(std::string_view command) {
         message(tr("layers.hiddenTarget"));
         return true;
     }
+    if (queue_clipboard(command))
+        return true;
     const bool mixed = !checked_art().empty();
     const bool implicit = !doc.region_selection.active() &&
                           (preferences_.implicit_canvas || (mixed && command == "EDIT_COPY"));
@@ -839,7 +845,7 @@ bool App::edit_command(std::string_view command) {
             how.explicit_planes = true;
             if (mixed)
                 how.copy_paint_and_line = 0;
-            packet = selection_copy_detail::bind_folders(data, checked_art().groups, target.copy_selection(how, {}));
+            packet = selection_copy_detail::bind_selection(data, checked_art().groups, target.copy_selection(how, {}));
             if (!packet || !packet->layers || packet->layers->empty()) {
                 message(tr("drawing_tools.this_area_cannot_be_copied"));
                 return true;

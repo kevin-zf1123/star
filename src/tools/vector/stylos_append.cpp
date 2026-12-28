@@ -105,11 +105,19 @@ std::unique_ptr<Document> isolated_owner(const DocumentData& d) {
     return std::make_unique<Document>(std::move(data));
 }
 namespace {
-bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets) {
+bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets, bool target_ink = false) {
+    auto& p = target.planes.at(target.current_plane);
+    const auto vert = [](auto f) { return f == 0x21210001 || f == 0x21220001; };
     if (line.planes.size() != 1 || line.family != target.family ||
-        line.planes.front().family != target.planes.at(target.current_plane).family)
+        (line.planes.front().family != p.family && !(target_ink && vert(p.family) && vert(line.planes.front().family))))
         return false;
     auto graph = decode_vector_line_archive(line);
+    if (target_ink) {
+        for (auto& row : graph.lines)
+            row.value.color = p.common.color;
+        for (auto& row : graph.models)
+            row.value.flags &= ~0x10000u;
+    }
     if (!offsets && graph.lines.size() != 1)
         return false;
     if (offsets && std::ranges::any_of(graph.models, [](const auto& row) {
@@ -137,7 +145,6 @@ bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets) {
     Reader source(bytes);
     (void)source.section();
     auto delta = source.section();
-    auto& p = target.planes.at(target.current_plane);
     auto ids = children(p, line.planes.front(), base);
     if (pools.remaining() + delta.remaining() < 24 ||
         pools.remaining() + delta.remaining() - 24 > retas::capacity::section)
@@ -171,7 +178,7 @@ bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets) {
 bool append_line(Layer& target, const Layer& line) {
     return append_graph(target, line, nullptr);
 }
-bool append_plane_graph(Layer& target, const Layer& source, PoolOffsets& offsets) {
-    return append_graph(target, source, &offsets);
+bool append_plane_graph(Layer& target, const Layer& source, PoolOffsets& offsets, bool target_ink) {
+    return append_graph(target, source, &offsets, target_ink);
 }
 }  // namespace retas::ink_detail

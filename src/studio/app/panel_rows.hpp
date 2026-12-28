@@ -31,6 +31,7 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
         spiderui::Id port{};
         std::vector<float> edges;
         bool fill_port{};
+        float heading{};
     };
     struct Slot {
         std::size_t lane{}, gap{};
@@ -40,12 +41,14 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
     std::function<void(Slot, Slot)> move;
     std::function<bool(Slot, Slot, unsigned)> copy;
     bool cross_lanes{};
+    std::function<bool(Slot, std::size_t)> accepts;
     std::function<void(Slot, const spiderui::Event&, bool)> drag_out;
     spiderui::Id marker{};
     struct Drag {
         Slot source;
         spiderui::Point down;
         bool moved{};
+        spiderui::Point point{};
     };
     std::optional<Drag> press;
     std::optional<Slot> target;
@@ -59,7 +62,10 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
             if (!box.contains(point) || list.edges.empty())
                 continue;
             const auto y = point.y - box.y + scene.scroll_y(list.port);
-            if (!list.fill_port && (y < list.edges.front() - 3 || y > list.edges.back() + 3))
+            const auto extra = id == press->source.lane ? 3.f : std::max(3.f, list.heading);
+            if (!list.fill_port && (y < list.edges.front() - extra || y > list.edges.back() + 3))
+                continue;
+            if (id != press->source.lane && accepts && !accepts(press->source, id))
                 continue;
             std::size_t gap{};
             while (gap + 1 < list.edges.size() && y >= (list.edges[gap] + list.edges[gap + 1]) * .5f)
@@ -86,6 +92,7 @@ struct PanelRows : std::enable_shared_from_this<PanelRows> {
             }
             if (self->press && (e.type == Move || e.type == Up || e.type == Cancel)) {
                 auto& drag = *self->press;
+                drag.point = e.position;
                 if (e.type != Cancel &&
                     std::hypot(e.position.x - drag.down.x, e.position.y - drag.down.y) > ui::drag_threshold(e.device))
                     drag.moved = true;

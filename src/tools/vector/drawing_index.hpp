@@ -56,6 +56,9 @@ public:
     std::size_t span_count() const;
     std::vector<Hit> query(VectorBounds) const;
     Lines region(VectorBounds) const;
+    // Keep the selected plane or its complement on a private copy of this
+    // owner. Fall back to the graph splitter for cross-plane dependencies.
+    bool isolate(Layer&, std::size_t plane, bool keep) const;
     Workspace extract(const Document&, Lines, std::optional<std::size_t> layer = {}) const;
     std::shared_ptr<const Index> stage(const Workspace&, const Layer& replacement, Layer* relocated = nullptr,
                                        CurveUpdate* edit = nullptr) const;

@@ -311,6 +311,62 @@ bool can_merge_plane(const Layer& l) {
     };
     return row(l.current_plane) && row(l.current_plane - 1);
 }
+bool can_transfer_plane(const Layer& from, std::size_t index, const Layer& to) {
+    const auto usable = [](const Layer& layer) {
+        return vector_owner(layer) && !layer.opaque && !layer.common.flags[0] && layer.common.runtime_operable &&
+               !layer.appearance.group_locked && !layer.appearance.lock_alpha && !layer.appearance.effects.adjustment &&
+               !layer.provider_object && !layer.planes.empty();
+    };
+    if (&from == &to || !usable(from) || !usable(to) || index >= from.planes.size() ||
+        from.common.resolution != to.common.resolution || from.common.depth != to.common.depth)
+        return false;
+    const auto& p = from.planes[index];
+    return !p.opaque && !p.common.flags[0] && p.common.runtime_operable &&
+           ((!p.raster && brush::vector_ink::supported(from, p)) ||
+            (p.family == 0x11240001 && !p.ink && line_bitmap_scale(from, p)));
+}
+void transfer_plane(Layer& from, std::size_t index, Layer& to, std::size_t gap, bool copy) {
+    if (!can_transfer_plane(from, index, to) || gap > to.planes.size() || to.planes.size() >= std::size_t(INT_MAX))
+        throw std::invalid_argument("layers.reorder_locked");
+    const auto prior = to.common;
+    auto one = from;
+    stack_detail::retain_drawing_planes(one, std::span{&index, 1});
+    one.runtime_vector_cache_present = true;
+    one.runtime_vector_cache_extent = {0, 0, one.common.width, one.common.height};
+    const auto remap = stack_detail::append_vector_layer(to, one);
+    auto& added = to.planes.back();
+    const auto& original = from.planes[index];
+    if (!copy)
+        added.common.runtime_identity = original.common.runtime_identity;
+    added.common.opacity_mode = original.common.opacity_mode;
+    // A translated source can expand the receiving drawing. Its existing
+    // material paths and frozen reference tiles follow the new origin too.
+    for (std::size_t i = 0; i < to.planes.size(); ++i) {
+        auto& p = to.planes[i];
+        if (!p.ink)
+            continue;
+        const bool incoming = i + 1 == to.planes.size();
+        if (!incoming && prior.x == to.common.x && prior.y == to.common.y && prior.width == to.common.width &&
+            prior.height == to.common.height)
+            continue;
+        const auto& origin = incoming ? from.common : prior;
+        const Binding binding{p.ink, origin.x, origin.y, incoming ? &remap : nullptr};
+        publish_ink(to, i, std::span{&binding, 1});
+    }
+    std::rotate(to.planes.begin() + gap, to.planes.end() - 1, to.planes.end());
+    select(to, gap);
+    if (copy)
+        return;
+    const auto active = std::size_t(from.current_plane);
+    if (!original.raster)
+        stack_detail::clear_drawing_planes(from, std::span{&index, 1});
+    // Native drawing owners must retain a drawable plane after the move.
+    if (from.planes.size() == 1)
+        from.planes.front() = make_plane(from, original.family, original.common.name, original.common.color);
+    else
+        from.planes.erase(from.planes.begin() + index);
+    select(from, std::min(active - (active > index), from.planes.size() - 1));
+}
 void plane_down(Layer& layer) {
     const auto source = std::size_t(layer.current_plane), target = source - 1;
     std::vector<Binding> bindings;

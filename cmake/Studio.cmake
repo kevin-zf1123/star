@@ -374,6 +374,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/reference_controls.cpp
   src/studio/app/reference_properties.cpp
   src/studio/app/drawing_tools.cpp
+  src/studio/app/drawing_clipboard.cpp
   src/studio/app/correction_options.cpp
   src/studio/app/join_feedback.cpp
   src/studio/app/correction_range.cpp

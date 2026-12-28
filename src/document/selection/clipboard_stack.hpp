@@ -26,8 +26,12 @@ struct AppendedStack {
 };
 std::shared_ptr<const SelectionCopyPacket> copy_stack(const DocumentData&, const PlaneTargets&, const Checks& layers,
                                                       const Checks& groups);
-std::shared_ptr<const SelectionCopyPacket> bind_folders(const DocumentData&, const Checks&,
-                                                        std::shared_ptr<const SelectionCopyPacket>);
+std::shared_ptr<const SelectionCopyPacket> bind_selection(const DocumentData&, const Checks&,
+                                                          std::shared_ptr<const SelectionCopyPacket>);
+std::optional<Layer> paste_lines(const SelectionCopyPacket&, const DocumentData&, const FloatingTarget*);
+struct PreparedPaste {
+    static void publish(Document&, const SelectionCopyPacket&, std::optional<Layer>, const std::string& label);
+};
 bool can_paste_stack(const SelectionCopyPacket&, const DocumentData&);
 RegionSelection stack_selection(const SelectionCopyPacket&, const DocumentData&, const RegionSelection&);
 void append_stack(DocumentData&, const SelectionCopyPacket&);

@@ -2108,6 +2108,38 @@ void warp_stack() {
                 planes[plane + 1].ink->strokes[0]->path->geometry.line !=
                     planes[plane].ink->strokes[0]->path->geometry.line,
             "DGA copy reopened with a shared drawing or lost brush binding");
+    const auto moving = copied.common.runtime_identity;
+    const auto color = copied.common.color;
+    const auto from_count = drawing.data.layers[at].planes.size();
+    move_layer_entry(drawing, 0, at, 0, at + 1, true);
+    const auto destination = std::size_t(drawing.data.current_layer);
+    auto& target = drawing.data.layers[destination];
+    target.common.flags[0] = 1;
+    refused([&] { transfer_plane_entry(drawing, at, plane + 1, destination, 1, false); },
+            "plane moved into a locked vector layer");
+    drawing.data.layers[destination].common.flags[0] = 0;
+    transfer_plane_entry(drawing, at, plane + 1, destination, 1, false);
+    const auto& placed = drawing.data.layers[destination].planes[1];
+    require(drawing.data.layers[at].planes.size() == from_count - 1 &&
+                drawing.data.layers[destination].planes.size() == from_count + 1 &&
+                placed.common.runtime_identity == moving && placed.common.color == color && placed.ink &&
+                placed.ink->owner == drawing.data.layers[destination].common.runtime_identity &&
+                placed.ink->plane == moving && placed.ink->rendered.same_pixels(changed->rendered) &&
+                placed.ink->strokes[0]->path->geometry.line !=
+                    drawing.data.layers[destination].planes[plane + 2].ink->strokes[0]->path->geometry.line,
+            "moving a material plane reused a destination ID or lost its texture");
+    material.save(material.active_id(), dir.path / "moved-plane.dga");
+    auto moved_doc = Project::open(dir.path / "moved-plane.dga");
+    require(!moved_doc.active().ink_mismatch && moved_doc.active().document->data.layers[destination].planes[1].ink,
+            "moving a plane broke the saved brush binding");
+    drawing.undo();
+    require(drawing.data.layers[at].planes[plane + 1].common.runtime_identity == moving &&
+                drawing.data.layers[destination].planes.size() == from_count,
+            "move undo lost plane ownership");
+    transfer_plane_entry(drawing, at, plane + 1, destination, 0, true);
+    require(drawing.data.layers[at].planes.size() == from_count && drawing.data.layers[destination].planes[0].ink &&
+                drawing.data.layers[destination].planes[0].common.runtime_identity != moving,
+            "copying between drawing layers removed the source or reused its identity");
 }
 void material_display() {
     for (bool wet : {false, true}) {
