@@ -48,8 +48,23 @@ def add_sources(archive):
 def runtime_dlls():
     # Pick the CRT associated with the active developer shell.
     redist = Path(os.environ["VCToolsRedistDir"]) / "x64/Microsoft.VC143.CRT"
-    for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+    for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+                 "vcruntime140.dll", "vcruntime140_1.dll"):
         yield redist / name
+
+
+def verify_windows_runtime(folder):
+    # A runner can already have the redistributable in System32. Check the
+    # actual import tables before the smoke test can fall back to that copy.
+    present = {p.name.lower() for p in folder.iterdir() if p.is_file()}
+    binaries = [*folder.glob("*.exe"), *folder.glob("*.dll"), *(folder / "plugins").rglob("*.dll")]
+    for binary in binaries:
+        output = subprocess.check_output(["dumpbin", "/nologo", "/dependents", binary],
+                                         text=True, errors="replace")
+        for line in output.splitlines():
+            name = line.strip().lower()
+            if name.startswith(("msvcp14", "vcruntime14", "concrt14")) and name.endswith(".dll") and name not in present:
+                raise ValueError(f"{binary.name} needs {name} beside STAR.exe")
 
 
 def stage_timesheet(app, directory, host):
@@ -177,6 +192,7 @@ def verify(path, executable, sdk, temporary, *, with_sources=False):
         if not (extracted / "star/plugins").is_dir():
             raise ValueError("Missing plugin directory next to STAR.app")
     if sdk.windows:
+        verify_windows_runtime(program.parent)
         # Nothing from the developer shell or the SDK may mask a missing DLL.
         # Windows os.environ is case-insensitive, its plain dict copy is not.
         system32 = Path(os.environ["SystemRoot"]) / "System32"
