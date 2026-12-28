@@ -9,6 +9,7 @@
 #include "../../src/canvas/stroke_projection.hpp"
 #include "../../src/canvas/parallel.hpp"
 #include "../../src/tools/vector/vector_sweep.hpp"
+#include "../../src/vector/edit/vector_graph_edit.hpp"
 #include "../../src/tools/brush/reference.hpp"
 #include "../../src/document/selection/selection_raster.hpp"
 #include "../../src/document/selection/clipboard_stack.hpp"
@@ -2389,6 +2390,49 @@ void material_eraser_range() {
         }
     }
 }
+void clipboard_plane_extensions() {
+    using vector_graph_detail::OwnerLists;
+    auto p = Project::create(311, 147, 144, 1, true);
+    auto line = options("studio/figures/line");
+    require(edit(p, line, {{12, 70}, {289, 70}}).changed, "clipboard plane fixture");
+    auto& doc = *p.active().document;
+    const auto at = std::size_t(doc.data.current_layer);
+    auto& layer = doc.data.layers.at(at);
+    const auto plane = std::size_t(layer.current_plane);
+    auto& child = layer.planes.at(plane);
+    OwnerLists original(child, nullptr);
+    original.topology_tail = {0xac, 0x01};
+    original.line_tail = {0xbd, 0x02};
+    original.tail = {0xce, 0x03};
+    original.publish(child, nullptr);
+    auto preserved = [&](const Plane& value) {
+        OwnerLists actual(value, nullptr);
+        return actual.topology_tail == original.topology_tail && actual.line_tail == original.line_tail &&
+               actual.tail == original.tail;
+    };
+    drawing_edit::Index index(layer);
+    for (bool copy : {true, false}) {
+        auto result = layer;
+        require(index.isolate(result, plane, copy) && preserved(result.planes.at(plane)) &&
+                    brush::drawing_strokes(result, plane).size() == (copy ? 1u : 0u),
+                "whole-plane clipboard extraction lost native extension data");
+    }
+    auto packet = selection_copy_detail::copy_stack(doc.data, {{at, {plane}}}, {}, {});
+    require(packet && doc.paste_settled(*packet, "paste sibling") && preserved(*doc.data.active_plane()) &&
+                preserved(doc.data.layers.at(at).planes.at(plane)),
+            "paste into a populated drawing lost plane extension data");
+    doc.undo();
+    require(preserved(*doc.data.active_plane()), "undo lost original plane extension data");
+    // Pasting strokes into an existing plane keeps that plane's extensions.
+    original.topology_tail = {0x41};
+    original.line_tail = {0x42};
+    original.tail = {0x43};
+    original.publish(*doc.data.active_plane(), nullptr);
+    FloatingTarget target{at, plane};
+    require(doc.paste_settled(*packet, "paste strokes", &target) && preserved(*doc.data.active_plane()) &&
+                brush::drawing_strokes(doc.data.layers.at(at), plane).size() == 2,
+            "pasting strokes replaced the receiving plane's extension data");
+}
 void eraser_layers() {
     auto p = Project::create(311, 147, 144, 1, true);
     auto guide = Project::create(311, 147, 144, 1, true);
@@ -2712,6 +2756,7 @@ int main(int argc, char** argv) try {
     target_colors();
     wet();
     brush_references();
+    clipboard_plane_extensions();
     eraser_layers();
     material_eraser_range();
     gray_line_coverage();

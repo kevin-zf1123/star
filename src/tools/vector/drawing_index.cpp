@@ -288,7 +288,7 @@ struct Index::Data {
         std::ranges::sort(out, [&](int a, int b) { return rows.at(a).position < rows.at(b).position; });
         return out;
     }
-    void write(Layer& l, const Lines* selected) const {
+    void write_pools(Layer& l, const Lines* selected) const {
         Reader input(l.specific);
         auto old_header = input.section(), old_pools = input.section();
         Writer head, out;
@@ -329,6 +329,11 @@ struct Index::Data {
         if (out.data.size() > capacity::section)
             throw std::length_error("Drawing edit exceeds DGA layer section");
         l.specific = std::move(out.data);
+        for (unsigned i = 0; i < 6; ++i)
+            l.runtime_vector_high_water[i] = high[i];
+    }
+    void write(Layer& l, const Lines* selected) const {
+        write_pools(l, selected);
         for (std::size_t i = 0; i < l.planes.size(); ++i) {
             auto& plane = l.planes[i];
             if (!drawing_plane(plane))
@@ -351,8 +356,6 @@ struct Index::Data {
             }
             lists.publish(plane, nullptr);
         }
-        for (unsigned i = 0; i < 6; ++i)
-            l.runtime_vector_high_water[i] = high[i];
     }
 };
 Index::Index(std::shared_ptr<const Data> d) : data_(std::move(d)) {
@@ -422,7 +425,19 @@ bool Index::isolate(Layer& owner, std::size_t plane, bool keep) const {
         for (auto other : data_->rows.at(id).piece->neighbors)
             if (!selected.contains(other))
                 return false;
-    data_->write(owner, &selected);
+    // Whole-plane operations keep the original reference order and opaque
+    // extensions. Only the excluded planes need new (empty) owner lists.
+    data_->write_pools(owner, &selected);
+    for (std::size_t i = 0; i < owner.planes.size(); ++i) {
+        auto& p = owner.planes[i];
+        if ((i == plane) == keep || !drawing_plane(p))
+            continue;
+        OwnerLists lists(p, nullptr);
+        lists.vertices.clear();
+        lists.models.clear();
+        lists.lines.clear();
+        lists.publish(p, nullptr);
+    }
     return true;
 }
 Workspace Index::extract(const Document& doc, Lines selected, std::optional<std::size_t> layer) const {

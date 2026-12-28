@@ -64,18 +64,20 @@ void append_ids(Writer& w, Reader& original, Reader& more, std::int64_t base) {
         w.i32(id);
     }
 }
-Bytes children(const Plane& target, const Plane& addition, const Offsets& base) {
+Bytes children(const Plane& target, const Plane& addition, const Offsets& base, bool whole_plane) {
     Reader a(target.specific), b(addition.specific);
     auto top = a.section(), t = b.section(), line = a.section(), l = b.section();
     Writer topology, lines, out;
     append_ids(topology, top, t, base[0]);
     append_ids(topology, top, t, base[3]);
     append_ids(lines, line, l, base[5]);
-    copy_tail(topology, top);
-    copy_tail(lines, line);
+    // A sibling inherits the copied plane's extensions. Additional strokes
+    // on an existing plane must preserve the receiving plane's own data.
+    copy_tail(topology, whole_plane ? t : top);
+    copy_tail(lines, whole_plane ? l : line);
     out.section(topology.data);
     out.section(lines.data);
-    copy_tail(out, a);
+    copy_tail(out, whole_plane ? b : a);
     return std::move(out.data);
 }
 }  // namespace
@@ -145,7 +147,7 @@ bool append_graph(Layer& target, const Layer& line, PoolOffsets* offsets, bool t
     Reader source(bytes);
     (void)source.section();
     auto delta = source.section();
-    auto ids = children(p, line.planes.front(), base);
+    auto ids = children(p, line.planes.front(), base, offsets && !target_ink);
     if (pools.remaining() + delta.remaining() < 24 ||
         pools.remaining() + delta.remaining() - 24 > retas::capacity::section)
         return false;
