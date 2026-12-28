@@ -66,14 +66,14 @@ def native(root, work, output, tools):
             return tools / ("x86_64-w64-mingw32-" + name)
         run(compiler("clang++"), "-std=c++23", "-O2", "-static", "-s", "-municode", "-I", rebuild / "include",
             *files, "-o", reader, cwd=work)
-        run(compiler("clang"), "-O2", "-shared", "-s", overlay, "-o", toolbar, "-luuid", "-luser32", "-lgdi32",
-            cwd=work)
+        run(compiler("clang"), "-O2", "-shared", "-s", overlay, "-o", toolbar, "-ldxguid", "-luuid", "-luser32",
+            "-lgdi32", cwd=work)
         run(compiler("windres"), "-O", "res", "-i", "app.rc", "-o", "app.res", cwd=work)
     else:
         run("clang-cl", "/nologo", "/std:c++latest", "/utf-8", "/O2", "/MT", "/EHsc", "/I", rebuild / "include",
             *files, "/Fe" + str(reader), cwd=work)
         run("clang-cl", "/nologo", "/O2", "/MT", "/LD", overlay, "/Fe" + str(toolbar),
-            "/link", "uuid.lib", "user32.lib", "gdi32.lib", cwd=work)
+            "/link", "/IMPLIB:toolbar.lib", "dxguid.lib", "uuid.lib", "user32.lib", "gdi32.lib", cwd=work)
         run("rc", "/nologo", "/fo", "app.res", "app.rc", cwd=work)
     return reader
 
