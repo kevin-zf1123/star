@@ -215,9 +215,19 @@ def media(directory):
         assert reader["spec"]["rate"] == 44100
         fails(3, two.request, "stream.cancel", **key)
         fails(7, one.request, "stream.read", binary=True, **key)
-        assert one.request("stream.read", **key)["samples"] == 6
+        header, data = one.packet("stream.read", binary=True, **key)
+        assert header["samples"] == 6 and data == b"\x01\x02" * 6
         assert one.request("stream.read", **key)["state"] == "end"
         one.request("stream.close", **key)
+        exported = directory / "export.wav"
+        output = one.request("stream.open", plugin=module, id="wave", version=1, mode="encode",
+                             path=str(exported), spec=reader["spec"])
+        buffer = data * 6000
+        sent, extra = one.packet("stream.write", buffer, stream=output["stream"], pts=0, samples=len(buffer) // 2)
+        assert sent["packets"] == 1 and not extra
+        one.request("stream.close", stream=output["stream"])
+        with wave.open(str(exported), "rb") as pcm:
+            assert pcm.getframerate() == 44100 and pcm.readframes(pcm.getnframes()) == buffer
 
 
 def drawing():
@@ -276,4 +286,6 @@ if __name__ == "__main__":
         assignments(Path(folder) / "work.ats.json")
         drawing()
         media(Path(folder))
+        from sdk_editing import exercise
+        exercise(serve, fails, Path(folder))
     print("SDK peer publication, reconnect, partial updates, drawing transactions and gestures passed")

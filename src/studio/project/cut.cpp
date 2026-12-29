@@ -793,7 +793,13 @@ std::size_t Project::attach_drawings(NewDrawings next) {
     return size;
 }
 std::optional<fs::path> Project::catalog_folder(const FilmTrack& track) const {
-    if (!track.bank || root_.empty())
+    if (!track.bank)
+        return {};
+    for (const auto& [folder, source] : track_folders_)
+        if (cut_io::drawing_bank(folder) == track.bank &&
+            ascii_lower(utf8(folder.filename())) == ascii_lower(track.name))
+            return folder;
+    if (root_.empty())
         return {};
     std::optional<fs::path> found;
     for (const auto& [dir, _] : catalogs_) {

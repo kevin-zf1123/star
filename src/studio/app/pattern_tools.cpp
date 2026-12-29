@@ -78,9 +78,7 @@ void App::poll_slider() {
                 auto pixels = image.pixels();
                 layer_references(pixels, r, references());
                 apply_media(pixels, r);
-                auto i = cache.find(owner->owner.id);
-                auto bg = i == cache.end() ? paper_background(project) : i->second.background;
-                owner->patch = RenderedArea{r, picture(pixels, r.width, r.height, bg, r.x, r.y)};
+                owner->patch = RenderedArea{r, picture(pixels, r.width, r.height, canvas_background(), r.x, r.y)};
                 scene().invalidate(Canvas);
             }
         } catch (const std::exception&) {
@@ -219,7 +217,7 @@ void App::poll_tone() {
             layer_references(pixels, rect, refs);
             apply_media(pixels, rect);
             auto it = cache.find(t.owner.id);
-            auto bg = it == cache.end() ? t.source->background() : it->second.background;
+            auto bg = it == cache.end() ? paper_background(project, t.source->background()) : canvas_background();
             tone_patch = RenderedArea{rect, picture(pixels, rect.width, rect.height, bg)};
             if (scene().contains(Canvas))
                 scene().invalidate(Canvas);

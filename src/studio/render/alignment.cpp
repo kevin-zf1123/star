@@ -1,8 +1,33 @@
 #include "retas/studio/render.hpp"
+#include "registration.hpp"
+#include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 
 namespace retas::studio {
+namespace {
+bool similarity(const Homography& transform) {
+    const auto& m = transform.m;
+    if (m[6] != 0 || m[7] != 0 || !(m[8] > 0))
+        return false;
+    // Fused multiply-add can round opposite coefficients differently after
+    // two rotations. Measure against the whole linear part, including near
+    // quarter turns, never against a possibly very large translation.
+    const auto norm = std::max({std::abs(m[0]), std::abs(m[1]), std::abs(m[3]), std::abs(m[4])});
+    const auto tol = norm * (64 * std::numeric_limits<double>::epsilon());
+    return norm > 0 && std::abs(m[0] - m[4]) <= tol && std::abs(m[1] + m[3]) <= tol;
+}
+}  // namespace
+Reference registration_basis(Reference ref) {
+    if (ref.warp != Homography{} && similarity(ref.warp)) {
+        const auto m = ref.matrix().m;
+        ref.pose = {m[0] / m[8], m[3] / m[8], m[2] / m[8], m[5] / m[8]};
+        (void)ref.pose.inverse();
+        ref.warp = {};
+    }
+    return ref;
+}
 ContinuousViewPoint ReferencePose::map(ContinuousViewPoint p) const {
     return {a * p.x - b * p.y + x, b * p.x + a * p.y + y};
 }
@@ -20,14 +45,15 @@ ReferencePose ReferencePose::inverse() const {
 Reference Reference::transformed(const Homography& delta) const {
     if (delta == Homography{})
         return *this;
-    Reference next = *this;
+    Reference next = registration_basis(*this);
     const auto& m = delta.m;
-    if (m[6] == 0 && m[7] == 0 && m[8] > 0 && m[0] == m[4] && m[1] == -m[3]) {
+    if (similarity(delta)) {
         // A similarity keeps the existing numeric controls and residual map exact.
-        const auto p = delta.map({pose.x, pose.y});
-        next.pose = {(m[0] * pose.a - m[3] * pose.b) / m[8], (m[3] * pose.a + m[0] * pose.b) / m[8], p.x, p.y};
+        const auto base = next.pose;
+        const auto p = delta.map({base.x, base.y});
+        next.pose = {(m[0] * base.a - m[3] * base.b) / m[8], (m[3] * base.a + m[0] * base.b) / m[8], p.x, p.y};
     } else {
-        next.warp = pose.inverse().matrix() * delta * matrix();
+        next.warp = next.pose.inverse().matrix() * delta * next.matrix();
     }
     (void)next.matrix().inverse();
     return next;
@@ -38,24 +64,35 @@ std::array<ReferencePose, 2> split(Complex q, Complex shift, double t) {
     if (!(t >= 0 && t <= 1) || !std::isfinite(q.real()) || !std::isfinite(q.imag()) || !std::isfinite(shift.real()) ||
         !std::isfinite(shift.imag()) || q == Complex{})
         throw std::invalid_argument("Invalid reference transform");
-    auto pose = [&](double exponent) {
-        if (exponent == 0)
-            return ReferencePose{};
-        if (q == Complex{1., 0.})
-            return ReferencePose{1, 0, shift.real() * exponent, shift.imag() * exponent};
-        auto argument = std::arg(q) * exponent;
-        auto scale_log = std::log(std::abs(q)) * exponent;
-        // Form q^t - 1 without subtracting nearly equal real numbers.
-        auto half = std::sin(argument * .5);
-        Complex delta{std::expm1(scale_log) * std::cos(argument) - 2 * half * half,
-                      std::exp(scale_log) * std::sin(argument)};
-        Complex mul = exponent == 1 ? q : delta + 1.;
-        Complex move = exponent == 1 ? shift : shift * delta / (q - 1.);
-        ReferencePose result{mul.real(), mul.imag(), move.real(), move.imag()};
+    const auto unit = Complex{1., 0.};
+    auto pose = [](Complex linear, Complex offset) {
+        ReferencePose result{linear.real(), linear.imag(), offset.real(), offset.imag()};
         (void)result.inverse();
         return result;
     };
-    return {pose(t), pose(t - 1)};
+    if (t == 0)
+        return {ReferencePose{}, pose(unit / q, -shift / q)};
+    if (t == 1)
+        return {pose(q, shift), ReferencePose{}};
+    if (q == unit)
+        return {pose(unit, t * shift), pose(unit, (t - 1.) * shift)};
+    // T(z) = q*z + h.  T^t(z) = q^t*z + h*(q^t-1)/(q-1). Evaluating the
+    // ratio directly at a very distant fixed point loses the translation.
+    const auto w = q - unit;
+    const auto left = std::polar(std::pow(std::abs(q), t), t * std::arg(q));
+    Complex fraction;
+    if (std::abs(w) < 1e-4) {
+        const auto second = t * (t - 1.) / 2.;
+        const auto third = second * (t - 2.) / 3.;
+        fraction = t + w * (second + w * (third + w * (third * (t - 3.) / 4.)));
+    } else {
+        fraction = (left - unit) / w;
+    }
+    const auto move = shift * fraction;
+    // Derive the second placement from the first so both use the same
+    // rotation branch and the same translated result, also at a half turn.
+    const auto right = left / q;
+    return {pose(left, move), pose(right, move - right * shift)};
 }
 }  // namespace
 std::array<ReferencePose, 2> inbetween_poses(ReferencePose first, ReferencePose last, double fraction) {
@@ -65,6 +102,36 @@ std::array<ReferencePose, 2> inbetween_poses(ReferencePose first, ReferencePose 
     const auto relative = Complex{first.a, first.b} / b;
     const auto offset = Complex{first.x - last.x, first.y - last.y} / b;
     return split(relative, offset, fraction);
+}
+std::array<Reference, 2> register_inbetween(const Project& project, DrawingId owner, std::array<Reference, 2> refs,
+                                            double fraction) {
+    for (auto& row : refs)
+        row = registration_basis(row);
+    const auto& target = project.drawing(owner).document->data.base;
+    const ContinuousViewPoint center{target.width() * .5, target.height() * .5};
+    std::array<ReferencePose, 2> normalized;
+    std::array<ContinuousViewPoint, 2> origins;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto& base = project.drawing(refs[i].id).document->data.base;
+        origins[i] = refs[i].warp.map({base.width() * .5, base.height() * .5});
+        const auto mid = refs[i].pose.map(origins[i]);
+        auto& pose = normalized[i] = refs[i].pose;
+        pose.x = (mid.x - center.x) / target.dpi;
+        pose.y = (mid.y - center.y) / target.dpi;
+        pose.a *= base.dpi / target.dpi;
+        pose.b *= base.dpi / target.dpi;
+    }
+    const auto poses = inbetween_poses(normalized[0], normalized[1], fraction);
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto& base = project.drawing(refs[i].id).document->data.base;
+        auto& pose = refs[i].pose = poses[i];
+        pose.a *= target.dpi / base.dpi;
+        pose.b *= target.dpi / base.dpi;
+        pose.x = center.x + pose.x * target.dpi - pose.a * origins[i].x + pose.b * origins[i].y;
+        pose.y = center.y + pose.y * target.dpi - pose.b * origins[i].x - pose.a * origins[i].y;
+        (void)pose.inverse();
+    }
+    return refs;
 }
 std::array<ReferencePose, 2> align_references(std::array<ContinuousViewPoint, 4> points, double t) {
     using Complex = std::complex<double>;

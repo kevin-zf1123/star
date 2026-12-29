@@ -36,7 +36,7 @@ ImportedFilm read_cel_image(const fs::path& path, const BaseInfo& page, NativePr
         (data.base.dpi == page.dpi || (!data.dga && ext != ".cel"))) {
         // RGB layers are already in image pixels. A scan's DPI tag must
         // not flatten a layered PSD that fits the existing sheet.
-        data.base = page;
+        media::align_film_page(data, page);
         return {name, std::move(data)};
     }
     // Fit large scans on the existing sheet. Smaller images retain the
@@ -45,26 +45,7 @@ ImportedFilm read_cel_image(const fs::path& path, const BaseInfo& page, NativePr
                          !data.layers.front().appearance.draws_effect() && data.active_plane()->raster->can_edit()
                      ? media::material_texture(*data.active_plane()->raster)
                      : media::subview_image(path).picture;
-    if (!image || !image->width || !image->height)
-        throw std::invalid_argument("film.invalidDrop");
-    auto out = make_document(page.width(), page.height(), 32, page.dpi);
-    out.base = page;
-    auto& layer = out.layers.front();
-    try {
-        auto encoded = encode_native_preference_text(name, encoding);
-        if (!encoded.empty() && encoded.size() <= 255)
-            layer.common.name = std::move(encoded);
-    } catch (const std::exception&) {
-        // The CLIP cel name remains Unicode even on a legacy code page.
-    }
-    const auto scale = std::min({1., double(page.width()) / image->width, double(page.height()) / image->height});
-    const double w = image->width * scale, h = image->height * scale;
-    auto place = Homography::translate(std::floor((page.width() - w) * .5), std::floor((page.height() - h) * .5)) *
-                 Homography::scale(w, h);
-    auto& plane = layer.planes.front();
-    plane.raster = media::place_material(*image, place, *plane.raster);
-    plane.pixels_changed = true;
-    return {name, std::move(out)};
+    return {name, media::fit_film(image, page, name, encoding)};
 }
 struct Entry {
     std::string key, title, detail;

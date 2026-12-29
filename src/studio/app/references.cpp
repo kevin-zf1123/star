@@ -99,10 +99,14 @@ void App::finish_references() {
         rebuild = true;
     }
 }
-void App::update_pin(DrawingId id) {
+DrawingId App::update_pin(DrawingId id) {
     if (gesture || dragging || checking.valid())
-        return;
+        return 0;
     auto next = project.update_pin(id);
+#ifndef RETAS_MOBILE
+    if (sdk_session)
+        sdk_session->pin_replaced(id, next);
+#endif
     capture_scrolls();
     scene().clear();
     if (subview == id)
@@ -130,6 +134,7 @@ void App::update_pin(DrawingId id) {
     request(next, true);
     refresh();
     message(tr("references.light_table_updated_to_v") + std::to_string(project.drawing(next).pinned->revision));
+    return next;
 }
 void App::reference_panel(ui::Rect v) {
     auto close = [this] {

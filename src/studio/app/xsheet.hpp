@@ -35,6 +35,17 @@ struct SheetReader {
     spiderui::Point previous{};
 };
 struct SheetView {
+    struct TrackName {
+        ScoreBank bank{};
+        std::optional<std::size_t> row;
+        std::size_t page{};
+        std::uint64_t serial{}, revision{}, timing{};
+        StageId parent{};
+        spiderui::Id panel{};
+        std::string title, error;
+        bool focus{true};
+    };
+    std::optional<TrackName> track_name;
     bool open{}, select_touch{}, select_references{}, focus_entry{}, dialog{}, overwrite{};
     std::size_t first_frame{}, first_track{}, visible_frames{1}, visible_tracks{1};
     bool show_cues{true};

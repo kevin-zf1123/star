@@ -15,6 +15,80 @@ constexpr unsigned time_edit = STAR_TIMELINE_READ | STAR_TIMELINE_WRITE;
 constexpr unsigned production_edit = STAR_PRODUCTION_READ | STAR_PRODUCTION_WRITE;
 constexpr Method methods[] = {{"system.describe", 0},
                               {"project.get", 0},
+                              {"project.info", STAR_DOCUMENT_READ},
+                              {"project.locate", STAR_DOCUMENT_READ},
+                              {"project.paper", STAR_TIMELINE_READ},
+                              {"project.setPaper", time_edit},
+                              {"project.editPicture", doc},
+                              {"project.importSheet", time_edit | STAR_FILE_READ},
+                              {"project.export", STAR_FILE_WRITE | STAR_JOBS},
+                              {"project.updatePin", time_edit | STAR_FILE_READ | doc},
+                              {"workspace.get", STAR_WORKSPACE},
+                              {"workspace.panels", STAR_WORKSPACE},
+                              {"workspace.view", STAR_WORKSPACE},
+                              {"workspace.panel", STAR_WORKSPACE},
+                              {"workspace.color", STAR_WORKSPACE},
+                              {"workspace.profile", STAR_WORKSPACE | STAR_DOCUMENT_READ},
+                              {"workspace.setProfile", STAR_WORKSPACE | doc},
+                              {"workspace.actions", STAR_WORKSPACE | unsigned(RETAS_COMMANDS)},
+                              {"workspace.action", STAR_WORKSPACE | unsigned(RETAS_COMMANDS)},
+                              {"workspace.tool", STAR_WORKSPACE | STAR_TOOLS},
+                              {"workspace.checks", STAR_WORKSPACE | STAR_DOCUMENT_READ},
+                              {"workspace.pickPlane", STAR_WORKSPACE | doc | STAR_TIMELINE_READ},
+                              {"workspace.selection", STAR_WORKSPACE | STAR_TIMELINE_READ},
+                              {"workspace.playback", STAR_WORKSPACE | STAR_TIMELINE_READ},
+                              {"document.families", STAR_DOCUMENT_READ},
+                              {"document.guides", STAR_DOCUMENT_READ},
+                              {"document.content", STAR_DOCUMENT_READ},
+                              {"document.selectionMask", STAR_DOCUMENT_READ},
+                              {"document.setContent", doc},
+                              {"document.transform", doc},
+                              {"document.clipboardInfo", STAR_DOCUMENT_READ},
+                              {"document.plane", doc},
+                              {"document.group", doc},
+                              {"document.clipboard", doc},
+                              {"document.guide", doc},
+                              {"document.canvas", doc},
+                              {"document.protect", doc | STAR_PROTECTION},
+                              {"document.filter", doc | STAR_FILTERS},
+                              {"filters.list", STAR_FILTERS},
+                              {"tools.list", STAR_TOOLS},
+                              {"tools.describe", STAR_TOOLS},
+                              {"document.gesture", doc | STAR_TOOLS},
+                              {"document.erase", doc | STAR_TOOLS},
+                              {"document.fill", doc | STAR_TOOLS},
+                              {"timeline.mapping", STAR_TIMELINE_READ},
+                              {"timeline.report", STAR_TIMELINE_READ},
+                              {"timeline.drafts", STAR_TIMELINE_READ},
+                              {"timeline.sheet", STAR_TIMELINE_READ},
+                              {"timeline.annotations", STAR_TIMELINE_READ},
+                              {"timeline.adjacent", STAR_TIMELINE_READ},
+                              {"timeline.transcription", STAR_TIMELINE_READ},
+                              {"film.get", STAR_TIMELINE_READ},
+                              {"film.track", STAR_TIMELINE_READ},
+                              {"media.get", STAR_TIMELINE_READ},
+                              {"stage.sample", STAR_TIMELINE_READ},
+                              {"timeline.map", time_edit},
+                              {"timeline.draft", time_edit},
+                              {"timeline.writeCells", time_edit},
+                              {"timeline.editSheet", time_edit},
+                              {"timeline.transcribe", time_edit},
+                              {"timeline.annotation", time_edit},
+                              {"film.edit", time_edit},
+                              {"film.display", time_edit},
+                              {"film.assignTrack", time_edit},
+                              {"media.update", time_edit},
+                              {"media.remove", time_edit},
+                              {"timeline.protect", time_edit | STAR_PROTECTION},
+                              {"media.protect", time_edit | STAR_PROTECTION},
+                              {"film.correction", time_edit | doc},
+                              {"timeline.newDraft", time_edit | doc},
+                              {"media.add", time_edit | STAR_FILE_READ},
+                              {"media.relink", time_edit | STAR_FILE_READ},
+                              {"film.import", time_edit | STAR_FILE_READ},
+                              {"project.importDrawing", time_edit | doc | STAR_FILE_READ},
+                              {"production.metadata", production_edit},
+                              {"production.report", STAR_PRODUCTION_READ},
                               {"project.seek", RETAS_COMMANDS},
                               {"events.read", STAR_EVENTS},
                               {"production.get", STAR_PRODUCTION_READ},
@@ -57,6 +131,18 @@ constexpr Method methods[] = {{"system.describe", 0},
                               {"stage.key", time_edit},
                               {"light.get", STAR_TIMELINE_READ},
                               {"light.set", time_edit},
+                              {"light.list", STAR_TIMELINE_READ},
+                              {"light.page", STAR_TIMELINE_READ},
+                              {"light.alignment", STAR_TIMELINE_READ},
+                              {"light.align", time_edit},
+                              {"light.update", time_edit},
+                              {"light.replace", time_edit},
+                              {"light.move", time_edit},
+                              {"light.batch", time_edit},
+                              {"light.follow", time_edit},
+                              {"light.clear", time_edit},
+                              {"light.restore", time_edit},
+                              {"light.import", time_edit | STAR_FILE_READ},
                               {"commands.list", RETAS_COMMANDS},
                               {"commands.run", RETAS_COMMANDS},
                               {"actions.run", RETAS_COMMANDS},
@@ -100,6 +186,19 @@ Session::~Session() = default;
 void Session::focus() {
     state_->focus_change = true;
 }
+void Session::pin_replaced(DrawingId previous, DrawingId current) {
+    state_->pin_replaced(previous, current);
+}
+void Session::State::pin_replaced(DrawingId previous, DrawingId current) {
+    ++replacements;
+    for (auto& rule : follows) {
+        if (rule.fixed == previous)
+            rule.fixed = current;
+        for (auto& [_, row] : rule.placements)
+            if (row.key.drawing == previous)
+                row.key.drawing = current;
+    }
+}
 void Session::State::emit(std::string topic, unsigned required, Json body, PluginCaller private_to,
                           unsigned authority) {
     body["seq"] = seq + 1;
@@ -118,7 +217,33 @@ void Session::State::observe(Project& p, const PluginCaller& caller, std::string
                 p.timing_revision(),
                 p.current_timeline(),
                 p.stage_version(),
-                p.media().revision()};
+                p.media().revision(),
+                p.version_revision(),
+                p.display_revision(),
+                p.paper_alignment(),
+                p.drawings().size()};
+    next.replacements = replacements;
+    if (sheet) {
+        const auto& visible = sheet->data().general.visibility;
+        for (size_t i = 0; i < std::min<size_t>(7, visible.size()); ++i)
+            if (visible[i])
+                next.visibility |= 1ULL << i;
+    }
+    const bool production_timing = timing.sheet != next.sheet || timing.page != next.page ||
+                                   timing.state != next.state || timing.mapping != next.mapping;
+    if (observed && next != timing) {
+        auto notify = [&](const char* topic, unsigned grant) {
+            emit(topic, grant, {{"origin", origin(caller)}, {"revision", timing_revision + 1}, {"reset", true}}, {},
+                 caller.origin.empty() ? ~0u : caller.grants);
+        };
+        if (timing.media != next.media)
+            notify("media.changed", STAR_TIMELINE_READ);
+        if (timing.versions != next.versions || timing.display != next.display ||
+            timing.replacements != next.replacements)
+            notify("film.changed", STAR_TIMELINE_READ);
+        if (timing.drawings != next.drawings || timing.replacements != next.replacements)
+            notify("project.drawingsChanged", STAR_DOCUMENT_READ);
+    }
     const bool timing_change = next != timing;
     if (timing_change) {
         timing = next;
@@ -130,7 +255,7 @@ void Session::State::observe(Project& p, const PluginCaller& caller, std::string
     }
     const auto* prod = p.production();
     const bool production_change = bool(prod) != source.has_value() || (prod && !prod->same_source(*source));
-    if (production_change || timing_change) {
+    if (production_change || production_timing) {
         ++revision;
         if (observed && (source || prod) && request.empty())
             request = Production::new_id();
@@ -312,7 +437,12 @@ void Session::State::deliver_checkpoint(View& v) {
 void Session::maintain() {
     state_->poll_jobs();
     state_->expire_streams();
-    std::erase_if(state_->companions, [](const auto& item) { return item.second.expires <= Clock::now(); });
+    std::erase_if(state_->companions, [this](const auto& item) {
+        if (item.second.expires > Clock::now())
+            return false;
+        state_->forget_follows("companion:" + std::to_string(item.first) + ":");
+        return true;
+    });
 }
 void Session::discard(const PluginCaller& owner, std::string_view job) {
     auto& jobs = state_->jobs;
@@ -322,6 +452,7 @@ void Session::discard(const PluginCaller& owner, std::string_view job) {
 }
 void Session::poll(View& v) {
     state_->observe(v.project);
+    state_->observe_view(v);
     while (!state_->cancelled.empty()) {
         auto next = std::move(state_->cancelled.front());
         state_->cancelled.pop_front();
@@ -334,8 +465,11 @@ void Session::poll(View& v) {
 }
 void Session::unload(uint64_t activation) {
     auto& s = *state_;
+    s.forget_follows("companion:" + std::to_string(activation) + ":");
+    std::erase_if(s.follows, [&](const auto& f) { return f.caller.activation == activation; });
     s.expire_streams(activation);
     s.companions.erase(activation);
+    std::erase_if(s.clipboards, [=](const auto& it) { return it.first.second == activation; });
     std::erase_if(s.jobs, [&](auto& item) {
         return item.second->provider == activation || item.second->owner.activation == activation;
     });
@@ -364,13 +498,18 @@ star::Result Session::call(View& v, const PluginCaller& caller, const star::Pack
         if (method == "system.describe") {
             fields(args, {});
             Json available = Json::array();
+            Json method_grants = Json::object();
             for (auto& m : methods)
-                if (caller.has(m.grant) && (!(m.grant & STAR_COMPANION) || caller.activation))
+                if (caller.has(m.grant) && (!(m.grant & STAR_COMPANION) || caller.activation) &&
+                    (!(m.grant & STAR_WORKSPACE) || (v.desktop && v.workbench))) {
                     available.push_back(m.name);
+                    method_grants[m.name] = grant_names(m.grant);
+                }
             return result(
                 {{"abi", 2},
                  {"grants", grant_names(caller.grants)},
                  {"methods", available},
+                 {"methodGrants", std::move(method_grants)},
                  {"slots", v.desktop ? slots() : std::vector<std::string>{}},
                  {"settings",
                   {{"schema", 1},
@@ -379,12 +518,23 @@ star::Result Session::call(View& v, const PluginCaller& caller, const star::Pack
                    {"controls",
                     {"toggle", "slider", "number", "text", "select", "segments", "color", "file", "folder"}}}},
                  {"edits", {"layer", "pixels", "effect", "object"}},
-                 {"layerActions",
-                  {"select", "lock", "create", "delete", "move", "duplicate", "group", "mask.add", "mask.toggle",
-                   "mask.invert", "mask.remove", "mask.update", "alpha.toggle", "reference.toggle", "draft.toggle"}},
+                 {"layerActions", {"select",       "lock",         "create",
+                                   "delete",       "move",         "duplicate",
+                                   "group",        "mask.add",     "mask.toggle",
+                                   "mask.invert",  "mask.remove",  "mask.update",
+                                   "mask.apply",   "alpha.toggle", "reference.toggle",
+                                   "draft.toggle", "convert",      "mergeSame",
+                                   "mergeDown",    "transferDown", "monochrome.toggle",
+                                   "tone"}},
+                 {"planeActions",
+                  {"create", "rename", "color", "visible", "opacity", "label", "move", "duplicate", "delete",
+                   "mergeDown", "convert", "mergeSame"}},
+                 {"lightScopes", {"drawing", "shared"}},
+                 {"followModes", {"relative", "fixed", "original", "off"}},
                  {"limits",
                   {{"json", STAR_JSON_LIMIT},
                    {"binary", STAR_DATA_LIMIT},
+                   {"rpcBinary", STAR_DATA_LIMIT},
                    {"jobs", 4},
                    {"jobTimeout", 300},
                    {"streams", 4},
@@ -395,8 +545,10 @@ star::Result Session::call(View& v, const PluginCaller& caller, const star::Pack
         if (method != "project.get")
             current(args.at("session") == s.token);
         s.observe(v.project);
+        s.observe_view(v);
         auto reply = s.dispatch(v, caller, method, args, packet.data);
         s.observe(v.project, caller);
+        s.observe_view(v, caller);
         return reply;
     });
 }
@@ -440,20 +592,55 @@ star::Result Session::State::dispatch(View& v, const PluginCaller& caller, const
         if (v.coordinates)
             v.coordinates(v);
         observe(p, caller);
+        observe_view(v, caller);
         return result(context(v, caller, Json::object()));
     }
     if (method == "events.read")
         return result(event_page(args, caller));
+    if (method.starts_with("project.") && method != "project.drawings" && method != "project.importDrawing")
+        return project_data(v, caller, method, args);
+    if (method.starts_with("workspace.")) {
+        require(v.desktop && v.workbench, "No workbench", STAR_UNSUPPORTED);
+        if (method != "workspace.get" && method != "workspace.actions" && method != "workspace.panels" &&
+            method != "workspace.profile") {
+            if (method != "workspace.playback")
+                writable(v);
+            current(number(args.at("navigationRevision")) == navigation_revision);
+            if (method == "workspace.selection") {
+                current(number(args.at("selectionRevision")) == selection_stamp &&
+                        number(args.at("timingRevision")) == timing_revision);
+            }
+            if (method == "workspace.pickPlane" || method == "workspace.checks" || args.contains("target"))
+                current(p.active_id() && !p.blank() && args.at("target") == target(p, p.active_id()));
+        }
+        if (method == "workspace.action" && args.contains("timingRevision"))
+            current(number(args.at("timingRevision")) == timing_revision);
+        require(data.empty() || method == "workspace.setProfile", "Unexpected workspace data");
+        auto changed = v.workbench(caller, method, {args.dump(), data});
+        if (v.coordinates)
+            v.coordinates(v);
+        return changed;
+    }
     if (method.starts_with("production."))
         return production(v, caller, method, args);
     if (method.starts_with("companion."))
         return companion(v, caller, method, args);
-    if (method.starts_with("document.") || method == "object.get")
+    if (method.starts_with("document.") || method == "object.get" || method == "tools.list" ||
+        method == "tools.describe" || method == "filters.list")
         return document(v, caller, method, args, data);
     if (method == "timeline.media" || method == "timeline.preview" || method == "timeline.plan" ||
         method == "timeline.move" || method == "timeline.newDrawing" || method == "project.drawings")
         return sequence(v, caller, method, args);
-    if (method.starts_with("timeline.") || method.starts_with("light.") || method.starts_with("stage."))
+    if (method.starts_with("light."))
+        return light(v, caller, method, args);
+    if (method.starts_with("media."))
+        return media(v, caller, method, args);
+    if (method.starts_with("film.") || method == "project.importDrawing")
+        return films(v, caller, method, args);
+    if (method.starts_with("timeline.") && method != "timeline.get" && method != "timeline.edit" &&
+        method != "timeline.select" && method != "timeline.create" && method != "timeline.history")
+        return sheet(v, caller, method, args);
+    if (method.starts_with("timeline.") || method.starts_with("stage."))
         return timeline(v, caller, method, args);
     if (method.starts_with("image."))
         return image(v, caller, method, args);

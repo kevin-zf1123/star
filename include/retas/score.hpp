@@ -245,6 +245,9 @@ public:
     // A draft-only edit uses the same undo order while keeping the native
     // sheet's revision unchanged. Attachments are never encoded into SXF.
     void attach_edit(std::shared_ptr<const ScoreAttachment>, bool draft_only);
+    // A track title lives with the composition. Give the rename its own
+    // revision so the unified undo stack can order it with exposure edits.
+    void record_track_name(std::shared_ptr<const ScoreAttachment>);
     std::shared_ptr<const ScoreAttachment> attachment(bool redo) const;
     bool has_attachments() const;
     // Resources retained by either side of history may be needed again

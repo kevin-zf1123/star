@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator
 
 LIMIT = 1 << 20
+DATA_LIMIT = 16 << 20
 
 
 class Error(RuntimeError):
@@ -73,9 +74,19 @@ class Client:
         self.token = os.environ["STAR_SDK_TOKEN"] if token is None else token
         self.timeout = timeout
         self.session: str | None = None
+        self.origin = "client:" + name
         self._ids = itertools.count(1)
 
     def request(self, method: str, **args) -> dict:
+        return self._exchange(method, None, args)[0]
+
+    def packet(self, method: str, data: bytes = b"", **args) -> tuple[dict, bytes]:
+        """Exchange a native JSON header and binary payload without base64 conversion."""
+        if not isinstance(data, bytes) or len(data) > DATA_LIMIT:
+            raise ValueError("Expected a packet of up to 16 MiB")
+        return self._exchange(method, data, args)
+
+    def _exchange(self, method: str, payload: bytes | None, args: dict) -> tuple[dict, bytes]:
         if method not in ("system.describe", "project.get") and "session" not in args:
             if self.session is None:
                 self.context()
@@ -83,27 +94,41 @@ class Client:
         serial = next(self._ids)
         request = {"jsonrpc": "2.0", "id": serial, "method": method,
                    "params": {"token": self.token, "client": self.name, "args": args}}
+        if payload is not None:
+            request["params"]["bytes"] = len(payload)
         wire = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
         if len(wire) > LIMIT:
             raise ValueError("STAR request is larger than 1 MiB")
         with socket.create_connection(("127.0.0.1", self.port), self.timeout) as sock:
             sock.sendall(wire)
+            if payload:
+                sock.sendall(payload)
             with sock.makefile("rb") as stream:
                 line = stream.readline(LIMIT + 1)
-        if len(line) > LIMIT or not line.endswith(b"\n"):
-            raise ConnectionError("STAR response incomplete. Reconcile before resending a write.")
-        reply = json.loads(line)
-        if reply.get("jsonrpc") != "2.0" or reply.get("id") != serial:
-            raise ConnectionError("Unexpected STAR response")
-        if "error" in reply:
-            error = reply["error"]
-            data = error.get("data", {})
-            raise Error(error["message"], data.get("status", error["code"]), data)
-        return reply["result"]
+                if len(line) > LIMIT or not line.endswith(b"\n"):
+                    raise ConnectionError("STAR response incomplete. Reconcile before resending a write.")
+                reply = json.loads(line)
+                if reply.get("jsonrpc") != "2.0" or reply.get("id") != serial:
+                    raise ConnectionError("Unexpected STAR response")
+                if "error" in reply:
+                    error = reply["error"]
+                    details = error.get("data", {})
+                    raise Error(error["message"], details.get("status", error["code"]), details)
+                result = reply["result"]
+                if payload is None:
+                    return result, b""
+                size = result.get("bytes")
+                if type(size) is not int or not 0 <= size <= DATA_LIMIT or not isinstance(result.get("json"), dict):
+                    raise ConnectionError("Invalid STAR packet header")
+                data = stream.read(size)
+                if len(data) != size:
+                    raise ConnectionError("Truncated STAR packet. Reconcile before resending a write.")
+                return result["json"], data
 
     def context(self) -> dict:
         first = self.request("project.get")
         self.session = first["session"]
+        self.origin = first.get("origin", "client:" + self.name)
         offset = first.get("next")
         while offset is not None:
             page = self.request("project.get", session=self.session, offset=offset,
@@ -123,6 +148,56 @@ class Client:
                                 revision=page["revision"])
             items.extend(page["drawings"])
         return items
+
+    def lights(self, page_size: int = 128, *, drawing: int | None = None) -> dict:
+        """Read all rows on the current or named table without switching drawings."""
+        if self.session is None:
+            self.context()
+        session = self.session
+        address = {"table": drawing} if drawing is not None else {}
+        table = self.request("light.list", session=session, limit=page_size, **address)
+        table["session"] = session
+        while table["next"] is not None:
+            page = self.request("light.list", session=session, owner=table["owner"] or 0,
+                                revision=table["revision"], offset=table["next"], limit=page_size, **address)
+            table["references"].extend(page["references"])
+            table["next"] = page["next"]
+        return table
+
+    def edit_lights(self, table: dict, operations: list[dict]) -> dict:
+        """Apply a single conditional transaction. Never move a change to another drawing."""
+        if not table.get("session") or table["session"] != self.session:
+            raise Error("Light table belongs to another session", 3, {})
+        address = {"table": table["table"]} if table.get("table") else {}
+        reply = self.request("light.batch", session=table["session"], owner=table["owner"] or 0,
+                             revision=table["revision"], operations=operations, **address)
+        return dict(reply, session=table["session"])
+
+    def at_time(self, method: str, snapshot: dict, **args) -> dict:
+        """Address the timeline that was current at context() time."""
+        if not snapshot.get("session") or self.session != snapshot["session"]:
+            raise Error("Timeline belongs to another session", 3, {})
+        return self.request(method, session=snapshot["session"], timeline=snapshot["timeline"],
+                            revision=snapshot["timingRevision"], **args)
+
+    def finish_export(self, job: str, *, session: str | None = None) -> dict:
+        """Read a publication result and release its receipt. Retain the job ID on timeout."""
+        if session is None:
+            session = self.session
+        if not session:
+            raise ValueError("Pass the session that started the export")
+        until = time.monotonic() + self.timeout
+        while True:
+            receipt = self.request("job.poll", session=session, job=job)
+            if receipt["state"] != "running":
+                break
+            if time.monotonic() > until:
+                raise TimeoutError(f"Export {job} is still pending. Poll the same job again.")
+            time.sleep(.02)
+        self.request("job.release", session=session, job=job)
+        if receipt["status"]:
+            raise Error(receipt["result"].get("message", "Export failed"), receipt["status"], receipt)
+        return receipt["result"]
 
     def export_frames(self, provider: dict, path: str, frames, *, bank: str | None = None,
                       track: int | None = None, options: dict | None = None) -> dict:
@@ -207,7 +282,7 @@ class Client:
         while True:
             page = self.request("events.read", cursor=cursor)
             for event in page["events"]:
-                if include_self or event.get("origin") != "client:" + self.name:
+                if include_self or event.get("origin") != self.origin:
                     yield dict(event, cursor={"epoch": cursor["epoch"], "seq": event["seq"]})
             cursor = page["cursor"]
             if not page["more"]:

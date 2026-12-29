@@ -192,6 +192,7 @@ CMakeUserPresets.json
 !sdk/advanced-time-sheet/LICENSE.txt
 !sdk/README*.md
 !sdk/operations*.md
+!sdk/editing*.md
 !sdk/providers*.md
 !sdk/remote*.md
 !sdk/settings*.md

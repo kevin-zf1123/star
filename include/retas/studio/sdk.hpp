@@ -28,6 +28,13 @@ struct View {
     std::function<void()> attached;
     std::function<void(View&)> coordinates;
     std::filesystem::path preferences;
+    std::function<void()> light_changed;
+    std::function<DrawingId(DrawingId)> update_pin;
+    std::function<DocumentData(const std::filesystem::path&)> decode_reference;
+    std::function<MediaInfo(const std::filesystem::path&)> inspect_media;
+    std::function<void()> media_changed;
+    std::function<void(std::optional<ClipPaper>)> paper_changed;
+    std::function<star::Result(const PluginCaller&, const std::string&, const star::Packet&)> workbench;
 };
 class Session {
     struct State;
@@ -47,6 +54,7 @@ public:
     void published(Project&, const std::string& error = {});
     void unload(std::uint64_t activation);
     void focus();
+    void pin_replaced(DrawingId previous, DrawingId current);
     bool checkpoint(View&);
 };
 

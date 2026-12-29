@@ -90,6 +90,10 @@ star_plugin_load_v2(const star_host_v2 *host, star_plugin_v2 *result);
 | `events`、`services`、`storage` | 读取授权事件、调用服务或访问私有数据。 |
 | `filters`、`formats`、`jobs` | 提供计算、格式处理，启动和收取独立任务。 |
 | `file.read`、`file.write` | 请求宿主导入文件或导出新文件。指定路径需要对应权限。 |
+| `companion` | 由已启用的插件为关联的 ATS 发放受限连接。 |
+| `workspace` | 使用桌面工作台方法，另需具体命令的权限。 |
+| `protection` | 配合相应读写权限修改图层组、平面、律表轨和媒体保护状态。 |
+| `project.save`、`system.clipboard` | 分别控制原生保存和系统剪贴板操作。独立文件导出和调用方私有剪贴板使用各自的权限。 |
 
 权限仅限制通过 STAR 发起的调用。原生库直接访问设备、GPU、进程和网络时使用自身的系统身份。宿主能管理生命周期时再提供相应适配器。公开接口使用数据消息传递输入和输出。
 
@@ -120,7 +124,7 @@ star_plugin_load_v2(const star_host_v2 *host, star_plugin_v2 *result);
 
 ## 订阅
 
-声明 `{kind:"event",id,title,topic}`，主题可为 `production.changed`、`production.receipt`、`document.changed`、`timeline.changed`、`project.focus` 或 `job.finished`。所属线程在操作结束后观察提交的修订并记录事件，包括原生编辑和撤销。文档和时间轴快照附带游标。合并的变化带重置标记。在后续所属线程调度中、发起调用栈之外投递匹配记录。检查事件和领域权限。回调从 `input` 收到日志载荷，返回 `{}`。自动投递时抑制自己发起的变更，轮询仍可读取。
+声明 `{kind:"event",id,title,topic}`，主题可为 `production.changed`、`production.receipt`、`document.changed`、`timeline.changed`、`project.navigationChanged`、`project.selectionChanged`、`project.drawingsChanged`、`light.changed`、`media.changed`、`film.changed`、`project.focus` 或 `job.finished`。所属线程在操作结束后观察提交的修订并记录事件，包括原生编辑和撤销。文档和时间轴快照附带游标。合并的变化带重置标记。在后续所属线程调度中、发起调用栈之外投递匹配记录。检查事件和领域权限。回调从 `input` 收到日志载荷，返回 `{}`。自动投递时抑制自己发起的变更，轮询仍可读取。
 
 原生的 `document.checkpoint` 订阅需要 `events` 和 `document.read`，通过独立于重放日志的保存回调投递。发起保存时，编辑器同步发送 `phase:"begin"`，其中包含检查点 ID、会话、画张、代次和游标。返回前应将请求绑定到这些值。STAR 异步编码已冻结的 Spider 快照，按序投递 `phase:"chunk"`，每次附带 `offset,size,final` 和最多 1 MiB 字节。编码失败时携带 `error`。只有各偏移连续且最终长度符合声明，才能接收为完整快照。中断的投递不构成完整检查点。详见[插件接口](../../../sdk/operations.zh.md)和[参考发件目录](../../../sdk/remote.zh.md)。
 

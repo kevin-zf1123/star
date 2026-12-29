@@ -54,6 +54,8 @@ std::vector<wchar_t> environment(const Json& link) {
     field(L"TOKEN", "token");
     field(L"PATH", "path");
     field(L"SHEET", "sheet");
+    field(L"LIGHT_SCOPE", "lightScope");
+    vars.push_back(prefix + L"LIGHT_OPACITY=" + std::to_wstring(link.at("lightOpacity").get<unsigned>()));
     vars.push_back(prefix + L"PORT=" + std::to_wstring(link.at("port").get<unsigned>()));
     std::sort(vars.begin(), vars.end(),
               [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });

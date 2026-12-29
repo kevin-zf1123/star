@@ -1,6 +1,7 @@
 #include "../../src/studio/project/transform_art.hpp"
 #include "../../src/studio/project/movement.hpp"
 #include "../../src/studio/project/canvas_size.hpp"
+#include "../../src/studio/render/registration.hpp"
 #include "../../src/document/selection/selection_raster.hpp"
 #include "retas/brush/dga.hpp"
 #include "retas/brush/engine.hpp"
@@ -466,7 +467,57 @@ void save_during_transform(const fs::path& directory) {
         require(read_file(file) == changed && doc.modified(), "external edit or local changes lost");
     }
 }
+void inbetween_trajectory() {
+    // The solver sees endpoint registrations. Neither the user's pivot nor
+    // any shared viewport transform determines the center of the spiral.
+    constexpr P fixed{12., -21.}, start{72., 40.};
+    auto check = [](P actual, P expected) {
+        require(std::hypot(actual.x - expected.x, actual.y - expected.y) < 1.e-8, "Inbetween trajectory drift");
+    };
+    for (auto [angle, scale] : {std::pair{1.2, 1.}, {-.71, .62}, {1.23, 2.5}, {0., 1.7}, {1e-10, 1.}}) {
+        auto position = [&](double t, P p) {
+            const double r = std::pow(scale, t), theta = angle * t;
+            const double x = p.x - fixed.x, y = p.y - fixed.y;
+            return P{fixed.x + r * (x * std::cos(theta) - y * std::sin(theta)),
+                     fixed.y + r * (x * std::sin(theta) + y * std::cos(theta))};
+        };
+        auto at = position(1., {});
+        const ReferencePose first{scale * std::cos(angle), scale * std::sin(angle), at.x, at.y};
+        const auto end = position(1., start);
+        const auto common =
+            Homography::translate(-152, 88) * Homography::rotate(-.61, {22, 37}) * Homography::scale(1.31, 1.31);
+        Reference a, b;
+        a.pose = first;
+        auto p = Project::create(160, 120, 144, 3);
+        a.id = p.drawings()[1].id;
+        b.id = p.drawings()[2].id;
+        auto historical = a;
+        historical.pose = {};
+        historical.warp = common * first.matrix();
+        historical.warp.m[4] = std::nextafter(historical.warp.m[0], 2.);
+        auto placed = a.transformed(historical.warp * first.matrix().inverse());
+        require(placed.warp == Homography{}, "Rounded rotation became a residual warp");
+        for (double t : {0., .25, 1. / 3., .5, .8, 1.}) {
+            const auto expected = position(t, start);
+            auto [left, right] = inbetween_poses(first, {}, t);
+            check(left.map(start), expected);
+            check(right.map(end), expected);
+            check(left.map(fixed), fixed);
+            auto registered = register_inbetween(p, p.active_id(), {historical, b.transformed(common)}, t);
+            check(registered[0].matrix().map(start), expected);
+            check(registered[1].matrix().map(end), expected);
+        }
+        auto skew = Homography::scale(1., 1.00001);
+        skew.m[2] = 1.e8;
+        auto warped = b.transformed(skew);
+        require(warped.warp == skew && registration_basis(warped).warp == skew, "Nonuniform scale was discarded");
+    }
+    auto [a, b] = inbetween_poses({1., 1e-11, 240., -130.}, {}, .5);
+    check(a.map(start), {start.x + 120., start.y - 65.});
+    check(b.map({start.x + 240., start.y - 130.}), a.map(start));
+}
 void table(const fs::path& settings) {
+    inbetween_trajectory();
     auto p = Project::create(80, 60, 144, 3);
     const std::array ids{p.drawings()[1].id, p.drawings()[2].id};
     p.reference(ids, ReferenceScope::Drawing);

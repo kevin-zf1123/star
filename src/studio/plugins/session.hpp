@@ -42,7 +42,7 @@ struct PendingJob {
     std::future<star::Result> worker;
     std::optional<star::Result> ready;
     std::optional<ImageEdit> image;
-    bool cancel{};
+    bool cancel{}, publishing{};
     ~PendingJob() { stop.request_stop(); }
 };
 struct SavedCheckpoint {
@@ -62,7 +62,9 @@ struct Chain {
 };
 struct Timing {
     const ScoreDocument* sheet{};
-    uint64_t state{}, mapping{}, timing{}, page{}, stage{}, media{};
+    uint64_t state{}, mapping{}, timing{}, page{}, stage{}, media{}, versions{}, display{};
+    PaperAlignment alignment;
+    uint64_t drawings{}, visibility{}, replacements{};
     bool operator==(const Timing&) const = default;
 };
 struct Artwork {
@@ -71,6 +73,31 @@ struct Artwork {
     uint64_t layer{}, plane{}, selection{}, mask{}, navigation{};
     bool blank{};
     bool operator==(const Artwork&) const = default;
+};
+struct Navigation {
+    DrawingId drawing{};
+    uint64_t page{};
+    ScoreBank bank{};
+    size_t track{}, frame{};
+    bool blank{}, unbound{};
+    bool operator==(const Navigation&) const = default;
+};
+struct FollowSlot {
+    PluginCaller caller;
+    std::string name, mode;
+    std::optional<ScoreBank> bank;
+    std::optional<size_t> track;
+    int offset{};
+    DrawingId fixed{};
+    ReferenceScope scope{};
+    Json style;
+    // Each drawing has an independent table. An explicit manual row is
+    // only tracked when the caller supplies its exact registration.
+    struct Placement {
+        ReferenceKey key;
+        bool generated{};
+    };
+    std::map<DrawingId, Placement> placements;
 };
 inline bool same(const PluginCaller& a, const PluginCaller& b) {
     return a.origin == b.origin && a.activation == b.activation;
@@ -101,6 +128,7 @@ inline star::Result ok() {
 inline bool ready(const auto& job) {
     return job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
+DocumentData read_reference(View&, const std::filesystem::path&);
 Json check_step(View&, const PluginCaller&, const Json&);
 Contribution lookup(View&, const PluginCaller&, const Json&, std::string_view kind = {});
 struct Session::State {
@@ -109,6 +137,18 @@ struct Session::State {
     bool observed{}, focus_change{true}, delivering{};
     std::optional<Production> source;
     Timing timing;
+    std::optional<Navigation> navigation;
+    uint64_t navigation_revision{}, light_revision{}, native_light{}, follow_timing{}, follow_production{};
+    LightDisplay light_display;
+    std::optional<unsigned> original_opacity;
+    uint64_t observed_view_epoch{};
+    bool follow_pending{};
+    std::vector<FollowSlot> follows;
+    uint64_t replacements{};
+    void pin_replaced(DrawingId previous, DrawingId current);
+    void observe_view(View&, const PluginCaller& = {});
+    void forget_follows(std::string_view);
+    star::Result light(View&, const PluginCaller&, const std::string&, const Json&);
     struct CatalogEntry {
         DrawingKey key;
         std::string name, track, number;
@@ -130,6 +170,7 @@ struct Session::State {
         std::filesystem::path path;
         std::unique_ptr<Endpoint> endpoint;
         Clock::time_point expires;
+        std::set<std::string> extra;
     };
     std::map<uint64_t, Companion> companions;
     star::Result companion(View&, const PluginCaller&, const std::string&, const Json&);
@@ -139,6 +180,7 @@ struct Session::State {
     void expire_streams(uint64_t activation = 0);
     star::Result stream(View&, const PluginCaller&, const std::string&, const Json&, const std::vector<uint8_t>&);
     std::map<std::string, Chain> chains;
+    std::map<std::pair<std::string, uint64_t>, std::shared_ptr<const SelectionCopyPacket>> clipboards;
     std::deque<Chain> cancelled;
     std::map<std::pair<std::string, std::string>, Json> memory;
     std::set<TimelinePoint> selection;
@@ -152,7 +194,12 @@ struct Session::State {
     star::Result dispatch(View&, const PluginCaller&, const std::string&, const Json&, const std::vector<uint8_t>&);
     star::Result production(View&, const PluginCaller&, const std::string&, const Json&);
     star::Result document(View&, const PluginCaller&, const std::string&, const Json&, const std::vector<uint8_t>&);
+    void clipboard(Document&, const PluginCaller&, const Json&);
     star::Result sequence(View&, const PluginCaller&, const std::string&, const Json&);
+    star::Result sheet(View&, const PluginCaller&, const std::string&, const Json&);
+    star::Result films(View&, const PluginCaller&, const std::string&, const Json&);
+    star::Result project_data(View&, const PluginCaller&, const std::string&, const Json&);
+    star::Result media(View&, const PluginCaller&, const std::string&, const Json&);
     star::Result timeline(View&, const PluginCaller&, const std::string&, const Json&);
     star::Result services(View&, const PluginCaller&, const std::string&, const Json&, const std::vector<uint8_t>&);
     star::Result extension(View&, const PluginCaller&, const std::string&, const Json&, const std::vector<uint8_t>&);

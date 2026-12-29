@@ -96,6 +96,14 @@ class Production {
     explicit Production(std::shared_ptr<const Data>);
 
 public:
+    struct TrackName {
+        std::string name, native, folder;
+        bool operator==(const TrackName&) const = default;
+    };
+    using TrackNames = std::vector<TrackName>;
+    TrackNames track_names() const;
+    Production with_tracks(const TrackNames& before, const TrackNames& after) const;
+    Production merge_tracks(const Production& before, const Production& after) const;
     static Production read(std::span<const std::uint8_t>);
     static std::string new_id();
     static Production from_sheet(const ScoreData&, NativePreferenceEncoding, std::string name);

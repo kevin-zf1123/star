@@ -100,6 +100,7 @@ struct PanelView {
     float layer_tools_scroll{};
     std::set<std::uint64_t> folded_layers, folded_groups;
     std::string film_category;
+    bool reverse_films{};
     std::set<std::string> folded_films;
     std::map<std::string, double> film_pages;
     std::map<std::string, double> film_offsets;

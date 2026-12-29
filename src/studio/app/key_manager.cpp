@@ -636,8 +636,8 @@ fs::path App::binding_path() const {
     result.replace_extension(".input.json");
     return result;
 }
-void App::queue_input_settings() {
-    if (edits.accepts(EditKind::Tools))
+void App::queue_input_settings(bool record_edit) {
+    if (record_edit && edits.accepts(EditKind::Tools))
         tool_history_dirty = true;
     if (opts.startup_check || input_error || settings_error || opts.settings.empty() || !opts.capture.empty())
         return;
@@ -660,7 +660,8 @@ InputProfile App::persistent_input(const InputProfile& live) const {
         return std::tie(p.original, p.imported, p.command_alt, p.command_control, p.flags, p.paging_enabled,
                         p.ordinary_digits, p.clone_mask, p.float_mask, p.select_mask, p.rotate_mask, p.zoom_out_mask,
                         p.shift_ink_mask, p.track_scroll_mask, p.range_mask, p.transform_frame_mask,
-                        p.transform_points_mask, p.transform_ring_mask, p.menu, p.tools, p.rules, p.actions);
+                        p.transform_points_mask, p.transform_ring_mask, p.menu, p.tools, p.rules, p.actions,
+                        p.cycle_choices);
     };
     bindings(result) = bindings(before);
     for (const auto& id : temporary_input->slots) {

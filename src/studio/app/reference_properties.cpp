@@ -280,23 +280,27 @@ void App::reference_options(float w, float& y) {
                 return;
             auto text = scene.get(id).text;
             const auto old = numbers(reference_values(*free_transform))[i];
-            if (e.type == Input::KeyDown && e.key != Key::Return) {
-                change_reference(field, old + (e.key == Key::Up ? 1. : -1.) * (i == 2 ? .1 : 1.));
+            const bool stepping = e.type == Input::KeyDown && e.key != Key::Return;
+            const bool changed = text != number_text(old);
+            if (!stepping && !changed)
                 return;
-            }
-            if (text == number_text(old))
-                return;
-            double value{};
+            double value = old;
             std::istringstream input(text);
             input.imbue(std::locale::classic());
-            if (!(input >> value) || !input.eof() || !std::isfinite(value) ||
-                (i < 2 && (value < .01 || value > 100000)) || std::abs(value) > 10000000) {
+            if (changed && (!(input >> value) || !input.eof() || !std::isfinite(value))) {
+                scene.set_text(id, number_text(old));
+                message(tr("align.bad_pose"));
+                return;
+            }
+            if (stepping)
+                value += (e.key == Key::Up ? 1. : -1.) * (i == 2 ? .1 : 1.);
+            if ((i < 2 && (value < .01 || value > 100000)) || std::abs(value) > 10000000) {
                 scene.set_text(id, number_text(old));
                 message(tr("align.bad_pose"));
                 return;
             }
             change_reference(field, value);
-            if (e.type == Input::KeyDown)
+            if (e.type == Input::KeyDown && !stepping)
                 scene.focus(0);
         };
         put(std::move(entry));

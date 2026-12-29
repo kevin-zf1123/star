@@ -132,6 +132,7 @@ struct InputSnapshot {
         auto copy = keys;
         bindings(copy) = bindings(other.keys);
         copy.selected = other.keys.selected;
+        copy.cycle_choices = other.keys.cycle_choices;
         auto current = options;
         for (const auto& [tool, id] : copy.selected)
             if (copy.slot(id))
@@ -146,6 +147,7 @@ struct InputSnapshot {
             bindings(next) = bindings(keys);
         else
             bindings(next) = bindings(live.keys);
+        next.cycle_choices = live.keys.cycle_choices;
         for (const auto& [tool, id] : live.keys.selected)
             if (next.slot(id))
                 next.selected[tool] = id;

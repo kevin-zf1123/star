@@ -90,6 +90,10 @@ The installer locks the selected directory across verification, file staging, ac
 | `events`, `services`, `storage` | Read permitted events, call providers or use private data. |
 | `filters`, `formats`, `jobs` | Offer compute or format providers, start and collect isolated jobs. |
 | `file.read`, `file.write` | Request named import or new export through the host. A path requires the corresponding grant. |
+| `companion` | Issue a restricted connection to an identified ATS from an active plugin. |
+| `workspace` | Use desktop workbench methods, subject to command-specific grants. |
+| `protection` | Change group, plane, sheet, track and media protection with the matching read and write grants. |
+| `project.save`, `system.clipboard` | Authorize native save and system clipboard actions separately. Detached exports and private clipboards use their own domain grants. |
 
 A capability limits calls through STAR. Raw device, GPU, process and network access by a native library falls under its OS identity. Expose those facilities through owned adapters when the host can enforce their lifecycle. The public interface uses data packets for inputs and outputs.
 
@@ -120,7 +124,7 @@ Bound outstanding work to four jobs per session, including retained results. Aft
 
 ## Subscriptions
 
-Declare `{kind:"event",id,title,topic}` for `production.changed`, `production.receipt`, `document.changed`, `timeline.changed`, `project.focus` or `job.finished`. The owner observes committed revisions, including native edits and undo, and journals changes after settlement. Include a cursor with document and timeline snapshots. Coalesced changes carry a reset. Deliver matching records on a later owner turn outside the originating stack. Check event and domain grants. A callback receives the journal payload in `input` and returns `{}`. Suppress self-origin changes for automatic delivery, while keeping them available to polling clients.
+Declare `{kind:"event",id,title,topic}` for `production.changed`, `production.receipt`, `document.changed`, `timeline.changed`, `project.navigationChanged`, `project.selectionChanged`, `project.drawingsChanged`, `light.changed`, `media.changed`, `film.changed`, `project.focus` or `job.finished`. The owner observes committed revisions, including native edits and undo, and journals changes after settlement. Include a cursor with document and timeline snapshots. Coalesced changes carry a reset. Deliver matching records on a later owner turn outside the originating stack. Check event and domain grants. A callback receives the journal payload in `input` and returns `{}`. Suppress self-origin changes for automatic delivery, while keeping them available to polling clients.
 
 The native `document.checkpoint` subscription requires `events` and `document.read`. It uses direct save callbacks outside the replay journal. At the save intent the editor synchronously sends `phase:"begin"` with the checkpoint ID, session, drawing, generation and cursor. Bind the request to these values before returning. STAR asynchronously encodes a frozen Spider snapshot and sends ordered `phase:"chunk"` callbacks with `offset,size,final` and at most 1 MiB of bytes each. An encoding failure includes `error`. Accept a snapshot only when every offset is contiguous and the final length matches the announced size. An interrupted delivery leaves no complete checkpoint. See [the plugin contract](../../sdk/operations.md) and [the reference outbox](../../sdk/remote.md).
 

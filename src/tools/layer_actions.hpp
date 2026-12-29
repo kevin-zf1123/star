@@ -2,6 +2,12 @@
 #include "retas/studio/gesture.hpp"
 
 namespace retas::studio {
+std::vector<unsigned> layer_choices(const DocumentData&);
+bool correction_layer(unsigned family);
+std::uint64_t paper_tint(std::size_t index);
+std::uint64_t next_paper(const DocumentData&);
+Layer create_drawing_layer(const DocumentData&, unsigned family, const Bytes& name);
+std::size_t plane_position(const Layer&, std::uint32_t type);
 enum class FolderAction { Rename, Visible, Opacity, Blend, Ungroup, Label, Lock, MaskEnabled, InvertMask };
 std::uint64_t create_folder(Document&, std::string name, bool empty = false, std::uint64_t parent = 0,
                             const ArtChecks* checked = nullptr);

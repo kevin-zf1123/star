@@ -191,6 +191,9 @@ else()
     src/studio/process/channel.cpp src/studio/render/ipc.cpp src/studio/render/worker.cpp
     src/studio/plugins/manager.cpp src/studio/plugins/bridge.cpp src/studio/plugins/protocol.cpp
     src/studio/plugins/session.cpp src/studio/plugins/production.cpp src/studio/plugins/endpoint.cpp src/studio/plugins/companion.cpp
+    src/studio/plugins/light.cpp src/studio/plugins/sheet.cpp src/studio/plugins/films.cpp src/studio/plugins/media.cpp
+    src/studio/plugins/editing.cpp src/studio/plugins/paint.cpp src/studio/plugins/plane_content.cpp
+    src/studio/plugins/project.cpp
     src/studio/plugins/document.cpp src/studio/plugins/artwork.cpp src/studio/plugins/extensions.cpp src/studio/plugins/timeline.cpp
     src/studio/plugins/sequence.cpp src/studio/plugins/images.cpp src/studio/plugins/tools.cpp src/studio/plugins/files.cpp
     src/studio/plugins/streams.cpp src/studio/plugins/services.cpp src/studio/plugins/preferences.cpp
@@ -233,6 +236,7 @@ if(APPLE)
 endif()
 add_library(retas_studio_frontend STATIC
   src/studio/app/sdk.cpp
+  src/studio/app/sdk_workspace.cpp
   src/studio/app/sdk_ui.cpp
   src/studio/app/sdk_form.cpp
   src/studio/app/sdk_preferences.cpp
@@ -401,6 +405,7 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/timing_edit.cpp
   src/studio/app/timeline.cpp
   src/studio/app/track_appearance.cpp
+  src/studio/app/track_name.cpp
   src/studio/app/dialogs.cpp
   src/studio/app/cut_panel.cpp
   src/studio/app/cut_preset_panel.cpp
@@ -426,8 +431,8 @@ add_library(retas_studio_frontend STATIC
   src/studio/app/config_manager.cpp
   src/studio/app/example.cpp
 )
-set(RETAS_STUDIO_MARKETING_VERSION "0.6.6" CACHE STRING "STAR version shown in the app and Apple bundles")
-set(RETAS_STUDIO_BUILD_NUMBER "66" CACHE STRING "STAR Apple bundle build number")
+set(RETAS_STUDIO_MARKETING_VERSION "0.6.8" CACHE STRING "STAR version shown in the app and Apple bundles")
+set(RETAS_STUDIO_BUILD_NUMBER "68" CACHE STRING "STAR Apple bundle build number")
 set_source_files_properties(src/studio/app/app.cpp src/studio/app/main.cpp PROPERTIES COMPILE_DEFINITIONS "RETAS_STUDIO_VERSION=\"${RETAS_STUDIO_MARKETING_VERSION}\"")
 add_dependencies(retas_studio_frontend studio_catalogs)
 target_include_directories(retas_studio_frontend PUBLIC src/studio/app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

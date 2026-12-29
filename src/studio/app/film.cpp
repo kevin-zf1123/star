@@ -1,9 +1,11 @@
 #include "retas/cel_folder.hpp"
 #include "app.hpp"
 #include "film_catalog.hpp"
+#include "../project/cut_io.hpp"
 #include "../project/labels.hpp"
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace retas::studio {
 std::vector<FilmGroup> film_groups(const Project& project, const StageListing* workspace, FilmGrouping grouping) {
@@ -161,16 +163,20 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
             row.path = std::move(path);
             row.ancestors = std::move(ancestors);
             row.column = project.film_column(key);
-            if (row.column)
-                if (auto* at = tree.track(row.column->first, row.column->second))
+            if (row.column) {
+                if (auto* at = tree.track(row.column->first, row.column->second)) {
                     row.node = at->id;
+                    if (!at->title.empty())
+                        row.title = at->title;
+                }
+            }
             lane = std::prev(tab.lanes.end());
         }
         lane->ids.push_back(d.id);
     }
-    // Retain real, empty Stylos folders as drop targets without inventing
-    // classifications for columns for which there is no directory.
-    if (project.sheet() && !project.root().empty() && !project.clip_file())
+    // An explicitly added lane is a drop target even before its first cel
+    // creates a directory. Keep unassigned, implicit SXF columns out of view.
+    if (project.sheet() && !project.clip_file())
         for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
             const auto& rows = layers(project.sheet()->data(), bank);
             for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -181,11 +187,11 @@ std::vector<FilmGroup> film_groups(const Project& project, const StageListing* w
                 if (!storage && node && node->parent)
                     continue;
                 auto folder = project.catalog_folder(key);
-                if (!folder)
+                if (!folder && !project.stage().track(bank, i))
                     continue;
-                auto title = utf8(folder->parent_path().filename());
-                auto& tab = group("directory/" + title, title);
-                FilmLane row{column_key(key), utf8(folder->filename())};
+                auto title = utf8((folder ? *folder : cut_io::folder(bank, "A")).parent_path().filename());
+                auto& tab = project.root().empty() ? other() : group("directory/" + title, title);
+                FilmLane row{column_key(key), project.track_title(bank, i)};
                 row.column = MotionTrack{bank, i};
                 row.node = node ? node->id : 0;
                 tab.lanes.push_back(std::move(row));
@@ -315,6 +321,31 @@ namespace {
 using ui::Point;
 using ui::Rect;
 using Lane = FilmLane;
+// The CLIP layer palette is topmost first. Start the filmstrip at the
+// bottom of that stack, without changing the stage or the flipper's order.
+void reverse_film_view(std::vector<FilmGroup>& groups) {
+    std::reverse(groups.begin(), std::ranges::find(groups, "other", &FilmGroup::key));
+    for (auto& tab : groups) {
+        std::ranges::reverse(tab.lanes);
+        if (tab.folders.empty())
+            continue;
+        // Reverse siblings while keeping each folder ahead of its children.
+        std::map<std::string, std::vector<FilmBranch>> children;
+        for (auto& branch : tab.folders)
+            children[branch.ancestors.empty() ? std::string{} : branch.ancestors.back()].push_back(std::move(branch));
+        tab.folders.clear();
+        auto append = [&](auto&& self, const std::string& parent) -> void {
+            const auto it = children.find(parent);
+            if (it == children.end())
+                return;
+            for (auto& branch : it->second | std::views::reverse) {
+                tab.folders.push_back(std::move(branch));
+                self(self, tab.folders.back().key);
+            }
+        };
+        append(append, {});
+    }
+}
 struct FilmGrid {
     bool vertical{};
     float length{}, cross{}, lane{}, step{}, header{}, bar{14}, rail{};
@@ -364,6 +395,10 @@ void App::film(Rect b) {
     if (b.w < 54 || b.h < 40 || (state.vertical ? b.h : b.w) < 100)
         return;
     auto groups = film_groups(project, project.sheet() ? &stage_listing() : nullptr);
+    if (project.clip_file() != state.reverse_films)
+        reverse_film_view(groups);
+    if (groups.empty() && project.sheet())
+        groups.push_back({"other", tr("film.other")});
     if (groups.empty())
         return;
     const auto active_film = version_owner() ? version_owner() : project.active_id();
@@ -429,16 +464,34 @@ void App::film(Rect b) {
                 tab_space -= width;
         }
         const bool rotate = panels.layout.liquid && view != popup_view;
-        const bool stacked = tab_space < (rotate ? 165 : 136) && b.h >= (second ? 129 : 103);
+        const int actions = 3 + int(rotate) + int(project.sheet() != nullptr);
+        const bool stacked = tab_space < 67 + 29 * actions && b.h >= (second ? 129 : 103);
         const float controls_y = stacked ? (second ? 52 : 26) : 0;
-        const float step = stacked ? std::min(32.f, b.w / (rotate ? 3 : 2)) : 29.f;
+        const float step = stacked ? std::min(32.f, b.w / actions) : 29.f;
         const float reserved = stacked ? 0 : 67;
         float end = stacked ? b.w : tab_space;
         auto control = [&] {
             end -= step;
             return Rect{end + 1, controls_y, step - 2, 24};
         };
-        if (rotate && end >= reserved + step) {
+        if (project.sheet() && end >= reserved + step)
+            icon(
+                FilmAddTrack, PanelScroll, control(), Glyph::AddTrack, tr("track.add"),
+                [this, view, active] { edit_track_name({}, view, active); }, false, can_edit_track(), 17);
+        if (end + .01f >= reserved + step) {
+            icon(
+                FilmReverse, PanelScroll, control(), state.reverse_films ? Glyph::FilmDescending : Glyph::FilmAscending,
+                tr(state.reverse_films ? "film.forward" : "film.reverse"),
+                [this, view] {
+                    auto& v = panels.layout.panels.at(view);
+                    v.reverse_films = !v.reverse_films;
+                    v.film_pages.clear();
+                    v.manual_page = false;
+                    panels.changed = rebuild = true;
+                },
+                state.reverse_films, true, 17);
+        }
+        if (rotate && end + .01f >= reserved + step) {
             icon(
                 PanelOrientation, PanelScroll, control(), Glyph::Orientation,
                 tr(state.vertical ? "panel_menu.horizontal" : "panel_menu.vertical"),
@@ -875,6 +928,11 @@ void App::film(Rect b) {
                 page(double(drag->page) - dy / grid.lane);
             else
                 browse(drag->row, drag->offset - dx / grid.step);
+        } else if (e.type == Up && drag->type == FilmDrag::Header && pt.x < grid.header && row.column &&
+                   double_exposure_tap(e, view, *row.column, SIZE_MAX, drag->twice)) {
+            *drag = {};
+            edit_track_name(row.column, view, active);
+            return;
         } else if (e.type == Up && drag->type == FilmDrag::Content && pt.x >= grid.header &&
                    pt.x < grid.length - grid.rail) {
             auto i = std::size_t(std::floor(drag->offset + (pt.x - grid.header) / grid.step));

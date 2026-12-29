@@ -293,7 +293,175 @@ struct Exercise {
         app.reset_view();
         layout();
     }
+    void workbench_interfaces() {
+        layout();
+        auto ctx = api("project.get");
+        auto nav = ctx.at("navigationRevision");
+        auto state = api("workspace.get");
+        auto access =
+            app.sdk_request({"client:limited", unsigned(RETAS_COMMANDS)},
+                            {Json{{"method", "workspace.actions"}, {"params", {{"session", token}}}}.dump(), {}});
+        require(access.status == RETAS_DENIED, "Workspace grant not enforced");
+        auto items = api("workspace.actions").at("actions");
+        require(std::ranges::any_of(items, [](auto& row) { return row.at("id") == "STUDIO_LIGHT_TABLE"; }),
+                "Light table was not discoverable");
+        auto restricted = [&](std::string method, Json args) {
+            args["session"] = token;
+            auto grants = ~unsigned(STAR_PROJECT_SAVE | STAR_SYSTEM_CLIPBOARD);
+            return app.sdk_request({"client:limited", grants}, {Json{{"method", method}, {"params", args}}.dump(), {}});
+        };
+        auto basic = Json::parse(restricted("workspace.actions", Json::object()).packet.json).at("actions");
+        for (const auto* id : {"FILE_SAVE", "EDIT_COPY"}) {
+            auto named = [&](auto& row) { return row.at("id") == id; };
+            require(std::ranges::any_of(items, named) && std::ranges::none_of(basic, named),
+                    "Sensitive menu grant was ignored");
+            auto call = restricted("workspace.action", {{"id", id}, {"navigationRevision", nav}});
+            require(call.status == RETAS_DENIED, "Missing sensitive action grant");
+        }
+        auto profile = api("workspace.profile");
+        auto intent = (profile.at("intent").get<unsigned>() + 1) % 4;
+        auto changed = api("workspace.setProfile", {{"navigationRevision", nav}, {"intent", intent}});
+        require(changed.at("intent") == intent && unsigned(app.profile.intent) == intent,
+                "Color intent was not applied");
+        require(restricted("workspace.setProfile", {{"navigationRevision", nav}, {"persist", true}}).status ==
+                    RETAS_DENIED,
+                "A preview obtained write access");
+        api("workspace.setProfile", {{"navigationRevision", nav}, {"space", "working"}}, RETAS_INVALID);
+        require(api("workspace.setProfile", {{"navigationRevision", nav}, {"intent", profile.at("intent")}}) == profile,
+                "Restoring the workspace profile changed the stored settings");
+        api("workspace.action", {{"id", "FILE_QUIT"}, {"navigationRevision", nav}}, STAR_UNSUPPORTED);
+        auto view = api("workspace.view",
+                        {{"navigationRevision", nav}, {"angle", 30}, {"zoom", 2}, {"pan", {12, 13}}, {"flipX", true}});
+        require(view.at("angle") == 30 && view.at("zoom") == 2 && app.flip_x && app.pan.x == 12,
+                "Native view did not move");
+        api("workspace.view", {{"navigationRevision", nav}, {"reset", true}});
+        auto color = api("workspace.color", {{"navigationRevision", nav}, {"slot", 1}, {"rgb", 0x12aabc}});
+        require(color.at("colors")[1] == 0x12aabc && app.ink_index == 1, "Color selection");
+        api("workspace.color", {{"navigationRevision", nav}, {"slot", 1}, {"rgb", state.at("colors")[1]}});
+        api("workspace.color", {{"navigationRevision", nav}, {"slot", state.at("ink")}});
+        auto panels = api("workspace.panels").at("panels");
+        auto light = std::ranges::find_if(panels, [](auto& row) { return row.at("id") == "light-table"; });
+        require(light != panels.end(), "Light table panel missing");
+        const auto visible = [&](bool on) {
+            api("workspace.panel", {{"navigationRevision", nav}, {"id", "light-table"}, {"op", on ? "show" : "hide"}});
+            layout();
+            auto rows = api("workspace.panels").at("panels");
+            auto at = std::ranges::find_if(rows, [](auto& row) { return row.at("id") == "light-table"; });
+            require(at != rows.end() && at->at("visible") == on, "Panel visibility disagreed with the workbench");
+        };
+        const auto original = app.panels.layout;
+        visible(true);
+        visible(false);
+        app.set_compact(true, false);
+        layout();
+        visible(true);
+        visible(true);
+        visible(false);
+        visible(false);
+        app.set_compact(false, false);
+        app.choose_layout(original);
+        layout();
+        auto range = api("workspace.playback",
+                         {{"op", "range"}, {"navigationRevision", nav}, {"first", 2}, {"last", 19}, {"loop", true}});
+        require(range.at("range") == Json::array({2, 19}) && range.at("loop") == true, "Playback range not applied");
+        api("workspace.playback",
+            {{"op", "range"}, {"navigationRevision", nav}, {"first", 0}, {"last", 47}, {"loop", state.at("loop")}});
+        auto tool = api("workspace.tool", {{"navigationRevision", nav}, {"id", state.at("tool")}});
+        require(tool.at("tool") == state.at("tool"), "Native tool selection");
+        api("workspace.pickPlane", {{"navigationRevision", nav},
+                                    {"target", api("document.get").at("target")},
+                                    {"x", 3},
+                                    {"y", 4},
+                                    {"light", true}});
+        layout();
+        auto current = api("document.get").at("target");
+        api("workspace.checks", {{"navigationRevision", nav},
+                                 {"target", current},
+                                 {"planes", Json::array({Json::array({current.at("layer"), current.at("plane")})})}});
+        require(app.checked_art().planes.size() == 1, "Layer check did not reach native panel");
+        api("workspace.checks", {{"navigationRevision", nav}, {"target", current}});
+        require(app.checked_art().empty(), "Stale checked plane");
+        auto selection = [&](const Json& cells) {
+            auto c = api("project.get");
+            api("workspace.selection", {{"navigationRevision", nav},
+                                        {"timingRevision", c.at("timingRevision")},
+                                        {"selectionRevision", c.at("selectionRevision")},
+                                        {"cells", cells}});
+        };
+        selection(Json::array({Json::array({0, 1}), Json::array({0, 2})}));
+        require(app.timeline_selection.size() == 2, "Timeline selection");
+        auto selected = api("project.get");
+        auto cursor = api("events.read").at("cursor");
+        app.timeline_selection = {{0, 5}};
+        app.sdk_poll();
+        auto events = api("events.read", {{"cursor", cursor}}).at("events");
+        require(std::ranges::count_if(events,
+                                      [](auto& entry) {
+                                          return entry.at("topic") == "project.selectionChanged" &&
+                                                 entry.at("origin") == "star";
+                                      }) == 1 &&
+                    api("project.get").at("navigationRevision") == nav,
+                "Selection change required a seek");
+        api("workspace.selection",
+            {{"navigationRevision", nav},
+             {"timingRevision", selected.at("timingRevision")},
+             {"selectionRevision", selected.at("selectionRevision")},
+             {"cells", Json::array()}},
+            RETAS_STALE);
+        require(app.timeline_selection.size() == 1, "A stale selection overwrote a native change");
+        selection(Json::array());
+        auto r = api("light.get");
+        auto follow = api(
+            "light.batch",
+            {{"revision", r.at("revision")},
+             {"operations", Json::array({{{"op", "follow"}, {"slot", "previous"}, {"mode", "relative"}, {"offset", -1}},
+                                         {{"op", "follow"},
+                                          {"slot", "anchor"},
+                                          {"mode", "fixed"},
+                                          {"drawing", app.project.drawings()[4].id}}})}});
+        app.seek(4);
+        app.sdk_poll();
+        auto local = app.project.references(ReferenceScope::Drawing);
+        require(local.size() == 2 &&
+                    std::ranges::any_of(local, [&](auto& ref) { return ref.id == app.project.drawings()[1].id; }) &&
+                    std::ranges::any_of(local, [&](auto& ref) { return ref.id == app.project.drawings()[4].id; }),
+                "Native navigation missed SDK rules");
+        api("workspace.view", {{"navigationRevision", nav}, {"angle", 45}}, RETAS_STALE);
+        api("light.set", {{"revision", follow.at("revision")}, {"opacity", 42}}, RETAS_STALE);
+        api("light.batch", {{"revision", api("light.get").at("revision")},
+                            {"operations", Json::array({{{"op", "follow"}, {"slot", "previous"}, {"mode", "off"}},
+                                                        {{"op", "follow"}, {"slot", "anchor"}, {"mode", "off"}},
+                                                        {{"op", "clear"}, {"all", true}}})}});
+        app.seek(0);
+        layout();
+        auto path = root.path / "reference.png";
+        app.project.export_png(app.project.active_id(), path).get();
+        auto added =
+            api("light.import",
+                {{"revision", api("light.get").at("revision")}, {"scope", "drawing"}, {"path", path.string()}});
+        auto prior = added.at("drawing").get<DrawingId>();
+        auto entry = app.project.references(ReferenceScope::Drawing).front();
+        app.choose_reference(entry);
+        app.check_light(entry);
+        app.subview = prior;
+        auto snap = api("project.get");
+        auto updated = api("project.updatePin", {{"revision", snap.at("timingRevision")},
+                                                 {"timeline", snap.at("timeline")},
+                                                 {"drawing", prior},
+                                                 {"path", path.string()},
+                                                 {"version", 2}});
+        const auto next = updated.at("drawing").get<DrawingId>();
+        require(next != prior && app.subview == next && app.reference_to_move.drawing == next &&
+                    app.checked_lights.contains({ReferenceScope::Drawing, {next, entry.registration}}) &&
+                    !app.cache.contains(prior) && !app.requested.contains(prior),
+                "Incomplete pin update in the workbench");
+        app.subview.reset();
+        app.forget_light_checks();
+        api("light.clear", {{"scope", "drawing"}, {"revision", api("light.get").at("revision")}});
+        layout();
+    }
     void test() {
+        workbench_interfaces();
         auto& p = app.project;
         auto& scene = app.scene();
         require(app.sdk_toggle_stage("SDK_TOOL/studio.sample.workbench/pressure/1"), "select processor");

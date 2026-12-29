@@ -244,7 +244,67 @@ Bytes serialized(const Json& object) {
     auto data = object.dump();
     return {data.begin(), data.end()};
 }
+Json empty_track(const std::string& track) {
+    const auto empty = Json::array();
+    return {{"Name", track},
+            {"LightOpacity", 50},
+            {"Genga", empty},
+            {"Douga", empty},
+            {"DrawingAt", empty},
+            {"Drawings", empty},
+            {"SplitSegments", empty},
+            {"References", empty},
+            {"ManualFrames", empty},
+            {"ReferenceByOriginalNumber", empty},
+            {"ReferenceByAnimationId", empty}};
+}
 }  // namespace
+Production::TrackNames Production::track_names() const {
+    TrackNames result;
+    for (const auto& lane : data_->tracks)
+        result.push_back({lane.name, lane.native_name, lane.folder});
+    return result;
+}
+Production Production::with_tracks(const TrackNames& before, const TrackNames& after) const {
+    if (after.empty() || after.size() > 32)
+        throw std::invalid_argument("work.outside_ats");
+    auto current = track_names();
+    if (current == after)
+        return *this;
+    if (current != before)
+        throw std::invalid_argument("work.conflict");
+    auto copy = data_->original;
+    auto& layers = copy.at("Layers");
+    // Undoing an append may remove only the exact empty row STAR created.
+    // Another editor can already have assigned work or added annotations.
+    while (layers.size() > after.size()) {
+        if (layers.back() != empty_track(before[layers.size() - 1].name))
+            throw std::invalid_argument("work.conflict");
+        layers.erase(layers.end() - 1);
+    }
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        const auto& target = after[i];
+        if (i == layers.size())
+            layers.push_back(empty_track(target.name));
+        if (i < before.size() && before[i] == target)
+            continue;
+        auto& item = layers.at(i);
+        item["Name"] = target.name;
+        if (item.contains("NativeLayerName") || target.native != target.name)
+            item["NativeLayerName"] = target.native;
+        if (i < before.size() && before[i].folder != target.folder)
+            item["OriginalFolder"] = target.folder;
+    }
+    return read(serialized(copy));
+}
+Production Production::merge_tracks(const Production& before, const Production& after) const {
+    // Accept task changes from another editor only for the same identified
+    // project, duration and track layout. Preserve the latest JSON template.
+    if (original() != before.original() && (before.project_id().empty() || project_id() != before.project_id() ||
+                                            data_->frames != before.data_->frames || data_->fps != before.data_->fps))
+        throw std::invalid_argument("work.conflict");
+    return with_tracks(before.track_names(), after.track_names());
+}
 Production Production::from_sheet(const ScoreData& sheet, NativePreferenceEncoding enc, std::string name) {
     if (sheet.derived_layers.size() > 32 || sheet.general.fps > 120)
         throw std::invalid_argument("work.outside_ats");
@@ -263,17 +323,7 @@ Production Production::from_sheet(const ScoreData& sheet, NativePreferenceEncodi
         const auto track = decode_native_preference_text(row.name, enc);
         if (sheet.primary_layers.at(t).name != row.name)
             throw std::invalid_argument("work.track_names");
-        Json layer = {{"Name", track},
-                      {"LightOpacity", 50},
-                      {"Genga", empty},
-                      {"Douga", empty},
-                      {"DrawingAt", empty},
-                      {"Drawings", empty},
-                      {"SplitSegments", empty},
-                      {"References", empty},
-                      {"ManualFrames", empty},
-                      {"ReferenceByOriginalNumber", empty},
-                      {"ReferenceByAnimationId", empty}};
+        auto layer = empty_track(track);
         std::map<std::string, std::string> ids;
         for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
             const auto& cells = layers(sheet, bank)[t].cells;

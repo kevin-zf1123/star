@@ -21,16 +21,121 @@
              starSelected=selected;
 --- a/StarDesktop.cs
 +++ b/StarDesktop.cs
-@@ -27,2 +27,3 @@
+@@ -26,4 +26,9 @@
+         private int serial;
          private object session;
 +        internal string ExpectedSession { get; set; }
++        internal string LightScope { get; set; } = "drawing";
++        internal int LightOpacity { get; set; } = 50;
++        private bool lightBatch;
++        private object lightsOwner;
          private readonly Process process;
-@@ -111,2 +112,3 @@
+         internal readonly string Score, Ats, Project;
+@@ -110,4 +115,5 @@
+         {
              if (!context.TryGetValue("session",out var active) || !(active is string key) || key.Length==0 ||
 +                (ExpectedSession!=null && !Equals(ExpectedSession,active)) ||
                  (session!=null && !Equals(session,active)))
-@@ -149,3 +151,3 @@
+             {
+@@ -146,7 +152,8 @@
+                         if (!available.Contains(method)) throw Problem("当前 SDK 无法调用 "+method+"。可以继续使用文件同步。");
+                     HasLights=new[]{"light.get","light.add","light.remove"}.All(available.Contains);
++                    lightBatch=available.Contains("light.batch");
+                 }
                  StartSession(context);
 -                if (context["project"]!=null && !Equals(context["project"],Project))
 +                if ((ExpectedSession!=null || context["project"]!=null) && !Equals(context["project"],Project))
                      throw Problem("当前镜头与所选工程不一致。");
+                 if (revision!=expected || context["project"]==null)
+@@ -232,4 +239,27 @@
+         }
+-
++
++        private Map CompleteLightTable(Map table)
++        {
++            object offset;
++            if (!table.TryGetValue("next",out offset) || offset==null) return table;
++            var rows=new List<object>((object[])table["references"]);
++            int total=Convert.ToInt32(table["total"]);
++            while (offset!=null)
++            {
++                if (Convert.ToInt32(offset)!=rows.Count || rows.Count>=total) throw Problem("透光台分页无效。");
++                var page=Call("light.get",new Map {{"owner",table["owner"]??0},{"revision",table["revision"]},
++                                                   {"offset",offset},{"limit",512}});
++                var batch=(object[])page["references"];
++                if (!Equals(table["owner"],page["owner"]) || !Equals(page["revision"],table["revision"]) ||
++                    batch.Length==0 || batch.Length>total-rows.Count) throw Problem("透光台已变化，请重新读取。");
++                rows.AddRange(batch);
++                offset=page["next"];
++            }
++            if (rows.Count!=total) throw Problem("透光台记录不完整。");
++            table["references"]=rows.ToArray();
++            table["next"]=null;
++            return table;
++        }
++
+         private object lightsRevision;
+         internal Dictionary<string,string> ReadLights()
+@@ -239,5 +269,8 @@
+                 if (!HasLights) return null;
+                 var table=Call("light.get");
+-                if (Equals(lightsRevision,table["revision"])) return null;
++                object owner;
++                if (!table.TryGetValue("owner", out owner)) owner=Call("project.get")["drawing"];
++                if (Equals(lightsOwner,owner) && Equals(lightsRevision,table["revision"])) return null;
++                lightsOwner=owner;
+                 var result=((object[])table["references"]).Length==0 ? new Dictionary<string,string>() :
+                     Lights(Array.Empty<Tuple<string,bool,string,string>>(),false,()=>false);
+@@ -252,19 +285,44 @@
+             {
+                 if (!HasLights) throw Problem("当前 SDK 未提供透光台读写权限。");
++                var table=Call("light.get");
++                object owner;
++                if (!table.TryGetValue("owner",out owner)) owner=Call("project.get")["drawing"];
++                table=CompleteLightTable(table);
+                 var catalog=Catalog().ToArray();
+-                var requested=files.Select(f=>Match(catalog,f.Item1,f.Item2,f.Item3,f.Item4)).ToArray();
+-                var table=Call("light.get");
++                var requested=files.Select(f=>Match(catalog,f.Item1,f.Item2,f.Item3,f.Item4))
++                    .GroupBy(d=>d["drawing"]).Select(group=>group.First()).ToArray();
++                var edits=new List<Map>();
+                 foreach (var d in requested)
+                 {
+                     if (cancelled()) throw Problem("操作已取消。");
+-                    var matches=((object[])table["references"]).Cast<Map>().Where(r=>Equals(r["drawing"],d["drawing"])).ToArray();
++                    if (LightScope=="drawing" && Equals(owner,d["drawing"])) throw Problem("不能将作画张加入自己的透光台。");
++                    var matches=((object[])table["references"]).Cast<Map>()
++                        .Where(r=>Equals(r["scope"],LightScope) && Equals(r["drawing"],d["drawing"])).ToArray();
+                     if (matches.Length>1 && remove) throw Problem("有多个参考登记，请在 STAR 选择。");
+                     if ((matches.Length>0)!=remove) continue;
+-                    var args=new Map {{"drawing",d["drawing"]},{"revision",table["revision"]},
+-                        {"scope",remove?matches[0]["scope"]:"shared"}};
++                    var args=new Map {{"drawing",d["drawing"]},{"scope",LightScope}};
+                     if (remove) args["registration"]=matches[0]["registration"];
+-                    table=Call(remove?"light.remove":"light.add",args);
+-                }
+-                var active=new HashSet<object>(((object[])Call("light.get")["references"]).Cast<Map>().Select(r=>r["drawing"]));
++                    if (lightBatch)
++                    {
++                        args["op"]=remove?"remove":"add";
++                        if (!remove) args["set"]=new Map {{"opacity",LightOpacity}};
++                        edits.Add(args);
++                    }
++                    else
++                    {
++                        if (!Equals(owner,Call("project.get")["drawing"])) throw Problem("作画张已切换。");
++                        args["revision"]=table["revision"];
++                        table=Call(remove?"light.remove":"light.add",args);
++                    }
++                }
++                if (edits.Count>0)
++                {
++                    if (edits.Count>256) throw Problem("一次最多选择 256 张参考画。");
++                    if (cancelled()) throw Problem("操作已取消。");
++                    table=CompleteLightTable(Call("light.batch", new Map {{"owner",owner??0},{"revision",table["revision"]},
++                        {"operations",edits.ToArray()}}));
++                }
++                var active=new HashSet<object>(((object[])table["references"]).Cast<Map>()
++                    .Where(r=>Equals(r["scope"],LightScope)).Select(r=>r["drawing"]));
+                 if (requested.Any(d=>active.Contains(d["drawing"])==remove)) throw Problem("透光台状态尚未确认。");
+                 return catalog.Where(d=>active.Contains(d["drawing"])).GroupBy(d=>

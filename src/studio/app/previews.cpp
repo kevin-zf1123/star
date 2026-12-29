@@ -183,8 +183,9 @@ void App::request(ProjectSession& source, DrawingId id, bool urgent, bool thumbn
         restored.key = render;
         if (frames->resident(restored)) {
             entry.pixels = std::move(restored.pixels);
-            entry.background = paper_background(project, restored.background);
-            entry.picture = picture(entry.pixels, region.width, region.height, entry.background);
+            entry.layer_paper = restored.background;
+            entry.picture =
+                picture(entry.pixels, region.width, region.height, paper_background(project, entry.layer_paper));
             if (recording)
                 recording->complete(k, entry.picture);
             entry.used = ++last_use;
@@ -344,6 +345,16 @@ void App::update_previews() {
     for (const auto& ref : other_exposures())
         if (std::ranges::find(visible, ref.id, &Reference::id) == visible.end())
             visible.push_back(ref);
+    // A working-cel override uses the individual projected sources. The
+    // playback selection can include tracks outside the ordinary underlays.
+    if (canvas_exposure && canvas_exposure->frame == frame && !light_hidden && !project.blank() &&
+        project_to_canvas()) {
+        const auto working = project.working_sheet();
+        if (!working.visible || working.opacity != 100 || working.half)
+            for (auto id : canvas_exposure->layers.drawings)
+                if (id != project.active_id() && std::ranges::find(visible, id, &Reference::id) == visible.end())
+                    visible.push_back({id, 100});
+    }
     if (onion || in_light_page())
         for (auto ref : reference_targets())
             if (std::ranges::find(visible, ref.id, &Reference::id) == visible.end())
@@ -409,7 +420,7 @@ void App::update_previews() {
         c.thumb.reset();
         c.detail.reset();
         c.sizes.clear();
-        c.background.reset();
+        c.layer_paper.reset();
         if (!c.error.empty()) {
             if (key.id == project.active_id())
                 message(tr(c.error));
@@ -421,12 +432,12 @@ void App::update_previews() {
                 home.recent.front().image = c.thumb;
                 home.dirty = true;
             }
-            c.background = paper_background(project, reply->background);
+            c.layer_paper = reply->background;
             if (!reply->pixels.empty() &&
                 (pinned(key.id) || whole || target || (recording && recording->pending(key)))) {
                 const auto r = reply->key.region;
                 c.pixels = std::move(reply->pixels);
-                c.picture = picture(c.pixels, r.width, r.height, c.background);
+                c.picture = picture(c.pixels, r.width, r.height, paper_background(project, c.layer_paper));
                 c.used = ++last_use;
             }
         }

@@ -1,6 +1,6 @@
 # STAR SDK methods
 
-[中文](operations.zh.md) · [Build and launch](README.md) · [Provider contracts](providers.md) · [Remote tasks](remote.md)
+[中文](operations.zh.md) · [Editing a cut](editing.md) · [Build and launch](README.md) · [Provider contracts](providers.md) · [Remote tasks](remote.md)
 
 ## First call
 
@@ -63,7 +63,7 @@ A widget receives `bounds:[0,0,width,height]`, scale, phase, x, y and modifiers.
 
 ## Drawing, animation and files
 
-All methods below take `session`. Drawing methods require `document.read`, plus `document.write` for modification. Coordinates use pixels, intervals are half-open and indices start at zero. A target is a revision guard. It is unrelated to the ATS task ID.
+All methods below take `session`. Drawing methods require `document.read`, plus `document.write` for modification. Coordinates use pixels, intervals are half-open and indices start at zero. A target is a revision guard. It is unrelated to the ATS task ID. Use [Editing a cut](editing.md) for native tool parameters, plane content, masks, frames, exposure sheets, films, media and workbench methods.
 
 | Method | Additional parameters and behavior |
 | --- | --- |
@@ -77,7 +77,7 @@ All methods below take `session`. Drawing methods require `document.read`, plus 
 | `document.layer` | `target,op`. Use `select` with layer and plane IDs, `create` or `group` with name, `move` or `duplicate` with parent and gap, `lock` with boolean value or `delete`. Mask operations are `mask.add,mask.update,mask.toggle,mask.invert,mask.remove`. Other toggles are `alpha.toggle,reference.toggle,draft.toggle`. |
 | `document.selection` | `target,label,op`. Use `all,clear,invert` or `rectangle` with x, y, width and height. |
 | `document.vectors` | `target,offset?,limit?` returns DGA lines and spans in layer pixels and width keys as parameter/scale pairs. Line IDs are local to that drawing revision. |
-| `document.vector` | `target,line,label` and optional `dx,dy,width` update an existing line through native vector history. |
+| `document.vector` | `target,line,label` and optional `dx,dy,width,spans` update an existing line through native vector history. |
 | `tools.run` | Requires `tools`. Supply `target,phase,chain,points,modifiers,parameters,color,width`. Use begin, update and end with new samples, or cancel. The chain contains up to 16 versioned references. A native terminal is `{plugin:"star",id:"pen",version:1}`. |
 
 For a layer operation use `{op:"layer",id,name?,visible?,opacity?}`. For a pixel write use `{op:"pixels",x,y,width,height,offset}` into the accompanying byte slice. Alpha locks and unsupported formats reject replacement. The caller supplies the intended replacement pixels, including any selection coverage. An `effect` operation adds a built-in node by name and an array of parameter values. It requires `filters`.
@@ -88,7 +88,7 @@ Try the Drawing lab panel on a single-plane RGBA8 Spider drawing. Set **Spider n
 
 Live pen stages receive one initial sample followed by ordered batches and an end marker. Return one point for every input point. Live output or brush stages set color and width at begin and keep both stable. The editor owns release, preview and cancellation. Each sample in optional `axes` is `[tiltX,tiltY,rotation,timeNs]`. When present, preserve one axis record per point. Providers receive `interaction`, the captured `target` and paper dimensions in `paper`.
 
-A synthetic chain or a live selection or vector terminal receives the accumulated samples. Use at most 8192 samples. Return `{selection:{op:"rectangle",x,y,width,height}}` or use `all,clear,invert` as the selection operation. A vector terminal returns `{vector:{line,dx?,dy?,width?}}` for a checked path edit or `{points,color,width}` for a new DGA stroke. Synthetic outputs also accept `{operations}` with bytes. The host publishes only at the end of a valid gesture.
+A synthetic chain or a live selection or vector terminal receives the accumulated samples. Use at most 8192 samples. Return `{selection:{op:"rectangle",x,y,width,height}}` or use `all,clear,invert` as the selection operation. A vector terminal returns `{vector:{line,dx?,dy?,width?,spans?}}` for a checked path edit or `{points,color,width}` for a new DGA stroke. Synthetic outputs also accept `{operations}` with bytes. The host publishes only at the end of a valid gesture.
 
 ### Timing
 
@@ -99,7 +99,7 @@ Use [the provider guide](providers.md) for `project.drawings`, `timeline.media`,
 - `timeline.get {bank,track,first,count}` reads up to 512 cells, page names, frame rate, track locks and revision. `timeline.edit {revision,timeline,bank,track,frame,op,drawing?}` supports assign, blank and remove. `timeline.history {revision,timeline,redo}` uses timing history.
 - `timeline.select {timeline}` changes page. `timeline.create {revision,name,frames,fps,copy,bank}` creates and selects a page.
 - `stage.get {}` returns the authored tree. `stage.key {revision,node,axis,frame,value,interpolation}` sets a key. Axes are `x,y,scale,angle,opacity,scaleY,pivotX,pivotY`. Interpolation is `hold,linear,bezier`. `stage.edit` takes a revision and operation. Add a named folder, camera with width and height or artwork with bank and track. Move a node with parent and before, or dissolve a folder.
-- `light.get {}` returns references and their registration IDs. `light.set {revision,opacity}` sets overall opacity in percent. `light.add {revision,drawing,scope}` registers a drawing. `light.remove` also requires the registration. Scope is `shared` or `drawing`.
+- See [Editing a cut](editing.md) for per-drawing and shared registrations, batch editing across drawings, interval tracking, landmark alignment, import and `light.changed`. Address a row with `scope,drawing,registration` and pass the light-table revision on writes.
 
 ### Jobs, files and state
 
@@ -134,15 +134,15 @@ This write example requires an attached, identified ATS with at least one person
 
 Use `IdMap` from the Python client to bind native project, person and task IDs to the peer's identifiers. Save its `rows()` in the peer and pass them to the constructor to restore. Import rejects ambiguous inverse mappings. After a renumber keep the same task ID and load matching timing. An obsolete session cannot write through a newly opened copy.
 
-The listener accepts one UTF-8 line per TCP connection, limited to 1 MiB. Send a JSON-RPC 2.0 object with ID, method and `params:{token,client,args}`. Only JSON results are available on this route. Subscribe through `events.read {cursor?,limit?}`, or `Client.changes`. The journal contains 256 records. Handle status 3 by reading a new snapshot. `Client.reconcile` checks the project identity before returning refreshed data. The originating client can recognize `client:<name>`. Native controls use `star` and modules use `plugin:<id>`. An inverse edit gets its own request ID.
+The listener accepts one UTF-8 line per TCP connection, limited to 1 MiB. Send a JSON-RPC 2.0 object with ID, method and `params:{token,client,args}`. For binary input or output, add `bytes` to `params` and follow the [packet framing rules](editing.md#exchange-binary-packets-and-follow-changes). Subscribe through `events.read {cursor?,limit?}`, or `Client.changes`. The journal contains 256 records. Handle status 3 by reading a new snapshot. `Client.reconcile` checks the project identity before returning refreshed data. The originating client can recognize `client:<name>`. Native controls use `star` and modules use `plugin:<id>`. An inverse edit gets its own request ID.
 
 When a Python publication loses its reply, `UncertainPublication` retains `request_id` and `session`. Query `Client.receipt` with that request ID and the original session before resubmitting. A new session requires reconciliation.
 
 ### Open a companion for one cut
 
-An active plugin with `companion`, `file.read` and `production.read` can call `companion.open {session,client,reuse?}` for a saved, identified ATS outside a package. The host binds an ephemeral IPv4 loopback port and returns `{port,token,session,project,path,sheet}`. Pass the credential privately to the intended application. Keep it out of command lines, logs, settings and public command results. The [Advanced Time Sheet plugin](advanced-time-sheet/README.md) supplies a child-only environment and clears it on startup.
+An active plugin with `companion`, `file.read` and `production.read` can call `companion.open {session,client,reuse?,operations?}` for a saved, identified ATS outside a package. The host binds an ephemeral IPv4 loopback port and returns `{port,token,session,project,path,sheet}`. Pass the credential privately to the intended application. Keep it out of command lines, logs, settings and public command results. The [Advanced Time Sheet plugin](advanced-time-sheet/README.md) supplies a child-only environment and clears it on startup.
 
-Use the JSON-RPC envelope described above with the specified client name. The companion may inspect `system.describe`, `project.get`, `project.drawings`, `production.get` and `light.get`, seek with `project.seek`, reload the same sidecar with `production.attach` and change registrations with `light.add` and `light.remove`. Each operation also requires its normal grants from the invoking plugin. The companion cannot switch files or projects. Event origins use `companion:<activation>:<client>`.
+Use the specified client name and JSON-RPC envelope. Defaults include `system.describe,project.get,project.drawings,project.seek,production.get,production.resolve,production.attach,timeline.get` and the light-table methods except import. The companion may reload only the linked ATS. The optional `operations` array can delegate `events.read,light.import,production.patch,production.people,production.metadata,production.status` individually. Each method still requires its normal grants from the initiating plugin. Companions cannot run arbitrary commands or edit exposure timing. Event origins use `companion:<activation>:<client>`.
 
 The host accepts four companion connections per cut, one per plugin activation. Opening another replaces the previous credential. With `reuse:true`, the host returns `{existing:true}` for the same live link without returning its credential. A new link allows 60 seconds for first contact, then 15 minutes of inactivity. Call `companion.close {session}` to revoke it. Disabling the plugin, closing the cut or changing the attachment also ends the link. A CLI client cannot create a companion.
 

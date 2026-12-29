@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "../render/registration.hpp"
 #include "plane_pick.hpp"
 #include <algorithm>
 #include <charconv>
@@ -143,29 +144,14 @@ void App::alignment_preview() {
         if (a.four)
             a.poses = align_references(a.points, ratio(a));
         else {
-            const auto& target = project.active().document->data.base;
-            auto centered = a.previous;
-            std::array<ContinuousViewPoint, 2> pivots;
+            std::array<Reference, 2> rows;
             for (unsigned i = 0; i < 2; ++i) {
-                const auto& base = project.drawing(a.refs[i].drawing).document->data.base;
-                const auto ref = project.reference_info(a.refs[i]).value_or(Reference{});
-                pivots[i] = ref.warp.map({base.width() * .5, base.height() * .5});
-                auto mid = centered[i].map(pivots[i]);
-                centered[i].x = (mid.x - target.width() * .5) / target.dpi;
-                centered[i].y = (mid.y - target.height() * .5) / target.dpi;
-                centered[i].a *= base.dpi / target.dpi;
-                centered[i].b *= base.dpi / target.dpi;
+                rows[i] = project.reference_info(a.refs[i]).value_or(Reference{});
+                rows[i].id = a.refs[i].drawing;
+                rows[i].pose = a.previous[i];
             }
-            a.poses = inbetween_poses(centered[0], centered[1], ratio(a));
-            for (unsigned i = 0; i < 2; ++i) {
-                const auto& base = project.drawing(a.refs[i].drawing).document->data.base;
-                auto& p = a.poses[i];
-                p.a *= target.dpi / base.dpi;
-                p.b *= target.dpi / base.dpi;
-                p.x = target.width() * .5 + p.x * target.dpi - p.a * pivots[i].x + p.b * pivots[i].y;
-                p.y = target.height() * .5 + p.y * target.dpi - p.b * pivots[i].x - p.a * pivots[i].y;
-                (void)p.inverse();
-            }
+            auto placed = register_inbetween(project, a.target, rows, ratio(a));
+            a.poses = {placed[0].pose, placed[1].pose};
         }
         a.notice.clear();
     } catch (const std::exception& e) {
@@ -201,6 +187,8 @@ void App::commit_alignment() {
     std::array<Reference, 2> changes;
     for (int i = 0; i < 2; ++i) {
         changes[i] = project.reference_info(a.refs[i]).value();
+        if (!a.four)
+            changes[i] = registration_basis(changes[i]);
         changes[i].pose = a.poses[i];
     }
     project.configure_references(changes);

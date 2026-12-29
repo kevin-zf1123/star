@@ -1129,6 +1129,135 @@ struct Run {
         a.refresh();
         layout();
     }
+    void raster_path_controls() {
+        stage = "draw a curve on a raster correction plane";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        a.options = {};
+        a.keys = InputProfile::read({}, a.options);
+        auto p = Project::create(160, 104, 144, 1, true);
+        auto& doc = *p.active().document;
+        doc.insert_layer(0, create_drawing_layer(doc.data, 0x14002000, ascii("Correction")), "Correction");
+        const auto& planes = doc.data.layers[0].planes;
+        p.select_plane(0, std::ranges::find(planes, 0x11210001u, &Plane::family) - planes.begin());
+        a.load(std::move(p));
+        a.hide_panels = true;
+        a.reset_view();
+        auto draw = [&] {
+            layout();
+            wait_for_drawings();
+            s().paint();
+            const auto xy = [&](float x, float y) {
+                return a.paper_transform.map({a.paper.x + x * a.paper.w / 160, a.paper.y + y * a.paper.h / 104});
+            };
+            auto from = xy(20, 76), to = xy(140, 76);
+            require(doc.data.active_plane()->raster->tiles.empty(), "correction was not blank before the gesture");
+            require(s().hit(from) == Canvas && s().hit(to) == Canvas, "curve target covered");
+            pointer(Input::Down, Device::Pen, from);
+            pointer(Input::Move, Device::Pen, to);
+            pointer(Input::Up, Device::Pen, to);
+            require(a.point_current(), "curve did not accept the chord on raster correction");
+            pointer(Input::Down, Device::Pen, xy(80, 4));
+            pointer(Input::Up, Device::Pen, xy(80, 4));
+            if (a.rebuild)
+                layout();
+            wait_for_drawings();
+            require(!a.point_path && !doc.data.active_plane()->raster->tiles.empty(), "curve left a blank correction");
+        };
+        a.select_tool(Tool::Curve);
+        draw();
+        require(a.command(RETAS_UNDO) == RETAS_OK, "undo raster correction curve");
+        stage = "draw on a raster correction with a pen preset routed to a brush";
+        auto& preset = *a.keys.edit_slot("pen/thin");
+        preset.configure(*direct_output(Tool::Brush), Form::Curve);
+        preset.options.process.point_input = true;
+        a.choose_tool(Tool::Pen, preset.id);
+        require(a.keys.target(a.options.tool) == Tool::Brush && a.supports(Tool::Pen),
+                "preset did not use its configured drawing output");
+        draw();
+        auto& target = *doc.data.active_plane();
+        target.common.flags[0] = 1;
+        require(!a.supports(Tool::Curve) && !a.supports(Tool::Pen), "locked correction accepted drawing");
+        target.common.flags[0] = 0;
+        target.common.flags[1] = 0;
+        require(!a.supports(Tool::Curve) && !a.supports(Tool::Pen), "hidden correction accepted drawing");
+        target.common.flags[1] = 1;
+        a.hide_panels = false;
+    }
+    void shortcut_return() {
+        stage = "shared tool shortcut resumes its most recent member";
+        a.set_compact(false);
+        a.options = {};
+        a.keys = InputProfile::read({}, a.options);
+        a.load(Project::create(144, 96, 144, 1, true));
+        const auto code = native_key(Key::F10);
+        const auto shift = a.keys.modifiers(ui::Shift);
+        a.keys.tools = {{tool_code(Tool::Pen), code, 0, {}, "pen/thin"},
+                        {tool_code(Tool::Pen), code, 0, {}, "pen/pressure"},
+                        {tool_code(Tool::Curve), code, shift},
+                        {tool_code(Tool::Shape), code, shift}};
+        a.keys.menu.clear();
+        a.select_tool(Tool::Eraser);
+        layout();
+        s().focus(0);
+        auto expect = [&](std::string_view id, const char* reason) {
+            key(Key::F10);
+            require(a.options.tool == Tool::Pen && a.keys.current(Tool::Pen) == id, reason);
+        };
+        expect("pen/thin", "fresh chord skipped its first binding");
+        expect("pen/pressure", "repeat did not cycle to the second brush");
+        a.select_tool(Tool::Eraser);
+        layout();
+        expect("pen/pressure", "returning to the shortcut forgot its last brush");
+        expect("pen/thin", "repeating the restored shortcut did not wrap");
+        a.choose_tool(Tool::Pen, "pen/pressure");
+        layout();
+        key(Key::F10, ui::Shift);
+        require(a.options.tool == Tool::Curve, "modified shortcut inherited the plain shortcut's choice");
+        key(Key::F10, ui::Shift);
+        require(a.options.tool == Tool::Shape, "modified shortcut did not cycle");
+        expect("pen/pressure", "manual preset selection was not remembered");
+        a.select_tool(Tool::Eraser);
+        auto reload = [&] {
+            a.poll_input_settings(true);
+            a.keys = InputProfile::read(a.binding_path(), a.options);
+            layout();
+            s().focus(0);
+        };
+        reload();
+        key(Key::F10, ui::Shift);
+        require(a.options.tool == Tool::Shape, "class shortcut lost its selection after profile reload");
+        expect("pen/pressure", "named shortcut lost its selection after profile reload");
+        a.select_tool(Tool::Eraser);
+        std::swap(a.keys.tools[0], a.keys.tools[1]);
+        layout();
+        expect("pen/pressure", "reordering shortcuts changed the remembered member");
+        a.select_tool(Tool::Eraser);
+        a.keys.tools[0].subtool = "pen/normal";
+        a.queue_input_settings();
+        reload();
+        expect("pen/normal", "unbound preset did not fall back to the first remaining member");
+        a.keys.tools = {{tool_code(Tool::Curve), code, shift}, {tool_code(Tool::Line), code, shift}};
+        a.select_tool(Tool::Curve);
+        a.select_tool(Tool::Eraser);
+        layout();
+        key(Key::F10, ui::Shift);
+        require(a.options.tool == Tool::Curve, "a sibling in the same palette claimed the curve shortcut");
+        a.keys.tools = {{tool_code(Tool::Pen), code},
+                        {tool_code(Tool::Pen), code, 0, {}, "pen/normal"},
+                        {tool_code(Tool::Curve), code}};
+        a.choose_tool(Tool::Pen, "pen/normal");
+        layout();
+        key(Key::F10);
+        require(a.options.tool == Tool::Curve, "identical palette and preset choices stalled the tool cycle");
+        a.keys.tools = {{tool_code(Tool::Curve), code}, {tool_code(Tool::Pen), code}};
+        a.choose_tool(Tool::Pen, "pen/normal");
+        a.poll_input_settings(true);
+        a.choose_tool(Tool::Pen, "pen/thin");
+        a.select_tool(Tool::Eraser);
+        reload();
+        expect("pen/thin", "palette shortcut reopened with its previous preset");
+    }
     void positioned_input() {
         stage = "place individual anchors in existing subtools";
         a.set_compact(false);
@@ -4289,6 +4418,257 @@ struct Run {
         require(a.exposure_current(), "stale camera render request");
         require(bool(a.warmed), "camera frame preparation was cancelled");
         a.update_canvas_exposure();
+    }
+    void track_name_controls() {
+        stage = "filmstrip order, track names and empty track creation";
+        a.set_compact(false);
+        a.hide_panels = false;
+        CutSpec spec;
+        spec.width = 120;
+        spec.height = 80;
+        spec.frames = 12;
+        spec.tracks = 5;
+        spec.drawings = 2;
+        auto cut = Project::create_cut(spec);
+        TimelineStage tree;
+        std::vector<StageId> nodes;
+        for (std::size_t i = 0; i < 5; ++i) {
+            if (i)
+                cut.add_drawing(animation, i, 0, "1", true);
+            StageNode node;
+            node.row = i;
+            node.title = std::string(1, char('A' + i));
+            nodes.push_back(tree.add(node));
+        }
+        tree.group(std::array{nodes[0], nodes[1]}, "LO");
+        tree.group(std::array{nodes[2]}, "演出");
+        tree.group(std::array{nodes[3]}, "监督");
+        tree.group(std::array{nodes[4]}, "作监");
+        cut.set_stage(tree);
+        cut.seek(animation, 0, 0);
+        const auto file = tmp / "track-controls.clip";
+        (void)cut.publish_clip(file, animation, false).get();
+        a.load(Project::open(file));
+        a.choose_layout(StudioLayout::standard());
+        const auto film = a.panels.layout.first(Panel::Filmstrip);
+        a.panels.layout.dock.float_view(film, {200, 150, 596, 305});
+        a.seek_timeline(0, 0);
+        layout();
+        wait_for_drawings();
+        auto id = [&](Id local) { return a.panels.control(film, local).value(); };
+        auto& state = a.panels.layout.panels.at(film);
+        auto title = [&](int i) { return s().get(id(18620 + i)).text; };
+        require(title(0) == "LO" && title(1) == "演出" && title(2) == "监督" && title(3) == "作监",
+                "film tabs used the palette stacking order");
+        click(id(18620), Device::Mouse);
+        auto header = [&] {
+            auto rect = s().bounds(id(ThumbStart));
+            return P{rect.x + 18, rect.y + 25};
+        };
+        auto enter = [&](std::string value) {
+            if (!a.xview.track_name || s().focused() != TrackNameField)
+                throw std::runtime_error("track name did not have focus editing " + value + " (focus " +
+                                         std::to_string(s().focused()) + ", dialog " + std::to_string(a.xview.dialog) +
+                                         ")");
+            ui::Event text{Input::Text, Device::Keyboard};
+            text.text = value;
+            s().dispatch(text);
+            require(s().get(TrackNameField).text == value, "typing did not replace the selected name");
+            ui::Event confirm{Input::KeyDown, Device::Keyboard};
+            confirm.key = Key::Return;
+            s().dispatch(confirm);
+            layout();
+        };
+        const auto original = a.project.stage();
+        const auto score = encode_score(a.project.sheet()->data());
+        press_at(header(), 0, Device::Mouse, 2);
+        require(a.xview.track_name && a.xview.track_name->title == "A", "first lane did not start at A");
+        click(TrackNameCancel, Device::Mouse);
+        click(id(FilmReverse), Device::Mouse);
+        require(state.reverse_films && title(0) == "作监" && title(3) == "LO" && s().get(id(18623)).selected,
+                "reverse did not preserve the selected group");
+        Layouts saved;
+        saved.session = a.panels.layout;
+        const auto workspace = tmp / "film-order.json";
+        saved.save(workspace);
+        const auto restored = Layouts::read(workspace);
+        require(restored.session && restored.session->panels.at(film).reverse_films &&
+                    restored.session->panels.at(film).film_category == state.film_category,
+                "workspace did not restore the selected film tab and order");
+        press_at(header(), 0, Device::Mouse, 2);
+        require(a.xview.track_name && a.xview.track_name->title == "B",
+                "reversed lane header targeted the wrong track");
+        click(TrackNameCancel, Device::Mouse);
+        click(id(FilmReverse), Device::Mouse);
+        require(a.project.stage() == original && encode_score(a.project.sheet()->data()) == score,
+                "browsing a reversed strip changed the timeline or the stage");
+        press_at(header(), 0, Device::Mouse, 2);
+        enter("A/B");
+        require(a.xview.track_name && !a.xview.track_name->error.empty() && s().get(TrackNameField).text == "A/B",
+                "invalid folder name dismissed the dialog or changed the input");
+        enter("角色 01");
+        require(!a.xview.dialog && a.project.track_title(animation, 0) == "角色 01", "film track rename failed");
+        click(id(FilmAddTrack), Device::Mouse);
+        enter("补间 2");
+        require(a.project.timeline_tracks() == 6 && a.project.track_title(animation, 5) == "补间 2" &&
+                    a.project.stage().track(animation, 5)->parent == a.project.stage().track(animation, 0)->parent,
+                "filmstrip did not add the new track under the selected group");
+        a.toggle_sheet();
+        layout();
+        require(a.xview.open && s().contains(SheetGrid), "sheet grid did not open");
+        if (!s().contains(SheetAddTrack))
+            throw std::runtime_error("add track missing at sheet width " + std::to_string(s().bounds(SheetCanvas).w));
+        click(SheetAddTrack, Device::Mouse);
+        enter("影指定");
+        require(a.xview.cursor.track == 6 && a.project.track_title(animation, 6) == "影指定",
+                "sheet did not focus its newly added column");
+        a.hide_panels = true;
+        a.focus_cell({animation, 0, 0});
+        layout();
+        auto grid = s().bounds(SheetGrid);
+        const P heading{grid.x + 66, grid.y + 40};
+        require(s().hit(heading) == SheetGrid, "sheet column is covered");
+        press_at(heading, 0, Device::Mouse, 2);
+        enter("人物");
+        require(a.project.track_title(animation, 0) == "人物", "paired sheet header did not rename the track");
+        a.hide_panels = false;
+        a.toggle_sheet();
+        a.choose_layout(StudioLayout::standard());
+        auto timeline = a.panels.layout.first(Panel::Timing);
+        a.panels.layout.dock.float_view(timeline, {75, 170, 886, 267});
+        layout();
+        click(a.panels.control(timeline, TimelineAddTrack).value(), Device::Mouse);
+        enter("线稿");
+        require(a.project.track_title(animation, 7) == "线稿", "timeline track creation failed");
+        a.timeline_action("renameTrack", 7, 0);
+        layout();
+        enter("角色线稿");
+        require(a.project.track_title(animation, 7) == "角色线稿", "timeline context rename failed");
+        a.choose_layout(StudioLayout::standard());
+        layout();
+    }
+    void working_paper_pixels() {
+        stage = "working cel and correction paper on the stopped camera canvas";
+        a.set_compact(false);
+        a.choose_layout(StudioLayout::standard());
+        CutSpec spec;
+        spec.width = 240;
+        spec.height = 120;
+        spec.frames = 4;
+        spec.tracks = 2;
+        spec.drawings = 1;
+        spec.vector = true;
+        auto cut = Project::create_cut(spec);
+        const auto other = cut.add_drawing(animation, 1, 0, "1", false);
+        cut.seek(animation, 0, 0);
+        const auto id = cut.active_id();
+        auto& doc = *cut.active().document;
+        auto ink = make_layer(doc.data.base, {});
+        auto& neighbor = *cut.drawing(other).document->data.active_plane()->raster;
+        for (int y = 45; y < 75; ++y)
+            for (int x = 35; x < 65; ++x) {
+                ink.planes.front().raster->set_pixel(x, y, Pixel::rgba8(255, 0, 0));
+                neighbor.set_pixel(x + 140, y, Pixel::rgba8(0, 0, 255));
+            }
+        doc.insert_layer(0, std::move(ink), "Red mark");
+        ClipPaper paper;
+        paper.color = {0xffffffff, 0xeeeeeeee, 0xaaaaaaaa};
+        cut.set_paper(paper);
+        TimelineStage tree;
+        StageNode lane;
+        lane.title = "A";
+        const auto first = tree.add(lane);
+        lane.title = "B";
+        lane.row = 1;
+        const auto second = tree.add(lane);
+        const auto lens = tree.group(std::array{first, second}, "Camera", 226, 106);
+        tree.find(lens)->motion[StageAxis::PositionX].base = 119;
+        tree.find(lens)->motion[StageAxis::PositionY].base = 60;
+        cut.set_stage(std::move(tree));
+        a.load(std::move(cut));
+        a.preferences_.all_tracks = true;
+        a.motion_selection = {};
+        a.light_hidden = a.onion = false;
+        a.seek(0);
+        a.reset_view();
+        ui::Offscreen gpu;
+        auto display = [&] {
+            ui::Frame f;
+            f.viewport = s().viewport();
+            f.damage = {f.viewport};
+            ui::Painter painter(f, f.viewport);
+            a.paint(painter, f.viewport);
+            auto image = gpu.render(f, 1);
+            auto at = [&](float x) {
+                auto pt = a.paper_transform.map({a.paper.x + a.paper.w * x / spec.width, a.paper.y + a.paper.h / 2});
+                auto i = 4 * (std::size_t(pt.y) * image->width + std::size_t(pt.x));
+                return PreviewPixel{image->rgba.at(i), image->rgba.at(i + 1), image->rgba.at(i + 2),
+                                    image->rgba.at(i + 3)};
+            };
+            return std::array{at(50), at(90), at(190)};
+        };
+        auto prepare = [&] {
+            layout();
+            a.request(id, true);
+            a.request(other, true);
+            wait_for_drawings();
+            s().invalidate();
+            s().paint();
+            prepare_camera_exposure();
+            require(a.projected_canvas && a.canvas_exposure && a.canvas_exposure->image &&
+                        a.canvas_exposure->layers.drawings.size() == 2,
+                    "missing two-track camera exposure");
+        };
+        prepare();
+        const auto original = display();
+        require(original[0].g == 0 && original[0].r == 255 && original[1] == PreviewPixel{255, 238, 170, 255} &&
+                    original[2].b == 255 && original[2].r < 255,
+                "camera did not display both marks on the timeline paper");
+        auto working = [&](unsigned opacity, bool visible, bool half = false) {
+            a.project.set_working_sheet(id, {0, opacity, visible, half});
+            a.refresh_light();
+            return display();
+        };
+        auto published = a.canvas_exposure->image;
+        for (bool warm : {true, false}) {
+            if (!warm)
+                a.canvas_exposure->image.reset();
+            auto hidden = working(100, false);
+            require(hidden[0] == original[1] && hidden[2] == original[2] && working(0, true) == hidden,
+                    "current cel eye or zero opacity did not isolate the other track");
+            auto faded = working(50, true);
+            require(std::abs(faded[0].g - 119) <= 1 && std::abs(faded[0].b - 85) <= 1 && faded[2] == original[2],
+                    "current cel opacity did not blend over the paper independently");
+            auto half = working(100, true, true);
+            require(std::abs(half[0].g - 127) <= 1 && std::abs(half[0].b - 127) <= 1 && half[2] == original[2],
+                    "working halftone changed track opacity or used the paper as ink");
+            require(working(100, true) == original, "restoring current cel changed the camera exposure");
+        }
+        a.canvas_exposure->image = published;
+        for (auto family : {0x14002000u, 0x24400000u}) {
+            doc.insert_layer(0, create_drawing_layer(doc.data, family, ascii("Correction")), "Correction");
+            a.refresh();
+            prepare();
+            constexpr PreviewPixel tint{203, 255, 255, 255};
+            require(a.cache.at(id).layer_paper == tint, "renderer lost the correction paper");
+            auto corrected = display();
+            require(corrected[1] == tint && corrected[0] == original[0] && corrected[2] == original[2],
+                    "timeline paper replaced the current cel's correction paper");
+            StrokeQueue::Update stroke;
+            stroke.received = Clock::now();
+            auto& preview = stroke.patch.emplace();
+            preview.area = {80, 50, 20, 20};
+            preview.pixels.assign(400, PreviewPixel{127, 127, 127, 128});
+            a.show_stroke(std::move(stroke), a.project.key(id));
+            auto during = display();
+            require(std::abs(during[1].r - 102) <= 1 && during[1].g == 127, "live line lost its correction tint");
+            a.cancel();
+            require(display() == corrected, "ending the stroke changed the correction paper");
+            doc.delete_layers({0}, "Remove correction");
+            a.refresh();
+            prepare();
+            require(display() == original, "removing the correction did not restore the timeline paper");
+        }
     }
     void light_stroke_pixels() {
         stage = "stable light-table sampling through live and committed tiles";
@@ -16698,6 +17078,68 @@ struct Run {
         require(!s().get(id(29500)).items.empty(), "missing transform target name");
         const auto initial = values();
         const auto old_zoom = a.zoom;
+        if (!layer_tool) {
+            stage = "second rotation about a relocated light-table pivot";
+            auto drag = [&](P start, P end) {
+                pointer(Input::Down, Device::Pen, start);
+                pointer(Input::Move, Device::Pen, end);
+                pointer(Input::Up, Device::Pen, end);
+                layout();
+            };
+            auto turn = [&] {
+                const auto h = a.transform_handles();
+                const auto r = h[10].y - h[8].y;
+                drag(h[8], {h[10].x + r * .4f, h[10].y - r * .916515f});
+            };
+            auto row = [&] { return *a.selected_reference(); };
+            turn();
+            const auto rotated = row();
+            require(std::abs(rotated.pose.b) > .25, "Initial rim drag did not turn the sheet");
+            auto handle = a.transform_handles()[10];
+            drag(handle, {handle.x + 66, handle.y - 31});
+            const auto pivot = a.free_transform->box.pivot;
+            require(row() == rotated, "Moving the cross changed the reference image");
+            const auto landmark = rotated.matrix().inverse().map(pivot);
+            auto check = [&](const char* message) {
+                auto fixed = row().matrix().map(landmark);
+                auto error = std::hypot(fixed.x - pivot.x, fixed.y - pivot.y);
+                if (error > 1e-5)
+                    throw std::runtime_error(std::string(message) + " by " + std::to_string(error) + " px");
+                require(a.transform_current(), "Panel change discarded the active reference transform");
+            };
+            turn();
+            require(row().pose != rotated.pose, "Second rim drag did not turn the sheet");
+            check("Second rim rotation displaced the pivot");
+            enter(29540, "57");
+            check("Tool angle displaced the pivot");
+            a.transform_lights(row(), 1.25, 80);
+            check("Light-table angle and scale displaced the pivot");
+            if (std::abs(values().angle - 80) > 1e-6 || std::abs(values().scale_x - 125) > 1e-6)
+                throw std::runtime_error(
+                    "Panel angle " + std::to_string(values().angle) + ", scale " + std::to_string(values().scale_x) +
+                    ", row angle " + std::to_string(std::atan2(row().pose.b, row().pose.a) * 180 / std::numbers::pi));
+            a.reset_reference_transform();
+            layout();
+            stage = "L tool light table properties";
+        }
+        const auto x_before = values().center.x;
+        s().focus(id(29544));
+        for (auto key : {Key::Up, Key::Up, Key::Down}) {
+            ui::Event step{Input::KeyDown, Device::Keyboard};
+            step.key = key;
+            s().dispatch(step);
+            layout();
+            require(s().focused() == id(29544), "stepping a coordinate left the text field");
+        }
+        require(std::abs(values().center.x - x_before - 1) < 1e-5, "successive coordinate steps did not accumulate");
+        s().set_text(id(29544), "123.5");
+        ui::Event adjust{Input::KeyDown, Device::Keyboard};
+        adjust.key = Key::Down;
+        s().dispatch(adjust);
+        layout();
+        require(s().focused() == id(29544) && std::abs(values().center.x - 122.5) < 1e-5,
+                "stepping ignored the newly typed coordinate");
+        s().focus(0);
         a.change_reference(ReferenceChange::PositionX, 1.5, true);
         a.change_reference(ReferenceChange::PositionY, .5, true);
         layout();
@@ -17375,7 +17817,7 @@ struct Run {
             auto composed = paint();
             auto pixels = a.cache.at(first).pixels;
             layer_references(pixels, {0, 0, page_w, page_h}, a.references());
-            auto expected = picture(pixels, page_w, page_h, a.cache.at(first).background);
+            auto expected = picture(pixels, page_w, page_h, a.canvas_background());
             require(composed && composed->rgba == expected->rgba, "striped exposure across reference bands");
         };
         compare();
@@ -17496,7 +17938,106 @@ struct Run {
         a.choose_layout(StudioLayout::standard());
         layout();
     }
+    void light_inbetween_pivot() {
+        stage = "inbetween after translating and rotating around a moved pivot";
+        auto cut = Project::create(320, 200, 144, 3, false);
+        auto& source = *cut.drawings()[1].document;
+        auto marker = make_layer(source.data.base, {});
+        for (int y = 93; y <= 99; ++y)
+            for (int x = 128; x <= 134; ++x)
+                marker.planes[0].raster->set_pixel(x, y, Pixel::rgba8(242, 0, 0, 255));
+        source.insert_layer(0, std::move(marker), "Registration landmark");
+        a.load(std::move(cut));
+        a.choose_layout(StudioLayout::standard());
+        auto& p = a.project;
+        const auto rows = p.reference(std::array{p.drawings()[1].id, p.drawings()[2].id}, ReferenceScope::Drawing);
+        a.choose_reference(rows[0]);
+        a.reset_view();
+        a.zoom = 1.75;
+        a.angle = 13;
+        a.pan = {29, 18};
+        layout();
+        for (auto id : {p.active_id(), rows[0].id, rows[1].id})
+            a.request(id, true);
+        wait_for_drawings();
+        a.begin_transform(true);
+        require(a.transform_current(), "Cannot adjust references for inbetween");
+        auto translate = [&](double x, double y) {
+            const auto center = a.reference_values(*a.free_transform).center;
+            a.change_reference(ReferenceChange::PositionX, center.x + x);
+            a.change_reference(ReferenceChange::PositionY, center.y + y);
+        };
+        translate(26, -18);
+        a.position_reference_center({146, 88});
+        a.change_reference(ReferenceChange::Angle, 20);
+        a.position_reference_center({116, 70});
+        a.change_reference(ReferenceChange::Angle, 57);
+        translate(24, 38);
+        auto pivot = a.free_transform->box.pivot;
+        const auto fixed = a.project.key(a.project.active_id());
+        auto before = p.references(ReferenceScope::Drawing);
+        auto u = before[0].matrix().inverse().map(pivot);
+        auto v = before[1].matrix().inverse().map(pivot);
+        auto rotate = [](ContinuousViewPoint p, ContinuousViewPoint center, double degrees) {
+            auto angle = degrees * std::numbers::pi / 180;
+            auto x = p.x - center.x, y = p.y - center.y;
+            return ContinuousViewPoint{center.x + x * std::cos(angle) - y * std::sin(angle),
+                                       center.y + x * std::sin(angle) + y * std::cos(angle)};
+        };
+        const auto second = rotate(rotate({u.x + 26, u.y - 18}, {146, 88}, 20), {116, 70}, 37);
+        require(std::hypot(second.x + 24 - v.x, second.y + 38 - v.y) < 1e-7,
+                "The second alignment disagreed with the pointer rotations and translations");
+        require(std::abs(a.reference_values(*a.free_transform).angle - 57.) < 1e-7 &&
+                    std::abs(std::atan2(before[0].pose.b, before[0].pose.a) * 180 / std::numbers::pi - 57.) < 1e-7,
+                "The displayed and registered rotations disagree");
+        ui::Offscreen gpu;
+        auto check_mark = [&](ContinuousViewPoint position) {
+            ui::Frame f;
+            f.viewport = s().viewport();
+            f.damage = {f.viewport};
+            ui::Painter painter(f, f.viewport);
+            a.paint(painter, f.viewport);
+            auto image = gpu.render(f, 1);
+            auto expected = a.transform_view().map(position);
+            double total = 0., xsum = 0., ysum = 0.;
+            for (int y = int(expected.y) - 14; y <= int(expected.y) + 14; ++y)
+                for (int x = int(expected.x) - 14; x <= int(expected.x) + 14; ++x) {
+                    require(x >= 0 && y >= 0 && x < int(image->width) && y < int(image->height),
+                            "Expected mark off screen");
+                    auto px = image->rgba.data() + (y * image->width + x) * 4;
+                    const double red = std::max(0, int(px[0]) - std::max(px[1], px[2]));
+                    total += red;
+                    xsum += red * (x + .5);
+                    ysum += red * (y + .5);
+                }
+            require(total > 500, "Reference mark missing on rendered canvas");
+            auto error = std::hypot(xsum / total - expected.x, ysum / total - expected.y);
+            if (error >= 1)
+                throw std::runtime_error("Reference landmark missed screen position by " + std::to_string(error));
+        };
+        const auto marker_at = rotate(rotate({157.5, 78.5}, {146, 88}, 20), {116, 70}, 37);
+        check_mark({marker_at.x + 24, marker_at.y + 38});
+        auto direct = a.preferences_.direct_half, four = a.preferences_.four_point;
+        a.preferences_.direct_half = true;
+        a.preferences_.four_point = false;
+        a.start_alignment();
+        a.preferences_.direct_half = direct;
+        a.preferences_.four_point = four;
+        auto after = p.references(ReferenceScope::Drawing);
+        auto left = after[0].matrix().map(u), right = after[1].matrix().map(v);
+        require(p.current(fixed) && !a.alignment && std::hypot(left.x - right.x, left.y - right.y) < 1e-7,
+                "Inbetween split the two matching landmarks or modified the working drawing");
+        // For a 57 degree turn the arc midpoint is off the straight chord by
+        // half the chord length times tan(57 degrees / 4).
+        const auto k = .5 * std::tan(57. * std::numbers::pi / 720.);
+        const auto drift =
+            std::hypot(left.x - ((u.x + v.x) * .5 + k * (v.y - u.y)), left.y - ((u.y + v.y) * .5 - k * (v.x - u.x)));
+        if (drift > 1e-7)
+            throw std::runtime_error("Aligned pair missed the arc midpoint by " + std::to_string(drift) + " px");
+        check_mark(after[0].matrix().map({131.5, 96.5}));
+    }
     void light_properties() {
+        light_inbetween_pivot();
         a.load(example_cut());
         const auto selected = a.project.active_id();
         const auto drawing = a.project.key(selected);
@@ -21041,6 +21582,21 @@ struct Run {
                 throw std::runtime_error("no detail property " + key);
             change(id, n);
         };
+        choose("brush.size");
+        auto diameter = [&] { return find(detail, "brush.size", ui::Kind::TextField); };
+        require(diameter() != 0, "missing brush size field");
+        const auto starting_diameter = a.options.ink_style->size;
+        s().focus(diameter());
+        for (auto k : {Key::Up, Key::Up, Key::Down}) {
+            ui::Event event{Input::KeyDown, Device::Keyboard};
+            event.key = k;
+            s().dispatch(event);
+            layout();
+            require(s().focused() == diameter(), "brush size step left the field");
+        }
+        require(a.options.ink_style->size > starting_diameter, "brush size arrow keys did not accumulate");
+        s().focus(0);
+        value("brush.size", starting_diameter);
         const auto base = a.options.ink_style;
         choose("detail.dualShape");
         value("brush.dual", 1);
@@ -24501,6 +25057,8 @@ struct Run {
         view_routes();
         eraser_controls();
         eraser_materials();
+        raster_path_controls();
+        shortcut_return();
         positioned_input();
         special_drawing_tools();
         save_vector_move();
@@ -24706,6 +25264,8 @@ int main(int argc, char** argv) {
                     r.track_preview_controls();
                     r.dense_timeline();
                     r.projected_canvas();
+                    r.working_paper_pixels();
+                    r.track_name_controls();
                     r.light_properties();
                     r.material_layers();
                     r.paper_presets();
@@ -24737,6 +25297,8 @@ int main(int argc, char** argv) {
                     r.special_drawing_tools();
                     r.styled_letters();
                 } else if (on_paths) {
+                    r.raster_path_controls();
+                    r.shortcut_return();
                     r.positioned_input();
                     r.layer_motion();
                     r.mixed_reference_alignment();

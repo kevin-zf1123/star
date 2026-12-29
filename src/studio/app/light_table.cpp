@@ -1,5 +1,6 @@
 #include "panel_rows.hpp"
 #include "app.hpp"
+#include "../render/registration.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -31,7 +32,7 @@ std::string pose_caption(unsigned index, double v) {
 void App::sync_light_fields(std::span<const Reference> values) {
     if (values.empty())
         return;
-    const auto& p = values.front().pose;
+    const auto p = registration_basis(values.front()).pose;
     sync_text(20420, pose_caption(0, std::atan2(p.b, p.a) * 180 / std::numbers::pi));
     sync_text(20421, pose_caption(1, 100 * std::hypot(p.a, p.b)));
     // Each panel can expand a different reference in either section.
@@ -42,7 +43,7 @@ void App::sync_light_fields(std::span<const Reference> values) {
             const auto base = reference_row(scope == local ? 0 : 1, i);
             if (panels.all(base + 7).empty())
                 continue;
-            const auto& pose = list[i].pose;
+            const auto pose = registration_basis(list[i]).pose;
             sync_text(base + 7, field_value(100 * std::hypot(pose.a, pose.b)));
             sync_text(base + 8, field_value(std::atan2(pose.b, pose.a) * 180 / std::numbers::pi));
             sync_text(base + 14, field_value(pose.x));
@@ -146,17 +147,33 @@ std::vector<Reference> App::reference_group() const {
 void App::transform_lights(const Reference& anchor, double scale, double degrees) {
     if (!(scale > 0) || !std::isfinite(scale) || !std::isfinite(degrees))
         throw std::invalid_argument(tr("align.bad_pose"));
+    const auto pose = registration_basis(anchor).pose;
+    const auto delta = std::remainder(degrees, 360.) * std::numbers::pi / 180 - std::atan2(pose.b, pose.a);
+    const auto ratio = scale / std::hypot(pose.a, pose.b);
+    if (free_transform && free_transform->includes(anchor) && transform_current()) {
+        // Keep the panel and the ring in one live session. Editing the rows
+        // separately would invalidate the ring and reset the user's pivot.
+        auto next = free_transform->box;
+        const auto pivot = next.pivot;
+        const auto turn = Homography::rotate(delta, pivot);
+        const auto resize = Homography::translate(pivot.x, pivot.y) * Homography::scale(ratio, ratio) *
+                            Homography::translate(-pivot.x, -pivot.y);
+        next.content = turn * resize * next.content;
+        for (auto& p : next.corners)
+            p = turn.map(p);
+        set_transform_box(next);
+        refresh_light();
+        return;
+    }
     const auto& paper = project.drawing(anchor.id).document->data.base;
     const auto pivot = anchor.matrix().map({paper.width() * .5, paper.height() * .5});
-    const auto delta =
-        std::remainder(degrees, 360.) * std::numbers::pi / 180 - std::atan2(anchor.pose.b, anchor.pose.a);
-    const auto ratio = scale / std::hypot(anchor.pose.a, anchor.pose.b);
     const auto a = ratio * std::cos(delta), b = ratio * std::sin(delta);
     auto group = reference_group();
     if (std::ranges::none_of(group,
                              [&](const Reference& ref) { return ref.key() == anchor.key() && ref.scope == anchor.scope; }))
         group = {anchor};
     for (auto& ref : group) {
+        ref = registration_basis(ref);
         auto old = ref.pose;
         auto x = old.x - pivot.x, y = old.y - pivot.y;
         ref.pose = {a * old.a - b * old.b, b * old.a + a * old.b, pivot.x + a * x - b * y, pivot.y + b * x + a * y};
@@ -798,7 +815,7 @@ float App::light_toolbar(Box b) {
     put(std::move(swatch));
     if (!inline_pose)
         y += 34;
-    const auto pivot = group.empty() ? Reference{} : group.front();
+    const auto pivot = group.empty() ? Reference{} : registration_basis(group.front());
     const auto scale = std::hypot(pivot.pose.a, pivot.pose.b);
     const auto angle = std::atan2(pivot.pose.b, pivot.pose.a) * 180 / std::numbers::pi;
     const auto pose_x = inline_pose ? color_width + 6 : 0.f;
@@ -814,14 +831,21 @@ float App::light_toolbar(Box b) {
         scrub.accessible_name = caption;
         scrub.font_size = ui::design::type.caption.size;
         scrub.on_event = [this, n, group, pivot, view, initial, angle, scale, format,
+                          start = std::make_shared<std::optional<TransformBox>>(),
                           down = std::make_shared<ui::Point>()](auto& s, ui::Id id, const ui::Event& e) mutable {
             if (group.empty())
                 return;
             if (e.type == ui::Input::Down) {
                 *down = e.position;
+                start->reset();
+                if (free_transform && free_transform->includes(pivot) && transform_current())
+                    *start = free_transform->box;
             } else if (e.type == ui::Input::Cancel) {
-                for (const auto& ref : group)
-                    project.configure_reference(ref);
+                if (*start && free_transform && free_transform->includes(pivot) && transform_current())
+                    set_transform_box(**start);
+                else if (!*start)
+                    for (const auto& ref : group)
+                        project.configure_reference(ref);
                 refresh_light();
             } else if ((e.type == ui::Input::Move && s.captured() == id) || e.type == ui::Input::Up) {
                 const double dx = e.position.x - down->x;
@@ -1189,7 +1213,7 @@ void App::light_table_panel(ui::Rect b) {
             y += compact_row ? 70 : 46;
             if (!expanded)
                 continue;
-            const auto transform = ref.pose;
+            const auto transform = registration_basis(ref).pose;
             const auto scalar = std::hypot(transform.a, transform.b);
             const auto angle = std::atan2(transform.b, transform.a) * 180 / std::numbers::pi;
             const float part = (line - 12) / 2;
@@ -1221,7 +1245,7 @@ void App::light_table_panel(ui::Rect b) {
                     const auto current = project.reference_info(ref.key(), ref.scope);
                     if (!current)
                         return;
-                    const auto& pose = current->pose;
+                    const auto pose = registration_basis(*current).pose;
                     if (k < 2) {
                         transform_lights(*current, k ? std::hypot(pose.a, pose.b) : value / 100,
                                          k ? value : std::atan2(pose.b, pose.a) * 180 / std::numbers::pi);
@@ -1230,6 +1254,12 @@ void App::light_table_panel(ui::Rect b) {
                         if (std::ranges::find(targets, *current) == targets.end())
                             targets = {*current};
                         const double change = value - (k == 2 ? pose.x : pose.y);
+                        if (free_transform && free_transform->includes(*current) && transform_current()) {
+                            const auto center = reference_values(*free_transform).center;
+                            change_reference(k == 2 ? ReferenceChange::PositionX : ReferenceChange::PositionY,
+                                             (k == 2 ? center.x : center.y) + change);
+                            return;
+                        }
                         for (auto& item : targets)
                             (k == 2 ? item.pose.x : item.pose.y) += change;
                         project.configure_references(targets);

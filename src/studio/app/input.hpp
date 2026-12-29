@@ -143,6 +143,8 @@ struct InputProfile {
     unsigned rotate_mask{2}, zoom_out_mask{4}, shift_ink_mask{2}, track_scroll_mask{2}, range_mask{2};
     unsigned transform_frame_mask{}, transform_points_mask{}, transform_ring_mask{};
     std::vector<Binding> menu, tools;
+    // A shared shortcut remembers a binding, not its position in the list.
+    std::vector<Binding> cycle_choices;
     // Toolbox identity comes from its original shelf and group. Reparenting
     // the box keeps tool IDs, brush assets and shortcut targets untouched.
     std::map<std::string, std::string, std::less<>> box_parent, custom_classes, last_choice;
@@ -206,6 +208,8 @@ struct InputProfile {
     std::string describe(unsigned key, unsigned modifiers) const;
     std::string_view command(ui::Key, unsigned ui_flags, std::string_view scope = {}) const;
     std::vector<Binding> match_tools(ui::Key key, unsigned flags) const;
+    bool palette_shortcut(const Binding&) const;
+    bool remember_tool(Tool, const std::string& family, const std::string& box, const std::string& choice);
 };
 // Stylos retains separate settings for both units. Changing modes must not
 // quantize the inactive setting, especially when a cut mixes resolutions.

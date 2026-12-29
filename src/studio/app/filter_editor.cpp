@@ -321,9 +321,7 @@ void Editor::launch(App& app) {
     job = j;
     j->version = version;
     j->prepare = !cpu && !prepared && effects::available() && app.references().empty() && !app.media_underlay();
-    auto bg = paper_background(app.project);
-    if (auto at = app.cache.find(key.id); at != app.cache.end())
-        bg = at->second.background;
+    const auto bg = app.canvas_background();
     auto opts = filter_options(app.preferences_.canvas_antialias, j->stop.get_token());
     app.filter_task = std::async(std::launch::async, [j, bg, opts, wake = app.window->waker(), original = original,
                                                       layer = layer, create = create, group = group, stack = draft] {
@@ -371,9 +369,7 @@ void Editor::finish(App& app) {
         auto pixels = j->image->writable_pixels();
         layer_references(pixels, region, app.references());
         app.apply_media(pixels, region);
-        auto found = app.cache.find(key.id);
-        auto bg = found == app.cache.end() ? paper_background(app.project) : found->second.background;
-        picture = studio::picture(pixels, region.width, region.height, bg);
+        picture = studio::picture(pixels, region.width, region.height, app.canvas_background());
         invalidate_picture(app);
     }
 }

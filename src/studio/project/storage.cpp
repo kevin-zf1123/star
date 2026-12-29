@@ -1082,6 +1082,10 @@ bool Project::finish_sheet(WrittenSheet result) {
     return clean;
 }
 void Project::save_sheet(const fs::path& path) {
+    if (sheet() && path == sheet_path_ && (!track_folders_.empty() || published_production_)) {
+        finish_cut(publish_cut(source_, timeline_info(current_timeline()).bank, true).get());
+        return;
+    }
     finish_sheet(save_sheet_async(path).get());
 }
 void Project::export_sheet(const fs::path& path, ScoreBank bank, bool preserve_template) const {
@@ -1107,6 +1111,9 @@ std::future<WrittenProduction> Project::save_production_async(WorkEdits changes,
     if (path.empty() && !production_ && !sheet_path_.empty()) {
         path = sheet_path_;
         path.replace_extension(".ats.json");
+    } else if (path.empty() && !production_ && clip_file()) {
+        path = source_;
+        path.replace_extension(".ats.json");
     }
     if (path.empty() || !ats(path))
         throw std::invalid_argument("work.need_path");
@@ -1125,10 +1132,13 @@ std::future<WrittenProduction> Project::save_production_async(WorkEdits changes,
     if (!production_)
         sheet = this->sheet()->data();
     auto title = cut_name_.empty() ? utf8(path.stem().stem()) : cut_name_;
-    return std::async(std::launch::async, [package = package_, prior = production_, edits = std::move(changes),
-                                           sheet = std::move(sheet), enc = encoding(), replace,
-                                           title = std::move(title), path = std::move(path)]() mutable {
-        auto source = prior ? *prior : Production::from_sheet(*sheet, enc, std::move(title));
+    return std::async(std::launch::async, [package = package_ ? package_ : member_package_, prior = production_,
+                                           edits = std::move(changes), sheet = std::move(sheet), enc = encoding(),
+                                           replace, published = published_production_, title = std::move(title),
+                                           path = std::move(path)]() mutable {
+        auto source = replace && published ? *published
+                      : prior              ? *prior
+                                           : Production::from_sheet(*sheet, enc, std::move(title));
         if (!edits.new_sheet_cells.empty()) {
             if (!sheet || prior || !edits.complete)
                 throw std::logic_error("work.stale");
@@ -1166,8 +1176,15 @@ void Project::finish_production(WrittenProduction result) {
         throw std::logic_error("work.changed");
     if (result.path == sheet_path_)
         original_sheet_ = result.updated.original();
+    if (published_production_ && production_path_ == result.path) {
+        auto updated = result.updated.with_tracks(published_production_->track_names(), production_->track_names());
+        published_production_ = std::move(result.updated);
+        production_ = std::move(updated);
+    } else {
+        published_production_.reset();
+        production_ = std::move(result.updated);
+    }
     production_path_ = std::move(result.path);
-    production_ = std::move(result.updated);
     production_notice_.clear();
 }
 void Project::attach_production(const fs::path& source, std::string_view expected_project) {
@@ -1176,9 +1193,21 @@ void Project::attach_production(const fs::path& source, std::string_view expecte
     auto parsed = Production::read(read_file(source));
     if (!expected_project.empty() && parsed.project_id() != expected_project)
         throw std::invalid_argument("ATS project ID differs from the attached project");
+    auto path = fs::absolute(source).lexically_normal();
+    if (published_production_ && path == production_path_ && !parsed.fits(sheet()->data(), encoding())) {
+        if (parsed.original() == published_production_->original())
+            return;
+        auto next = parsed.merge_tracks(*published_production_, *production_);
+        if (!next.fits(sheet()->data(), encoding()))
+            throw std::invalid_argument("work.conflict");
+        published_production_ = std::move(parsed);
+        production_ = std::move(next);
+        production_notice_.clear();
+        return;
+    }
     if (!parsed.fits(sheet()->data(), encoding()))
         throw std::invalid_argument("ATS layer order, duration or fps differs from the sheet");
-    auto path = fs::absolute(source).lexically_normal();
+    published_production_.reset();
     if (production_ && path == production_path_ && parsed.original() == production_->original()) {
         // A companion also observes STAR's own writes on disk. Keep the
         // immutable source so a verified echo cannot issue another revision.

@@ -136,25 +136,40 @@ star::Result Session::State::tools(View& v, const PluginCaller& caller, const Js
     std::string method;
     if (kind == "selection") {
         fields(output, {"selection"});
-        require(data.empty(), "Unexpected selection bytes");
         const auto& selection = output.at("selection");
         auto op = identifier(selection.at("op"));
+        require(op == "mask" || data.empty(), "Unexpected selection bytes");
         if (op == "rectangle") {
             fields(selection, {"op", "x", "y", "width", "height"});
             auto& base = p.active().document->data.base;
             auto x = number(selection.at("x"), base.width()), y = number(selection.at("y"), base.height());
             number(selection.at("width"), base.width() - x, 1);
             number(selection.at("height"), base.height() - y, 1);
+        } else if (op == "mask") {
+            fields(selection, {"op", "x", "y", "width", "height", "combine"});
+            require(number(selection.at("width"), INT_MAX, 1) * number(selection.at("height"), INT_MAX, 1) ==
+                        data.size(),
+                    "Expected one mask byte per pixel");
+        } else if (op == "ellipse" || op == "box") {
+            fields(selection, {"op", "center", "radii", "angle", "combine"});
+        } else if (op == "move") {
+            fields(selection, {"op", "dx", "dy"});
+        } else if (op == "expand" || op == "shrink") {
+            fields(selection, {"op", "radius"});
+        } else if (op == "color") {
+            fields(selection, {"op", "mode", "rgba", "additive", "minimumWidth"});
         } else {
             fields(selection, {"op"});
-            require(op == "all" || op == "clear" || op == "invert", "Unknown selection");
+            require(op == "all" || op == "clear" || op == "invert" || op == "fromLayer" || op == "addLayer" ||
+                        op == "subtractLayer" || op == "toLayer",
+                    "Unknown selection");
         }
         method = "document.selection";
     } else if (kind == "vector" && output.contains("vector")) {
         fields(output, {"vector"});
         require(data.empty(), "Unexpected path bytes");
         const auto& vector = output.at("vector");
-        fields(vector, {"line", "dx", "dy", "width"});
+        fields(vector, {"line", "dx", "dy", "width", "spans"});
         number(vector.at("line"), INT32_MAX);
         require(vector.size() > 1, "Missing vector edit");
         if (vector.contains("dx"))

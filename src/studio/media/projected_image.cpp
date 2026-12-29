@@ -94,4 +94,45 @@ Raster place_material(const spiderui::Image& source, const Homography& placement
         });
     return raster;
 }
+void align_film_page(DocumentData& data, const BaseInfo& page) {
+    // PNG pixels-per-metre tags round the original DPI. For matching RGB
+    // pages keep the pixels, layer coordinates and native resolution ratios.
+    const auto prior = data.base.dpi;
+    if (!data.dga && prior != page.dpi) {
+        for (auto& l : data.layers) {
+            if (l.common.resolution == prior)
+                l.common.resolution = page.dpi;
+            for (auto& p : l.planes) {
+                if (p.raster && p.common.resolution == prior && p.raster->resolution == prior) {
+                    p.common.resolution = page.dpi;
+                    p.raster->resolution = page.dpi;
+                }
+            }
+        }
+    }
+    data.base = page;
+}
+DocumentData fit_film(const spiderui::Picture& image, const BaseInfo& page, const std::string& name,
+                      NativePreferenceEncoding encoding) {
+    if (!image || !image->width || !image->height)
+        throw std::invalid_argument("film.invalidDrop");
+    auto out = make_document(page.width(), page.height(), 32, page.dpi);
+    out.base = page;
+    auto& layer = out.layers.front();
+    try {
+        auto encoded = encode_native_preference_text(name, encoding);
+        if (!encoded.empty() && encoded.size() <= 255)
+            layer.common.name = std::move(encoded);
+    } catch (const std::exception&) {
+        // The CLIP cel name remains Unicode even on a legacy code page.
+    }
+    const auto scale = std::min({1., double(page.width()) / image->width, double(page.height()) / image->height});
+    const double w = image->width * scale, h = image->height * scale;
+    auto place = Homography::translate(std::floor((page.width() - w) * .5), std::floor((page.height() - h) * .5)) *
+                 Homography::scale(w, h);
+    auto& plane = layer.planes.front();
+    plane.raster = place_material(*image, place, *plane.raster);
+    plane.pixels_changed = true;
+    return out;
+}
 }  // namespace retas::studio::media

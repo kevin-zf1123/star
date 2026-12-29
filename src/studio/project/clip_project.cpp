@@ -6,6 +6,7 @@
 #include "../media/clip_source.hpp"
 #include "package.hpp"
 #include "cut_io.hpp"
+#include "track_folders.hpp"
 #include "plugin_objects.hpp"
 #include "../../canvas/raster/native_storage.hpp"
 #include <algorithm>
@@ -134,6 +135,16 @@ std::optional<Project> Project::open_clip(const fs::path& input, const OpenOptio
     out.clip_bytes_ = std::move(original);
     out.source_ = input;
     out.cut_name_ = utf8(input.stem());
+    if (out.sheet()) {
+        auto tasks = input;
+        tasks.replace_extension(".ats.json");
+        try {
+            if (fs::is_regular_file(fs::symlink_status(tasks)))
+                out.attach_production(tasks);
+        } catch (const std::exception& e) {
+            out.production_notice_ = e.what();
+        }
+    }
     return out;
 }
 
@@ -155,7 +166,7 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
         throw std::invalid_argument("clip.exists");
     if (working &&
         (media_.incomplete() || std::ranges::any_of(media_.all_tracks(), [](const auto& t) { return !t.timeline; }) ||
-         production_ || !sheet_images_.empty() || std::ranges::any_of(pages_, [](const Page& p) {
+         (production_ && !original) || !sheet_images_.empty() || std::ranges::any_of(pages_, [](const Page& p) {
              return p.score->sound_binding() || !p.score->data().sound_reference.empty();
          })))
         throw std::invalid_argument("clip.externalMedia");
@@ -190,7 +201,8 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
     return std::async(std::launch::async, [result = std::move(result), before = std::move(before),
                                            book = std::move(book), references = media_, layout = clip_layout_,
                                            source_file = clip_bytes_, member = member_package_, original,
-                                           replace_current, code = encoding()]() mutable {
+                                           replace_current, code = encoding(), ats = production_,
+                                           prior_ats = published_production_, tasks = production_path_]() mutable {
         std::shared_ptr<const Bytes> output;
         if (!result.working)
             media::bake_clip(book, code);
@@ -224,7 +236,9 @@ std::future<CutDelivery> Project::publish_clip(const fs::path& file, ScoreBank b
         }
         if (replace_current)
             (void)media::clip_detail::Chunks{*output};
-        if (member && member->contains(result.project_file))
+        if (result.working && original && prior_ats && ats)
+            track_folders::publish_clip_and_tasks(result, before, output, tasks, *prior_ats, *ats, member);
+        else if (member && member->contains(result.project_file))
             member->put_matching(result.project_file, *output, before.get());
         else
             storage_detail::write_matching(result.project_file, *output, before.get());
@@ -239,6 +253,12 @@ void Project::finish_clip(CutDelivery result) {
     for (const auto& film : result.saved)
         (void)drawing(film.key.id);
     accept_timelines(result.timelines, {});
+    if (result.saved_production) {
+        production_ = std::move(result.saved_production);
+        published_production_.reset();
+        production_path_ = std::move(result.saved_production_path);
+        production_notice_.clear();
+    }
     media_.finish(std::move(result.media));
     for (auto& saved : result.saved) {
         auto& film = *std::ranges::find(drawings_, saved.key.id, &Drawing::id);
@@ -271,6 +291,7 @@ void Project::finish_clip(CutDelivery result) {
     original_sheet_.clear();
     imported_from_.clear();
     catalogs_.clear();
+    track_folders_.clear();
     native_root_.reset();
     package_.reset();
     if (member_package_ && !member_package_->contains(source_))

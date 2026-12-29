@@ -88,6 +88,67 @@ ImportedAnimation book() {
     movie.timelines.push_back({"替换", 30, 0, 2, 0, {{"2", "2", "1", "1", "1", "1", "2", "2"}}});
     return movie;
 }
+void named_track_folders(const fs::path& root) {
+    constexpr auto bank = ScoreBank::Derived;
+    const auto file = root / "named-tracks.clip";
+    auto movie = book();
+    auto& tree = movie.timelines.front().stage;
+    StageNode lane;
+    lane.title = "A";
+    auto id = tree.add(lane);
+    tree.group(std::array{id}, "LO");
+    StageNode folder;
+    folder.kind = StageKind::Folder;
+    folder.title = "作监";
+    tree.add(folder);
+    movie.timelines.back().stage = tree;
+    write_file_atomic(file, media::encode_clip(movie, {65001}));
+    auto p = Project::open(file);
+    const auto previous = p.resolve(bank, 0, 0);
+    const auto parent = p.stage().track(bank, 0)->parent;
+    const auto title = std::string("背景 42");
+    require(previous && parent && p.rename_track(bank, 0, title) && p.resolve(bank, 0, 0) == previous,
+            "editing a CLIP track title broke its exposure");
+    require(p.replay_timing(false) && p.track_title(bank, 0) == "A" && p.replay_timing(true) &&
+                p.track_title(bank, 0) == title,
+            "CLIP folder rename lost its history");
+    auto row = p.add_track(bank, "影指定", parent);
+    require(row == 1 && p.stage().track(bank, row)->parent == parent && !p.resolve(bank, row, 0),
+            "new CLIP track landed outside its group");
+    p.select_timeline(1);
+    require(p.timeline_tracks() == 2 && p.track_title(bank, row) == "影指定" && !p.resolve(bank, row, 0) &&
+                p.track_title(bank, 0) == title && p.resolve(bank, 0, 0),
+            "switching timelines detached a shared CLIP animation folder");
+    require(p.replay_timing(false) && p.timeline_tracks() == 1 && p.replay_timing(true) && p.timeline_tracks() == 2,
+            "undoing the shared CLIP track from another page split the timelines");
+    const auto other = std::ranges::find(p.stage().nodes, "作监", &StageNode::title);
+    require(other != p.stage().nodes.end(), "second CLIP group missing");
+    const auto group_id = other->id;
+    refused([&] { p.add_track(bank, "影指定", parent); }, "duplicate name accepted in the same CLIP group");
+    auto duplicate = p.add_track(bank, "影指定", group_id);
+    require(p.track_title(bank, duplicate) == "影指定" && p.film_track(bank, duplicate) != p.film_track(bank, row),
+            "two CLIP groups shared an internal film binding");
+    p.finish_cut(p.publish_clip(file, bank, true).get());
+    auto reopened = Project::open(file);
+    auto track = [&](const Project& project, std::string_view name) -> std::size_t {
+        for (const auto& item : project.stage().nodes)
+            if (item.kind == StageKind::Artwork && item.title == name && item.parent &&
+                project.stage().find(item.parent)->title == "LO")
+                return item.row;
+        throw std::runtime_error("CLIP lost the animation folder " + std::string(name));
+    };
+    auto old = track(reopened, title);
+    auto fresh = track(reopened, "影指定");
+    require(std::ranges::count(reopened.stage().nodes, "影指定", &StageNode::title) == 2,
+            "a CLIP folder title was replaced with an internal alias");
+    require(old != fresh && reopened.resolve(bank, old, 0) && !reopened.resolve(bank, fresh, 0),
+            "native CLIP round trip changed the original exposure or populated a new track");
+    reopened.add_drawing(bank, fresh, 0, "1", true);
+    reopened.finish_cut(reopened.publish_clip(file, bank, true).get());
+    auto written = Project::open(file);
+    require(written.resolve(bank, track(written, "影指定"), 0).has_value() && written.timeline_count() == 2,
+            "adding the first cel to a named CLIP track lost the folder or the other timeline");
+}
 void cropped_camera_samples() {
     constexpr int w = 543, h = 260, ow = 177, oh = 105;
     std::vector<PreviewPixel> source(w * h);
@@ -2224,6 +2285,7 @@ int main(int argc, char** argv) {
         const auto root = argc > 1 ? fs::path(argv[1]) : tmp.path;
         retas::studio::encode(root);
         retas::studio::add_native_timelines(root);
+        retas::studio::named_track_folders(root);
         retas::studio::cropped_camera_samples();
         retas::studio::camera_animation(root);
         retas::studio::layered_artwork(root);

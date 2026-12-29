@@ -158,6 +158,13 @@ void App::pick_range(bool first, std::size_t f) {
     rebuild = true;
 }
 void App::timeline_action(std::string_view action, std::size_t row, std::size_t f) {
+    if (action == "addTrack" || action == "renameTrack") {
+        if (action == "addTrack")
+            edit_track_name();
+        else
+            edit_track_name(MotionTrack{bank, row});
+        return;
+    }
     if (!timing_edit && (action == "new" || action == "assign" || action == "blank" || action == "draft" ||
                          action == "draft.remove" || action == "draft.show" || action == "quickDraft")) {
         message(tr("timeline.editHint"));
@@ -292,6 +299,8 @@ void App::timeline_menu(Id view, Id owner, const ui::Event& e, std::size_t row, 
         {tr("timing.assign") + number, "assign", "", can_assign_film(row)},
         {tr("timing.blank") + number, "blank", "", timing_edit && !motion && !project.track_locked(bank, row)},
         cancel_exposure_item(bank, row, f, true),
+        {tr("track.add"), "addTrack", "", can_edit_track()},
+        {tr("track.rename"), "renameTrack", "", can_edit_track(MotionTrack{bank, row})},
         {tr("timing.draft"), "draft", "", timing_edit && !motion && !project.sheet_locked()},
         {tr("timing.lockTrack"), "lock", "", !motion && !project.sheet_locked(), project.track_locked(bank, row)},
         {tr("timing.lockSheet"), "board", "", !motion, project.sheet_locked()},
@@ -1084,7 +1093,7 @@ void App::time_grid(Box b) {
                 name = draft ? draft->name : decode_native_preference_text(tracks[row].name, project.encoding());
             } catch (const std::exception&) {
             }
-            if (project.clip_file() && !stage.title.empty())
+            if (!stage.title.empty())
                 name = stage.title;
             const bool shown = track_eye(stage);
             glyph(row_head, {r.x, r.y, 18, r.h}, shown ? Glyph::Eye : Glyph::EyeOff, shown ? c.ink : c.secondary, 14);
@@ -2339,7 +2348,9 @@ void App::timeline(Box b) {
     const bool media = row_width >= 342;
     const float settings = b.w - (more ? 57 : 30);
     const bool track_controls = row_width >= 144;
-    const float button_left = media ? b.w - 116 : add ? b.w - 87 : settings;
+    const bool add_track = row_width >= 233;
+    const float add_track_left = media ? b.w - 145 : add ? b.w - 116 : settings - 29;
+    const float button_left = add_track ? add_track_left : settings;
     const bool stage_button = row_width >= 460;
     const float left_limit = button_left - (track_controls ? 29.f : 0.f) - (stage_button ? 30.f : 0.f);
     const auto navigation = footage.empty() ? 169 : 169 + 84;
@@ -2347,7 +2358,10 @@ void App::timeline(Box b) {
     const float scope_left = short_controls ? std::max(33.f, left_limit - short_width - 4) : left_limit;
     const bool direct_preview = short_controls && scope_left >= 65;
     const bool direct_background = direct_preview && scope_left >= 169 && !footage.empty();
-    const float available = inline_controls ? b.w - 496 : scope_left - (direct_background ? 84 : direct_preview ? 32 : 3);
+    const float available = inline_controls ? b.w - 525
+                                            : scope_left - (direct_background ? 84
+                                                            : direct_preview  ? 32
+                                                                              : 3);
     // The same fixed-width switch is used in horizontal and vertical strips.
     const float mode_width = available >= 117 ? 84.f : available >= 80 ? std::min(55.f, available - 33) : 0.f;
     const float header_end = available - mode_width;
@@ -2436,6 +2450,10 @@ void App::timeline(Box b) {
             project.sheet_locked(), !motion, 16);
     if (stage_button)
         stage_control(PanelScroll, {left_limit, 0, 28, 29});
+    if (add_track)
+        icon(
+            TimelineAddTrack, PanelScroll, {add_track_left, 0, 26, 29}, Glyph::AddTrack, tr("track.add"),
+            [this] { edit_track_name(); }, false, can_edit_track(), 17);
     if (media)
         icon(
             20701, PanelScroll, {b.w - 116, 0, 26, 29}, Glyph::Movie, tr("media.title"), [this] { open_media(); },
@@ -2453,7 +2471,7 @@ void App::timeline(Box b) {
     if (direct_background)
         timeline_background_button(PanelScroll, {scope_left - 82, 1, 48, 27});
     if (inline_controls)
-        track_display(PanelScroll, {b.w - 345, 1, 164, 27});
+        track_display(PanelScroll, {b.w - 374, 1, 164, 27});
     else if (stacked)
         track_display(PanelScroll, {5, 32, b.w - 10, 26});
     else if (second_row && !separate)
@@ -2485,7 +2503,7 @@ void App::timeline(Box b) {
                                    : Box{x, b.h - 17, 55, 13};
     paper_controls(row, full_paper_row);
     if (inline_controls)
-        timeline_controls(view, PanelScroll, {b.w - 490, 1, 139, 27});
+        timeline_controls(view, PanelScroll, {b.w - 519, 1, 139, 27});
     else if (short_controls)
         timeline_controls(view, PanelScroll, {scope_left, 1, short_width, 27});
     else

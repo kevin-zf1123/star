@@ -29,6 +29,18 @@ The [film panel](../../src/studio/app/film.cpp) can group drawings by timeline f
 
 STAR stores cumulative drawing time in project metadata as `workTimeMs`. For `CUT.sxf` the companion file is `CUT.sxf.retas.msgpack`. A directory without a sheet uses `retas-studio.msgpack`. A ZIP or STAR project includes the metadata in its package. Reopening restores the counter. Saving time leaves native exposure cells unchanged.
 
+## Add and rename tracks
+
+Choose **Add track** in the film panel, exposure sheet or timeline. Enter a folder name and press Return. The new track starts empty. In a grouped CLIP file, adding a track from a group tab places the animation folder in that group.
+
+Double-click the track name in the film panel or the column heading on the exposure sheet. On the timeline, right-click the track and choose **Rename track**. If the name is unavailable, STAR keeps the dialog open and selects the text so you can replace it. Use a name that the project encoding and the target file system can store. Avoid reserved Windows names, path separators and trailing spaces or periods.
+
+Saving a native cut updates the paired SXF columns and their drawing folders. STAR preserves the filenames, registration order, exposures and other files inside a renamed folder. The same applies to ZIP and STAR packages. A CLIP file stores the name on its animation folder. If another program creates a conflicting destination before you save, STAR leaves it intact.
+
+The film panel starts at the bottom of the CLIP layer stack. Use the order button to reverse the group tabs and track rows in that panel. The **Other** tab stays last. The order is saved with the workspace and leaves the drawings within each row, timing and layer stacking unchanged.
+
+When the project has a matching ATS, saving also updates its track names and appends empty tracks. Existing people, task IDs, assignments and completion flags stay attached. STAR checks the project identity and track layout before applying the changes to the latest task data. If another editor changed the structure, resolve the conflict before saving. ATS v1 supports up to 32 tracks.
+
 ## Create a cut with a sheet
 
 From the checkout, use an empty working directory and a built `build/core/paintman_process`. The commands below and in the related pages assume the program is on `PATH`. The nine hex strings label the nine category records in the [cut metadata](cut-metadata.md).

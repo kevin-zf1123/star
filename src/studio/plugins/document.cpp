@@ -3,6 +3,10 @@
 #include "../media/spider.hpp"
 #include "../media/spider_plugins.hpp"
 #include "retas/selection.hpp"
+#include "retas/layer_plane.hpp"
+#include "retas/layer_move.hpp"
+#include "retas/clipboard.hpp"
+#include "../../tools/layer_actions.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -130,7 +134,8 @@ void object_edit(DocumentData& data, const Json& op, const PluginCaller& caller,
     slot = std::move(obj);
 }
 void layer_edit(DocumentData& data, const Json& op, NativePreferenceEncoding encoding) {
-    fields(op, {"op", "id", "name", "opacity", "visible"});
+    fields(op, {"op", "id", "name", "opacity", "visible", "blend", "alphaLocked", "reference", "draft", "clipped",
+                "monochrome", "tint", "label", "opacityMode", "offset", "translate"});
     auto id = number(op.at("id"));
     auto it = std::ranges::find_if(data.layers, [&](auto& l) { return l.common.runtime_identity == id; });
     current(it != data.layers.end());
@@ -143,25 +148,127 @@ void layer_edit(DocumentData& data, const Json& op, NativePreferenceEncoding enc
     }
     if (op.contains("opacity"))
         it->common.opacity = int(number(op.at("opacity"), 100));
+    if (op.contains("opacityMode"))
+        it->common.opacity_mode = int(number(op.at("opacityMode"), 2, 1));
+    auto& look = it->appearance;
+    if (op.contains("blend")) {
+        auto b = number(op.at("blend"), 36);
+        require(b <= 26 || b == 36, "Invalid blending mode");
+        look.blend = uint8_t(b);
+    }
+    if (op.contains("alphaLocked")) {
+        require(it->current_plane >= 0 && size_t(it->current_plane) < it->planes.size() &&
+                    it->planes.at(it->current_plane).raster && it->planes.at(it->current_plane).raster->can_edit(),
+                "Alpha locking requires a raster", RETAS_DENIED);
+        look.lock_alpha = boolean(op.at("alphaLocked"));
+    }
+    if (op.contains("reference"))
+        look.reference = boolean(op.at("reference"));
+    if (op.contains("draft"))
+        look.draft = boolean(op.at("draft"));
+    if (op.contains("clipped"))
+        look.clipped = boolean(op.at("clipped"));
+    if (op.contains("monochrome"))
+        look.monochrome = boolean(op.at("monochrome"));
+    if (op.contains("tint"))
+        look.tint = uint32_t(number(op.at("tint"), 0xffffff));
+    if (op.contains("label")) {
+        if (op.at("label").is_null())
+            look.label.reset();
+        else
+            look.label = uint32_t(number(op.at("label"), 0xffffff));
+    }
+    if (op.contains("offset") || op.contains("translate")) {
+        const bool move = op.contains("translate");
+        require(!move || !op.contains("offset"), "Specify an origin or a movement");
+        const auto& offset = op.at(move ? "translate" : "offset");
+        require(offset.is_array() && offset.size() == 2 && offset[0].is_number_integer() &&
+                    offset[1].is_number_integer(),
+                "Expected an integer [x,y]");
+        const auto x = int(real(offset[0], -1000000, 1000000));
+        const auto y = int(real(offset[1], -1000000, 1000000));
+        require(!it->provider_object && it->appearance.visible() && layer_move_eligible(*it) &&
+                    std::ranges::none_of(it->planes, [](auto& plane) { return plane.opaque || plane.common.flags[0]; }),
+                "Layer cannot be moved", RETAS_DENIED);
+        if (!move) {
+            require(int64_t(x) + it->common.width <= INT32_MAX && int64_t(y) + it->common.height <= INT32_MAX,
+                    "Layer extent is out of bounds");
+            it->common.x = x;
+            it->common.y = y;
+        } else if (x || y) {
+            // The native operation may grow the backing raster by whole tiles.
+            require(move_raster_layers(data, std::array{size_t(it - data.layers.begin())}, x, y),
+                    "Unsupported layer movement", STAR_UNSUPPORTED);
+        }
+    }
     if (op.contains("visible")) {
         it->common.flags[1] = boolean(op.at("visible"));
         it->visibility_modified = true;
     }
 }
-void effect_edit(DocumentData& data, const Json& op) {
-    fields(op, {"op", "name", "parameters"});
-    const auto name = string(op.at("name"), 128);
-    auto def = std::ranges::find(fx::catalog(), name, &fx::Definition::key);
-    require(def != fx::catalog().end(), "Unknown effect", STAR_UNSUPPORTED);
-    auto node = fx::make(def->op);
-    const auto& parameters = op.at("parameters");
-    require(parameters.is_array() && parameters.size() <= def->count, "Invalid effect parameters");
-    for (unsigned i = 0; i < parameters.size(); i++) {
-        const auto& field = def->fields.at(i);
-        fx::change(node, i, float(real(parameters.at(i), field.low, field.high)));
-    }
+void effect_edit(DocumentData& data, const Json& op, const Document& doc) {
+    auto action = op.value("action", "add");
     auto& stack = data.layers.at(data.current_layer).appearance.effects;
-    stack.nodes.emplace_back(std::move(node));
+    auto& nodes = stack.nodes;
+    if (action == "remove" || action == "move" || action == "duplicate") {
+        fields(op, {"op", "action", "index", "to"});
+        auto from = number(op.at("index"), nodes.size());
+        require(from < nodes.size(), "Unknown effect");
+        auto node = nodes.at(from);
+        if (action != "duplicate")
+            nodes.erase(nodes.begin() + from);
+        if (action != "remove")
+            nodes.insert(nodes.begin() + number(op.at("to"), nodes.size()), std::move(node));
+    } else {
+        fields(op, {"op", "action", "index", "name", "parameters", "enabled", "opacity", "stops", "mask", "maskEnabled",
+                    "maskInverted"});
+        require(action == "add" || action == "update", "Unknown effect action");
+        if (action == "add") {
+            const auto name = string(op.at("name"), 128);
+            auto def = std::ranges::find(fx::catalog(), name, &fx::Definition::key);
+            require(def != fx::catalog().end(), "Unknown effect", STAR_UNSUPPORTED);
+            auto at = op.contains("index") ? number(op.at("index"), nodes.size()) : nodes.size();
+            nodes.insert(nodes.begin() + at, fx::make(def->op));
+        }
+        auto& node = nodes.at(action == "add" && !op.contains("index") ? nodes.size() - 1 : number(op.at("index")));
+        auto& def = fx::describe(node.op);
+        if (op.contains("name"))
+            current(op.at("name") == def.key);
+        if (op.contains("parameters")) {
+            auto& pars = op.at("parameters");
+            require(pars.is_array() && pars.size() <= def.count, "Invalid effect parameters");
+            for (unsigned i = 0; i < pars.size(); ++i) {
+                auto& field = def.fields.at(i);
+                if (!pars.at(i).is_null())
+                    fx::change(node, i, float(real(pars.at(i), field.low, field.high)));
+            }
+        }
+        if (op.contains("enabled"))
+            node.enabled = boolean(op.at("enabled"));
+        if (op.contains("opacity"))
+            node.opacity = float(real(op.at("opacity"), 0, 1));
+        if (op.contains("stops")) {
+            auto& stops = op.at("stops");
+            require(stops.is_array() && stops.size() <= 256, "Invalid effect stops");
+            node.stops.clear();
+            for (auto& stop : stops) {
+                require(stop.is_array() && stop.size() == 2, "Invalid stop");
+                node.stops.push_back({float(real(stop.at(0), 0, 1)), uint32_t(number(stop.at(1), 0xffffff))});
+            }
+        }
+        if (op.contains("mask")) {
+            if (boolean(op.at("mask")))
+                create_filter_mask(node, doc);
+            else {
+                node.mask.reset();
+                node.mask_source.reset();
+            }
+        }
+        if (op.contains("maskEnabled"))
+            node.mask_enabled = boolean(op.at("maskEnabled"));
+        if (op.contains("maskInverted"))
+            node.mask_inverted = boolean(op.at("maskInverted"));
+    }
     fx::validate(stack);
 }
 std::string display(const Bytes& raw, NativePreferenceEncoding encoding) {
@@ -178,6 +285,11 @@ Json describe_layers(const DocumentData& data, NativePreferenceEncoding encoding
         for (auto& p : l.planes)
             planes.push_back({{"id", p.common.runtime_identity},
                               {"family", p.family},
+                              {"color", p.common.color},
+                              {"opacity", p.common.opacity},
+                              {"opacityMode", p.common.opacity_mode},
+                              {"label", p.label ? Json(*p.label) : Json(nullptr)},
+                              {"selected", bool(p.common.flags[2])},
                               {"visible", bool(p.common.flags[1])},
                               {"locked", locked(p)},
                               {"name", display(p.common.name, encoding)},
@@ -186,6 +298,23 @@ Json describe_layers(const DocumentData& data, NativePreferenceEncoding encoding
                               {"height", p.common.height},
                               {"depth", p.common.depth}});
         Json item = {{"id", l.common.runtime_identity},
+                     {"family", l.family},
+                     {"selected", bool(l.common.flags[2])},
+                     {"opacityMode", l.common.opacity_mode},
+                     {"offset", {l.common.x, l.common.y}},
+                     {"clipped", l.appearance.clipped},
+                     {"monochrome", l.appearance.monochrome},
+                     {"tint", l.appearance.tint},
+                     {"label", l.appearance.label ? Json(*l.appearance.label) : Json(nullptr)},
+                     {"maskInverted", l.appearance.mask_inverted},
+                     {"tone",
+                      {{"enabled", l.appearance.tone.enabled},
+                       {"shape", unsigned(l.appearance.tone.shape)},
+                       {"source", unsigned(l.appearance.tone.source)},
+                       {"density", l.appearance.tone.density},
+                       {"frequency", l.appearance.tone.frequency},
+                       {"degrees", l.appearance.tone.degrees},
+                       {"offset", l.appearance.tone.offset}}},
                      {"name", display(l.common.name, encoding)},
                      {"visible", bool(l.common.flags[1])},
                      {"opacity", l.common.opacity},
@@ -226,6 +355,22 @@ Json Session::State::target(const Project& p, DrawingId id) const {
 star::Result Session::State::document(View& v, const PluginCaller& c, const std::string& method, const Json& a,
                                       const std::vector<uint8_t>& bytes) {
     auto& p = v.project;
+    if (method == "tools.describe")
+        return result(describe_tool(a));
+    if (method == "tools.list" || method == "filters.list") {
+        fields(a, {"session"});
+        return result(method == "tools.list" ? native_tools() : native_filters());
+    }
+    if (method == "document.clipboardInfo") {
+        fields(a, {"session"});
+        auto it = clipboards.find({c.origin, c.activation});
+        if (it == clipboards.end() || !it->second || !it->second->layers)
+            return result({{"available", false}});
+        auto rect = it->second->capture_frame;
+        return result({{"available", true},
+                       {"layers", it->second->layers->size()},
+                       {"bounds", {rect.x, rect.y, rect.width, rect.height}}});
+    }
     if (method == "document.capture") {
         fields(a, {"session", "timeline", "revision", "sources"});
         require(p.sheet(), "No timing sheet", STAR_UNSUPPORTED);
@@ -279,8 +424,36 @@ star::Result Session::State::document(View& v, const PluginCaller& c, const std:
     }
     current(a.at("target") == target(p, p.active_id()));
     const auto& layer = data.layers.at(data.current_layer);
+    if (method == "document.families") {
+        fields(a, {"session", "target"});
+        return result({{"layers", layer_types(d)},
+                       {"planes", new_plane_families(layer)},
+                       {"convertLayers", convert_layer_families(data)},
+                       {"convertPlanes", convert_plane_families(layer)}});
+    }
+    if (method == "document.content") {
+        fields(a, {"session", "target"});
+        require(plane, "No active plane", STAR_UNSUPPORTED);
+        return result(plane_content(p, d));
+    }
+    if (method == "document.guides") {
+        fields(a, {"session", "target"});
+        return result(guide_state(d));
+    }
     if (method == "document.vectors")
         return result(vector_paths(data, a));
+    if (method == "document.selectionMask") {
+        fields(a, {"session", "target", "x", "y", "width", "height"});
+        auto area = region(a, data.base.width(), data.base.height(), 0);
+        const auto size = size_t(area.width) * area.height;
+        require(size <= STAR_DATA_LIMIT, "Selection mask too large", STAR_LIMIT);
+        std::vector<uint8_t> mask(size);
+        for (int y = 0; y < area.height; ++y)
+            for (int x = 0; x < area.width; ++x)
+                mask[size_t(y) * area.width + x] = d.region_selection.coverage_document(area.x + x, area.y + y);
+        return result({{"format", "mask8"}, {"stride", area.width}, {"width", area.width}, {"height", area.height}},
+                      std::move(mask));
+    }
     if (method == "document.read") {
         fields(a, {"session", "target", "x", "y", "width", "height", "surface"});
         std::vector<uint8_t> out;
@@ -309,10 +482,40 @@ star::Result Session::State::document(View& v, const PluginCaller& c, const std:
     }
     writable(v);
     require(p.editable() && settled(d), "Drawing unavailable", RETAS_DENIED);
-    if (method == "document.layer") {
+    if (method == "document.setContent" || method == "document.transform") {
+        require(editable && !data.unrestored_external_content, "Protected plane", RETAS_DENIED);
+        if (method == "document.transform")
+            transform_art(d, a);
+        else
+            set_content(p, d, a);
+    } else if (method == "document.plane")
+        edit_plane(p, d, a);
+    else if (method == "document.group")
+        edit_group(d, a);
+    else if (method == "document.protect")
+        protect_art(d, a);
+    else if (method == "document.guide")
+        guide_edit(d, a);
+    else if (method == "document.canvas") {
+        require(editable && !data.unrestored_external_content, "Drawing unavailable", RETAS_DENIED);
+        require(!p.clip_file() || p.drawings().size() == 1, "Resize all CLIP frames together", STAR_CONFLICT);
+        edit_canvas(d, a);
+    } else if (method == "document.clipboard") {
+        require(editable || a.at("op") == "copy", "Locked target", RETAS_DENIED);
+        clipboard(d, c, a);
+    } else if (method == "document.gesture" || method == "document.erase" || method == "document.fill" ||
+               method == "document.filter") {
+        require(editable && !layer.provider_object && !layer.appearance.lock_alpha && layer.appearance.visible() &&
+                    layer.common.flags[1] && plane->common.flags[1],
+                "Locked or hidden target", RETAS_DENIED);
+        if (method == "document.filter")
+            filter(d, a);
+        else
+            paint(p, method, a);
+    } else if (method == "document.layer") {
         edit_layer_list(p, d, a);
     } else if (method == "document.selection") {
-        select_region(d, a);
+        select_region(d, a, bytes);
     } else if (method == "document.vector") {
         require(editable, "Locked target", RETAS_DENIED);
         edit_vector(d, a);
@@ -381,7 +584,7 @@ star::Result Session::State::document(View& v, const PluginCaller& c, const std:
                 replace_pixels(draft, b, bytes, number(op.at("offset"), bytes.size()));
             } else if (kind == "effect") {
                 grant(c, STAR_FILTERS);
-                effect_edit(draft, op);
+                effect_edit(draft, op, d);
             } else if (kind == "object") {
                 require(p.supports_plugin_objects(), "Object persistence requires a compatible Spider drawing",
                         STAR_UNSUPPORTED);

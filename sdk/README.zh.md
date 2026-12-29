@@ -1,6 +1,6 @@
 # STAR 桌面 SDK
 
-[English](README.md) · [方法和数据格式](operations.zh.md) · [扩展接口](providers.zh.md) · [设置与打包](settings.zh.md) · [远程画卡](remote.zh.md) · [C ABI](include/retas/star.h) · [C++ 包装](include/retas/star.hpp) · [Python 客户端](python/star_sdk.py)
+[English](README.md) · [镜头编辑接口](editing.zh.md) · [方法和数据格式](operations.zh.md) · [扩展接口](providers.zh.md) · [设置与打包](settings.zh.md) · [远程画卡](remote.zh.md) · [C ABI](include/retas/star.h) · [C++ 包装](include/retas/star.hpp) · [Python 客户端](python/star_sdk.py)
 
 可在 **插件管理器** 中安装 ZIP，或选择包含原生动态库和 UTF-8 清单的目录。macOS 默认使用运行中的应用包同级的 `plugins/`，个人偏好保存在用户的 STAR 配置中。用户启动监听器后，其他应用也可以在本机调用 STAR。两条路径都操作当前聚焦的镜头。无界面程序 `star_sdk_host` 可以打开一个镜头执行自动化操作。
 
@@ -79,7 +79,7 @@ unset STAR_SDK_TOKEN
 
 连接桌面编辑器时，用相同的 `--sdk-port` 和 `--sdk-grants` 启动 `STAR`，打开需要的工程。监听器只绑定 127.0.0.1。持有令牌的人共享已配置的权限。客户端名用于区分回执和回传来源。每次通过环境变量提供新的 32 到 4096 字节密钥。STAR 在启动子进程前将它从环境中移除。不传端口时监听器关闭。
 
-单次检查可以通过管道每行传一条请求。这个宿主会填入省略的会话字段。二进制响应在标准输出中只报告字节数。要取得数据请使用原生 ABI。
+单次检查可以通过管道每行传一条请求。这个宿主会填入省略的会话字段。二进制响应在标准输出中只报告字节数。要取得字节内容，可使用原生 ABI 或通过本地监听器调用 `Client.packet`。
 
 ```sh
 printf '%s\n' '{"method":"timeline.get","params":{"bank":"derived","track":0,"first":0,"count":6}}' |

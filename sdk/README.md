@@ -1,6 +1,6 @@
 # STAR desktop SDK
 
-[中文](README.zh.md) · [Methods and payloads](operations.md) · [Providers](providers.md) · [Settings and packages](settings.md) · [Remote tasks](remote.md) · [C ABI](include/retas/star.h) · [C++ wrapper](include/retas/star.hpp) · [Python client](python/star_sdk.py)
+[中文](README.zh.md) · [Editing a cut](editing.md) · [Methods and payloads](operations.md) · [Providers](providers.md) · [Settings and packages](settings.md) · [Remote tasks](remote.md) · [C ABI](include/retas/star.h) · [C++ wrapper](include/retas/star.hpp) · [Python client](python/star_sdk.py)
 
 Install a ZIP in **Plugin Manager** or select a directory containing a native library and its UTF-8 manifest. On macOS the default `plugins/` directory is beside the running app bundle. Personal preferences stay in the user's STAR profile. STAR also accepts local calls from a separate application when the user starts a listener. Both paths operate on the same focused cut. The headless program `star_sdk_host` opens one cut for automation.
 
@@ -79,7 +79,7 @@ unset STAR_SDK_TOKEN
 
 For a running editor, start `STAR` with the same `--sdk-port` and `--sdk-grants` options and open the desired project. The listener binds only 127.0.0.1. Every holder of the token has the configured authority. Client names separate receipts and echoes. Use a fresh secret of 32 to 4096 bytes, supplied through the environment. STAR removes it from the environment before starting helpers. Omit the port to keep the listener off.
 
-For a one-shot check, pipe one request per line. This host fills in the session when omitted. A binary response reports its byte count on standard output. Use the native ABI to consume the data.
+For a one-shot check, pipe one request per line. This host fills in the session when omitted. A binary response reports its byte count on standard output. Read the bytes through the native ABI or the local listener with `Client.packet`.
 
 ```sh
 printf '%s\n' '{"method":"timeline.get","params":{"bank":"derived","track":0,"first":0,"count":6}}' |

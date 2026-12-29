@@ -123,6 +123,17 @@ std::string exposure_marker(const ScoreCell& cell, NativePreferenceEncoding enc)
     }
     return "?";
 }
+void App::select_field_text(Id id) {
+    auto& s = scene();
+    s.focus(id);
+    if (s.focused() != id || s.get(id).kind != Kind::TextField)
+        return;
+    ui::Event select{ui::Input::KeyDown, ui::Device::Keyboard};
+    select.key = ui::Key('A');
+    select.modifiers = ui::Control;
+    select.surface = s.surface_of(id);
+    s.dispatch(select);
+}
 void App::put(Widget widget) {
     if (building_properties && collect_property(widget))
         return;
@@ -196,6 +207,16 @@ void App::put(Widget widget) {
                                            ((e.type == ui::Input::Change && s.get(id).kind != Kind::TextField) ||
                                             (e.type == ui::Input::Action && s.get(id).kind == Kind::Button) ||
                                             (e.type == ui::Input::Up && s.get(id).kind == Kind::Canvas));
+                if (e.type == ui::Input::Blur && stepped_field && stepped_field->widget == id) {
+                    // Scene::clear blurs the old widget after removing it. This
+                    // is a relayout, not a request to commit or leave the field.
+                    if (!s.contains(id))
+                        return;
+                    stepped_field.reset();
+                }
+                if (e.type == ui::Input::KeyDown && (e.key == ui::Key::Up || e.key == ui::Key::Down) &&
+                    s.focused() == id && s.get(id).kind == Kind::TextField)
+                    stepped_field = SteppedField{id, view, local, s.modal(), project_serial, s.get(id).accessible_name};
                 if (fn)
                     fn(s, id, e);
                 if (property_edit)
@@ -738,6 +759,8 @@ void App::layout() {
     update_caption();
     auto& s = scene();
     const auto v = s.viewport();
+    if (stepped_field && stepped_field->widget != s.focused())
+        stepped_field.reset();
     if (point_path && !point_current())
         cancel_helpers();
     if (!polygon_pending() && !point_path)
@@ -1062,6 +1085,8 @@ void App::layout() {
         light_preferences(v);
     else if (alignment)
         alignment_dialog(v);
+    else if (xview.dialog && xview.track_name)
+        track_name_dialog(v);
     else if (xview.dialog && xview.cue)
         cue_dialog(v);
     else if (xview.dialog)
@@ -1147,5 +1172,17 @@ void App::layout() {
         color_chooser(v);
     if (image_chooser)
         image_chooser_panel();
+    // Panel-local IDs survive rebuilding and may map to a different scene ID
+    // when two copies of the same panel are open.
+    if (stepped_field) {
+        auto& field = *stepped_field;
+        auto id = field.panel ? panels.control(field.panel, field.local).value_or(0) : field.local;
+        if (!s.focused() && s.modal() == field.modal && field.project == project_serial && id && s.contains(id) &&
+            s.get(id).kind == Kind::TextField && s.get(id).enabled && s.get(id).accessible_name == field.name) {
+            field.widget = id;
+            s.focus(id);
+        } else
+            stepped_field.reset();
+    }
 }
 }  // namespace retas::studio

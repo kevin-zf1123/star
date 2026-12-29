@@ -381,7 +381,7 @@ void App::finish_points(bool close) {
     bool queued = false;
     try {
         if (q.tool == Tool::Polyline || q.tool == Tool::Curve) {
-            queue_figure(doc, q.tool, helper);
+            queue_figure(q.tool, helper);
             queued = bool(gesture);
         } else
             queued = process_helper(doc, q.tool);

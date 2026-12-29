@@ -1,10 +1,12 @@
 #include "cut_io.hpp"
+#include "light_archive.hpp"
 #include "retas/stylos_vector_layer.hpp"
 #include "retas/operations.hpp"
 #include "../../document/mask_relocation.hpp"
 #include "labels.hpp"
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace retas::studio {
 namespace {
@@ -92,6 +94,20 @@ struct Project::TimingChange final : ScoreAttachment {
     std::set<std::size_t> touched;
     std::vector<TimelineSpan> transfers;
     std::optional<std::pair<Binding, DrawingId>> assignment;
+    std::optional<std::pair<TimelineStage, TimelineStage>> tracks;
+    std::size_t page{};
+    std::map<std::size_t, std::pair<TimelineStage, TimelineStage>> other_tracks;
+    using Scores = std::map<std::size_t, ScoreDocument>;
+    Scores prepare_pages(const Project&, const Bytes&, const std::string&, bool append);
+    static void publish_pages(Project&, Scores, const std::shared_ptr<const TimingChange>&);
+    std::optional<std::pair<Production::TrackNames, Production::TrackNames>> work_tracks;
+    struct Folder {
+        ScoreBank bank;
+        fs::path before, after;
+    };
+    std::vector<Folder> folders;
+    std::size_t track_row{};
+    std::string prior_key, next_key;
     bool was_unlinked{};
 };
 bool Project::assign_number(const Binding& key, std::size_t f, DrawingId id) {
@@ -157,13 +173,300 @@ std::size_t Project::timeline_tracks() const {
     return sheet() ? sheet()->data().derived_layers.size() + drafts_.size() : 0;
 }
 bool Project::pending_relocations() const {
-    return !withdrawn_.empty() || std::ranges::any_of(drawings_, [](const auto& d) { return d.relocating; });
+    return (!root_.empty() && (!track_folders_.empty() || published_production_)) || !withdrawn_.empty() ||
+           std::ranges::any_of(drawings_, [](const auto& d) { return d.relocating; });
 }
 bool Project::track_locked(ScoreBank bank, std::size_t row) const {
     if (!sheet() || sheet_locked() || row >= timeline_tracks())
         return true;
     auto count = sheet()->data().derived_layers.size();
     return row < count ? sheet()->protection().locked(bank, row) : drafts_.at(row - count).locked;
+}
+std::string Project::track_title(ScoreBank bank, std::size_t row) const {
+    ensure(sheet() && row < timeline_tracks(), "xsheet.outside");
+    const auto& rows = layers(sheet()->data(), bank);
+    if (row >= rows.size())
+        return drafts_[row - rows.size()].name;
+    if (auto node = stage().track(bank, row); node && !node->title.empty())
+        return node->title;
+    const auto paired = bank == ScoreBank::Primary ? ScoreBank::Derived : ScoreBank::Primary;
+    if (auto node = stage().track(paired, row);
+        node && !node->title.empty() && layers(sheet()->data(), paired)[row].name == rows[row].name)
+        return node->title;
+    return decode_native_preference_text(rows[row].name, encoding());
+}
+namespace {
+void check_track_title(const std::string& title) {
+    ensure(title.size() <= 255 && title.find_first_not_of(" \t\r\n") != title.npos, "track.invalidName");
+    try {
+        cut_io::component(title);
+    } catch (const std::invalid_argument&) {
+        throw std::invalid_argument("track.invalidName");
+    }
+}
+Bytes track_storage_key(const Project& project, const std::string& title, std::optional<std::size_t> self = {}) {
+    const auto name = ascii_lower(title);
+    for (auto bank : {ScoreBank::Primary, ScoreBank::Derived}) {
+        const auto& rows = layers(project.sheet()->data(), bank);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i == self)
+                continue;
+            ensure(ascii_lower(project.track_title(bank, i)) != name &&
+                       ascii_lower(decode_native_preference_text(rows[i].name, project.encoding())) != name,
+                   "track.duplicate");
+        }
+        auto prior = self ? project.film_track(bank, *self).name : std::string{};
+        if (self && ascii_lower(prior) == name)
+            continue;
+        ensure(!project.catalog_folder({bank, title}), "track.duplicate");
+        for (const auto& d : project.drawings())
+            ensure(d.pinned || (d.bank && d.bank != bank) || ascii_lower(d.track) != name, "track.duplicate");
+    }
+    try {
+        auto bytes = encode_native_preference_text(title, project.encoding());
+        if (decode_native_preference_text(bytes, project.encoding()) == title)
+            return bytes;
+    } catch (const std::invalid_argument&) {
+    } catch (const std::runtime_error&) {
+    }
+    throw std::invalid_argument("track.encoding");
+}
+void check_track_folder(const Project& project, const fs::path& before, const fs::path& after) {
+    if (project.root().empty() || after.empty() || before == after)
+        return;
+    auto path = project.root() / after;
+    auto parent = fs::symlink_status(path.parent_path());
+    ensure(!fs::exists(parent) || fs::is_directory(parent), "timing.fileConflict");
+    auto entry = fs::symlink_status(path);
+    if (fs::exists(entry))
+        ensure(!before.empty() && fs::is_directory(entry) && fs::equivalent(project.root() / before, path),
+               "track.duplicate");
+}
+}  // namespace
+
+void Project::prepare_work_tracks(TimingChange& change, std::size_t row, const std::string& title) const {
+    if (!production_)
+        return;
+    ensure(production_->fits(sheet()->data(), encoding()), "work.stale");
+    auto prior = production_->track_names();
+    auto next = prior;
+    if (row == next.size())
+        next.push_back({title, title, {}});
+    else {
+        auto& lane = next.at(row);
+        const auto pos = lane.folder.find_last_of("/\\") + 1;
+        if (!lane.folder.empty() && (lane.folder.substr(pos) == lane.name || lane.folder.substr(pos) == lane.native))
+            lane.folder.replace(pos, std::string::npos, title);
+        lane.name = lane.native = title;
+    }
+    // Validate the ATS limit and template before recording a sheet edit.
+    (void)production_->with_tracks(prior, next);
+    change.work_tracks.emplace(std::move(prior), std::move(next));
+}
+// CLIP shares the animation folder tree across all timelines. Native pages
+// can have independent columns, but columns addressing the very same folder
+// still have to follow its rename. Stage all other pages before editing any.
+Project::TimingChange::Scores Project::TimingChange::prepare_pages(const Project& p, const Bytes& key,
+                                                                   const std::string& title, bool append) {
+    page = p.current_page_;
+    Scores prepared;
+    if (append && !p.clip_file())
+        return prepared;
+    const auto& columns = layers(p.sheet()->data(), bank);
+    for (std::size_t i = 0; i < p.pages_.size(); ++i) {
+        if (i == page)
+            continue;
+        const auto& other = p.pages_[i];
+        const auto& rows = layers(other.score->data(), bank);
+        const auto row = track_row;
+        if (!p.clip_file() && (row >= rows.size() || rows[row].name != columns[row].name))
+            continue;
+        ensure(append ? rows.size() == row : row < rows.size(), "timing.stale");
+        auto& score = prepared.emplace(i, *other.score).first->second;
+        ensure(!score.protection().sheet, "timing.lockedSheet");
+        auto& [before, updated] = other_tracks[i];
+        before = other.stage;
+        updated = before;
+        if (append) {
+            ensure(score.insert_layer(-1, key), "track.limit");
+            for (auto& item : updated.nodes)
+                if (item.kind == StageKind::Artwork && item.row >= row)
+                    ++item.row;
+            auto node = *tracks->second.track(bank, row);
+            if (updated.find(node.id))
+                node.id = 0;
+            updated.add(std::move(node));
+        } else {
+            for (auto which : {ScoreBank::Primary, ScoreBank::Derived})
+                ensure(!score.protection().locked(which, row), "timing.lockedTrack");
+            for (auto& item : updated.nodes)
+                if (item.kind == StageKind::Artwork && item.row == row)
+                    item.title = title;
+            if (!key.empty())
+                score.transact("Rename track", [&](ScoreData& data) {
+                    for (auto* lane : {&data.primary_layers[row], &data.derived_layers[row]})
+                        if (lane->name == rows[row].name)
+                            lane->name = key;
+                });
+        }
+        updated.validate();
+    }
+    return prepared;
+}
+void Project::TimingChange::publish_pages(Project& p, Scores prepared,
+                                          const std::shared_ptr<const TimingChange>& edit) {
+    for (auto& [page, score] : prepared) {
+        auto& prior = *p.pages_[page].score;
+        if (score.content_revision() == prior.content_revision())
+            score.record_track_name(edit);
+        else
+            score.attach_edit(edit, false);
+        prior = std::move(score);
+    }
+}
+std::size_t Project::add_track(ScoreBank bank, std::string title, StageId parent) {
+    ensure(sheet() && !sheet_locked(), "timing.lockedSheet");
+    check_track_title(title);
+    const auto row = sheet()->data().derived_layers.size();
+    ensure(row < score_max_layers, "track.limit");
+    auto cells = clip_file() ? 0u : std::size_t(sheet()->data().general.frame_count);
+    for (const auto& page : pages_) {
+        const auto& grid = page.score->data().general;
+        cells += std::size_t(grid.frame_count) * (grid.layer_count + int(clip_file()));
+    }
+    ensure(cells <= maximum_cells, "timing.invalidPage");
+    auto step = std::make_shared<TimingChange>();
+    step->bank = bank;
+    auto& next = step->tracks.emplace(stage(), stage()).second;
+    // Native columns precede draft lanes. Keep the latter attached to
+    // their own transforms when extending the sheet.
+    for (auto& n : next.nodes)
+        if (n.kind == StageKind::Artwork && n.row >= row)
+            ++n.row;
+    StageNode node;
+    node.bank = bank;
+    node.row = row;
+    node.parent = parent;
+    node.title = title;
+    if (clip_file() || parent || !next.nodes.empty())
+        next.add(std::move(node));
+    next.validate();
+    step->track_row = row;
+    if (!clip_file()) {
+        for (auto which : {ScoreBank::Primary, ScoreBank::Derived}) {
+            auto folder = cut_io::folder(which, title);
+            check_track_folder(*this, {}, folder);
+            step->folders.push_back({which, {}, folder});
+        }
+    }
+    Bytes key;
+    if (clip_file() && !production_) {
+        // CLIP permits A in more than one group. Keep an unambiguous
+        // internal binding while writing the requested folder title verbatim.
+        for (auto& item : stage().nodes)
+            if (item.kind == StageKind::Artwork && item.parent == parent)
+                ensure(ascii_lower(item.title) != ascii_lower(title), "track.duplicate");
+        const auto& rows = sheet()->data().derived_layers;
+        auto candidate = title;
+        auto used = [&](const std::string& name) {
+            return std::ranges::any_of(rows, [&](const ScoreLayer& entry) {
+                return ascii_lower(decode_native_preference_text(entry.name, encoding())) == ascii_lower(name);
+            });
+        };
+        for (auto n = row + 1; used(candidate); ++n)
+            candidate = "T" + std::to_string(n);
+        key = encode_native_preference_text(candidate, encoding());
+    } else
+        key = track_storage_key(*this, title);
+    prepare_work_tracks(*step, row, title);
+    auto pages = step->prepare_pages(*this, key, title, true);
+    ensure(sheet()->insert_layer(-1, std::move(key)), "track.limit");
+    sheet()->attach_edit(step, false);
+    TimingChange::publish_pages(*this, std::move(pages), step);
+    apply_timing(*step, true);
+    return row;
+}
+bool Project::rename_track(ScoreBank bank, std::size_t row, std::string title) {
+    ensure(sheet() && !sheet_locked(), "timing.lockedSheet");
+    ensure(!track_locked(bank, row), "timing.lockedTrack");
+    check_track_title(title);
+    if (track_title(bank, row) == title)
+        return false;
+    auto step = std::make_shared<TimingChange>();
+    step->bank = bank;
+    step->touched.insert(row);
+    const auto count = sheet()->data().derived_layers.size();
+    if (row >= count) {
+        ensure(title.size() <= 255 && std::ranges::find(drafts_, title, &DraftLane::name) == drafts_.end(),
+               "timing.draftName");
+        step->after = drafts_;
+        step->after.at(row - count).name = std::move(title);
+        step->before = drafts_;
+        sheet()->record_track_name(step);
+        apply_timing(*step, true);
+        return true;
+    }
+    // CLIP owns its animation folders. Native cuts use paired SXF columns
+    // and one real directory for each film bank.
+    auto& next = step->tracks.emplace(stage(), stage()).second;
+    const auto paired = bank == ScoreBank::Primary ? ScoreBank::Derived : ScoreBank::Primary;
+    const bool same = layers(sheet()->data(), paired)[row].name == layers(sheet()->data(), bank)[row].name;
+    if (same)
+        ensure(!track_locked(paired, row), "timing.lockedTrack");
+    prepare_work_tracks(*step, row, title);
+    bool renamed = false;
+    for (auto& node : next.nodes)
+        if (node.kind == StageKind::Artwork && node.row == row && (node.bank == bank || same)) {
+            node.title = title;
+            renamed = true;
+        }
+    if (!renamed && clip_file()) {
+        StageNode node;
+        node.bank = bank;
+        node.row = row;
+        node.title = title;
+        next.add(std::move(node));
+    }
+    next.validate();
+    step->track_row = row;
+    if (clip_file() && !production_) {
+        for (const auto& item : next.nodes)
+            if (item.kind == StageKind::Artwork && item.row != row && ascii_lower(item.title) == ascii_lower(title)) {
+                const auto* target = next.track(bank, row);
+                if (!target)
+                    target = next.track(paired, row);
+                ensure(target && item.parent != target->parent, "track.duplicate");
+            }
+        auto pages = step->prepare_pages(*this, {}, title, false);
+        sheet()->record_track_name(step);
+        TimingChange::publish_pages(*this, std::move(pages), step);
+    } else {
+        auto key = track_storage_key(*this, title, row);
+        step->prior_key = decode_native_preference_text(layers(sheet()->data(), bank)[row].name, encoding());
+        step->next_key = title;
+        for (auto which : {bank, paired}) {
+            if (!same && which != bank)
+                continue;
+            const auto film = film_track(which, row);
+            auto from = catalog_folder(film).value_or(cut_io::folder(which, film.name));
+            auto to = from.parent_path() / cut_io::component(title);
+            if (from == to)
+                continue;
+            check_track_folder(*this, from, to);
+            step->folders.push_back({which, from, to});
+        }
+        auto pages = step->prepare_pages(*this, key, title, false);
+        const auto edited = same ? sheet()->rename_layer(row, key) : sheet()->transact("Rename track", [&](auto& data) {
+            (bank == ScoreBank::Primary ? data.primary_layers : data.derived_layers).at(row).name = key;
+        });
+        if (edited)
+            sheet()->attach_edit(step, false);
+        else
+            sheet()->record_track_name(step);
+        TimingChange::publish_pages(*this, std::move(pages), step);
+    }
+    apply_timing(*step, true);
+    return true;
 }
 void Project::lock_sheet(bool on) {
     if (!sheet() || sheet_locked() == on)
@@ -566,7 +869,127 @@ void Project::mark_location(Drawing& d) {
                    (utf8(old.filename()) != d.name || (d.bank && old.parent_path().filename() != path_of(d.track)));
     d.pending_registration = d.relocating || old.empty();
 }
+void Project::apply_track_names(const TimingChange& change, bool forward) {
+    if (change.work_tracks && production_) {
+        const auto& [before, after] = *change.work_tracks;
+        auto updated = production_->with_tracks(forward ? before : after, forward ? after : before);
+        if (!published_production_)
+            published_production_ = production_;
+        if (published_production_->track_names() == updated.track_names())
+            production_ = std::exchange(published_production_, {});
+        else
+            production_ = std::move(updated);
+    }
+    if (change.folders.empty())
+        return;
+    std::map<FilmTrack, FilmTrack> moves;
+    auto pending = track_folders_;
+    for (const auto& folder : change.folders) {
+        const auto& from = forward ? folder.before : folder.after;
+        const auto& to = forward ? folder.after : folder.before;
+        if (to.empty()) {
+            // Cancelling an unsaved addition must not create a folder. A
+            // published folder may already hold files owned by another app.
+            pending.erase(from);
+            continue;
+        }
+        auto prior = pending.extract(from);
+        auto source = prior.empty() ? from : prior.mapped();
+        if (!source.empty() && (root_.empty() || !fs::exists(root_ / source))) {
+            const bool known = catalogs_.contains(root_ / source) || std::ranges::any_of(drawings_, [&](auto& d) {
+                                   return !d.document->path.empty() && d.document->path.parent_path() == root_ / source;
+                               });
+            if (!known)
+                source.clear();
+        }
+        if (!clip_file() && source != to)
+            pending[to] = std::move(source);
+        if (!from.empty())
+            moves.emplace(FilmTrack{folder.bank, utf8(from.filename())}, FilmTrack{folder.bank, utf8(to.filename())});
+    }
+    if (moves.empty()) {
+        track_folders_ = std::move(pending);
+        return;
+    }
+    const auto& before = forward ? change.prior_key : change.next_key;
+    const auto& after = forward ? change.next_key : change.prior_key;
+    auto mappings = mappings_;
+    for (const auto& [key, id] : mappings_) {
+        if (key.track == change.track_row && key.name == before &&
+            std::ranges::any_of(change.folders, [&](auto& f) { return f.bank == key.bank; })) {
+            auto replaced = key;
+            replaced.name = after;
+            mappings.erase(key);
+            mappings.insert_or_assign(std::move(replaced), id);
+        }
+    }
+    auto roles = track_roles_;
+    if (light_archive::move_tracks(roles, moves)) {
+        for (auto& [source, role] : roles) {
+            auto adjust = [&](auto& column, const FilmTrack& track) {
+                if (column && column->name == before && column->bank == track.bank) {
+                    column->name = after;
+                    if (*column == track)
+                        column.reset();
+                }
+            };
+            adjust(role.source_column, source);
+            if (role.target)
+                adjust(role.target_column, *role.target);
+        }
+    }
+    MaskRelocation masks;
+    std::vector<std::pair<Drawing*, std::string>> affected;
+    auto collect = [&](Drawing& d) {
+        if (d.pinned || !d.bank)
+            return;
+        for (const auto& [prior, next] : moves)
+            if (d.bank == prior.bank && ascii_lower(d.track) == ascii_lower(prior.name)) {
+                masks.moves.emplace(MaskRelocation::Address{int(*d.bank), d.track, d.name},
+                                    MaskRelocation::Address{int(*d.bank), next.name, d.name});
+                affected.emplace_back(&d, next.name);
+                break;
+            }
+    };
+    for (auto& d : drawings_)
+        collect(d);
+    for (auto& [_, d] : withdrawn_)
+        collect(d);
+    std::set<Document*> seen;
+    for (auto& d : drawings_)
+        if (!d.pinned && !d.reference_only && seen.insert(d.document.get()).second)
+            masks.prepare(*d.document);
+    masks.apply();
+    for (auto& [d, title] : affected)
+        d->track = std::move(title);
+    track_folders_ = std::move(pending);
+    mappings_ = std::move(mappings);
+    track_roles_ = std::move(roles);
+    ++mapping_generation_;
+    ++version_revision_;
+}
 void Project::apply_timing(const TimingChange& change, bool forward) {
+    if (change.tracks) {
+        apply_track_names(change, forward);
+        if (change.other_tracks.empty())
+            set_stage(forward ? change.tracks->second : change.tracks->first);
+        else {
+            auto install = [&](std::size_t i, const auto& versions) {
+                auto& prior = pages_.at(i).stage;
+                auto next = forward ? versions.second : versions.first;
+                for (auto& n : next.nodes)
+                    if (const auto* saved = prior.find(n.id); saved && saved->kind == n.kind)
+                        n.source = saved->source;
+                prior = std::move(next);
+            };
+            install(change.page, *change.tracks);
+            for (const auto& [i, versions] : change.other_tracks)
+                install(i, versions);
+            ++page_generation_;
+        }
+        changed_timing();
+        return;
+    }
     if (change.assignment) {
         const auto& [key, id] = *change.assignment;
         if (forward) {
@@ -733,7 +1156,28 @@ bool Project::replay_timing(bool redo) {
     if (!sheet() || !(redo ? sheet()->can_redo() : sheet()->can_undo()))
         return false;
     auto step = std::dynamic_pointer_cast<const TimingChange>(sheet()->attachment(redo));
+    TimingChange::Scores companions;
     if (step) {
+        if (!step->other_tracks.empty()) {
+            auto prepare = [&](std::size_t i) {
+                if (i == current_page_)
+                    return;
+                auto& score = *pages_.at(i).score;
+                ensure(score.attachment(redo) == step, "history.unavailable");
+                auto& copy = companions.emplace(i, score).first->second;
+                if (redo)
+                    copy.redo();
+                else
+                    copy.undo();
+            };
+            prepare(step->page);
+            for (const auto& [i, _] : step->other_tracks)
+                prepare(i);
+        }
+        if (step->work_tracks && production_) {
+            const auto& [before, after] = *step->work_tracks;
+            (void)production_->with_tracks(redo ? before : after, redo ? after : before);
+        }
         for (auto t : step->touched)
             if (t < timeline_tracks())
                 ensure(!track_locked(step->bank, t), "timing.lockedTrack");
@@ -743,6 +1187,8 @@ bool Project::replay_timing(bool redo) {
         sheet()->redo();
     else
         sheet()->undo();
+    for (auto& [i, data] : companions)
+        *pages_[i].score = std::move(data);
     if (step)
         apply_timing(*step, redo);
     return true;

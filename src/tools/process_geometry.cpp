@@ -1,6 +1,7 @@
 #include "process_geometry.hpp"
 #include "process_area.hpp"
 #include "brush/vector_ink.hpp"
+#include "../studio/drawing_planes.hpp"
 #include "retas/vector_path_builder.hpp"
 #include "retas/line_curve_tool.hpp"
 #include "retas/shape_tool.hpp"
@@ -387,8 +388,38 @@ bool draw_paths_on_plane(Document& doc, const StrokeOptions& o, Rect* local_dama
         *local_damage = {};
     if (!ready_to_draw(o))
         return false;
-    if (o.tool == Tool::Line || o.tool == Tool::Curve || o.tool == Tool::Polyline || o.tool == Tool::Shape)
-        return native_outline(doc, o, local_damage);
+    if (o.tool == Tool::Line || o.tool == Tool::Curve || o.tool == Tool::Polyline || o.tool == Tool::Shape) {
+        const auto* target = doc.data.active_plane();
+        if (!target)
+            throw std::invalid_argument("drawing_tools.operation_unavailable_on_this_plane");
+        if (!target->raster)
+            return native_outline(doc, o, local_damage);
+        const auto& owner = doc.data.layers.at(doc.data.current_layer);
+        const auto pitch = line_bitmap_scale(owner, *target);
+        // LINE and CURV can generate an 8x binary contour directly. SHAP
+        // and PLLN require a normal colour surface. Other writable rasters
+        // use the same path and selected brush coverage as STAR figures.
+        const bool detail =
+            (o.tool == Tool::Line || o.tool == Tool::Curve) && pitch == 8 &&
+            owner.common.resolution == doc.data.base.dpi &&
+            (!doc.region_selection.active() || doc.region_selection.state == SelectionLayerState::FullPlane ||
+             selection_carrier_dpi(doc.region_selection, doc.data.base.dpi) == doc.data.base.dpi);
+        if (detail || (!target->ink && can_apply_shape_outline(doc.data)))
+            return native_outline(doc, o, local_damage);
+        if (!pitch && !target->raster->can_edit())
+            throw std::invalid_argument("drawing_tools.operation_unavailable_on_this_plane");
+        auto edit = o;
+        edit.tool = Tool::Figure;
+        edit.process = ProcessSettings::from(*recipe("studio/figures/line"));
+        edit.process.input = native_output(o.tool)->input;
+        const auto width =
+            o.physical_width ? o.line.pen_width_mm * owner.common.resolution / 25.4 : double(o.line.pen_width_px);
+        if (!std::isfinite(width) || width < 0)
+            throw std::invalid_argument("brush.invalid");
+        edit.process.diameter = int(std::clamp(std::round(width), 1., double(INT_MAX)));
+        edit.process.millimeters = o.line.pen_width_mm;
+        return draw_paths_on_plane(doc, edit, local_damage);
+    }
     Document temp(doc.data);
     temp.region_selection = doc.region_selection;
     temp.set_history_limit(1);

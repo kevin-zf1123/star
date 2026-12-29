@@ -1,10 +1,10 @@
 # Editor methods and provider contracts
 
-[中文](zh/editor.md) · [ABI](abi.md) · [Production](production.md) · [Delivery plan](plan.md)
+[中文](zh/editor.md) · [ABI](abi.md) · [Production](production.md) · [Delivery plan](plan.md) · [Editing methods and arguments](../../sdk/editing.md)
 
 ## Requests to the editor
 
-A method consumes an object, plus an optional byte slice on the native channel. The owner validates integers without narrowing, finite coordinates in document pixels and string lengths before accessing editor structures. All methods targeting an open cut after `project.get` require its `session`. A successful call returns an object. Use `system.describe` to negotiate available methods and slots. A provider contract describes data exchanged with a plugin. It does not give that provider direct access to the underlying native structure.
+A method consumes an object, plus an optional byte slice on the native channel or in an authenticated loopback packet. The owner validates integers without narrowing, finite coordinates in document pixels and string lengths before accessing editor structures. All methods targeting an open cut after `project.get` require its `session`. A successful call returns an object. Use `system.describe` to negotiate available methods and slots. A provider contract describes data exchanged with a plugin. It does not give that provider direct access to the underlying native structure.
 
 | Method | Additional arguments | Result and preconditions |
 | --- | --- | --- |
@@ -17,7 +17,11 @@ A method consumes an object, plus an optional byte slice on the native channel. 
 | `timeline.edit` | `revision,timeline,bank,track,frame,op,drawing?` | Apply `assign`, `blank` or `remove` to the authored sheet using native locks and timing history. |
 | `timeline.select` | `timeline` | Switch the current page and invalidate stale targets. |
 | `stage.get`, `stage.key` | Query or `revision,node,axis,frame,value,interpolation` | Read the authored stage or update one motion channel of a camera or other node. |
-| `light.get`, `light.set` | Query or `revision,opacity` | Read active references or set the light table's opacity in percent. |
+| `light.get`, `light.list`, `light.page` | Optional table, owner and snapshot parameters | Inspect registrations including hidden rows, the working sheet, tracking rules or paging transforms. |
+| `light.batch`, `light.follow`, `light.align` | `revision` and operation fields | Address registrations across drawings and shared tables, track adjacent or fixed drawings and split relative placements at an inbetween ratio. |
+| `document.content`, `document.setContent`, `document.transform` | `target` and typed fields | Use native text, frame, vanishing-point and artwork transforms. |
+| `timeline.editSheet`, `timeline.writeCells`, `film.edit`, `media.update` | `timeline,revision` and operation fields | Use native sheet, film version and media editors. |
+| `workspace.get`, `workspace.action` | Query or `navigationRevision,id` and domain stamps | Only enabled, authorized desktop actions are available. |
 | `commands.list`, `commands.run` | Query or `command,args` | Descriptors with enabled state, or a native or contributed operation. Require `commands` and the destination's grants. |
 | `actions.run` | `steps:[{command,args}]` | Execute up to 256 commands in order. Stop on first failure and identify the step. Earlier publications remain. |
 | `storage.get`, `storage.set` | `scope,key` and on write `schema,value` | Namespaced data for this caller. A null value deletes the entry. |
@@ -56,7 +60,7 @@ A target contains `session,drawing,generation,layer,plane` plus a selection stam
 }
 ```
 
-Prepare up to 256 operations on one detached drawing. `layer` accepts existing identities and changed fields `name,visible,opacity`. `pixels` takes `x,y,width,height,offset` into the packet. Rectangles have positive extent and half-open ends. The portable tile format is straight RGBA8, tightly packed top to bottom, stride `4 * width`. Validate every row and range before copying. A conversion that loses precision needs an explicit choice or an unsupported response. `effect` supplies a supported operation name and validated parameters. Keep node order consistent with the [effect stack](../../docs/spider-effects.md). For text, masks, selection, layer creation and vector topology use native operations that understand the destination. Advertise each supported operation and reject an unknown one atomically.
+Prepare up to 256 operations on one detached drawing. `layer` accepts existing identities and changed fields `name,visible,opacity,blend,alphaLocked,reference,draft,clipped,monochrome,tint,label,opacityMode,offset,translate`. `pixels` takes `x,y,width,height,offset` into the packet. Rectangles have positive extent and half-open ends. The portable tile format is straight RGBA8, tightly packed top to bottom, stride `4 * width`. Validate every row and range before copying. A conversion that loses precision needs an explicit choice or an unsupported response. `effect` supplies a supported operation name and validated parameters. Keep node order consistent with the [effect stack](../../docs/spider-effects.md). For text, masks, selection, layer creation and vector topology use native operations that understand the destination. Advertise each supported operation and reject an unknown one atomically.
 
 Publish the prepared data through [document history](../../src/document/document.cpp) after the target check. Restore the old data on preparation or commit failure. Recompute affected previews. For structural changes restore selection with the corresponding history. A multi-drawing action reports one result per drawing. It cannot pretend that ATS publication, drawing edits and timing share a rollback boundary.
 
@@ -64,7 +68,13 @@ The native terminal and `document.stroke` require DGA and document read/write gr
 
 ### Time and identity
 
+Use `timeline.editSheet` with `op: "track.append"` and `name` to add an empty column. The optional `parent` is a folder or camera ID from `stage.get`. Use `op: "rename"`, `track` and `name` to rename an existing column. Both operations accept `bank` (default `derived`) and require the current `timeline` and `revision`. Read `timeline.get` again after the edit. Use its track index for addressing, since separate CLIP folders can share a display name.
+
+Track names must be valid folder names. Saving the project updates the associated folders. If an ATS is attached, both operations also require `production.read` and `production.write`. STAR updates the ATS structure at project save and keeps assignments keyed by their existing task IDs. A conflicting project identity or track layout stops publication.
+
 Combine sheet generation, mapping, timing, page, media and stage revisions in the timing token. Publish desktop stage keys with the composition history owner (`App::commit_composition` or equivalent). Use `primary` or `derived` banks and zero-based coordinates. Query a maximum of 512 frames at once. A hold resolves to its source drawing, a blank resolves to null. Changing shared artwork affects all uses. Assigning another drawing changes the exposure. To make an independent drawing, create a copy through the project owner and assign its new ID. A command that changes preview order updates workspace state only. Authored changes require a timeline write grant and an explicit revision. A native sheet lock takes precedence. A preview overlay or provider-owned track may decorate a sheet without editing its exposures.
+
+The light-table revision changes with the current drawing, registrations and display settings. A failed batch restores its affected tables and rules. Preview with `light.alignment` and publish the same parameters and revision with `light.align`. The desktop and SDK share the [alignment calculation](../../src/studio/render/alignment.cpp). Tracking slots belong to a caller and activation. Navigation retains rollback data for the current page and shared list only.
 
 ## Contributions
 
@@ -86,7 +96,7 @@ A tool chain runs input, ordered processors, constraint and output. Each stage u
 
 Use `tools.run {session,target,phase,chain,points,modifiers,parameters,color,width}` for a single interaction. Synthetic interactions require `tools` and document read/write grants. Keep their capture separate per caller and session from live input. A chain is an ordered array of versioned provider references ending with an output or `{plugin:"star",id:"pen",version:1}`. The owner captures one target and immutable chain at begin, uses the same binding on update and end, and drops it on cancel, capture loss, module disable or target mismatch. Points are ordered `[x,y,pressure]` triples. A processor returns `{points}`. A terminal output proposes `{points,color,width}` or `{operations}` plus bytes for a checked drawing edit. Reject a mixed reply. Bound the accumulated gesture to 8192 points and a chain to 16 stages. Interactive preview is disposable. Never apply the same samples twice.
 
-Live and synthetic chains can end in a `selection` or `vector` provider. Pass optional `axes` aligned with the points. A selection terminal can return `{selection:{op:"rectangle",x,y,width,height}}`. A vector terminal can return a stroke or `{vector:{line,dx?,dy?,width?}}`. The workbench previews proposals in document coordinates, applying the same view transform as the pen. Release submits the proposal through the native owner.
+Live and synthetic chains can end in a `selection` or `vector` provider. Pass optional `axes` aligned with the points. A selection terminal can return `{selection:{op:"rectangle",x,y,width,height}}`. A vector terminal can return a stroke or `{vector:{line,dx?,dy?,width?,spans?}}`. The workbench previews proposals in document coordinates, applying the same view transform as the pen. Release submits the proposal through the native owner.
 
 Use `document.capture {session,timeline,revision,sources}` with `document.read` and `timeline.read` for up to eight sources. Each source is `{bank,track,frame,x,y,width,height,halo,surface?}`, with a nonnegative halo in pixels. The owner resolves the authored exposure and captures its active raster plane or `composite` including the requested halo. Reject blanks, unavailable planes, out-of-range padding or a total size above the binary limit. Return tightly packed tiles in request order with a `sources` array of `{target,offset,bytes,width,height,surface}` and echo the timing revision. The owner passes this snapshot to the job. Jobs need no host callback. For a derived edit supply `inputs:{timeline,revision,sources}` using those source descriptors. Recheck the timing revision, every captured drawing generation and layer, plane and selection stamp before publication. A missing or stale dependency rejects the entire result.
 

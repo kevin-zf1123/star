@@ -412,6 +412,10 @@ struct CutDelivery {
     std::map<DrawingId, std::size_t> registrations;
     std::map<std::filesystem::path, Bytes> catalogs;
     std::map<DrawingId, std::filesystem::path> relocated;
+    // Final cut-relative folder -> published folder. An empty source is a new track.
+    std::map<std::filesystem::path, std::filesystem::path> track_folders;
+    std::optional<Production> saved_production;
+    std::filesystem::path saved_production_path;
     std::set<DrawingId> withdrawn;
     bool update_directory{};
     std::uint64_t sheet_revision{}, mapping_generation{};
@@ -458,6 +462,7 @@ class Project {
         TimelineStage stage;
     };
     std::vector<Page> pages_;
+    static constexpr std::size_t maximum_cells = 8'000'000;
     std::size_t current_page_{};
     std::uint64_t page_generation_{}, saved_pages_{};
     template <class T> void set_sheet(T&& data) {
@@ -472,6 +477,7 @@ class Project {
     void accept_timelines(const TimelineRevision&, const std::filesystem::path&);
     friend struct ProjectFiles;
     friend struct EditObservers;
+    friend struct LightTableEdit;
     friend struct PanelDocumentScope;
     void note_file(const std::filesystem::path&);
     friend struct App;
@@ -504,6 +510,7 @@ class Project {
     std::string cut_name_;
     bool working_cut_{};
     std::map<std::filesystem::path, Bytes> catalogs_;
+    std::map<std::filesystem::path, std::filesystem::path> track_folders_;
     std::uint64_t mapping_generation_{}, saved_mappings_{};
     std::filesystem::path native_directory(const Drawing&) const;
     void restore_mappings();
@@ -516,6 +523,9 @@ class Project {
                                        std::span<const std::filesystem::path> output_names = {},
                                        bool replace_current = false) const;
     std::optional<Production> production_;
+    // While the sheet is being edited, production_ follows its live columns.
+    // Keep the published layout for conditional ATS and task-only writes.
+    std::optional<Production> published_production_;
     std::filesystem::path production_path_;
     std::string production_notice_;
     Bytes original_sheet_;
@@ -544,6 +554,8 @@ class Project {
     void check_displays() const;
     std::pair<std::size_t, std::size_t> film_interval(std::size_t track, std::size_t frame, DrawingId) const;
     struct TimingChange;
+    void prepare_work_tracks(TimingChange&, std::size_t row, const std::string& title) const;
+    void apply_track_names(const TimingChange&, bool forward);
     std::map<DrawingId, Drawing> withdrawn_;
     std::vector<DraftLane> drafts_;
     std::uint64_t timing_revision_{};
@@ -591,7 +603,7 @@ class Project {
     void track_original(std::optional<DrawingId>);
     std::optional<DrawingId> resolve_binding(const Binding&) const;
     std::optional<DrawingId> registered_film(const Binding&) const;
-    Reference* find_reference(ReferenceKey, std::optional<ReferenceScope>);
+    Reference* find_reference(ReferenceKey, std::optional<ReferenceScope>, DrawingId owner = 0);
     bool follow_{}, blank_{};
     static void prepare_drawing(DocumentData&);
     void append(DocumentData, std::filesystem::path, std::string name);
@@ -764,6 +776,9 @@ public:
     bool draft_only(DrawingId) const;
     std::uint64_t timing_revision() const { return timing_revision_; }
     bool track_locked(ScoreBank, std::size_t row) const;
+    std::string track_title(ScoreBank, std::size_t row) const;
+    std::size_t add_track(ScoreBank, std::string title, StageId parent = 0);
+    bool rename_track(ScoreBank, std::size_t row, std::string title);
     bool sheet_locked() const { return sheet() && sheet()->protection().sheet; }
     void lock_sheet(bool);
     void lock_track(ScoreBank, std::size_t row, bool);
@@ -801,25 +816,29 @@ public:
     bool unlinked(ScoreBank, std::size_t track, std::size_t frame) const;
     void clear_mapping(ScoreBank, std::size_t track, std::size_t frame);
     bool seek(ScoreBank, std::size_t track, std::size_t frame);
-    std::vector<Reference> reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared);
+    // A nonzero owner addresses an existing light table without changing the focused drawing.
+    std::vector<Reference> reference(std::span<const DrawingId> ids, ReferenceScope = ReferenceScope::Shared,
+                                     DrawingId owner = 0);
     // Gap is measured before removing the source. Crossing to the shared
     // list turns a sheet-driven row into a fixed, explicitly registered one.
-    bool move_reference(ReferenceKey, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above = false);
+    bool move_reference(ReferenceKey, ReferenceScope from, ReferenceScope to, std::size_t gap, bool above = false,
+                        DrawingId owner = 0);
     WorkingSheet working_sheet(DrawingId owner = 0) const;
     bool set_working_sheet(DrawingId owner, WorkingSheet);
     std::vector<Reference> light_rows(ReferenceScope) const;
-    void unreference(ReferenceKey, std::optional<ReferenceScope> scope = {});
-    std::vector<Reference> references(ReferenceScope) const;
+    void unreference(ReferenceKey, std::optional<ReferenceScope> scope = {}, DrawingId owner = 0);
+    std::vector<Reference> references(ReferenceScope, DrawingId owner = 0) const;
     bool set_reference_opacity(ReferenceKey, unsigned percent, std::optional<ReferenceScope> scope = {});
     bool set_reference_visible(ReferenceKey, bool visible, ReferenceScope);
     unsigned table_opacity() const { return table_opacity_; }
     bool table_opacity(unsigned);
-    std::optional<Reference> reference_info(ReferenceKey, std::optional<ReferenceScope> scope = {}) const;
+    std::optional<Reference> reference_info(ReferenceKey, std::optional<ReferenceScope> scope = {},
+                                            DrawingId owner = 0) const;
     // Preflight all targets before publishing any member of a checked group.
-    bool configure_references(std::span<const Reference>);
-    bool configure_reference(const Reference&);
-    bool replace_reference(ReferenceKey from, DrawingId to, ReferenceScope);
-    void clear_references();
+    bool configure_references(std::span<const Reference>, DrawingId owner = 0);
+    bool configure_reference(const Reference&, DrawingId owner = 0);
+    bool replace_reference(ReferenceKey from, DrawingId to, ReferenceScope, DrawingId owner = 0);
+    void clear_references(std::optional<ReferenceScope> scope = {}, DrawingId owner = 0);
     bool has_light_tables() const;
     bool clear_all_references();
     bool can_restore_references() const;
@@ -857,6 +876,7 @@ public:
     // Runtime preference for one original per drawing. Nullopt disables automatic
     // opacity on registration. It does not change the table-wide multiplier.
     void set_original_opacity(std::optional<unsigned> percent);
+    std::optional<unsigned> original_opacity() const { return original_opacity_; }
     // Workspace defaults never rewrite registered light poses or timing data.
     const PaperAlignment& paper_alignment() const { return paper_alignment_; }
     void set_paper_alignment(PaperAlignment value) { paper_alignment_ = value; }

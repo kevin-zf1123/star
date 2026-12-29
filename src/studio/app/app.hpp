@@ -308,7 +308,9 @@ struct RenderedArea {
 struct Cached {
     DrawingKey key;
     std::vector<PreviewPixel> pixels;
-    std::optional<PreviewPixel> background;
+    // Keep a cel's own paper distinct from the timeline paper, which can
+    // change independently or be previewed while dragging the opacity slider.
+    std::optional<PreviewPixel> layer_paper;
     ui::Picture picture, thumb, detail;
     std::map<std::pair<bool, unsigned>, ui::Picture> sizes;
     void set_thumbnail(Thumbnail&);
@@ -925,6 +927,9 @@ struct App : ProjectSession {
     void toggle_sheet();
     void sheet_workspace(ui::Rect);
     void sheet_fill_dialog(ui::Rect);
+    bool can_edit_track(std::optional<MotionTrack> = {}) const;
+    void edit_track_name(std::optional<MotionTrack> = {}, ui::Id panel = 0, std::string_view group = {});
+    void track_name_dialog(ui::Rect);
     void show_cue(CuePage page = CuePage::Dialogue, std::optional<std::size_t> item = {}, bool create = false);
     void edit_cue(bool erase = false);
     void cue_dialog(ui::Rect);
@@ -1178,7 +1183,7 @@ struct App : ProjectSession {
     unsigned mouse_modifiers{};
     std::optional<Clock::time_point> input_save_due;
     std::future<void> input_save;
-    void queue_input_settings();
+    void queue_input_settings(bool record_edit = true);
     void poll_input_settings(bool flush = false);
     void write_input_settings(const InputProfile&, const StrokeOptions&, bool save_bindings = false);
     void publish_input(const InputProfile&, const StrokeOptions&);
@@ -1262,6 +1267,7 @@ struct App : ProjectSession {
         DrawingKey key;
         PreviewReferenceMode mode{};
         unsigned tint{};
+        bool working_half{};
         ui::Picture texture;
     };
     std::map<DrawingId, ProjectedSource> projected_sources;
@@ -1743,7 +1749,7 @@ struct App : ProjectSession {
     void path_controls(ui::Rect);
     void paint_points(ui::Painter&);
     void hover_points(ui::Point);
-    void queue_figure(Document&, Tool, std::span<const ui::Point>);
+    void queue_figure(Tool, std::span<const ui::Point>);
     // An asynchronous presenter can return an older frame while the next
     // pen update is already waiting. Pair acknowledgments with their input.
     struct PenPresentation {
@@ -2326,7 +2332,7 @@ struct App : ProjectSession {
     void select_reference();
     void check_references(fs::path add = {});
     void finish_references();
-    void update_pin(DrawingId);
+    DrawingId update_pin(DrawingId);
     void reference_panel(ui::Rect);
     void choose_plugins();
     void extension_panel(ui::Rect);
@@ -2338,6 +2344,13 @@ struct App : ProjectSession {
     int command(unsigned);
     ui::Scene& scene() { return window->scene(); }
     void put(ui::Widget);
+    struct SteppedField {
+        ui::Id widget{}, panel{}, local{}, modal{};
+        std::uint64_t project{};
+        std::string name;
+    };
+    std::optional<SteppedField> stepped_field;
+    void select_field_text(ui::Id);
     void label(ui::Id, ui::Id, ui::Rect, std::string, float size = ui::design::type.body.size,
                ui::Align align = ui::Align::Left);
     void button(ui::Id, ui::Id, ui::Rect, std::string, std::function<void()>, bool selected = false,
@@ -2641,6 +2654,7 @@ struct App : ProjectSession {
     void media_tick();
     void apply_media(std::span<PreviewPixel>, Rect, std::span<const MediaClip> tracks);
     void apply_media(std::span<PreviewPixel> pixels, Rect region) { apply_media(pixels, region, preview_media()); }
+    std::optional<PreviewPixel> canvas_background() const;
     void paint_footage(ui::Painter&, int width, int height, const ProjectedCanvas* workspace = nullptr);
     void motion_toggle();
     void start_clock();
@@ -3031,6 +3045,15 @@ enum : ui::Id {
     SettingsDiscard,
     FilmMultiple = 21015,
     FilmCompletion = 21016,
+    FilmReverse = 18628,
+    FilmAddTrack,
+    TimelineAddTrack,
+    SheetAddTrack,
+    TrackNameTitle,
+    TrackNameField,
+    TrackNameError,
+    TrackNameCancel,
+    TrackNameApply,
     CanvasCompletion = 21014,
     HomeButton = 21013,
     SheetCanvas = 15000,

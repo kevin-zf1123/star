@@ -119,6 +119,7 @@ void App::apply_document(DocumentPosition pos) {
     xview.entry = std::move(pos.entry);
     xview.drag.reset();
     xview.dialog = false;
+    xview.track_name.reset();
     xview.cue.reset();
     xview.number_keys = false;
     if (auto* s = project.sheet()) {

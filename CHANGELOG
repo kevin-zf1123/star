@@ -1,3 +1,18 @@
+STAR 0.6.8
+
+- Draw curves, lines, polylines and shapes on raster correction and drawing planes. Direct drawing tools follow their configured output and keep the active plane's ink, selection and storage format.
+- Return to the last tool used on a shared shortcut. Press the same shortcut again to advance through the configured order.
+
+STAR 0.6.7
+
+- Hide or fade the current cel in the light table while viewing a camera projection. Keep other tracks visible and use the correction paper tint during and after drawing.
+- Add a named track from the filmstrip, exposure sheet or timeline. Double-click a film lane or column header to rename it, or use Rename track on the timeline. Save the matching folders in a native cut, ZIP, STAR package or CLIP file.
+- Update the linked ATS track list on save. Keep task IDs, assignees and completion flags, including compatible updates made in another editor.
+- Browse CLIP film groups from left to right and tracks from top to bottom. Reverse both in the filmstrip without changing cel order, exposure timing or compositing.
+- Keep numeric fields focused while stepping through values with the arrow keys. Select the entire rejected track name for replacement.
+- Align light-table references along a circular arc or a spiral when dividing a rotation or scale between drawings. Moving the tool pivot preserves the registered positions.
+- Choose the cel or shared light table and follow fixed or relative drawings in Advanced Time Sheet. The plugin SDK also supports editing drawing content, timing, film versions, media and light-table placements.
+
 STAR 0.6.6
 
 - Switch workspaces from Window. Choose which layout settings to load, save changes automatically or update the active workspace by hand.

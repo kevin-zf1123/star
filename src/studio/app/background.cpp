@@ -300,7 +300,7 @@ bool App::receive_parked(Result& reply) {
         c.key = reply.key.drawing;
         c.error = reply.error;
         if (c.error.empty()) {
-            c.background = paper_background(s.project, reply.background);
+            c.layer_paper = reply.background;
             auto& thumb = reply.thumbnail;
             if (!thumb.rgba.empty()) {
                 c.set_thumbnail(thumb);
@@ -316,7 +316,8 @@ bool App::receive_parked(Result& reply) {
                      return pos.serial == serial && !pos.sheet && !pos.hidden && pos.drawing == id;
                  }))) {
                 c.pixels = std::move(reply.pixels);
-                c.picture = picture(c.pixels, reply.key.region.width, reply.key.region.height, c.background);
+                c.picture = picture(c.pixels, reply.key.region.width, reply.key.region.height,
+                                    paper_background(s.project, c.layer_paper));
             }
         }
         if (s.recording && (!reply.key.thumbnail || !reply.key.thumbnail->only))

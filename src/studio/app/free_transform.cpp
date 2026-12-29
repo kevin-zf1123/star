@@ -260,8 +260,7 @@ void App::begin_transform(bool references, std::optional<ReferenceTarget> target
             session.plane = owner.current_plane;
             const auto b = area.document_bounds();
             session.original = TransformBox::rectangle(b.x, b.y, b.width, b.height);
-            const auto found = cache.find(session.drawing.id);
-            auto background = found == cache.end() ? std::optional<PreviewPixel>{} : found->second.background;
+            auto background = canvas_background();
             TransformJob job{session.stop.get_token()};
             job.prepare = std::async(std::launch::async, preview_art, doc.data, area, session.targets,
                                      preferences_.canvas_antialias, background, job.token);
@@ -851,8 +850,9 @@ void App::transform_input(const ui::Event& e, Screen doc) {
 }
 
 namespace {
-ui::Picture light_pixels(const Cached& data, const Reference& ref, const LightOptions& options, int opacity) {
-    if (ref.mode == PreviewReferenceMode::Color && options.multiply && !data.background)
+ui::Picture light_pixels(const Project& project, const Cached& data, const Reference& ref, const LightOptions& options,
+                         int opacity) {
+    if (ref.mode == PreviewReferenceMode::Color && options.multiply && !paper_background(project, data.layer_paper))
         return data.picture;
     const auto w = data.picture->width, h = data.picture->height;
     if (data.pixels.size() != std::size_t(w) * h)
@@ -924,7 +924,7 @@ void App::paint_transform(ui::Painter& p) {
             auto opacity = legacy_rt_mul_div(row.opacity, project.table_opacity(), 100).value();
             auto& slot = state.textures[row.key()];
             if (!slot.prepared || slot.key != it->second.key)
-                slot = {it->second.key, light_pixels(it->second, row, table, opacity)};
+                slot = {it->second.key, light_pixels(project, it->second, row, table, opacity)};
             if (!slot.prepared)
                 continue;
             const double w = slot.prepared->width, h = slot.prepared->height;

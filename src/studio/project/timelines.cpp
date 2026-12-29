@@ -14,7 +14,6 @@ namespace retas::studio {
 namespace {
 using Json = nlohmann::ordered_json;
 constexpr std::size_t maximum_timelines = 256;
-constexpr std::size_t maximum_cells = 8'000'000;
 
 bool valid_name(std::string_view name) {
     return name.size() <= 1024 && name.find_first_not_of(" \t\r\n") != name.npos &&

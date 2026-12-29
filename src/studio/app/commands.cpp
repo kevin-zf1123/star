@@ -265,29 +265,27 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
     if (tool == Tool::Liquify)
         return line || (plane->raster && (plane->raster->can_edit() ||
                                           (owner.common.resolution == d.base.dpi && line_bitmap_scale(owner, *plane))));
-    if (tool == Tool::Figure || tool == Tool::Effects || tool == Tool::Comic)
-        return line || (plane->raster && plane->raster->can_edit());
+    // The selected preset's output owns the target. A single-ink raster
+    // stores coverage on a finer grid than an ordinary colour raster.
+    if (tool == Tool::Pen || tool == Tool::Ink || tool == Tool::Brush || tool == Tool::Pencil || tool == Tool::Dot ||
+        tool == Tool::Line || tool == Tool::Curve || tool == Tool::Shape || tool == Tool::Polyline ||
+        tool == Tool::Figure || tool == Tool::Effects || tool == Tool::Comic)
+        return (d.dga && eligible_vector(owner, *plane)) ||
+               (plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane)));
     if (tool >= Tool::Mix)
         return plane->raster && plane->raster->can_edit();
     if (tool == Tool::Dust)
         return can_apply_filter_tool(d, FilterToolKind::Dust);
     if (tool == Tool::Transform)
         return true;
-    if (tool == Tool::Ink)
-        return line || (plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane)));
     if (tool == Tool::Smooth)
         return can_stylos_line_smooth(d);
     if (tool == Tool::Join)
         return line && can_apply_joint_line(d, source ? source->options.joint : keys.joint);
-    if (tool == Tool::Line || tool == Tool::Curve || tool == Tool::Shape || tool == Tool::Polyline)
-        return line || (plane->raster && plane->raster->can_edit());
     if (tool == Tool::Move)
         return true;
     if (tool == Tool::SelectLine)
         return line;
-    const bool brushable = plane->raster && (plane->raster->can_edit() || line_bitmap_scale(owner, *plane));
-    if (tool == Tool::Pen)
-        return brushable || line;
     if (tool == Tool::Push)
         return line && can_stylos_line_push(d);
     if (tool == Tool::Width)
@@ -296,7 +294,7 @@ bool App::supports_output(Tool tool, const Subtool* source) const {
         return line || bool(plane->raster);
     if (tool == Tool::Bucket)
         return plane->raster || plane->family == 0x22100001 || plane->family == 0x22100002;
-    return (tool == Tool::Brush || tool == Tool::Pencil) && brushable;
+    return false;
 }
 Tool App::drawing_tool() const {
     if (options.erase_ink && tool_choice(Tool::Ink))
@@ -345,9 +343,11 @@ void App::select_tool(Tool next) {
     auto& last = liquid.last_member[group.tag];
     last = {next, std::string(keys.current(next)), {}};
     const auto* selected = keys.slot(last.slot);
-    keys.last_choice[class_key(group.tag)] = last.key();
-    keys.last_choice[toolbox_id(selected ? selected->shelf() : next,
-                                selected ? std::string_view(selected->shelf_group) : std::string_view{})] = last.key();
+    const auto family = class_key(group.tag);
+    const auto box = toolbox_id(selected ? selected->shelf() : next,
+                                selected ? std::string_view(selected->shelf_group) : std::string_view{});
+    if (keys.remember_tool(next, family, box, last.key()))
+        queue_input_settings(false);
     if (keys.target(next) == Tool::Liquify) {
         if (auto slot = keys.slot(keys.current(next)); slot && slot->options.process.gpu)
             strokes.warm_liquify();

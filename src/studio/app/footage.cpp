@@ -261,7 +261,7 @@ void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homogr
 void App::paint_footage(ui::Painter& p, int width, int height, const ProjectedCanvas* workspace) {
     const auto& paper = workspace ? workspace->view.paper : this->paper;
     const auto& paper_transform = workspace ? workspace->view.transform : this->paper_transform;
-    const auto color = paper_background(project);
+    const auto color = workspace ? canvas_background() : paper_background(project);
     const auto background = color.value_or(PreviewPixel{255, 255, 255, 255});
     const bool translucent = background.a < 255;
     const unsigned w = translucent ? std::max(1, (width + 15) / 16) : 1;

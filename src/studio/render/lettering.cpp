@@ -291,4 +291,81 @@ std::optional<DocumentData> worker_copy(const DocumentData& input) {
     }
     return result;
 }
+void publish(Document& doc, NativePreferenceEncoding encoding, TextParameters t, std::optional<TextArc> arc,
+             Publish mode, bool append, const std::string& label) {
+    auto& data = doc.data;
+    auto& owner = data.layers.at(data.current_layer);
+    auto name = t.text.size() <= 255 ? t.text : Bytes{};
+    if (mode == Publish::Edit) {
+        auto& plane = *data.active_plane();
+        if (plane.family != lettering::plane || plane.common.flags[0] || owner.common.flags[0])
+            throw std::invalid_argument("paper.no_layer");
+        auto raster = lettering::render(t, plane.common, data.base, encoding, arc);
+        doc.set_text_layout(data.current_layer, owner.current_plane, encode_text_parameters(t), std::move(name),
+                            std::move(raster), arc, label);
+    } else {
+        Layer text;
+        text.family = mode == Publish::Indication ? lettering::indication : lettering::normal;
+        auto& c = text.common;
+        c.width = data.base.width();
+        c.height = data.base.height();
+        c.depth = 32;
+        c.resolution = data.base.dpi;
+        c.name = name;
+        c.flags[2] = 1;
+        Plane p;
+        p.family = lettering::plane;
+        p.common = c;
+        p.common.runtime_identity = next_element_identity();
+        p.specific = encode_text_parameters(t);
+        p.arc = arc;
+        if (mode == Publish::Bake) {
+            auto* target = data.active_plane();
+            if (!target || !target->raster || !target->raster->can_edit() || target->ink || target->common.flags[0] ||
+                owner.common.flags[0] || !target->common.flags[1] || !owner.common.flags[1] ||
+                target->raster->resolution != data.base.dpi)
+                throw std::invalid_argument("selection.require_raster");
+            auto before = data;
+            auto& dst = *target->raster;
+            auto lowered = t;
+            lowered.text_anchor[0] -= owner.common.x;
+            lowered.text_anchor[1] -= owner.common.y;
+            auto local = lettering::render(lowered, target->common, data.base, encoding, arc);
+            try {
+                bake_text_raster(dst, local, target->common.opacity_mode == 4);
+                target->pixels_changed = true;
+                doc.commit(std::move(before), label, HistorySelection::PreserveCurrent);
+            } catch (...) {
+                data = std::move(before);
+                throw;
+            }
+        } else {
+            const bool together = append && owner.family == text.family && owner.common.flags[1] &&
+                                  !owner.common.flags[0] && !owner.opaque;
+            if (together) {
+                c.width = owner.common.width;
+                c.height = owner.common.height;
+                c.resolution = owner.common.resolution;
+                t.text_anchor[0] -= owner.common.x;
+                t.text_anchor[1] -= owner.common.y;
+                p.common.width = c.width;
+                p.common.height = c.height;
+                p.common.resolution = c.resolution;
+                p.specific = encode_text_parameters(t);
+            }
+            auto raster = lettering::render(t, c, data.base, encoding, arc);
+            auto cache = std::make_shared<TextRasterCache>(
+                TextRasterCache{p.specific, c.width, c.height, c.resolution, std::move(raster)});
+            cache->arc = arc;
+            p.runtime_text_cache = std::move(cache);
+            if (together)
+                doc.insert_plane(data.current_layer, owner.planes.size(), std::move(p), label);
+            else {
+                text.planes.push_back(std::move(p));
+                auto at = std::size_t(data.current_layer) + (owner.family == 0x40001000 ? 0 : 1);
+                doc.insert_layer(at, std::move(text), label);
+            }
+        }
+    }
+}
 }  // namespace retas::studio::lettering

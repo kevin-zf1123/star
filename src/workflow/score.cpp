@@ -742,6 +742,14 @@ void ScoreDocument::attach_edit(std::shared_ptr<const ScoreAttachment> item, boo
     } else if (!undo_.empty())
         undo_.back().attachment = std::move(item);
 }
+void ScoreDocument::record_track_name(std::shared_ptr<const ScoreAttachment> edit) {
+    BusyGuard guard(busy_);
+    record_edit({CellRange{ScoreBank::Derived, 0, 0, {}}, "Rename track", revision_, std::move(edit)});
+    redo_.clear();
+    undo_next_ = true;
+    revision_ = next_++;
+    ++generation_;
+}
 std::shared_ptr<const ScoreAttachment> ScoreDocument::attachment(bool redo) const {
     const auto& stack = redo ? redo_ : undo_;
     return stack.empty() ? nullptr : stack.back().attachment;

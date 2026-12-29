@@ -1121,8 +1121,12 @@ Json encode_layout(const StudioLayout& layout) {
             e["foldLocal"] = v.light_folded[0];
             e["foldShared"] = v.light_folded[1];
         }
-        if (v.kind == Panel::Filmstrip && !v.film_category.empty())
-            e["filmCategory"] = v.film_category;
+        if (v.kind == Panel::Filmstrip) {
+            if (!v.film_category.empty())
+                e["filmCategory"] = v.film_category;
+            if (v.reverse_films)
+                e["filmReverse"] = true;
+        }
         if (v.kind == Panel::Timing) {
             e["timeZoom"] = v.zoom;
             e["span"] = v.frame_span;
@@ -1263,8 +1267,10 @@ StudioLayout decode_layout(const Json& j) {
             view.light_expanded = p.value("controlsOpen", true);
             view.light_folded = {p.value("foldLocal", false), p.value("foldShared", false)};
         }
-        if (view.kind == Panel::Filmstrip)
+        if (view.kind == Panel::Filmstrip) {
             view.film_category = p.value("filmCategory", "");
+            view.reverse_films = p.value("filmReverse", false);
+        }
         if (view.kind == Panel::Timing) {
             view.frame_span = p.value("span", std::size_t{});
             view.play_visible = p.value("visiblePlayback", false);

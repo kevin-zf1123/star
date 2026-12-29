@@ -1159,6 +1159,11 @@ InputProfile InputProfile::decode(std::string source, StrokeOptions& options, bo
     });
     read(j.at("tools"), p.tools);
     std::erase_if(p.tools, [](const auto& b) { return !native_tool(b.name) && !palette_binding(b.name); });
+    if (personal && j.contains("cycleChoices")) {
+        read(j.at("cycleChoices"), p.cycle_choices);
+        std::erase_if(p.cycle_choices,
+                      [&](const auto& b) { return !b.key || std::ranges::find(p.tools, b) == p.tools.end(); });
+    }
     if (auto item = j.find("palette"); item != j.end()) {
         const auto& palette = *item;
         auto load = [&](auto& table, const char* key) {
@@ -1576,6 +1581,12 @@ std::string InputProfile::encoded(const StrokeOptions& options) const {
     };
     put("commands", menu);
     put("tools", tools);
+    auto choices = cycle_choices;
+    std::erase_if(choices, [&](const auto& b) { return std::ranges::find(tools, b) == tools.end(); });
+    if (choices.empty())
+        j.erase("cycleChoices");
+    else
+        put("cycleChoices", choices);
     auto& palette = j["palette"] = Json::object();
     palette["classes"] = custom_classes;
     palette["parent"] = box_parent;
@@ -2086,6 +2097,47 @@ std::vector<Binding> InputProfile::match_tools(ui::Key key, unsigned flags) cons
             if (b.key == native_key(key) && b.modifiers == modifiers(flags))
                 result.push_back(b);
     return result;
+}
+bool InputProfile::palette_shortcut(const Binding& b) const {
+    return b.subtool.empty() && (palette_binding(b.name) || !box_parent.empty() || native_tool(b.name) == Tool::Pen);
+}
+bool InputProfile::remember_tool(Tool tool, const std::string& family, const std::string& box,
+                                 const std::string& choice) {
+    auto& in_family = last_choice[family];
+    auto& in_box = last_choice[box];
+    const bool preset_changed = in_family != choice || in_box != choice;
+    in_family = in_box = choice;
+    const auto slot = current(tool);
+    bool changed = false;
+    for (const auto& b : tools) {
+        if (!b.key)
+            continue;
+        if (palette_shortcut(b)) {
+            if (b.name != family && b.name != box && native_tool(b.name) != tool)
+                continue;
+        } else if (native_tool(b.name) != tool || (!b.subtool.empty() && b.subtool != slot))
+            continue;
+        auto chord = [&](const Binding& member) {
+            return member.key == b.key && member.modifiers == b.modifiers && member.scope == b.scope;
+        };
+        if (!std::ranges::any_of(tools, [&](const auto& other) { return chord(other) && other != b; }))
+            continue;
+        // A palette entry can resolve to a named preset on the same chord.
+        // Prefer the exact binding regardless of the configured order.
+        if (b.subtool.empty() && !slot.empty() && std::ranges::any_of(tools, [&](const Binding& other) {
+                return chord(other) && other.subtool == slot && native_tool(other.name) == tool;
+            }))
+            continue;
+        auto last = std::ranges::find_if(cycle_choices, chord);
+        if (last == cycle_choices.end())
+            cycle_choices.push_back(b);
+        else if (*last != b)
+            *last = b;
+        else if (!b.subtool.empty() || !preset_changed)
+            continue;
+        changed = true;
+    }
+    return changed;
 }
 void InputProfile::inherit(unsigned t, unsigned l, unsigned mask, std::string_view s) {
     std::erase_if(rules,

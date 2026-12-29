@@ -4,6 +4,7 @@ namespace retas::studio::sdk {
 namespace {
 constexpr std::array<std::string_view, 8> axes{"x", "y", "scale", "angle", "opacity", "scaleY", "pivotX", "pivotY"};
 constexpr std::array<std::string_view, 3> modes{"hold", "linear", "bezier"};
+constexpr std::array<std::string_view, 3> colors{"color", "monotone", "halftone"};
 auto index(const auto& values, const Json& name) {
     const auto it = std::ranges::find(values, string(name, 32));
     require(it != values.end(), "Unknown axis or interpolation");
@@ -40,7 +41,11 @@ Json stage_info(const TimelineStage& stage) {
             for (auto& key : channel.keys)
                 keys.push_back({{"frame", key.frame},
                                 {"value", key.value},
-                                {"interpolation", modes.at(size_t(key.interpolation))}});
+                                {"interpolation", modes.at(size_t(key.interpolation))},
+                                {"left", key.left},
+                                {"right", key.right},
+                                {"incoming", key.incoming},
+                                {"outgoing", key.outgoing}});
             channels[std::string(axes[a])] = {{"base", channel.base}, {"keys", std::move(keys)}};
         }
         nodes.push_back({{"id", node.id},
@@ -48,55 +53,150 @@ Json stage_info(const TimelineStage& stage) {
                          {"name", node.title},
                          {"kind", unsigned(node.kind)},
                          {"enabled", node.enabled},
+                         {"width", node.width},
+                         {"height", node.height},
+                         {"media", node.media},
+                         {"uniform", node.motion.uniform},
+                         {"role", unsigned(node.role)},
+                         {"look",
+                          {{"visible", node.look.visible ? Json(*node.look.visible) : Json(nullptr)},
+                           {"opacity", node.look.opacity},
+                           {"tint", node.look.tint ? Json(*node.look.tint) : Json(nullptr)},
+                           {"mode", colors.at(size_t(node.look.mode))},
+                           {"changes", node.look.changes}}},
                          {"track", node.row},
                          {"bank", bank_name(node.bank)},
                          {"channels", std::move(channels)}});
     }
     return nodes;
 }
+void set_node(StageNode& n, const Json& a, size_t frames) {
+    fields(a,
+           {"name", "enabled", "width", "height", "uniform", "visible", "opacity", "tint", "mode", "eye", "changes"});
+    if (a.contains("name"))
+        n.title = string(a.at("name"), 4096);
+    if (a.contains("enabled"))
+        n.enabled = boolean(a.at("enabled"));
+    if (a.contains("uniform")) {
+        n.motion.uniform = boolean(a.at("uniform"));
+        require(n.motion.uniform || n.kind != StageKind::Camera, "Camera scale must be uniform");
+    }
+    if (a.contains("width") || a.contains("height")) {
+        require(n.kind == StageKind::Video || n.kind == StageKind::Camera, "Expected a camera or movie");
+        n.width = int(number(a.at("width"), INT32_MAX));
+        n.height = int(number(a.at("height"), INT32_MAX));
+    }
+    auto& look = n.look;
+    if (a.contains("visible")) {
+        if (a.at("visible").is_null())
+            look.visible.reset();
+        else
+            look.visible = boolean(a.at("visible"));
+    }
+    if (a.contains("opacity"))
+        look.opacity = unsigned(number(a.at("opacity"), 100));
+    if (a.contains("tint")) {
+        if (a.at("tint").is_null())
+            look.tint.reset();
+        else
+            look.tint = unsigned(number(a.at("tint"), 0xffffff));
+    }
+    if (a.contains("mode"))
+        look.mode = PreviewReferenceMode(index(colors, a.at("mode")));
+    if (a.contains("changes")) {
+        const auto& changes = a.at("changes");
+        require(changes.is_array() && changes.size() <= frames + 1, "Invalid visibility changes");
+        look.changes.clear();
+        for (const auto& row : changes) {
+            require(row.is_array() && row.size() == 2 && row.at(1).is_number_integer(), "Invalid visibility key");
+            require(look.changes.emplace(unsigned(number(row.at(0), frames)), int(real(row.at(1), -1, 1))).second,
+                    "Duplicate visibility key");
+        }
+    }
+    if (a.contains("eye")) {
+        auto& r = a.at("eye");
+        fields(r, {"first", "end", "visible"});
+        auto first = number(r.at("first"), frames - 1);
+        look.set_range(unsigned(first), unsigned(number(r.at("end"), frames, first + 1)), boolean(r.at("visible")));
+    }
+}
+void edit_key(StageNode& node, const Json& a, int frames) {
+    fields(a, {"session", "revision", "node", "axis", "frame", "value", "interpolation", "op", "incoming", "outgoing",
+               "left", "right"});
+    auto axis = StageAxis(index(axes, a.at("axis")));
+    if (axis == StageAxis::ScaleY && (node.kind == StageKind::Camera || node.motion.uniform))
+        axis = StageAxis::Scale;
+    auto& curve = node.motion[axis];
+    auto op = a.value("op", "set");
+    if (op == "remove") {
+        fields(a, {"session", "revision", "node", "axis", "op", "frame"});
+        current(curve.erase(real(a.at("frame"), 0, frames - 1)));
+        return;
+    }
+    require(op == "base" || op == "set", "Unknown key operation");
+    auto value = real(a.at("value"));
+    if (axis == StageAxis::Opacity)
+        require(value >= 0 && value <= 100, "Invalid opacity");
+    if (axis == StageAxis::Scale || axis == StageAxis::ScaleY)
+        require(value >= .01 && value <= 100000, "Invalid scale");
+    if (op == "base") {
+        fields(a, {"session", "revision", "node", "axis", "op", "value"});
+        curve.base = value;
+        return;
+    }
+    double frame = real(a.at("frame"), 0, frames - 1);
+    auto prior = curve.find(frame);
+    auto k = prior ? *prior : MotionKey{frame, value};
+    k.value = value;
+    if (a.contains("interpolation"))
+        k.interpolation = Interpolation(index(modes, a.at("interpolation")));
+    if (a.contains("incoming"))
+        k.incoming = real(a.at("incoming"));
+    if (a.contains("outgoing"))
+        k.outgoing = real(a.at("outgoing"));
+    if (a.contains("left"))
+        k.left = real(a.at("left"), 0, 1);
+    if (a.contains("right"))
+        k.right = real(a.at("right"), 0, 1);
+    curve.set(k);
+}
 }  // namespace
-star::Result Session::State::timeline(View& v, const PluginCaller& c, const std::string& method, const Json& a) {
+star::Result Session::State::timeline(View& v, const PluginCaller& c, const std::string& method, const Json& args) {
     auto& p = v.project;
-    if (method.starts_with("light.")) {
-        if (method == "light.add" || method == "light.remove") {
-            writable(v);
-            current(number(a.at("revision")) == p.light_revision());
-            auto drawing = number(a.at("drawing"), UINT64_MAX, 1);
-            (void)p.drawing(drawing);
-            const auto kind = identifier(a.at("scope"));
-            require(kind == "drawing" || kind == "shared", "Unknown light-table scope");
-            auto scope = kind == "drawing" ? ReferenceScope::Drawing : ReferenceScope::Shared;
-            if (method == "light.add") {
-                fields(a, {"session", "revision", "drawing", "scope"});
-                (void)p.reference(std::array<DrawingId, 1>{drawing}, scope);
-            } else {
-                fields(a, {"session", "revision", "drawing", "scope", "registration"});
-                ReferenceKey key{drawing, uint32_t(number(a.at("registration"), UINT32_MAX, 1))};
-                current(p.reference_info(key, scope).has_value());
-                p.unreference(key, scope);
-            }
-            refresh(v);
-        } else if (method == "light.set") {
-            fields(a, {"session", "revision", "opacity"});
-            writable(v);
-            current(number(a.at("revision")) == p.light_revision());
-            if (p.table_opacity(unsigned(number(a.at("opacity"), 100))))
-                refresh(v);
-        } else
-            fields(a, {"session"});
-        auto all = Json::array();
-        for (auto& ref : p.references())
-            all.push_back({{"drawing", ref.id},
-                           {"opacity", ref.opacity},
-                           {"visible", ref.visible},
-                           {"registration", ref.registration},
-                           {"scope", ref.scope == ReferenceScope::Drawing ? "drawing" : "shared"},
-                           {"tracked", ref.tracked}});
-        return result(
-            {{"revision", p.light_revision()}, {"opacity", p.table_opacity()}, {"references", std::move(all)}});
+    auto a = args;
+    if (method.starts_with("stage.") || method == "timeline.get") {
+        if (a.contains("timeline")) {
+            current(number(a.at("timeline")) == p.current_timeline());
+            a.erase("timeline");
+        }
+        if (a.contains("revision") && (method == "stage.get" || method == "timeline.get")) {
+            current(number(a.at("revision")) == timing_revision);
+            a.erase("revision");
+        }
     }
     auto* sheet = p.sheet();
     require(sheet, "No timing sheet", STAR_UNSUPPORTED);
+    if (method == "stage.sample") {
+        fields(a, {"session", "revision", "node", "frame", "camera"});
+        if (a.contains("revision"))
+            current(number(a.at("revision")) == timing_revision);
+        auto* n = p.stage().find(number(a.at("node")));
+        auto* base = p.drawing_base();
+        require(n && base, "Unknown node or missing paper");
+        auto f = real(a.at("frame"), 0, p.frame_count() - 1);
+        auto sample =
+            p.stage().sample(n, f, base->width(), base->height(), !a.contains("camera") || boolean(a.at("camera")));
+        auto values = Json::object();
+        for (size_t i = 0; i < axes.size(); ++i)
+            values[std::string(axes[i])] = n->motion.channels[i].at(f);
+        return result({{"revision", timing_revision},
+                       {"channels", values},
+                       {"transform", n->transform(f).m},
+                       {"inverse", sample.inverse},
+                       {"opacity", sample.opacity},
+                       {"gate", sample.gate},
+                       {"inset", sample.inset}});
+    }
     if (method == "stage.get") {
         fields(a, {"session"});
         return result({{"timeline", p.current_timeline()},
@@ -113,7 +213,7 @@ star::Result Session::State::timeline(View& v, const PluginCaller& c, const std:
                 "Range outside sheet");
         auto cells = Json::array(), tracks = Json::array(), pages = Json::array();
         for (size_t i = 0; i < rows.size(); ++i)
-            tracks.push_back({{"name", decode_native_preference_text(rows[i].name, p.encoding())},
+            tracks.push_back({{"name", p.track_title(b, i)},
                               {"locked", p.track_locked(b, i)}});
         for (size_t i = 0; i < p.timeline_count(); ++i)
             pages.push_back(
@@ -184,7 +284,8 @@ star::Result Session::State::timeline(View& v, const PluginCaller& c, const std:
             auto stage = p.stage();
             const auto op = identifier(a.at("op"));
             if (op == "add") {
-                fields(a, {"session", "revision", "op", "kind", "name", "width", "height", "track", "bank", "parent"});
+                fields(a, {"session", "revision", "op", "kind", "name", "width", "height", "track", "bank", "parent",
+                           "media"});
                 auto kind = identifier(a.at("kind"));
                 StageNode n;
                 n.title = string(a.at("name"), 255);
@@ -194,6 +295,11 @@ star::Result Session::State::timeline(View& v, const PluginCaller& c, const std:
                     n.kind = StageKind::Camera;
                     n.width = int(number(a.at("width"), INT32_MAX, 1));
                     n.height = int(number(a.at("height"), INT32_MAX, 1));
+                } else if (kind == "video") {
+                    n.kind = StageKind::Video;
+                    n.media = number(a.at("media"), UINT64_MAX, 1);
+                    auto* video = p.media().find(n.media);
+                    require(video && video->info.video() && !video->locked, "Unknown or locked video", RETAS_DENIED);
                 } else if (kind == "folder")
                     n.kind = StageKind::Folder;
                 else if (kind == "artwork") {
@@ -203,11 +309,38 @@ star::Result Session::State::timeline(View& v, const PluginCaller& c, const std:
                 } else
                     throw Error(STAR_UNSUPPORTED, "Unsupported stage node");
                 (void)stage.add(std::move(n));
-            } else if (op == "move") {
-                fields(a, {"session", "revision", "op", "node", "parent", "before"});
+            } else if (op == "update" || op == "remove") {
                 auto id = number(a.at("node"));
                 movable(p, id);
-                stage.move(std::array<StageId, 1>{id}, number(a.at("parent")), number(a.at("before")));
+                if (op == "remove") {
+                    fields(a, {"session", "revision", "op", "node"});
+                    require(stage.children(id).empty(), "Dissolve the group before removing it", STAR_CONFLICT);
+                    std::erase_if(stage.nodes, [=](auto& n) { return n.id == id; });
+                } else {
+                    fields(a, {"session", "revision", "op", "node", "set"});
+                    set_node(*stage.find(id), a.at("set"), p.frame_count());
+                }
+            } else if (op == "move" || op == "group") {
+                std::vector<StageId> ids;
+                require(a.contains("node") != a.contains("nodes"), "Supply a node or nodes");
+                if (a.contains("nodes")) {
+                    require(a.at("nodes").is_array() && !a.at("nodes").empty() && a.at("nodes").size() <= 512,
+                            "Expected 1 to 512 nodes");
+                    for (auto& n : a.at("nodes"))
+                        ids.push_back(number(n));
+                } else
+                    ids.push_back(number(a.at("node")));
+                for (auto id : ids)
+                    movable(p, id);
+                if (op == "move") {
+                    fields(a, {"session", "revision", "op", "node", "nodes", "parent", "before"});
+                    stage.move(ids, number(a.at("parent")), a.contains("before") ? number(a.at("before")) : 0);
+                } else {
+                    fields(a, {"session", "revision", "op", "node", "nodes", "name", "width", "height"});
+                    const bool camera = a.contains("width") || a.contains("height");
+                    stage.group(ids, string(a.at("name"), 255), camera ? int(number(a.at("width"), INT32_MAX, 1)) : 0,
+                                camera ? int(number(a.at("height"), INT32_MAX, 1)) : 0);
+                }
             } else if (op == "dissolve") {
                 fields(a, {"session", "revision", "op", "node"});
                 movable(p, number(a.at("node")));
@@ -220,28 +353,10 @@ star::Result Session::State::timeline(View& v, const PluginCaller& c, const std:
             else
                 p.set_stage(std::move(stage));
         } else if (method == "stage.key") {
-            fields(a, {"session", "revision", "node", "axis", "frame", "value", "interpolation"});
             auto stage = p.stage();
-            auto* node = stage.find(number(a.at("node")));
-            require(node, "Unknown stage node");
-            editable_node(p, *node);
-            auto axis = StageAxis(index(axes, a.at("axis")));
-            auto mode = Interpolation(index(modes, a.at("interpolation")));
-            auto frame = real(a.at("frame"), 0, p.frame_count() - 1);
-            if (axis == StageAxis::ScaleY && (node->kind == StageKind::Camera || node->motion.uniform))
-                axis = StageAxis::Scale;
-            auto value = real(a.at("value"));
-            if (axis == StageAxis::Opacity)
-                require(value >= 0 && value <= 100, "Invalid opacity");
-            if (axis == StageAxis::Scale || axis == StageAxis::ScaleY)
-                require(value >= .01 && value <= 100000, "Invalid scale");
-            node->value(axis, frame, value, true, mode);
-            auto& curve = node->motion[axis];
-            if (const auto* existing = curve.find(frame)) {
-                auto updated = *existing;
-                updated.interpolation = mode;
-                curve.set(updated);
-            }
+            auto id = number(a.at("node"));
+            movable(p, id);
+            edit_key(*stage.find(id), a, p.frame_count());
             stage.validate();
             if (v.stage)
                 v.stage(std::move(stage));

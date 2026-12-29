@@ -66,6 +66,47 @@ StylosInputPlatform stylos_platform(std::string_view name) {
     throw std::invalid_argument("Stylos platform requires win32 or mac-i386");
 }
 namespace {
+// Raster brush and pencil settings describe a tip, not a destination.
+// On a line plane, retain both its editable path and the sampled tip.
+std::shared_ptr<const brush::Style> vector_tip(const StrokeOptions& options) {
+    auto tip = std::make_shared<brush::Style>();
+    tip->minimum_pixel = true;
+    tip->unit = options.physical_width ? 2 : 0;
+    tip->aa = 0;
+    const auto& settings = options.brush;
+    if (options.tool == Tool::Brush) {
+        tip->size = options.physical_width ? settings.width_mm : settings.width_px;
+        tip->hardness = std::clamp(settings.hardness, 0, 100) * .01;
+        tip->spacing = 0;
+        tip->interval = std::max(1, settings.interval) * .01;
+        tip->stabilization = settings.sampling_on ? std::clamp(settings.sampling_level, 1, 20) : 0;
+        auto pressure = [&](brush::Channel channel) {
+            auto& curve = tip->control(channel);
+            curve.flags = 16;
+            curve.pressure.points = {{0, 0}, {1, 1}};
+        };
+        if (settings.pressure_on)
+            pressure(brush::Channel::Size);
+        if (settings.pressure_on_opacity)
+            pressure(brush::Channel::Opacity);
+    } else if (options.tool == Tool::Pencil)
+        tip->size = options.physical_width ? options.pencil_mm : options.pencil_px;
+    else {
+        tip->unit = 0;
+        tip->size = std::max(1, options.process.diameter);
+        tip->opacity = options.process.opacity * .01;
+    }
+    if (options.tool != Tool::Brush || settings.pattern_raw != 1) {
+        static const auto square = [] {
+            auto mask = std::make_shared<brush::Mask>();
+            mask->width = mask->height = 16;
+            mask->pixels.assign(16 * 16, 255);
+            return brush::Image(std::move(mask));
+        }();
+        tip->tips.push_back(square);
+    }
+    return tip;
+}
 Pixel unpack(std::uint64_t value) {
     return {std::uint16_t(value), std::uint16_t(value >> 16), std::uint16_t(value >> 32), std::uint16_t(value >> 48)};
 }
@@ -613,6 +654,11 @@ struct Gesture::State {
     }
     brush::Sample material_sample(const VectorBrushStrokeSample& p, PenAxes axes) {
         auto q = sample_of(p, axes);
+        if (options.tool == Tool::Dot) {
+            const auto center = options.process.diameter & 1 ? .5 : 0.;
+            q.x = std::floor(q.x) + center;
+            q.y = std::floor(q.y) + center;
+        }
         if (magnet && spatial) {
             const auto& data = owner->data;
             auto next = magnet->project(data.layers.at(data.current_layer), *spatial, {q.x, q.y},
@@ -723,7 +769,9 @@ struct Gesture::State {
         const bool use_brush_eraser = erasing && plane->raster && plane->raster->can_edit() &&
                                       (s.process.output == Output::SoftErase || s.process.output == Output::HardErase ||
                                        ((s.erase_ink || plane->ink) && brush::ink_layer(d)));
-        if (!s.clear_selection && (s.tool == Tool::Mix || s.tool == Tool::Ink || use_brush_eraser)) {
+        const bool direct_vector = !plane->raster && brush::vector_ink::supported(layer, *plane) &&
+                                   (s.tool == Tool::Brush || s.tool == Tool::Pencil || s.tool == Tool::Dot);
+        if (!s.clear_selection && (s.tool == Tool::Mix || s.tool == Tool::Ink || use_brush_eraser || direct_vector)) {
             brush::Stroke line;
             if (erasing) {
                 auto erase = std::make_shared<brush::Style>();
@@ -741,6 +789,12 @@ struct Gesture::State {
                 }
                 line.style = std::move(erase);
                 line.name = "@layout.eraser";
+            } else if (direct_vector) {
+                line.style = vector_tip(s);
+                options.ink_title = s.tool == Tool::Brush    ? "@layout.brush"
+                                    : s.tool == Tool::Pencil ? "@layout.pencil"
+                                                             : "@studioTools.dot";
+                line.name = options.ink_title;
             } else if (s.tool == Tool::Mix) {
                 if (!plane->raster || !plane->raster->can_edit())
                     throw std::invalid_argument("studioTools.writable");

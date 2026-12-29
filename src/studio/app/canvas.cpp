@@ -8,10 +8,8 @@
 #include <numbers>
 
 namespace retas::studio {
-std::optional<PreviewPixel> paper_background(const Project& project, std::optional<PreviewPixel> layer) {
-    if (layer)
-        return layer;
-    const auto& paper = project.clip_paper();
+namespace {
+std::optional<PreviewPixel> timeline_background_color(const std::optional<ClipPaper>& paper) {
     if (!paper || !paper->visible)
         return PreviewPixel{};
     const auto& rgb = paper->color;
@@ -19,6 +17,18 @@ std::optional<PreviewPixel> paper_background(const Project& project, std::option
         return {};
     return PreviewPixel{std::uint8_t(rgb[0] >> 24), std::uint8_t(rgb[1] >> 24), std::uint8_t(rgb[2] >> 24),
                         std::uint8_t((paper->opacity * 255 + 128) / 256)};
+}
+}  // namespace
+std::optional<PreviewPixel> paper_background(const Project& project, std::optional<PreviewPixel> layer) {
+    return layer ? layer : timeline_background_color(project.clip_paper());
+}
+std::optional<PreviewPixel> App::canvas_background() const {
+    if (!project.blank()) {
+        const auto it = cache.find(project.active_id());
+        if (it != cache.end() && it->second.layer_paper)
+            return it->second.layer_paper;
+    }
+    return timeline_background_color(preview_paper ? preview_paper : project.clip_paper());
 }
 namespace {
 void display_rows(std::span<const PreviewPixel> pixels, std::span<std::uint8_t> output, int w, int h,
@@ -655,13 +665,7 @@ void App::paint(ui::Painter& painter, ui::Rect viewport) {
         const bool switching = composition.switching && assembled && !blank && !composition.sources.empty() &&
                                composition.sources.front() == next.front() && frames &&
                                assembled->rgba.size() <= opts.cache_bytes.value_or(frames->limits().film) / 2;
-        auto background_color = blank ? paper_background(project) : it->second.background;
-        if (preview_paper) {
-            const auto& page = *preview_paper;
-            background_color = PreviewPixel{std::uint8_t(page.color[0] >> 24), std::uint8_t(page.color[1] >> 24),
-                                            std::uint8_t(page.color[2] >> 24),
-                                            std::uint8_t(page.visible ? (page.opacity * 255 + 128) / 256 : 0)};
-        }
+        const auto background_color = canvas_background();
         ui::Picture next_image;
         if (switching && composition.other_sources == next)
             next_image = composition.other;
@@ -1606,7 +1610,7 @@ ui::Picture App::stroke_picture(const Cached& base, std::span<const PreviewPixel
     apply_media(pixels, area);
     auto image = std::make_shared<ui::Image>(area.width, area.height);
     image->color_space = 1;
-    display_rows(pixels, image->rgba, area.width, area.height, base.background, area.x, area.y);
+    display_rows(pixels, image->rgba, area.width, area.height, canvas_background(), area.x, area.y);
     if (!base.picture || area.x < 0 || area.y < 0 || std::int64_t(area.x) + area.width > base.picture->width ||
         std::int64_t(area.y) + area.height > base.picture->height ||
         base.pixels.size() != std::size_t(base.picture->width) * base.picture->height)

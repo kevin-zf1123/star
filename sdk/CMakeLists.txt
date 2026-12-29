@@ -20,6 +20,6 @@ install(DIRECTORY advanced-time-sheet/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star
   FILES_MATCHING PATTERN "*.cpp" PATTERN "*.cs" PATTERN "*.json.in" PATTERN "CMakeLists.txt"
   PATTERN "README*.md" PATTERN "LICENSE.txt" PATTERN "editor.patch" PATTERN "build_editor.py")
 install(FILES README.md README.zh.md operations.md operations.zh.md providers.md providers.zh.md
-  remote.md remote.zh.md settings.md settings.zh.md settings.schema.json
+  editing.md editing.zh.md remote.md remote.zh.md settings.md settings.zh.md settings.schema.json
   DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_DATADIR}/star-sdk/include)

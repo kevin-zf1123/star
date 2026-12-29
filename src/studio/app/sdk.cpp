@@ -1,9 +1,14 @@
 #include "app.hpp"
 #ifndef RETAS_MOBILE
 #include "../plugins/protocol.hpp"
+#include "../media/image.hpp"
+#include "../media/decoder.hpp"
 #include <algorithm>
 
 namespace retas::studio {
+namespace sdk {
+star::Result workspace(App&, const PluginCaller&, const std::string&, const star::Packet&);
+}
 sdk::View App::sdk_view() {
     sdk::View view{project, work_job, &plugins, bank, track, frame, unbound};
     view.desktop = true;
@@ -25,6 +30,16 @@ sdk::View App::sdk_view() {
         }
     };
     view.coordinates(view);
+    view.light_changed = [this] { refresh_light(); };
+    if (!checking.valid())
+        view.update_pin = [this](DrawingId id) { return update_pin(id); };
+    view.decode_reference = [](const auto& path) { return media::reference_document(path); };
+    view.inspect_media = [](const auto& path) { return media::inspect(path); };
+    view.media_changed = [this] { media_change(); };
+    view.paper_changed = [this](auto paper) { change_paper(std::move(paper)); };
+    view.workbench = [this](const auto& caller, const auto& method, const auto& args) {
+        return sdk::workspace(*this, caller, method, args);
+    };
     view.activate = [this](DrawingId id) { activate(id); };
     view.seek = [this](Placement at) {
         bank = at.bank;

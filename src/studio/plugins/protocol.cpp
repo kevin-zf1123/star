@@ -31,8 +31,12 @@ constexpr std::string_view names[] = {"ui",
                                       "jobs",
                                       "file.read",
                                       "file.write",
-                                      "companion"};
-static_assert((1u << (std::size(names) - 1)) == STAR_COMPANION);
+                                      "companion",
+                                      "protection",
+                                      "workspace",
+                                      "project.save",
+                                      "system.clipboard"};
+static_assert((1u << (std::size(names) - 1)) == STAR_SYSTEM_CLIPBOARD);
 const std::map<std::string_view, unsigned> kinds{{"command", RETAS_COMMANDS},
                                                  {"button", RETAS_UI},
                                                  {"toggle", RETAS_UI},
@@ -304,6 +308,12 @@ void manifest(PluginInfo& info, const Json& data) {
                                                          {"production.receipt", STAR_PRODUCTION_READ},
                                                          {"document.changed", STAR_DOCUMENT_READ},
                                                          {"timeline.changed", STAR_TIMELINE_READ},
+                                                         {"light.changed", STAR_TIMELINE_READ},
+                                                         {"project.navigationChanged", STAR_TIMELINE_READ},
+                                                         {"project.selectionChanged", STAR_TIMELINE_READ},
+                                                         {"media.changed", STAR_TIMELINE_READ},
+                                                         {"film.changed", STAR_TIMELINE_READ},
+                                                         {"project.drawingsChanged", STAR_DOCUMENT_READ},
                                                          {"job.finished", STAR_JOBS},
                                                          {"project.focus", STAR_EVENTS},
                                                          {"document.checkpoint", STAR_DOCUMENT_READ},

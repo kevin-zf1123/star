@@ -243,6 +243,7 @@ star::Result Session::State::job(View& v, const PluginCaller& caller, const std:
         return ok();
     }
     if (method == "job.cancel" && !j.ready) {
+        require(!j.publishing, "Publication has already started", STAR_CONFLICT);
         j.cancel = true;
         j.stop.request_stop();
         j.worker.wait();

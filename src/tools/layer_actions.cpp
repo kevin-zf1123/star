@@ -6,11 +6,77 @@
 #include "layer_merge.hpp"
 #include "../canvas/layer_composite.hpp"
 #include "retas/layer_plane.hpp"
+#include "retas/stylos_vector_layer.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace retas::studio {
+std::vector<unsigned> layer_choices(const DocumentData& data) {
+    if (!data.dga)
+        return {0x10000100};
+    std::vector<unsigned> kinds{0x22100000, 0x10000100, 0x12000200, 0x14002000, 0x24400000};
+    if (std::ranges::find(data.layers, 0x10040000u, &Layer::family) == data.layers.end())
+        kinds.push_back(0x10040000);
+    return kinds;
+}
+bool correction_layer(unsigned type) {
+    return type == 0x14002000 || type == 0x24400000;
+}
+std::uint64_t paper_tint(std::size_t index) {
+    static const auto preset = default_application_preferences();
+    return std::get<std::uint64_t>(preset.at("ModifyColor" + std::to_string(1 + index % 3)));
+}
+std::uint64_t next_paper(const DocumentData& data) {
+    return paper_tint(std::ranges::count_if(data.layers, [](auto& l) { return (l.family & 0x04000000u) != 0; }));
+}
+Layer create_drawing_layer(const DocumentData& data, unsigned family, const Bytes& name) {
+    const auto allowed = layer_choices(data);
+    if (std::ranges::find(allowed, family) == allowed.end())
+        throw std::invalid_argument("layers.missing_group");
+    Layer layer;
+    if (family == 0x10000100) {
+        layer = make_layer(data.base, {});
+    } else if (family == 0x10040000) {
+        // The scene creates both planes together. The boundary is generated
+        // from a snapshot by the same worker used after a vector edit.
+        layer = make_layer(data.base, {});
+        layer.family = family;
+        layer.common.opacity = 50;
+        layer.planes = {make_plane(layer, 0x12400001, ascii("Shadow Paint")),
+                        make_plane(layer, 0x11410001, ascii("Shadow Boundary"))};
+        for (auto& plane : layer.planes)
+            plane.common.opacity_mode = 5;
+        layer.current_plane = 0;
+        layer.planes.front().common.flags[2] = 1;
+    } else {
+        layer = make_stylos_vector_drawing_layer(data.base, default_application_preferences());
+        layer.family = family;
+        if (family == 0x12000200 || family == 0x14002000) {
+            layer.specific.clear();
+            layer.common.depth = 1;
+            for (auto& plane : layer.planes) {
+                const bool main = plane.family == 0x21210001;
+                plane = make_plane(layer, main ? 0x11210001 : 0x11220001, plane.common.name, plane.common.color);
+                plane.common.flags[2] = main;
+            }
+        }
+        if (correction_layer(family)) {
+            layer.common.flags[4] = 1;
+            layer.common.color = next_paper(data);
+            layer.common.opacity = 50;
+        }
+    }
+    layer.common.name = name;
+    return layer;
+}
+std::size_t plane_position(const Layer& layer, std::uint32_t type) {
+    if (type & 0x10000u)
+        return layer.planes.size();
+    if ((type & 0x20000u) || type == 0x22100001u || layer.current_plane < 0)
+        return 0;
+    return std::min(layer.planes.size(), std::size_t(layer.current_plane) + 1);
+}
 namespace {
 using enum LayerAction;
 bool raster_only(const Layer& l) {

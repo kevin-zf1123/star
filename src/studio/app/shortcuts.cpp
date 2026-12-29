@@ -395,6 +395,10 @@ bool App::dispatch_shortcut(std::string_view name) {
         quick_draft(frame);
         return true;
     }
+    if (name == "STUDIO_ADD_TRACK") {
+        edit_track_name();
+        return true;
+    }
     if (name == "STUDIO_ADD_DRAWING") {
         cut_page(CutPage::Add);
         return true;
@@ -790,18 +794,21 @@ bool App::profile_key(const ui::Event& e) {
     if (!binding.empty())
         return dispatch_shortcut(binding);
     auto tools = keys.match_tools(key, e.modifiers);
+    std::optional<Binding> resume;
     // The unqualified pen shortcut and the pen icon restore the same
     // preset. Named subtools retain their own engine and binding.
     for (auto& b : tools) {
-        if (!b.subtool.empty())
-            continue;
-        if (palette_binding(b.name) || !keys.box_parent.empty() || native_tool(b.name) == Tool::Pen) {
+        const bool remembered =
+            tools.size() > 1 && std::ranges::find(keys.cycle_choices, b) != keys.cycle_choices.end();
+        if (keys.palette_shortcut(b)) {
             if (auto pick = palette_choice(b.name)) {
                 b.name = tool_code(pick->tool);
                 b.subtool = std::move(pick->slot);
             } else if (palette_binding(b.name) || !keys.box_parent.empty())
                 b.name.clear();
         }
+        if (remembered)
+            resume = b;
     }
     std::erase_if(tools, [this](auto& b) {
         auto t = native_tool(b.name);
@@ -820,10 +827,15 @@ bool App::profile_key(const ui::Event& e) {
             }))
             return dispatch_shortcut("VIEW_ROTATE_0");
     }
-    auto it = std::ranges::find_if(tools, [this](auto& b) {
+    auto active = [this](const Binding& b) {
         return native_tool(b.name) == options.tool && (b.subtool.empty() || keys.current(options.tool) == b.subtool);
-    });
-    if (it == tools.end() || ++it == tools.end())
+    };
+    auto it = std::ranges::find_if(tools, active);
+    if (it != tools.end())
+        it = std::find_if_not(std::next(it), tools.end(), active);
+    else if (resume)
+        it = std::ranges::find(tools, *resume);
+    if (it == tools.end())
         it = tools.begin();
     choose_tool(*native_tool(it->name), it->subtool);
     if (keys.target(options.tool) == Tool::Rotate)

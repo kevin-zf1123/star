@@ -212,7 +212,7 @@ bool App::prepare_placement_preview(PlacementEdit& edit) {
         if (it == cache.end() || !project.current(it->second.key) || it->second.pixels.size() != count)
             return false;
         above = it->second.pixels;
-        background = it->second.background;
+        background = canvas_background();
     } else {
         above.resize(count);
     }

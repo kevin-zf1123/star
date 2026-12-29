@@ -20,6 +20,7 @@ void App::update_canvas_exposure() {
         const auto& key = warmed->keys.at(warmed->clip.frames[frame - warmed->clip.first]);
         if (!canvas_exposure || canvas_exposure->key != key) {
             canvas_exposure = CanvasExposure{frame, key, warmed->clip.unique.at(warmed->clip.frames[frame - warmed->clip.first])};
+            visible_previews_dirty = true;
             frames->prefetch(std::array{key});
         } else
             canvas_exposure->frame = frame;
@@ -123,20 +124,25 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
     std::set<DrawingId> used;
     auto draw_source = [&](DrawingKey key, std::span<const PreviewPixel> pixels, int w, int h,
                            const Homography& transform, double opacity, ExposureStyle style, bool multiply,
-                           bool smooth = false) {
+                           bool smooth = false, bool working_half = false) {
         if (opacity <= 0 || w <= 0 || h <= 0 || pixels.size() != std::size_t(w) * h)
             return;
         used.insert(key.id);
         auto& source = projected_sources[key.id];
-        if (!source.texture || source.key != key || source.mode != style.mode || source.tint != style.tint) {
-            source = {key, style.mode, style.tint};
-            if (style.mode == PreviewReferenceMode::Color)
+        if (!source.texture || source.key != key || source.mode != style.mode || source.tint != style.tint ||
+            source.working_half != working_half) {
+            source = {key, style.mode, style.tint, working_half};
+            if (!working_half && style.mode == PreviewReferenceMode::Color)
                 source.texture = transparent_art(pixels, w, h);
             else {
                 style.opacity = 100;
                 std::vector<PreviewPixel> tinted(pixels.size());
-                std::ranges::transform(pixels, tinted.begin(),
-                                       [&](auto pixel) { return exposure_groups::styled(pixel, style); });
+                std::ranges::transform(pixels, tinted.begin(), [&](auto pixel) {
+                    if (working_half)
+                        pixel = exposure_groups::styled(
+                            pixel, {ScoreBank::Derived, 100, PreviewReferenceMode::Halftone, 0xffffff});
+                    return exposure_groups::styled(pixel, style);
+                });
                 source.texture = transparent_art(tinted, w, h);
             }
         }
@@ -161,10 +167,11 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
         if (it->blend == ReferenceBlend::Native)
             draw_light(*it);
 
-    // The published picture is the exact exposure used by playback and movie
-    // export. While it is being prepared, present each available source with
-    // its own frame transform. Never transform a composite of several cameras.
-    if (canvas_exposure && canvas_exposure->frame == frame && canvas_exposure->image &&
+    // Playback and export share the published exposure. The light table can
+    // change the working cel alone, so keep the tracks separate in that case.
+    const auto* working =
+        !refs.empty() && refs.front().blend == ReferenceBlend::Working ? &refs.front().options : nullptr;
+    if (!working && canvas_exposure && canvas_exposure->frame == frame && canvas_exposure->image &&
         canvas_exposure->key.width == space.width && canvas_exposure->key.height == space.height &&
         std::ranges::all_of(canvas_exposure->key.inputs, [this](auto key) { return project.current(key); })) {
         painter.transformed_image(view.paper, canvas_exposure->image, view.transform, {1, 1, 1, 1}, sampling);
@@ -178,8 +185,11 @@ void App::paint_projected_canvas(ui::Painter& painter, std::span<const Reference
                 continue;
             const auto& image = source->second;
             auto pose = active * Homography::translate(it->offset_x, it->offset_y) * it->warp;
-            draw_source(image.key, image.pixels, image.picture->width, image.picture->height, pose,
-                        it->track->opacity * .01, *it->track, it->track->bank == ScoreBank::Primary);
+            const bool live = working && it->pixels.empty() && it->owner.id == project.active_id();
+            const auto opacity = it->track->opacity * .01 * (live ? working->effective_opacity_percent * .01 : 1.);
+            draw_source(image.key, image.pixels, image.picture->width, image.picture->height, pose, opacity, *it->track,
+                        it->track->bank == ScoreBank::Primary, false,
+                        live && working->mode == PreviewReferenceMode::Halftone);
         }
     }
     paint_ink_updates(paper_clip, sampling);

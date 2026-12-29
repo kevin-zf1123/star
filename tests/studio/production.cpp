@@ -331,6 +331,136 @@ void original_sources() {
     source = Json::array({" "});
     refused([&] { Production::read(ascii(root.dump())); }, "blank reference path");
 }
+void production_track_structure() {
+    Temporary tmp;
+    constexpr auto bank = ScoreBank::Derived;
+    for (const auto& target : {"Production", "Production.star"}) {
+        CutSpec spec;
+        spec.width = 72;
+        spec.height = 64;
+        spec.drawings = 2;
+        spec.hold = 2;
+        spec.tracks = 1;
+        auto p = Project::create_cut(spec);
+        auto output = tmp.path / target;
+        set_exposure(*p.sheet(), bank, 0, 6, {Mark::Drawing, "1"}, p.encoding());
+        p.finish_cut(p.publish_cut(output, bank, true).get());
+        WorkEdits edit;
+        edit.person = Person{Production::new_id(), "青", "#123456"};
+        const auto user = edit.person->id;
+        p.finish_production(p.save_production_async(edit).get());
+        const auto first = at(p, 0)->id, second = at(p, 2)->id;
+        const auto project = p.production()->project_id();
+        edit = {};
+        edit.drawings = {first};
+        edit.assignee = user;
+        edit.complete = true;
+        p.finish_production(p.save_production_async(edit).get());
+        const auto published = read_file(p.production_path());
+        require(p.rename_track(bank, 0, "动画 A") && p.add_track(bank, "道具") == 1 && at(p, 6)->id == first &&
+                    at(p, 0)->complete && at(p, 0)->assignee == user && read_file(p.production_path()) == published,
+                "pending track edits lost ATS identity or wrote before saving");
+        require(p.replay_timing(false) && p.replay_timing(false) && p.production()->original() == published &&
+                    p.replay_timing(true) && p.replay_timing(true) && at(p, 0)->id == first,
+                "track undo/redo did not retain the original ATS");
+        edit = {};
+        edit.changes[second].assignee = user;
+        p.finish_production(p.save_production_async(edit).get());
+        require(at(p, 2)->assignee == user && at(p, 0)->complete &&
+                    Json::parse(read_file(p.production_path())).at("Layers").size() == 1,
+                "a task-only update published the uncommitted sheet");
+        if (!p.packed()) {
+            auto latest = Json::parse(read_file(p.production_path()));
+            auto wrong = latest;
+            wrong["ProjectId"] = Production::new_id();
+            write_file_atomic(p.production_path(), ascii(wrong.dump()));
+            refused([&] { (void)p.publish_cut(output, bank, true).get(); }, "overwrote another ATS project");
+            require(fs::exists(output / "Inbetween" / "A") && Json::parse(read_file(p.production_path())) == wrong,
+                    "mismatched project partially published the rename");
+            auto& layer = latest["Layers"][0];
+            layer["StudioExtension"] = 799;
+            for (auto& item : layer["Drawings"])
+                if (item["Key"] == second)
+                    item["Value"]["Complete"] = true;
+            latest["Note"] = "peer update";
+            write_file_atomic(p.production_path(), ascii(latest.dump()));
+        }
+        p.finish_cut(p.publish_cut(output, bank, true).get());
+        auto q = Project::open(output);
+        require(q.production() && q.production()->project_id() == project && q.production()->people().size() == 1 &&
+                    q.production()->people().front().id == user && at(q, 0)->id == first && at(q, 6)->id == first &&
+                    at(q, 0)->complete && at(q, 6)->assignee == user && at(q, 2)->id == second &&
+                    at(q, 2)->assignee == user && q.resolve(bank, 0, 0) && q.track_title(bank, 1) == "道具",
+                "named tracks detached people, assignments or exposures from ATS");
+        auto json = Json::parse(read_file(q.production_path()));
+        require(json.at("Layers").size() == 2 && json["Layers"][0]["Name"] == "动画 A" &&
+                    json["Layers"][1]["Name"] == "道具" && json["Layers"][1]["Drawings"].empty(),
+                "ATS did not receive the new structure");
+        if (!q.packed())
+            require(json["Layers"][0]["StudioExtension"] == 799 && q.production()->note() == "peer update" &&
+                        at(q, 2)->complete && at(p, 2)->complete,
+                    "track save lost a concurrent completion or extension");
+        require(p.replay_timing(false) && p.replay_timing(false) && at(p, 0)->id == first &&
+                    at(p, 2)->complete == !p.packed(),
+                "undoing a published rename reverted a task update");
+        p.finish_cut(p.publish_cut(output, bank, true).get());
+        auto undone = Project::open(output);
+        require(undone.timeline_tracks() == 1 && undone.track_title(bank, 0) == "A" && at(undone, 0)->id == first &&
+                    at(undone, 0)->complete,
+                "undo did not synchronize the ATS structure");
+    }
+}
+void clip_track_tasks() {
+    Temporary tmp;
+    constexpr auto bank = ScoreBank::Derived;
+    CutSpec spec;
+    spec.width = 72;
+    spec.height = 64;
+    spec.frames = 12;
+    spec.drawings = 2;
+    spec.hold = 2;
+    spec.tracks = 1;
+    auto source = Project::create_cut(spec);
+    const auto file = tmp.path / "shared.clip";
+    (void)source.publish_clip(file, bank, false).get();
+    auto p = Project::open(file);
+    WorkEdits edit;
+    edit.person = Person{Production::new_id(), "Second key", "#012345"};
+    const auto user = edit.person->id;
+    p.finish_production(p.save_production_async(edit).get());
+    const auto first = at(p, 0)->id;
+    edit = {};
+    edit.drawings.insert(first);
+    edit.assignee = user;
+    edit.complete = true;
+    p.finish_production(p.save_production_async(edit).get());
+    const auto published = read_file(p.production_path());
+    auto before = read_file(file);
+    require(p.rename_track(bank, 0, "作监 修正") && p.add_track(bank, "原画") == 1 && at(p, 0)->id == first &&
+                at(p, 0)->complete,
+            "pending CLIP task lookup used stale track names");
+    auto conflicting = Json::parse(published);
+    conflicting["Layers"][0]["Name"] = "Another edit";
+    write_file_atomic(p.production_path(), ascii(conflicting.dump()));
+    refused([&] { (void)p.publish_clip(file, bank, true).get(); }, "CLIP accepted a conflicting ATS rename");
+    require(read_file(file) == before, "changed CLIP before detecting an ATS conflict");
+    write_file_atomic(p.production_path(), published);
+    p.finish_cut(p.publish_clip(file, bank, true).get());
+    auto reopened = Project::open(file);
+    require(reopened.production() && reopened.track_title(bank, 0) == "作监 修正" &&
+                reopened.track_title(bank, 1) == "原画" && at(reopened, 0)->id == first &&
+                at(reopened, 0)->assignee == user && at(reopened, 0)->complete && reopened.resolve(bank, 0, 0),
+            "CLIP and its ATS did not reopen with the same named tracks and tasks");
+    const auto standalone = tmp.path / "separate.ats.json";
+    write_file_atomic(standalone, published);
+    auto ats = Project::open(standalone);
+    require(ats.rename_track(bank, 0, "原画") && ats.add_track(bank, "清稿") == 1, "editing an ATS sheet failed");
+    ats.finish_cut(ats.publish_cut(standalone, bank, true).get());
+    auto saved = Project::open(standalone);
+    require(saved.track_title(bank, 0) == "原画" && saved.track_title(bank, 1) == "清稿" && at(saved, 0)->id == first &&
+                at(saved, 0)->assignee == user && at(saved, 0)->complete,
+            "ATS-only save lost work data");
+}
 void packed_production() {
     Temporary tmp;
     CutSpec spec;
@@ -448,6 +578,8 @@ int main(int argc, char** argv) {
         assignments();
         roles_and_references();
         packed_production();
+        production_track_structure();
+        clip_track_tasks();
         native_conflicts();
         original_sources();
         if (argc == 3 && std::string_view(argv[1]) == "--board") {

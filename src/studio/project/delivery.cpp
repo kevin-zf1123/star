@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <set>
 #include "publish_directory.hpp"
+#include "track_folders.hpp"
 
 namespace retas::studio {
 namespace {
@@ -363,6 +364,10 @@ std::future<CutDelivery> Project::write_cut(const fs::path& output, ScoreBank ba
                     file = assignment_path.lexically_relative(result.directory);
                 fs::create_directories((root / file).parent_path());
                 put(root / file, assignments->original());
+                if (result.working && !updating) {
+                    result.saved_production = assignments;
+                    result.saved_production_path = result.directory / file;
+                }
             }
             result.sheet_bytes = encode_score(snapshot);
             put(root / result.sheet.filename(), result.sheet_bytes);
@@ -417,6 +422,12 @@ void Project::finish_cut(CutDelivery result) {
     root_ = std::move(result.directory);
     sheet_path_ = std::move(result.sheet);
     original_sheet_ = std::move(result.sheet_bytes);
+    if (result.saved_production) {
+        production_ = std::move(result.saved_production);
+        production_path_ = std::move(result.saved_production_path);
+        published_production_.reset();
+        production_notice_.clear();
+    }
     if (!sheet_path_.empty())
         cut_name_ = utf8(sheet_path_.stem());
     catalogs_ = std::move(result.catalogs);
@@ -431,10 +442,20 @@ void Project::finish_cut(CutDelivery result) {
         finish_save(std::move(d));
     for (auto id : result.withdrawn)
         withdrawn_.erase(id);
+    auto rebase = [&](const fs::path& path) { return track_folders::renamed(root_, path, result.track_folders); };
+    for (auto& path : image_files_)
+        path = rebase(path);
+    for (auto& page : sheet_images_)
+        page.file = rebase(page.file);
     for (auto& item : drawings_) {
+        item.watched_file = rebase(item.watched_file);
+        if (item.picture && rebase(item.picture->file) != item.picture->file) {
+            auto picture = std::make_shared<PictureEdit>(*item.picture);
+            picture->file = rebase(picture->file);
+            item.picture = std::move(picture);
+        }
         if (auto pos = result.relocated.find(item.id); pos != result.relocated.end()) {
-            if (item.reference_only || item.picture)
-                item.document->path = pos->second;
+            item.document->path = pos->second;
             item.relocating = false;
             item.pending_registration = false;
         }
@@ -443,5 +464,7 @@ void Project::finish_cut(CutDelivery result) {
             item.pending_registration = false;
         }
     }
+    if (!updating || result.track_folders == track_folders_)
+        track_folders_.clear();
 }
 }  // namespace retas::studio

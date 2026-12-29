@@ -286,8 +286,7 @@ struct App::LetteringEdit {
         ArtTargets targets;
         for (auto& [slot, _] : items)
             targets[slot.first].push_back(slot.second);
-        auto found = app.cache.find(owner.id);
-        auto bg = found == app.cache.end() ? std::optional<PreviewPixel>{} : found->second.background;
+        auto bg = app.canvas_background();
         preview = preview_art(data, rectangle_selection({x, y, w, h}), std::move(targets), app.options.live_antialias,
                               bg, {});
     }

@@ -7,7 +7,8 @@ namespace AdvancedTimeSheet
     internal sealed class StarSession
     {
         readonly string token, session, project, path, score;
-        readonly int port;
+        readonly int port, lightOpacity;
+        readonly string lightScope;
         bool consumed;
 
         static string Take(string name)
@@ -27,6 +28,9 @@ namespace AdvancedTimeSheet
             path = Take("PATH");
             score = Take("SHEET");
             int.TryParse(Take("PORT"), out port);
+            lightScope = Take("LIGHT_SCOPE") == "shared" ? "shared" : "drawing";
+            if (!int.TryParse(Take("LIGHT_OPACITY"), out lightOpacity) || lightOpacity < 0 || lightOpacity > 100)
+                lightOpacity = 50;
         }
 
         internal StarDesktop Bind(string file, string projectId, string native)
@@ -41,7 +45,9 @@ namespace AdvancedTimeSheet
                 !string.Equals(Path.GetFullPath(native), Path.GetFullPath(score), StringComparison.OrdinalIgnoreCase))
                 return null;
             consumed = true;
-            return new StarDesktop(port, token, native, file, projectId) { ExpectedSession = session };
+            return new StarDesktop(port, token, native, file, projectId) {
+                ExpectedSession = session, LightScope = lightScope, LightOpacity = lightOpacity
+            };
         }
     }
 }

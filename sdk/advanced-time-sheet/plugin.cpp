@@ -83,6 +83,54 @@ struct TimeSheet {
             {{"session", context.at("session")}, {"bank", "derived"}, {"frame", next->first}, {"track", next->second}});
     }
 
+    star::Result follow(const Json& ctx, const Json& settings, bool enable) {
+        auto read = call("light.get", {{"session", ctx.at("session")}});
+        if (!read)
+            return read;
+        auto table = Json::parse(read.packet.json);
+        if (table.at("owner") != ctx.at("drawing"))
+            return {RETAS_STALE, {}};
+        auto changes = Json::array();
+        for (auto& rule : table.at("follows"))
+            if (rule.at("slot") == "before" || rule.at("slot") == "after")
+                changes.push_back(
+                    {{"op", "follow"}, {"slot", rule.at("slot")}, {"mode", "off"}, {"removeGenerated", true}});
+        if (enable) {
+            if (ctx.at("drawing").is_null())
+                return notice("请先选择作画张 · Select a drawing first");
+            auto& mode = settings.at("followMode");
+            int interval = settings.at("interval");
+            auto add = [&](const char* slot, int delta, bool fixed) {
+                Json row = {{"op", "follow"},
+                            {"scope", settings.at("lightScope")},
+                            {"slot", slot},
+                            {"set", {{"opacity", settings.at("lightOpacity")}}}};
+                if (mode == "original")
+                    row["mode"] = "original";
+                else if (fixed) {
+                    row["mode"] = "fixed";
+                    row["drawing"] = ctx.at("drawing");
+                } else {
+                    row["mode"] = "relative";
+                    row["offset"] = delta;
+                }
+                changes.push_back(std::move(row));
+            };
+            add("before", -interval, mode == "fixedNext");
+            if (mode != "original")
+                add("after", interval, mode == "previousFixed");
+        }
+        if (!changes.empty()) {
+            auto r = call("light.batch", {{"session", ctx.at("session")},
+                                          {"owner", ctx.at("drawing").is_null() ? Json(0) : ctx.at("drawing")},
+                                          {"revision", table.at("revision")},
+                                          {"operations", std::move(changes)}});
+            if (!r)
+                return r;
+        }
+        return notice(enable ? "已应用透光台跟踪 · Tracking active" : "已停止透光台跟踪 · Tracking stopped");
+    }
+
     star::Result invoke(star::Packet packet) {
         auto envelope = Json::parse(packet.json);
         const auto& params = envelope.at("params");
@@ -92,6 +140,8 @@ struct TimeSheet {
         if (!r)
             return r;
         auto context = Json::parse(r.packet.json);
+        if (id == "follow" || id == "unfollow")
+            return follow(context, settings, id == "follow");
         Json args{{"session", context.at("session")}};
         bool linked = !context.at("project").is_null();
         if (id == "refresh") {
@@ -119,7 +169,9 @@ struct TimeSheet {
             auto connection = call("companion.open", args);
             if (!connection)
                 return connection;
-            const auto link = Json::parse(connection.packet.json);
+            auto link = Json::parse(connection.packet.json);
+            link["lightScope"] = settings.at("lightScope");
+            link["lightOpacity"] = settings.at("lightOpacity");
             if (link.value("existing", false))
                 return notice("高级摄影表已打开 · Advanced Time Sheet is open");
             if (!launch_editor(link)) {

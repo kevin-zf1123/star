@@ -29,6 +29,8 @@ richard 的[高级摄影表插件](../../../sdk/advanced-time-sheet/README.zh.md
 | `project.seek` | `drawing` 或 `bank,track,frame` | 当前上下文。跳转需要 `commands`。 |
 | `production.get` | `offset?,limit?,revision?` | `project,revision,cursor,people,tasks,totals,note,total,next`。默认每页 100 条，最多 500 条，后续页要求相同修订。 |
 | `production.resolve` | `revision,timeline,bank,cells:[{track,frame}]` | 按顺序用当前分配表解析 1 到 512 个单元格，每格返回 `state,id`。 |
+| `production.report` | `revision?,track?` | 返回按轨道汇总的工作量、负责人统计和指定轨道的转写提示。 |
+| `production.metadata` | `project,request,revision,note?,mouth?` | 按版本修改备注或各轨口型标志，使用同一 ATS 发布队列。 |
 | `production.attach` | `path?,project?` | 核对时序、图层顺序和可选的工程 ID 后关联。省略路径会刷新带工程 ID 的现有 ATS。内容不变时保留当前修订。需要 `file.read`。 |
 | `production.create` | `request,path?` | 按当前摄影表生成新附属文件。指定路径需要 `file.write`。 |
 | `production.identify` | `request,revision` | 仅在缺少工程 ID 时生成并写入。 |
@@ -39,7 +41,7 @@ richard 的[高级摄影表插件](../../../sdk/advanced-time-sheet/README.zh.md
 
 指定动画表曝光时，通过 `Production::progress` 解析延长曝光。匹配时返回 `matched` 和任务 ID，空曝返回 `blank`，绑定不一致或原画表返回 `unmatched`。只有文件信息且存在多个候选任务时返回 `ambiguous`。未解析的 ID 为 null。当前任务要求光标处已绑定且匹配当前画张，未绑定时明确报告。摄影表选区为包含两端的矩形。时间轴离散选区使用 `project.get {offset,limit,selectionRevision}` 分页，每页最多 512 对坐标，`next` 返回后续偏移。选区变化时拒绝后续页。
 
-任务包含 `id,label,track,name,first,uses,starts,matched,role,redraw,assignee,complete,locked`。轨道和帧从零计。分类为 `key`、`inbetween` 或 `unknown`。锁定只约束转换时的编号。匹配的任务仍可修改负责人和完成状态。过长的起始帧列表可以省略或分页，必须明确标识后续数据，不得静默截断。
+任务包含 `id,label,track,name,first,uses,starts,matched,role,nativeLabel,origin,sources,redraw,assignee,complete,locked,ambiguous`。轨道和帧从零计。分类为 `key`、`inbetween` 或 `unknown`。锁定只约束转换时的编号。匹配的任务仍可修改负责人和完成状态。过长的起始帧列表可以省略或分页，必须明确标识后续数据，不得静默截断。
 
 制作修订覆盖 ATS 源和绑定、当前时间轴、摄影表内容和画张映射。切页、重新映射、撤销或重新加载会使旧页失效，视图变化时追加重置事件。即使缩到最小分页，人员、备注或单项任务仍然过大时返回 `STAR_LIMIT`，不得把错误当作空名单。
 
@@ -91,7 +93,7 @@ richard 的[高级摄影表插件](../../../sdk/advanced-time-sheet/README.zh.md
 
 ## 插件启动的外部程序
 
-启用的插件取得 `companion`、`production.read` 和 `file.read` 后，可通过 [`companion.open`](../../../sdk/operations.zh.md#为一个镜头连接外部程序) 申请由当前镜头持有的专用监听端口。在调用方权限内，宿主允许指定客户端读取任务、校验后刷新同一份带工程 ID 的附属文件、跳转画张和增删透光台登记。事件来源为 `companion:<activation>:<client>`。只有原生调用方收到临时凭据。插件可通过 `companion.close` 或卸载撤销连接。
+启用的插件取得 `companion`、`production.read` 和 `file.read` 后，可通过 [`companion.open`](../../../sdk/operations.zh.md#为一个镜头连接外部程序) 申请由当前镜头持有的专用监听端口。在调用方权限内，宿主允许指定客户端读取任务、校验后刷新同一份带工程 ID 的附属文件、跳转画张和增删透光台登记。事件来源为 `companion:<activation>:<client>`。只有原生调用方收到临时凭据。插件可通过 `companion.close` 或卸载撤销连接。 启动方可显式委托 `events.read`、`light.import`、`production.patch`、`production.people`、`production.metadata` 和 `production.status`。委托范围始终受调用方授权约束。
 
 Windows 编辑器校验文件修订后写入 ATS。STAR 只重新读取这一文件，并在替换内存中的制作数据前校验工程 ID。编辑器对照磁盘修订核查返回的快照。无需修改的任务回执反映内存中的值，无法证明外部程序没有改写文件。
 
@@ -99,7 +101,7 @@ Windows 编辑器校验文件修订后写入 ATS。STAR 只重新读取这一文
 
 桌面或无界面宿主使用 `--sdk-port N --sdk-grants production.read,production.write,commands,events` 显式启用。在 `STAR_SDK_TOKEN` 中设置至少 32 字节、不可预测的共享密钥。启动时在模块加载、渲染进程或工作进程启动前读取并从进程环境中移除令牌，即使端点关闭也须清除。子进程环境须排除该令牌。验证常规子进程和独立任务均未继承令牌。只绑定 IPv4 回环。缺少凭据或权限名未知时拒绝启动。凭据不进入命令参数、响应和日志。只允许可信本地客户端使用。所有持有者共享配置的权限。客户端名用于区分回执和回传来源，无法认证不同用户。
 
-采用受限的 JSON-RPC 协议，携带 `jsonrpc:"2.0"`，响应中原样返回字符串或整数请求 ID。通知直接丢弃，不返回响应。每条 TCP 连接发送一行以换行结尾的 UTF-8 JSON-RPC 2.0 对象，最大 1 MiB。读取一行响应后关闭。要求 ID、方法和 `params:{token,client,args}`，只向编辑器传递 `args`。客户端名和请求键遵循原生 ID 格式。服务端返回 `result` 或 `error:{code,message,data}`。应用错误码为 `-32000 - status`，同时携带 `data.status`。调度前拒绝非法帧、未认证调用、批量 RPC 和通知。限制空闲套接字和待处理请求。编辑线程非阻塞轮询网络。原始二进制数据仅走原生通道，外部客户端使用文件导出或有界 JSON 视图。
+使用受限的 JSON-RPC 2.0 协议。每条 TCP 连接处理一个请求和一个响应。请求头是至多 1 MiB、以换行结尾的 UTF-8 对象，传入字符串或整数 ID、方法和 `params:{token,client,args,bytes?}`。客户端名和请求键使用原生 ID 格式。响应回显 ID 并返回 `result` 或 `error:{code,message,data}`。应用错误码为 `-32000 - status`，同时携带 `data.status`。省略 `bytes` 时只交换 JSON。指定时按[消息格式](../../../sdk/editing.zh.md) 读取二进制段，每个方向至多 16 MiB。通过认证并收齐消息后才调用编辑器。丢弃无 ID 的通知，拒绝批量请求。编辑线程非阻塞轮询，限制连接数和空闲时间。
 
 端点默认关闭。桌面只服务当前焦点镜头。无界面宿主操作启动时指定的工程。Python 可直接使用同一协议。原生插件通过宿主表调用相同方法。对端协议不同时通过适配器转换。
 

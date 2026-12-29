@@ -975,6 +975,18 @@ void gray_line_coverage() {
                     result += selection_detail::raw_pixel(image, (x - 2) * 8 + k, 20 * 8 + j);
             return result;
         };
+        auto dot = options("studio/dot/pixel");
+        dot.process.opacity = 50;
+        const ToolPath horizontal{{2, 20}, {65, 20}};
+        require(edit(p, dot, horizontal, false).changed && count(14) == 8 && count(29) == 16 && count(46) == 32 &&
+                    !count(64),
+                "pixel pen did not combine selection coverage with opacity");
+        require(!edit(p, dot, horizontal, false).changed, "identical pixel stamps created empty history");
+        dot.color = 0;
+        require(edit(p, dot, horizontal, false).changed && !count(14) && !count(29) && !count(46),
+                "transparent pixel pen left binary coverage");
+        doc.undo();
+        doc.undo();
         auto apply = options("studio/fillRegion/lasso");
         apply.selection_fill = true;
         apply.process.closed = ClosedTarget::Colors;
@@ -1038,6 +1050,161 @@ void gray_line_coverage() {
         fill.eraser.pressure_on = false;
         draw(fill);
         require(count(14) == 48 && count(29) == 32 && !count(46), "8x eraser discarded the mask's gray levels");
+    }
+}
+void raster_path_outputs() {
+    const ToolPath arc{{20, 76}, {80, 4}, {140, 76}};
+    for (auto family : {0x14002000u, 0x12000200u}) {
+        auto p = Project::create(160, 104, 144, 1, true);
+        auto& doc = *p.active().document;
+        auto layer = create_drawing_layer(doc.data, family, ascii("Lines"));
+        layer.common.x = 4;
+        layer.common.y = -2;
+        doc.insert_layer(0, std::move(layer), "Add drawing");
+        for (auto role : {0x11210001u, 0x11220001u}) {
+            const auto& planes = doc.data.layers.at(0).planes;
+            auto target = std::ranges::find(planes, role, &Plane::family);
+            require(target != planes.end(), "missing raster drawing plane");
+            const auto index = std::size_t(target - planes.begin());
+            p.select_plane(0, index);
+            const auto tint = doc.data.active_plane()->common.color;
+            auto pixels = [&]() -> const Raster& { return *doc.data.active_plane()->raster; };
+            const auto before = pixels();
+            auto test = [&](StrokeOptions o, ToolPath path, bool geometry = true) {
+                StrokeQueue::Update report;
+                try {
+                    report = edit(p, o, path, geometry);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("Raster output " + o.ink_title + " failed: " + e.what());
+                }
+                require(report.changed && !pixels().same_pixels(before) && pixels().depth == 1 &&
+                            doc.data.active_plane()->common.color == tint && doc.data.layers[0].family == family,
+                        "path did not draw with the selected binary ink");
+                const auto& current = doc.data.layers[0];
+                for (std::size_t i = 0; i < current.planes.size(); ++i)
+                    if (i != index)
+                        require(current.planes[i].raster->tiles.empty(), "path wrote a neighboring plane");
+                const auto after = pixels();
+                doc.undo();
+                require(doc.data.current_layer == 0 && pixels().same_pixels(before),
+                        "path undo lost the current plane");
+                doc.redo();
+                require(pixels().same_pixels(after), "path redo changed the line bitmap");
+                doc.undo();
+                return after;
+            };
+            for (auto tool : {Tool::Curve, Tool::Line, Tool::Shape, Tool::Polyline}) {
+                auto o = options("studio/figures/line");
+                o.tool = tool;
+                o.line.pen_width_px = 4;
+                auto result =
+                    test(o, tool == Tool::Curve || tool == Tool::Polyline ? arc : ToolPath{{20, 28}, {140, 76}});
+                if (tool == Tool::Curve) {
+                    require(selection_detail::raw_pixel(result, 76 * 8, 42 * 8) &&
+                                !selection_detail::raw_pixel(result, 76 * 8, 78 * 8),
+                            "native quadratic missed its owner-local midpoint");
+                }
+            }
+            for (auto id : {"line", "curve", "poly", "bezier", "ellipse", "polygon", "box"}) {
+                auto o = options(std::string("studio/figures/") + id);
+                auto path = o.process.input == Form::Cubic ? ToolPath{{20, 80}, {32, 8}, {112, 8}, {140, 70}}
+                            : o.process.input == Form::Curve || o.process.input == Form::Polyline
+                                ? arc
+                                : ToolPath{{20, 28}, {140, 76}};
+                test(o, path);
+            }
+            auto dot = options("studio/dot/pixel");
+            const auto pixel = test(dot, {{40, 24}, {40, 24}}, false);
+            for (int y = 25 * 8; y < 28 * 8; ++y)
+                for (int x = 35 * 8; x < 38 * 8; ++x)
+                    require(bool(selection_detail::raw_pixel(pixel, x, y)) == (x / 8 == 36 && y / 8 == 26),
+                            "one pixel must cover exactly one owner pixel on a fine grid");
+            doc.set_region_selection(rectangle_selection({10, 8, 58, 88}, {}, {160, 104}));
+            auto o = options("studio/figures/curve");
+            require(edit(p, o, arc).changed, "selected curve rejected");
+            auto reopened = decode_cel(encode_cel(doc.data, SavePolicy::LegacyCanonical, false));
+            auto& saved = *reopened.layers[0].planes[index].raster;
+            require(saved.same_pixels(pixels()), "DGA round trip lost correction coverage");
+            for (int y = 0; y < saved.height; ++y)
+                for (int x = (68 - 4) * 8; x < saved.width; ++x)
+                    require(!selection_detail::raw_pixel(saved, x, y), "selected curve escaped its document selection");
+            doc.undo();
+            doc.set_region_selection(cleared_selection());
+        }
+    }
+}
+void detail_drawing_outputs() {
+    for (int pitch : {1, 2, 4, 8}) {
+        auto p = Project::create(288, 56, 144, 1, true);
+        auto& doc = *p.active().document;
+        auto layer = create_drawing_layer(doc.data, 0x24400000, ascii("Vector correction"));
+        auto detail = make_plane(layer, 0x11240001, ascii("Detail"), 0xffff0000ffff0000ull);
+        auto& size = detail.common;
+        size.width = layer.common.width * pitch;
+        size.height = layer.common.height * pitch;
+        size.resolution = layer.common.resolution * pitch;
+        detail.raster = Raster(size.width, size.height, 1, size.resolution);
+        detail.raster->color_order = 0;
+        const auto index = layer.planes.size();
+        layer.planes.push_back(std::move(detail));
+        doc.insert_layer(0, std::move(layer), "Add correction");
+        p.select_plane(0, index);
+        auto pixels = [&]() -> const Raster& { return *doc.data.active_plane()->raster; };
+        auto pixel = options("studio/dot/pixel");
+        require(edit(p, pixel, {{254, 28}, {257, 28}}, false).changed, "pixel pen missed detail plane");
+        for (int y = 27 * pitch; y < 30 * pitch; ++y)
+            for (int x = 248 * pitch; x < 264 * pitch; ++x)
+                require(bool(selection_detail::raw_pixel(pixels(), x, y)) ==
+                            (x / pitch >= 254 && x / pitch <= 257 && y / pitch == 28),
+                        "pixel pen crossed its cell or lost coverage at a tile seam");
+        doc.undo();
+        for (auto tool : {Tool::Curve, Tool::Pen, Tool::Brush, Tool::Pencil, Tool::Ink}) {
+            StrokeOptions o;
+            o.tool = tool;
+            o.pen.input_platform = desktop_input_platform;
+            o.ink_style = std::make_shared<brush::Style>();
+            auto result = edit(p, o, {{12, 42}, {144, 4}, {276, 42}}, tool == Tool::Curve);
+            require(result.changed && !pixels().tiles.empty() && pixels().depth == 1 && pixels().width == 288 * pitch,
+                    "direct tool did not preserve a detail plane's storage");
+            doc.undo();
+            require(pixels().tiles.empty(), "detail ink undo left pixels behind");
+        }
+    }
+}
+void vector_direct_outputs() {
+    for (auto family : {0x22100000u, 0x24400000u}) {
+        auto p = Project::create(144, 88, 144, 1, true);
+        auto& doc = *p.active().document;
+        doc.insert_layer(0, create_drawing_layer(doc.data, family, ascii("Vector")), "Add vector");
+        for (auto role : {0x21210001u, 0x21220001u}) {
+            const auto& planes = doc.data.layers.at(0).planes;
+            const auto index = std::size_t(std::ranges::find(planes, role, &Plane::family) - planes.begin());
+            p.select_plane(0, index);
+            const auto color = doc.data.active_plane()->common.color;
+            auto lines = [&] { return brush::drawing_strokes(doc.data.layers.front(), index); };
+            for (auto tool : {Tool::Brush, Tool::Pencil, Tool::Dot}) {
+                auto o = options("studio/dot/block");
+                o.tool = tool;
+                o.brush.width_px = 6;
+                o.pencil_px = 3;
+                auto report = edit(p, o, {{19, 47}, {64, 32}, {125, 47}}, false);
+                require(report.changed && !doc.data.active_plane()->raster && !lines().empty() &&
+                            doc.data.active_plane()->common.color == color,
+                        "direct drawing did not create editable vector ink");
+                auto drawn = lines();
+                auto reopened = decode_cel(encode_cel(doc.data, SavePolicy::LegacyCanonical, false));
+                require(brush::drawing_strokes(reopened.layers.front(), index).size() == drawn.size(),
+                        "DGA round trip lost a direct drawing path");
+                doc.undo();
+                require(lines().empty(), "undo left a vector brush path");
+                doc.redo();
+                require(lines() == drawn, "redo changed direct vector ink");
+                doc.undo();
+                require(edit(p, o, {{31, 22}}, false).changed && !lines().empty(),
+                        "single tap left the vector plane blank");
+                doc.undo();
+            }
+        }
     }
 }
 void warp_lines() {
@@ -2743,6 +2910,9 @@ int main(int argc, char** argv) try {
     std::set<std::string_view> ids;
     for (auto& d : recipes())
         require(ids.insert(d.id).second && recipe(d.id) == &d, "duplicate recipe");
+    raster_path_outputs();
+    detail_drawing_outputs();
+    vector_direct_outputs();
     quick_pixels();
     filtered_line_art();
     rulers();

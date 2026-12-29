@@ -1,6 +1,7 @@
 #pragma once
 #include "retas/studio/projection.hpp"
 #include "retas/document.hpp"
+#include "retas/native_preference_host.hpp"
 #include <spiderui/ui.hpp>
 #include <algorithm>
 #include <array>
@@ -57,5 +58,7 @@ struct ProjectedImage {
 std::array<std::uint8_t, 4> bicubic_pixel(const spiderui::Image&, double u, double v);
 spiderui::Picture material_texture(const Raster&);
 std::shared_ptr<const Raster> material_raster(const spiderui::Image&, double dpi);
+void align_film_page(DocumentData&, const BaseInfo&);
+DocumentData fit_film(const spiderui::Picture&, const BaseInfo&, const std::string&, NativePreferenceEncoding);
 Raster place_material(const spiderui::Image&, const Homography&, const Raster& target);
 }  // namespace retas::studio::media

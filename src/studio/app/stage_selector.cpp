@@ -89,7 +89,7 @@ TimelineStage complete_tree(const Project& project) {
             if (!existing && native && bank == ScoreBank::Primary &&
                 std::ranges::none_of(row.cells, [](auto& c) { return c.marker & 1; }))
                 continue;
-            auto name = decode_native_preference_text(row.name, project.encoding());
+            auto name = project.track_title(bank, i);
             if (name.empty())
                 name = std::to_string(i + 1);
             if (!existing) {
@@ -102,7 +102,7 @@ TimelineStage complete_tree(const Project& project) {
                 existing = out.find(out.add(n));
             }
             auto node = out.find(existing->id);
-            if (!native && !node->source)
+            if (node->title.empty())
                 node->title = name;
             if (auto& roles = project.track_roles(); !roles.empty()) {
                 auto it = roles.find(project.film_track(bank, i));
@@ -113,8 +113,10 @@ TimelineStage complete_tree(const Project& project) {
     }
     for (std::size_t j = 0; j < project.draft_tracks().size(); ++j) {
         auto row = data.derived_layers.size() + j;
-        if (out.track(ScoreBank::Derived, row))
+        if (const auto* draft = out.track(ScoreBank::Derived, row)) {
+            out.find(draft->id)->title = project.draft_tracks()[j].name;
             continue;
+        }
         StageNode n;
         n.id = available_id(out, (StageId(2) << 46) + (j << 12));
         n.row = row;

@@ -36,11 +36,19 @@ Json task_info(const DrawingTask& t) {
             {"role", t.role == DrawingRole::Key         ? "key"
                      : t.role == DrawingRole::Inbetween ? "inbetween"
                                                         : "unknown"},
+            {"nativeLabel", a.native_label},
+            {"origin", a.origin},
+            {"sources", t.sources},
             {"redraw", t.redraw},
             {"assignee", assignment(a.assignee)},
             {"complete", a.complete},
             {"locked", a.locked},
             {"ambiguous", a.ambiguous}};
+}
+Json totals_info(const WorkTotals& totals) {
+    return {{"keys", totals.keys},     {"between", totals.between},   {"unknown", totals.unknown},
+            {"redraw", totals.redraw}, {"finished", totals.finished}, {"unassigned", totals.unassigned},
+            {"total", totals.total()}};
 }
 void patch(const Project& p, const Json& changes, WorkEdits& edits) {
     require(changes.is_array() && !changes.empty() && changes.size() <= 500, "Expected 1 to 500 changes");
@@ -99,7 +107,11 @@ Json Session::State::context(View& v, const PluginCaller& c, const Json& args) {
     if (args.contains("session"))
         current(args.at("session") == token);
     Json out = {{"session", token}};
+    if (c.has(STAR_EVENTS | STAR_TIMELINE_READ) && c.origin.starts_with("companion:"))
+        out["origin"] = c.origin;
     auto& p = v.project;
+    if (c.has(STAR_WORKSPACE))
+        out["navigationRevision"] = navigation_revision;
     if (c.grants & (STAR_DOCUMENT_READ | STAR_TIMELINE_READ | STAR_PRODUCTION_READ | RETAS_COMMANDS)) {
         out["drawing"] = p.active_id() && !p.blank() ? Json(p.active_id()) : Json(nullptr);
         out["blank"] = p.blank();
@@ -108,19 +120,14 @@ Json Session::State::context(View& v, const PluginCaller& c, const Json& args) {
         out["timeline"] = p.current_timeline();
         if (c.has(STAR_TIMELINE_READ)) {
             out["timingRevision"] = timing_revision;
+            out["navigationRevision"] = navigation_revision;
+            out["lightRevision"] = light_revision;
             out["frames"] = p.sheet() ? p.frame_count() : 0;
         }
         out["bank"] = bank_name(v.bank);
         out["track"] = v.track;
         out["frame"] = v.frame;
         out["unbound"] = v.unbound;
-        static const std::set<TimelinePoint> empty;
-        const auto& selected = v.selection ? *v.selection : empty;
-        if (rectangle != v.rectangle || selection != selected) {
-            rectangle = v.rectangle;
-            selection = selected;
-            ++selection_stamp;
-        }
         auto offset = args.contains("offset") ? number(args.at("offset"), selection.size()) : 0;
         auto limit = args.contains("limit") ? number(args.at("limit"), 512, 1) : 512;
         if (offset || args.contains("selectionRevision")) {
@@ -210,6 +217,29 @@ star::Result Session::State::production(View& v, const PluginCaller& caller, con
         throw Error(RETAS_STALE, "Unknown production receipt");
     }
     require(sheet, "Project has no sheet", STAR_UNSUPPORTED);
+    if (method == "production.report") {
+        fields(args, {"session", "revision", "track"});
+        require(prod, "No attached ATS", STAR_UNSUPPORTED);
+        if (args.contains("revision"))
+            current(number(args.at("revision")) == revision);
+        auto report = WorkReport::make(prod->tasks(sheet->data(), p.encoding()));
+        auto rows = Json::array();
+        for (const auto& track : report.tracks)
+            rows.push_back(
+                {{"name", track.track}, {"totals", totals_info(track.totals)}, {"assignments", track.assignments}});
+        Json out = {{"project", prod->project_id()}, {"revision", revision},
+                    {"author", prod->author()},      {"note", prod->note()},
+                    {"tracks", std::move(rows)},     {"totals", totals_info(report.totals)}};
+        if (args.contains("track")) {
+            auto t = number(args.at("track"));
+            require(t < sheet->data().derived_layers.size(), "Unknown track");
+            const auto hints = prod->transfer_hints(t);
+            out["transfer"] = {{"mouth", hints.mouth},      {"fixed", hints.fixed},
+                               {"fixedAt", hints.fixed_at}, {"split", hints.split},
+                               {"manual", hints.manual},    {"tail", hints.tail ? Json(*hints.tail) : Json(nullptr)}};
+        }
+        return result(out);
+    }
     if (method == "production.get") {
         fields(args, {"session", "offset", "limit", "revision"});
         require(prod, "No attached ATS", STAR_UNSUPPORTED);
@@ -234,14 +264,7 @@ star::Result Session::State::production(View& v, const PluginCaller& caller, con
                        {"note", prod->note()},
                        {"total", tasks.size()},
                        {"next", end < tasks.size() ? Json(end) : Json(nullptr)},
-                       {"totals",
-                        {{"keys", totals.keys},
-                         {"between", totals.between},
-                         {"unknown", totals.unknown},
-                         {"redraw", totals.redraw},
-                         {"finished", totals.finished},
-                         {"unassigned", totals.unassigned},
-                         {"total", totals.total()}}}});
+                       {"totals", totals_info(totals)}});
     }
     if (method == "production.resolve") {
         fields(args, {"session", "revision", "timeline", "bank", "cells"});
@@ -315,6 +338,24 @@ star::Result Session::State::production(View& v, const PluginCaller& caller, con
             if (method == "production.patch") {
                 fields(args, {"session", "request", "project", "changes"});
                 patch(p, args.at("changes"), edits);
+            } else if (method == "production.metadata") {
+                fields(args, {"session", "request", "project", "revision", "note", "mouth"});
+                current(number(args.at("revision")) == revision);
+                if (args.contains("note"))
+                    edits.note = string(args.at("note"), 65535, true);
+                if (args.contains("mouth")) {
+                    auto& rows = args.at("mouth");
+                    require(rows.is_array() && rows.size() <= sheet->data().derived_layers.size(),
+                            "Invalid track count");
+                    for (const auto& item : rows) {
+                        fields(item, {"track", "enabled"});
+                        auto t = number(item.at("track"));
+                        require(t < sheet->data().derived_layers.size() &&
+                                    edits.mouth_layers.emplace(t, boolean(item.at("enabled"))).second,
+                                "Unknown or duplicate track");
+                    }
+                }
+                require(edits.note || !edits.mouth_layers.empty(), "Empty production edit");
             } else if (method == "production.people") {
                 fields(args, {"session", "request", "project", "revision", "person", "remove"});
                 current(number(args.at("revision")) == revision);

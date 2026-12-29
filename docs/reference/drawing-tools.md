@@ -15,7 +15,9 @@ Choose **Shapes** in STAR to draw a straight line, bend a curve, place a polylin
 
 Right-click during point entry to drop the last point. With one point left, this cancels the path. When a polyline preset enables point editing, drag an interior point to move it or tap it to delete it. On straight spans you can also insert a point by pressing the segment. The [point editor](../../src/studio/app/point_input.cpp) keeps construction points in document coordinates and discards them if the drawing, selection or destination changes.
 
-STAR groups tools in the [tool palette](../../src/studio/app/tool_orbs.cpp). The preset controls the input method and output. For example, the [figure dispatcher](../../src/studio/app/drawing_tools.cpp) sends ordinary geometry to the [native drawing sessions](../../src/tools/process_geometry.cpp). For an editable raster with brush material or without native shape support, it sends the same path to the figure brush. A preset for an ellipse or polygon can therefore use a different renderer from the rectangle tool.
+Choose the input and output separately in the [tool palette](../../src/studio/app/tool_orbs.cpp). For example, pair **Quadratic curve** with **Raster brush** to draw a three-point curve. **Direct drawing** works on visible, unlocked drawing and correction planes, both raster and vector. The selected output determines which tool draws the stroke.
+
+On a single-ink raster, the stroke changes coverage in the plane’s own color. Pixel pens snap to drawing pixels even when the plane stores several samples per pixel. On a vector line plane, strokes remain editable. The [path renderer](../../src/tools/process_geometry.cpp) uses native geometry where supported and sends the same path to a figure brush for other writable rasters. The drawing stays on the selected plane and respects the selection.
 
 ## Coordinates, ink and width
 

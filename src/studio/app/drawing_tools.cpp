@@ -10,7 +10,6 @@
 #include "retas/clear_menu.hpp"
 #include "retas/layer_move.hpp"
 #include "retas/mask_geometry.hpp"
-#include "retas/shape_tool.hpp"
 #include "retas/guide_tool.hpp"
 #include "retas/selection_trace_stroke.hpp"
 #include "retas/operations.hpp"
@@ -284,9 +283,7 @@ void App::cancel_helpers() {
         composition.clear();
     }
 }
-// Keep native outline geometry for DGA and ordinary shape targets. Imported
-// rasters and material planes use the editable brush path on the same queue.
-void App::queue_figure(Document& doc, Tool tool, std::span<const P> points) {
+void App::queue_figure(Tool tool, std::span<const P> points) {
     if (points.size() < 2)
         return;
     auto path = std::make_shared<ToolPath>();
@@ -295,24 +292,10 @@ void App::queue_figure(Document& doc, Tool tool, std::span<const P> points) {
         path->push_back({p.x, p.y, 1.});
     if (tool == Tool::Curve && path->size() == 2)
         tool = Tool::Line;
-    const auto* plane = doc.data.active_plane();
     auto edit = options;
     edit.tool = tool;
     edit.line = keys.line;
     edit.physical_width = keys.size_unit(effective_tool, contact_subtool).value_or(options.physical_width);
-    if (plane && plane->raster && plane->raster->can_edit() && (plane->ink || !can_apply_shape_outline(doc.data))) {
-        edit.tool = Tool::Figure;
-        edit.process = ProcessSettings::from(*recipe("studio/figures/line"));
-        edit.process.input = tool == Tool::Curve      ? Form::Curve
-                             : tool == Tool::Shape    ? Form::Box
-                             : tool == Tool::Polyline ? Form::Polyline
-                                                      : Form::Line;
-        edit.process.diameter =
-            edit.physical_width
-                ? int(std::clamp(std::round(keys.line.pen_width_mm * owner_dpi() / 25.4), 1., double(INT_MAX)))
-                : std::max(1, int(keys.line.pen_width_px));
-        edit.process.millimeters = keys.line.pen_width_mm;
-    }
     edit.input_path = std::move(path);
     queue_filter(std::move(edit), tool_name(effective_tool));
 }
@@ -510,11 +493,11 @@ void App::local_pointer(const ui::Event& e, P p, bool tablet) {
         break;
     case Tool::Curve:
     case Tool::Polyline:
-        queue_figure(doc, effective_tool, helper);
+        queue_figure(effective_tool, helper);
         break;
     case Tool::Shape:
     case Tool::Line:
-        queue_figure(doc, effective_tool, std::array{a, p});
+        queue_figure(effective_tool, std::array{a, p});
         break;
     case Tool::Smooth:
     case Tool::Join:

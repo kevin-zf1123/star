@@ -2,6 +2,7 @@
 #include "warp_stroke.hpp"
 #include "../canvas/planar_tile.hpp"
 #include "../canvas/parallel.hpp"
+#include "../canvas/selection_mix.hpp"
 #include "../studio/drawing_planes.hpp"
 #include "../studio/render/warp_gpu.hpp"
 #include "retas/operations.hpp"
@@ -132,7 +133,8 @@ struct WarpStroke::State {
           stop(o.cancellation), paint(color(o.color)), x0(d.data.layers.at(d.data.current_layer).common.x),
           y0(d.data.layers.at(d.data.current_layer).common.y), radius(.5 * std::max(1, cfg.diameter)) {
         const auto& layer = d.data.layers.at(d.data.current_layer);
-        if (tool == Tool::Liquify && !layer.appearance.lock_alpha && layer.common.resolution == d.data.base.dpi)
+        if (!layer.appearance.lock_alpha &&
+            (tool == Tool::Dot || (tool == Tool::Liquify && layer.common.resolution == d.data.base.dpi)))
             pitch = int(line_bitmap_scale(layer, *d.data.active_plane()));
         if (!source.can_edit() && !pitch)
             throw std::invalid_argument("studioTools.writable");
@@ -171,8 +173,8 @@ struct WarpStroke::State {
             cy = std::floor(cy) + (cfg.diameter & 1 ? .5 : 0.);
         }
         auto edge = [](double pos, int max) { return int(std::clamp(std::ceil(pos - .5), 0., double(max))); };
-        const auto l = edge(cx - radius, source.width), r = edge(cx + radius, source.width);
-        const auto t = edge(cy - radius, source.height), b = edge(cy + radius, source.height);
+        const auto l = edge(cx - radius, width), r = edge(cx + radius, width);
+        const auto t = edge(cy - radius, height), b = edge(cy + radius, height);
         if (l >= r || t >= b)
             return false;
         const double soft = std::max(std::min(radius, 2.5), radius * (1. - cfg.hardness * .01));
@@ -182,8 +184,7 @@ struct WarpStroke::State {
             for (int bx = l / side; bx <= (r - 1) / side; ++bx) {
                 int tx = bx * side, ty = by * side;
                 auto& block =
-                    tiles.try_emplace({bx, by}, std::min(side, source.width - tx), std::min(side, source.height - ty))
-                        .first->second;
+                    tiles.try_emplace({bx, by}, std::min(side, width - tx), std::min(side, height - ty)).first->second;
                 auto left = std::max(l, tx), right = std::min(r, tx + side), top = std::max(t, ty),
                      bottom = std::min(b, ty + side);
                 bool touched = false;
@@ -372,7 +373,7 @@ struct WarpStroke::State {
             b = std::min(b, h);
             return a <= b;
         };
-        if (!clip(start.x, dx, source.width) || !clip(start.y, dy, source.height))
+        if (!clip(start.x, dx, width) || !clip(start.y, dy, height))
             return false;
         double step = tool == Tool::Dot ? 1. : std::max(.5, radius * .25);
         double distance = tool == Tool::Dot ? std::max(std::abs(dx), std::abs(dy)) : std::hypot(dx, dy);
@@ -507,6 +508,45 @@ struct WarpStroke::State {
         const auto& f = it->second.fields;
         return {f.row(0, y % side)[x % side], f.row(1, y % side)[x % side]};
     }
+    void paint_dots(LineJob& job, const Raster& visible) const {
+        // The stamp is quantized in drawing pixels. Each covered pixel
+        // expands to one pitch by pitch cell in the packed single-ink plane.
+        constexpr int n = Raster::tile_side;
+        const auto* before = LineReader::read(visible, job.key);
+        const auto& selection = owner.region_selection;
+        const auto box = job.area;
+        for (int y = box.y; y < box.y + box.height; ++y) {
+            if (stop.stop_requested())
+                throw std::runtime_error("fill.cancelled");
+            for (int x = box.x; x < box.x + box.width; ++x) {
+                const auto field = tiles.find({x / side, y / side});
+                if (field == tiles.end())
+                    continue;
+                const auto alpha = coverage(field->second, x, y);
+                if (!alpha)
+                    continue;
+                const auto weight = selection.active() ? selection.coverage_document(x + x0, y + y0) : 255;
+                constexpr Wide full = Wide(65535) * 65535;
+                const auto level = (Wide(alpha) * weight * (paint.a ? paint.a : 65535) + full / 2) / full;
+                const auto left = (x * pitch) % n;
+                for (int j = 0; j < pitch; ++j) {
+                    unsigned mask = 0;
+                    for (int i = 0; i < pitch; ++i)
+                        if (level > canvas::selection_rank(i, j, pitch))
+                            mask |= 128u >> ((left + i) % 8);
+                    const auto address = ((y * pitch + j) % n) * (n / 8) + left / 8;
+                    const auto bits = job.result ? (*job.result)[address] : before ? (*before)[address] : 0u;
+                    const auto updated = paint.a ? bits | mask : bits & ~mask;
+                    if (bits != updated) {
+                        if (!job.result)
+                            job.result = before ? std::make_shared<Bytes>(*before)
+                                                : std::make_shared<Bytes>(source.tile_bytes());
+                        (*job.result)[address] = std::uint8_t(updated);
+                    }
+                }
+            }
+        }
+    }
     void sample_lines(LineJob& job, const Raster& visible) const {
         // Keep the displacement in paper coordinates. Interpolate it at
         // each native subpixel centre, sampling the original bit only once.
@@ -608,7 +648,12 @@ struct WarpStroke::State {
         for (auto [key, area] : affected)
             jobs.push_back({key, area, {}});
         auto& raster = *display.active_plane()->raster;
-        canvas::parallel_tiles(jobs.size(), cfg.parallel, stop, [&](auto i) { sample_lines(jobs[i], raster); });
+        canvas::parallel_tiles(jobs.size(), cfg.parallel, stop, [&](auto i) {
+            if (tool == Tool::Dot)
+                paint_dots(jobs[i], raster);
+            else
+                sample_lines(jobs[i], raster);
+        });
         std::vector<Rect> fresh;
         for (auto& job : jobs) {
             if (!job.result)
@@ -760,6 +805,8 @@ bool WarpStroke::commit(Document& doc) {
             p.raster = plane.raster;
             p.ink.reset();
             p.pixels_changed = true;
+            if (s_->pitch)
+                p.raster_modified = true;
         },
         HistorySelection::PreserveCurrent);
     return true;

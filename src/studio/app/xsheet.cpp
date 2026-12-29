@@ -61,6 +61,7 @@ void App::toggle_sheet() {
     file_view.open = false;
     xview.open = !xview.open;
     xview.dialog = false;
+    xview.track_name.reset();
     xview.cue.reset();
     xview.drag.reset();
     xview.entry.clear();
@@ -176,7 +177,7 @@ void App::sheet_grid(Id parent, Box rect) {
                     break;
                 const float xpos = left + shape.width * i;
                 const auto& l = rows[t];
-                auto col = decode_native_preference_text(l.name, project.encoding());
+                auto col = project.track_title(bank, t);
                 auto header = box(xpos + 1, 27, shape.width - 2, 25);
                 if (bank == current.bank && t == current.track)
                     p.box(header, c.accent, 4);
@@ -327,6 +328,11 @@ void App::sheet_grid(Id parent, Box rect) {
                 address.track = track;
             if (at.y < head) {
                 if (at.x >= gutter) {
+                    if (at.y >= 26 && at.x < firstCue &&
+                        double_exposure_tap(e, id, {b, address.track}, SIZE_MAX, e.clicks >= 2)) {
+                        edit_track_name(MotionTrack{b, address.track});
+                        return;
+                    }
                     address.frame = 0;
                     focus_cell(address, false, false);
                     x.anchor.frame = g.frame_count - 1;
@@ -505,7 +511,8 @@ void App::sheet_workspace(Box area) {
         const char* label;
         const char* command;
     };
-    static constexpr SheetAction edits[]{{15039, 74, "work.toggle", "STUDIO_COMPLETE"},
+    static constexpr SheetAction edits[]{{SheetAddTrack, 92, "track.add", "STUDIO_ADD_TRACK"},
+                                         {15039, 74, "work.toggle", "STUDIO_COMPLETE"},
                                          {15040, 83, "cue.title", "STUDIO_CUES"},
                                          {15011, 76, "xsheet.batch", "STUDIO_FILL"},
                                          {15012, 76, "xsheet.between", "STUDIO_BETWEEN"},
@@ -532,12 +539,24 @@ void App::sheet_workspace(Box area) {
         more("inspector.redo_sheet", "EDIT_REDO");
     }
     for (const auto& item : edits) {
+        if (item.id == SheetAddTrack && next + item.width + gap + more_width > right && right - next >= 74) {
+            icon(
+                SheetAddTrack, SheetCanvas, {next, actions_y, 34, 34}, Glyph::AddTrack, tr("track.add"),
+                [this] { edit_track_name(); }, false, can_edit_track(), 18);
+            next += 34 + gap;
+            continue;
+        }
         if (collapse && next + item.width + gap + more_width > right) {
             more(item.label, item.command);
             continue;
         }
-        action(item.id, next, item.width, tr(item.label),
-               [this, command = item.command] { dispatch_shortcut(command); });
+        if (item.id == SheetAddTrack)
+            button(
+                item.id, SheetCanvas, {next, actions_y, item.width, 34}, tr(item.label), [this] { edit_track_name(); },
+                false, can_edit_track());
+        else
+            action(item.id, next, item.width, tr(item.label),
+                   [this, command = item.command] { dispatch_shortcut(command); });
         next += item.width + gap;
     }
     if (show_settings)

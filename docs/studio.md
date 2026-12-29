@@ -398,6 +398,8 @@ Main menu groups start collapsed. When you reopen **Keyboard shortcuts**, STAR r
 
 Click **Find shortcut** and press a key combination. STAR searches the open draft across all five categories, expands the parent group and scrolls to the matching row. A key can have several uses. For example, Right Arrow can have separate assignments during playback and on the Xsheet. Click the match counter to visit the next one. Double-click a command, tool or preset to add a shortcut alongside its existing assignments. **Edit shortcut** replaces the selected binding.
 
+Choose **Share and cycle** to assign one shortcut to several tools or presets. If you switch to another tool, press the shortcut to return to the last member you used, including one you picked in the palette. Press again to advance through the group. STAR saves each shortcut’s choice in your input profile. If there is no saved choice or the binding was removed, the shortcut starts with the first available member.
+
 The default **Modifier keys** shortcut is Command + Shift + Option + Y on Mac and iPad, or Ctrl + Shift + Alt + Y on Windows. Use K with the same modifiers for **Keyboard shortcuts**. The editor lists **Start playback** and **Playback · Pause or resume** separately. On an animation canvas, press and release Space within 100 ms to start or pause playback. Hold Space to use a temporary tool immediately. Using the tool or holding the key longer than 100 ms cancels the tap. A custom binding for Space takes precedence.
 
 The pen class shortcut restores its last tool. A toolbox shortcut selects the last tool used in that box, even after you move the box to another class. A shortcut for an individual preset selects it directly.
@@ -563,6 +565,8 @@ For text, choose the drag action that selects text and drag across the desired c
 Open **Edit > Tool input and output** or the gear beside the subtool name. On iPad, tap the canvas with four fingers and choose **Tool setup**. Search by name or select a group. The dialog can edit a tool even when its output cannot be used on the current plane. **OK** applies changes immediately. **Cancel** discards changes and copies made in the dialog.
 
 Choose an existing subtool in **Tool properties**. **Input** controls the gesture and **Output** selects the operation. For example, choose a pen and change its input to **Ellipse** to draw the outline with that pen. Change its output to a selection to select the interior. Revisit the pen output to restore its settings. **Restore original input and output** returns to the registered combination. The original shortcut and group stay attached to the subtool. A new copy resets to the combination it had at registration. Give the copy its own shortcut in **Tools**.
+
+To draw a curve on raster correction paper, select a visible, unlocked line plane. Choose **Raster brush** under **Direct drawing** and **Quadratic curve** under **Input**. Drag between the endpoints, then tap to set the bend. The stroke uses the selected plane’s ink. The same gesture on a vector line plane creates an editable stroke. See [Lines, curves and shapes](reference/drawing-tools.md).
 
 Edits in **Tool properties** take effect on the next stroke. After you stop adjusting the controls, STAR saves these changes in the background. It also finishes pending settings writes when the app enters the background or quits normally.
 

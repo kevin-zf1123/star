@@ -1,10 +1,10 @@
 # 编辑器方法与扩展契约
 
-[English](../editor.md) · [ABI](abi.md) · [制作管理](production.md) · [实施计划](plan.md)
+[English](../editor.md) · [ABI](abi.md) · [制作管理](production.md) · [实施计划](plan.md) · [编辑方法和参数](../../../sdk/editing.zh.md)
 
 ## 发给编辑器的请求
 
-方法接收一个对象，原生通道还可携带字节片段。宿主在访问编辑器结构前先检查整数范围，避免窄化，检查以画稿像素表示的坐标是否有限，并限制字符串长度。首次 `project.get` 之后，面向已打开镜头的方法需要它的 `session`。成功时返回一个对象。用 `system.describe` 协商方法和界面位置。扩展契约规定与插件交换的数据，不授予直接访问原生结构的权限。
+方法接收一个对象，原生通道或经过认证的回环连接还可携带字节片段。宿主在访问编辑器结构前先检查整数范围，避免窄化，检查以画稿像素表示的坐标是否有限，并限制字符串长度。首次 `project.get` 之后，面向已打开镜头的方法需要它的 `session`。成功时返回一个对象。用 `system.describe` 协商方法和界面位置。扩展契约规定与插件交换的数据，不授予直接访问原生结构的权限。
 
 | 方法 | 其他参数 | 结果与前置条件 |
 | --- | --- | --- |
@@ -17,7 +17,11 @@
 | `timeline.edit` | `revision,timeline,bank,track,frame,op,drawing?` | 在实际摄影表中执行 `assign`、`blank` 或 `remove`，遵循原生锁和时序历史。 |
 | `timeline.select` | `timeline` | 切换当前页，旧目标失效。 |
 | `stage.get`、`stage.key` | 查询或 `revision,node,axis,frame,value,interpolation` | 读取实际舞台或修改摄像机等节点的一个运动通道。 |
-| `light.get`、`light.set` | 查询或 `revision,opacity` | 读取当前参考图或设置透写台不透明度百分比。 |
+| `light.get`、`light.list`、`light.page` | `table?,owner?,scope?,revision?` 等 | 查询登记、隐藏行、作画张、跟踪规则或翻页变换。 |
+| `light.batch`、`light.follow`、`light.align` | `revision` 及操作参数 | 按登记号编辑本张和通用透光台，批量跨画张设置，跟踪相邻张或固定张，按中割比分配相对变换。 |
+| `document.content`、`document.setContent`、`document.transform` | `target` 及类型参数 | 通过原生文字、画框、消失点和图像变换流程修改画稿。 |
+| `timeline.editSheet`、`timeline.writeCells`、`film.edit`、`media.update` | `timeline,revision` 及操作参数 | 使用摄影表、版本和媒体各自的原生编辑接口。 |
+| `workspace.get`、`workspace.action` | 查询或 `navigationRevision,id` 及相应版本 | 只允许在桌面宿主操作已授权且可用的原生控件。 |
 | `commands.list`、`commands.run` | 查询或 `command,args` | 含启用状态的描述或原生与扩展操作。需要 `commands` 和目标权限。 |
 | `actions.run` | `steps:[{command,args}]` | 顺序执行最多 256 条命令。首次失败时停止并标识失败步骤。已发布操作保留。 |
 | `storage.get`、`storage.set` | `scope,key`，写入另加 `schema,value` | 调用者命名空间内的数据。值为 null 时删除。 |
@@ -56,7 +60,7 @@
 }
 ```
 
-在一个独立画张上准备最多 256 项操作。`layer` 接受现有身份和变更字段 `name,visible,opacity`。`pixels` 接受 `x,y,width,height,offset`，偏移指向消息字节区。矩形尺寸为正，右下边界不含在内。可移植格式为非预乘 RGBA8，自上而下紧密排列，行宽 `4 * width` 字节。复制前验证所有行和范围。降低精度需要明确选择，否则返回不支持。`effect` 提供受支持的操作名和校验后的参数。节点顺序遵循[效果堆栈](../../../docs/zh/spider-effects.zh.md)。文字、蒙版、选区、新建图层和矢量拓扑使用理解目标格式的原生操作。列出每个支持的操作，遇到未知项则原子拒绝整批。
+在一个独立画张上准备最多 256 项操作。`layer` 接受现有身份和变更字段 `name,visible,opacity,blend,alphaLocked,reference,draft,clipped,monochrome,tint,label,opacityMode,offset,translate`。`pixels` 接受 `x,y,width,height,offset`，偏移指向消息字节区。矩形尺寸为正，右下边界不含在内。可移植格式为非预乘 RGBA8，自上而下紧密排列，行宽 `4 * width` 字节。复制前验证所有行和范围。降低精度需要明确选择，否则返回不支持。`effect` 提供受支持的操作名和校验后的参数。节点顺序遵循[效果堆栈](../../../docs/zh/spider-effects.zh.md)。文字、蒙版、选区、新建图层和矢量拓扑使用理解目标格式的原生操作。列出每个支持的操作，遇到未知项则原子拒绝整批。
 
 核对目标后通过[文档历史](../../../src/document/document.cpp)发布准备好的数据。准备或提交失败时恢复旧数据，重新计算受影响的预览。结构变化时随历史恢复选区。涉及多张画稿的动作分别返回结果。ATS 发布、绘画和时序编辑各自有独立的回滚边界。
 
@@ -64,7 +68,13 @@
 
 ### 时间和身份
 
+调用 `timeline.editSheet` 时，传入 `op: "track.append"` 和 `name` 可添加空列。可选的 `parent` 是 `stage.get` 返回的文件夹或摄像机 ID。传入 `op: "rename"`、`track` 和 `name` 可重命名已有列。两种操作都接受 `bank`（默认 `derived`），并要求提供当前的 `timeline` 和 `revision`。编辑后重新读取 `timeline.get`，用轨道索引定位。CLIP 的不同文件夹可以使用相同的显示名称。
+
+轨道名必须是有效的文件夹名。保存工程时会同步更新关联文件夹。若已绑定 ATS，这两种操作还需要 `production.read` 和 `production.write` 权限。STAR 在保存工程时更新 ATS 的轨道结构，原有任务 ID 和分配保持不变。工程标识或轨道结构冲突时，STAR 会停止写入。
+
 时序令牌综合摄影表代次、映射、时序、页、媒体和舞台修订。桌面舞台关键帧通过合成历史所有者（`App::commit_composition` 或等效操作）发布。`primary` 或 `derived` 表从零计数。一次最多查询 512 帧。延长曝光解析到源画张，空曝解析为 null。修改共享画稿影响所有引用。另行指定画张改变曝光。独立画张需通过工程所有者复制并分配新 ID。预览排序命令只改变工作区。实际编辑需要时间轴写权限和明确修订号。原生摄影表锁优先。预览叠加或插件轨道可以装饰摄影表而不改变曝光。
+
+透光台的版本随当前画张、登记或显示设置改变。批量操作在发布前校验，失败时一并还原。用 `light.alignment` 预览，确认后用 `light.align` 提交相同参数和版本。桌面和 SDK 共用[对位计算](../../../src/studio/render/alignment.cpp)。跟踪规则绑定调用方和插件激活，翻张只保存当前页和通用表的回滚数据。
 
 ## 扩展项
 
@@ -86,7 +96,7 @@
 
 通过 `tools.run {session,target,phase,chain,points,modifiers,parameters,color,width}` 处理一次交互。合成交互需要 `tools` 和文档读写权限。按调用者和会话单独捕获，与实际输入隔离。链是按顺序排列的版本化引用数组，末尾为输出或 `{plugin:"star",id:"pen",version:1}`。开始时捕获一个目标和不可变的链，更新和结束沿用同一绑定。取消、捕获丢失、模块停用或目标不匹配时丢弃。点为有序 `[x,y,pressure]` 三元组。处理器返回 `{points}`。终端输出提交候选 `{points,color,width}` 或 `{operations}` 和画张编辑数据。拒绝混合响应。手势累计最多 8192 点，每条链最多 16 个阶段。交互预览可丢弃，每个采样只应用一次。
 
-实时和合成工具链都可用 `selection` 或 `vector` 作为终端。可选的 `axes` 与点一一对应。选区终端可以返回 `{selection:{op:"rectangle",x,y,width,height}}`。矢量终端可以返回笔触或 `{vector:{line,dx?,dy?,width?}}`。工作台按画稿坐标显示候选结果，沿用原生钢笔的视图变换。抬笔时通过原生所有者提交。
+实时和合成工具链都可用 `selection` 或 `vector` 作为终端。可选的 `axes` 与点一一对应。选区终端可以返回 `{selection:{op:"rectangle",x,y,width,height}}`。矢量终端可以返回笔触或 `{vector:{line,dx?,dy?,width?,spans?}}`。工作台按画稿坐标显示候选结果，沿用原生钢笔的视图变换。抬笔时通过原生所有者提交。
 
 用 `document.capture {session,timeline,revision,sources}` 在具备 `document.read` 和 `timeline.read` 权限时捕获最多八个输入。每项为 `{bank,track,frame,x,y,width,height,halo,surface?}`，邻域宽度为非负像素值。所属线程解析实际曝光并连同邻域捕获当前栅格平面。拒绝空曝、不可用平面、越界扩边和总大小超过二进制上限的情况。按请求顺序返回紧密排列的图块、由 `{target,offset,bytes,width,height,surface}` 组成的 `sources` 数组和原时序修订。所属线程将快照传给任务，任务无需回调宿主。使用这些来源生成的编辑提供 `inputs:{timeline,revision,sources}`，沿用原始描述。发布前检查时序修订和每个输入的画张代次、图层、平面、选区标识。依赖缺失或过期时拒绝整个结果。指定 `composite` 可读取含矢量墨线的合成画面。
 

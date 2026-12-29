@@ -354,6 +354,26 @@ struct Icon : symbols::Ink {
             edge({19, 19}, {22, 19});
             arc(16, 19, 2.6f);
             break;
+        case AddTrack:
+            rect(2, 3, 19, 5, 1);
+            rect(2, 12, 9, 5, 1);
+            edge({18, 12}, {18, 22}, 2);
+            edge({13, 17}, {23, 17}, 2);
+            break;
+        case FilmAscending:
+        case FilmDescending: {
+            const bool reverse = g == FilmDescending;
+            for (int i = 0; i < 3; ++i) {
+                const float y = 5 + i * 7;
+                edge({2, y}, {float(6 + 4 * (reverse ? 2 - i : i)), y}, 2);
+            }
+            edge({19, 4}, {19, 20}, 2);
+            if (reverse)
+                line({{15, 8}, {19, 4}, {23, 8}}, 2);
+            else
+                line({{15, 16}, {19, 20}, {23, 16}}, 2);
+            break;
+        }
         case ReelSize:
             rect(2, 4, 14, 12);
             dot(9, 7, 2);

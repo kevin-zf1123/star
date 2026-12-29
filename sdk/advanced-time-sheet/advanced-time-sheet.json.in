@@ -7,7 +7,7 @@
   "description": "关联 ATS 制作任务、查看进度、定位未完成画张。Link an ATS, inspect progress and find unfinished drawings.",
   "tags": ["摄影表", "制作管理", "ATS", "Production"],
   "library": "$<TARGET_FILE_NAME:star_advanced_time_sheet>",
-  "capabilities": ["ui", "commands", "production.read", "production.write", "timeline.read", "file.read"@ats_grants@],
+  "capabilities": ["ui", "commands", "production.read", "production.write", "document.read", "timeline.read", "timeline.write", "file.read"@ats_grants@],
   "settings": {
     "version": 1,
     "title": {"zh-Hans":"高级摄影表","en":"Advanced Time Sheet","ja":"拡張タイムシート"},
@@ -23,6 +23,27 @@
           {"key":"path","type":"string","default":"",
            "title":{"zh-Hans":"律表文件","en":"Time sheet","ja":"タイムシート"},
            "ux":{"control":"file","placeholder":"*.ats.json","visibleWhen":{"key":"useFile","equals":true}}}
+        ]
+      },{
+        "title":{"zh-Hans":"透光台联动","en":"Light table","ja":"ライトテーブル連携"},
+        "items":[
+          {"key":"lightScope","type":"string","default":"drawing",
+           "title":{"zh-Hans":"参考张加入位置","en":"Register references on","ja":"参照画の登録先"},
+           "choices":[{"value":"drawing","title":{"zh-Hans":"本张","en":"This drawing","ja":"この動画"}},
+                      {"value":"shared","title":{"zh-Hans":"通用","en":"Shared","ja":"共通"}}],
+           "ux":{"control":"segments"}},
+          {"key":"followMode","type":"string","default":"neighbors",
+           "title":{"zh-Hans":"跟踪方式","en":"Follow mode","ja":"追従方法"},
+           "choices":[{"value":"neighbors","title":{"zh-Hans":"前一张与后一张","en":"Previous and next","ja":"前後の動画"}},
+                      {"value":"previousFixed","title":{"zh-Hans":"前一张与固定张","en":"Previous and fixed","ja":"前の動画と固定画"}},
+                      {"value":"fixedNext","title":{"zh-Hans":"固定张与后一张","en":"Fixed and next","ja":"固定画と次の動画"}},
+                      {"value":"original","title":{"zh-Hans":"对应原画","en":"Matching key","ja":"対応する原画"}}],
+           "ux":{"help":{"zh-Hans":"在要固定的画张上点击「应用跟踪」。","en":"Choose Apply tracking on the drawing to keep fixed.","ja":"固定する画像で「追従を適用」を押します。"}}},
+          {"key":"interval","type":"integer","default":1,"min":1,"max":100,
+           "title":{"zh-Hans":"相隔张数","en":"Drawing interval","ja":"間隔（枚）"}},
+          {"key":"lightOpacity","type":"integer","default":50,"min":0,"max":100,
+           "title":{"zh-Hans":"新参考张不透明度","en":"New reference opacity","ja":"参照画の初期不透明度"},
+           "ux":{"control":"slider"}}
         ]
       },{
         "title":{"zh-Hans":"下一张未完成","en":"Next unfinished drawing","ja":"次の未完了の動画"},
@@ -44,6 +65,10 @@
     {"kind":"button","id":"settings","title":"联动设置 · Settings","slot":"sheet","settingsPanel":"link"},
     {"kind":"command","id":"refresh","title":"关联与刷新 · Link and refresh","requiresGrants":["production.read","production.write","file.read"],"public":true},
     {"kind":"button","id":"reload","title":"关联与刷新 · Link and refresh","slot":"sheet","command":"refresh"},
+    {"kind":"command","id":"follow","title":"应用跟踪 · Apply tracking","requiresGrants":["document.read","timeline.read","timeline.write"],"public":true},
+    {"kind":"command","id":"unfollow","title":"停止跟踪 · Stop tracking","requiresGrants":["document.read","timeline.read","timeline.write"],"public":true},
+    {"kind":"button","id":"track","title":"应用跟踪 · Apply tracking","slot":"sheet","command":"follow"},
+    {"kind":"button","id":"untrack","title":"停止跟踪 · Stop tracking","slot":"sheet","command":"unfollow"},
 @ats_launcher@
     {"kind":"command","id":"status","title":"查看制作进度 · Progress","requiresGrants":["production.read"],"public":true},
     {"kind":"command","id":"next","title":"下一张未完成 · Next unfinished","requiresGrants":["production.read","timeline.read"],"public":true},

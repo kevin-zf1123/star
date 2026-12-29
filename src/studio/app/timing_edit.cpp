@@ -249,6 +249,8 @@ void App::timing_menu(Id control, ui::Point anchor, std::size_t row, std::size_t
         menu.push_back({tr("versions.menu"), "display", {}, !motion && project.resolve(bank, row, f).has_value()});
     menu.push_back({tr("timing.blank"), "blank", {}, timing_edit && !motion && !locked});
     menu.push_back(cancel_exposure_item(bank, row, f, true));
+    menu.push_back({tr("track.add"), "addTrack", {}, can_edit_track()});
+    menu.push_back({tr("track.rename"), "renameTrack", {}, can_edit_track(MotionTrack{bank, row})});
     menu.push_back({tr("draft.quick"), "quickDraft", {}, timing_edit && !motion && !board});
     menu.push_back({tr("timing.draft"), "draft", {}, timing_edit && !motion && !board});
     menu.push_back({tr("timing.lockTrack"),

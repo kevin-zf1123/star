@@ -20,7 +20,7 @@ if(WIN32)
   elseif(MSVC)
     target_compile_options(star_advanced_time_sheet PRIVATE /utf-8)
   endif()
-  set(ats_grants [=[, "document.read", "timeline.write", "companion"]=])
+  set(ats_grants [=[, "companion"]=])
   set(ats_launcher [=[
     {"kind":"command","id":"open","title":"打开高级摄影表 · Open editor","requiresGrants":["companion","file.read","production.read","production.write","document.read","timeline.read","timeline.write"]},
     {"kind":"button","id":"launch","title":"打开高级摄影表 · Open editor","slot":"sheet","command":"open"},

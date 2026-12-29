@@ -168,7 +168,10 @@ enum class Glyph {
     SelectPage,
     InvertArea,
     Deselect,
-    Multiply
+    Multiply,
+    FilmAscending,
+    FilmDescending,
+    AddTrack
 };
 Glyph symbol(Panel);
 Glyph symbol(Tool);

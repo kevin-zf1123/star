@@ -67,7 +67,7 @@ print(page["preview"]["markers"])
 | `audio` | `{media:"audio",format:"pcm_s16le",channels,rate}`。交错排列的有符号小端 16 位采样。速率为每声道每秒采样数。 |
 
 - `stream.write {stream,pts,samples}` 接收一包原始数据。时间戳为非负整数，后一包起点必须大于或等于前一包终点。视频传 `samples:1`。也可让宿主提供像素，传 `target` 并申请文档读取权限，或传 `source:{timeline,revision,bank,track,frame}` 并申请文档和时序读取权限。默认读取合成画面。`onBlank:"transparent"` 将空曝光转为透明帧，无法解析的画号仍会失败。关闭流时 STAR 再次核对时序和画张代次。
-- `stream.read {stream}` 的 `state` 为 `more`、`packet` 或 `end`。完整包还包括 `pts,samples,bytes`。原生调用方可以传 `binary:true`。JSON-RPC 在消耗数据前拒绝这个选项。`stream.apply {stream,pts,target}` 需要文档读写权限，将最近解码的视频帧写入已核验绘画平面的左上角。
+- `stream.read {stream}` 的 `state` 为 `more`、`packet` 或 `end`。完整包还包括 `pts,samples,bytes`。使用原生 ABI 或[回环二进制消息](editing.zh.md#传输二进制数据和订阅变更)可传 `binary:true`。纯 JSON 请求会在消耗下一包前拒绝此选项。`stream.apply {stream,pts,target}` 需要文档读写权限，将最近解码的视频帧写入已核验绘画平面的左上角。
 - `stream.close` 通知编解码器收尾，STAR 关闭暂存文件后以独占创建方式发布非空结果。其他程序抢先创建的同名文件会保留。`stream.cancel` 放弃该流。关闭或取消均使句柄失效。处理过程中的编码错误、卸载和 300 秒空闲也可能使句柄失效。每个镜头最多同时打开四条流，每包上限为 16 MiB。
 
 在演示宿主中用 `--plugin-grants formats,ui` 启用 `studio.sample.media`。授予客户端 `formats,file.write,document.read,timeline.read`，使用尚未占用的绝对路径。WAV 设置页可选择下一次解码时每个包每声道读取 1024、2048 或 4096 个采样。宿主和客户端可以位于不同工作目录。

@@ -2,6 +2,7 @@
 #include "retas/cut_folder_root.hpp"
 #include "retas/vector_color_metadata.hpp"
 #include "support.hpp"
+#include "../../src/studio/paths.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <iostream>
@@ -34,6 +35,89 @@ CutSpec sample() {
     spec.hold = 3;
     spec.tracks = 2;
     return spec;
+}
+void track_names(const fs::path& tmp) {
+    for (auto file : {"tracks", "tracks.zip"}) {
+        auto p = Project::create_cut(sample());
+        const auto first = p.resolve(back, 0, 0).value();
+        const auto key = p.add_drawing(front, 0, 0, "5", true);
+        p.seek(back, 0, 0);
+        auto dest = tmp / file;
+        p.finish_cut(p.publish_cut(dest, back, true).get());
+        const auto old = p.root() / "Inbetween" / "A";
+        const auto title = std::string("角色 修正 01");
+        const auto folder = old.parent_path() / path_of(title);
+        const auto original = read_file(old / "A1.dga");
+        const auto catalog = read_file(old / "cfinfo.cf6");
+        write_file_atomic(old / "notes.dat", ascii("keep with the film"));
+        set_exposure(*p.sheet(), back, 0, 3, {Mark::Drawing, "99"}, p.encoding());
+        p.map_exposure(back, 0, 3, first);
+        for (auto bad : {"", "   ", "bad/name", "A:", "COM1", "trail.", "b"})
+            refused([&] { p.rename_track(back, 0, bad); }, "invalid or duplicate track accepted");
+        require(p.track_title(back, 0) == "A" && !p.pending_relocations(), "rejected name changed a track");
+        p.lock_track(front, 0, true);
+        refused([&] { p.rename_track(back, 0, title); }, "renamed a protected paired track");
+        p.lock_track(front, 0, false);
+        require(p.rename_track(back, 0, title) && p.pending_relocations() && p.resolve(back, 0, 0) == first &&
+                    p.resolve(front, 0, 0) == key && p.manual_mapping(back, 0, 3) == first &&
+                    p.drawing(first).track == title && p.drawing(first).document->path == old / "A1.dga",
+                "renaming lost film bindings or touched disk before saving");
+        require(p.replay_timing(false) && p.track_title(back, 0) == "A" && !p.pending_relocations() &&
+                    p.manual_mapping(back, 0, 3) == first && p.replay_timing(true),
+                "undo/redo failed to follow the original track");
+        require(p.rename_track(front, 0, "中间名称") && p.replay_timing(false) && p.track_title(back, 0) == title &&
+                    p.manual_mapping(back, 0, 3) == first,
+                "chained names lost the pending folder source");
+        if (!p.packed()) {
+            fs::create_directory(folder);
+            write_file_atomic(folder / "later", ascii("other writer"));
+            refused([&] { (void)p.publish_cut(dest, back, true).get(); }, "overwrote a conflicting folder");
+            require(read_file(folder / "later") == ascii("other writer") && read_file(old / "A1.dga") == original,
+                    "conflicting save changed a film");
+            fs::remove(folder / "later");
+            fs::remove(folder);
+        }
+        p.finish_cut(p.publish_cut(dest, back, true).get());
+        require(!p.pending_relocations() && !fs::exists(old) && read_file(folder / "A1.dga") == original &&
+                    read_file(folder / "cfinfo.cf6") == catalog &&
+                    read_file(folder / "notes.dat") == ascii("keep with the film") &&
+                    p.drawing(first).document->path == folder / "A1.dga" &&
+                    p.drawing(key).document->path.parent_path().filename() == path_of(title),
+                "published track folder did not preserve filenames, catalog or sidecars");
+        {
+            auto reopened = Project::open(dest);
+            auto id = reopened.resolve(back, 0, 0);
+            require(id && reopened.manual_mapping(back, 0, 3) == id && reopened.track_title(front, 0) == title &&
+                        reopened.drawing(*id).track == title && reopened.resolve(front, 0, 0) &&
+                        read_file(reopened.root() / "Inbetween" / path_of(title) / "notes.dat") ==
+                            ascii("keep with the film"),
+                    "opening the renamed folder lost exposures or foreign members");
+        }
+        require(p.replay_timing(false) && p.track_title(back, 0) == "A", "undo after saving a rename failed");
+        p.finish_cut(p.publish_cut(dest, back, true).get());
+        require(fs::is_directory(old) && !fs::exists(folder), "undo did not restore the published folder name");
+        auto row = p.add_track(back, title);
+        require(row == 2 && !p.resolve(back, row, 0) && p.track_title(front, row) == title && p.replay_timing(false) &&
+                    p.timeline_tracks() == 2 && !p.pending_relocations() && p.replay_timing(true),
+                "new empty track did not undo and redo with both banks");
+        p.finish_cut(p.publish_cut(dest, back, true).get());
+        auto reopened = Project::open(dest);
+        require(reopened.timeline_tracks() == 3 && reopened.track_title(back, row) == title &&
+                    reopened.catalog_folder({back, title}) && !reopened.resolve(back, row, 0),
+                "empty named track did not survive saving and reopening");
+        reopened.rename_track(back, row, "FX");
+        reopened.rename_track(back, row, "Color");
+        reopened.finish_cut(reopened.publish_cut(dest, back, true).get());
+        require(!fs::exists(reopened.root() / "Inbetween" / "FX") &&
+                    !fs::exists(reopened.root() / "Inbetween" / path_of(title)) &&
+                    fs::exists(reopened.root() / "Inbetween" / "Color" / "cfinfo.cf6"),
+                "renaming twice did not move the original empty folder directly");
+        reopened.rename_track(back, row, "color");
+        reopened.finish_cut(reopened.publish_cut(dest, back, true).get());
+        auto lower = Project::open(dest);
+        require(lower.track_title(back, row) == "color" && lower.catalog_folder({back, "color"})->filename() == "color",
+                "case-only track rename did not reach disk");
+    }
 }
 void create_to_delivery(const fs::path& tmp) {
     auto spec = sample();
@@ -344,6 +428,7 @@ int main(int argc, char** argv) {
                       << " exposed\n";
         } else {
             Temporary tmp;
+            track_names(tmp.path);
             create_to_delivery(tmp.path);
             invariants(tmp.path);
             selected_delivery(tmp.path);
