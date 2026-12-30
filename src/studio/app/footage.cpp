@@ -216,7 +216,7 @@ void App::apply_media(std::span<PreviewPixel> pixels, Rect region, std::span<con
     }
 }
 void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homography& placement, float opacity,
-                          int width, int height, const PaperPlacement* space) {
+                          int width, int height, const PaperPlacement* space, std::uint64_t video_id) {
     const auto& paper = space ? space->paper : this->paper;
     const auto& paper_transform = space ? space->transform : this->paper_transform;
     if (!image || opacity <= 0 || paper.empty())
@@ -234,16 +234,24 @@ void App::paint_placement(ui::Painter& p, const ui::Picture& image, const Homogr
             const auto r = projection.bounds({0, 0, width, height});
             if (r.width <= 0 || r.height <= 0)
                 return;
-            auto clipped = std::make_shared<ui::Image>(r.width, r.height);
-            clipped->color_space = image->color_space;
-            projection.sample(
-                *image, r, [](int) {},
-                [&](int x, int y, const std::uint8_t* src) {
-                    auto* dst = clipped->rgba.data() + 4 * (std::size_t(y - r.y) * r.width + x - r.x);
-                    std::copy_n(src, 4, dst);
-                });
+            // The crop lives in paper pixels. Navigation only moves the quad.
+            // Keep the same picture so display conversion and GPU upload can
+            // reuse it too. A live transform preview has no video ID.
+            VideoCrop preview;
+            auto& crop = video_id ? video_crops[video_id] : preview;
+            if (crop.source.lock() != image || crop.placement != placement || crop.bounds != r) {
+                auto clipped = std::make_shared<ui::Image>(r.width, r.height);
+                clipped->color_space = image->color_space;
+                projection.sample(
+                    *image, r, [](int) {},
+                    [&](int x, int y, const std::uint8_t* src) {
+                        auto* dst = clipped->rgba.data() + 4 * (std::size_t(y - r.y) * r.width + x - r.x);
+                        std::copy_n(src, 4, dst);
+                    });
+                crop = {image, placement, r, std::move(clipped)};
+            }
             const ui::Rect dest{paper.x + r.x * scale, paper.y + r.y * scale, r.width * scale, r.height * scale};
-            sheet.transformed_image(dest, std::move(clipped), paper_transform, {1, 1, 1, opacity});
+            sheet.transformed_image(dest, crop.texture, paper_transform, {1, 1, 1, opacity});
             return;
         }
     }
@@ -286,8 +294,15 @@ void App::paint_footage(ui::Painter& p, int width, int height, const ProjectedCa
     }
     p.transformed_image(paper, playing_paper, paper_transform, {1, 1, 1, 1}, ui::Sampling::Nearest);
     if (!media_ready() || !video_frame || video_frame->serial != project_serial ||
-        (motion && !matches_video(video_frame, visible_motion_frame.value_or(motion_frame))))
+        (motion && !matches_video(video_frame, visible_motion_frame.value_or(motion_frame)))) {
+        video_crops.clear();
         return;
+    }
+    // Only retain crops belonging to the currently displayed decoder output.
+    std::erase_if(video_crops, [&](const auto& item) {
+        auto it = video_frame->pictures.find(item.first);
+        return it == video_frame->pictures.end() || item.second.source.lock() != it->second;
+    });
     for (const auto& t : preview_media()) {
         auto style = video_appearance(t);
         if (!style.visible.value_or(t.visible) || !t.opacity || t.view != MediaView::Underlay)
@@ -309,7 +324,7 @@ void App::paint_footage(ui::Painter& p, int width, int height, const ProjectedCa
         area.h -= 2 * iy * paper.h / height;
         auto clipped = p.clipped(paper_transform.bounds(area));
         paint_placement(clipped, it->second, pose.placement, float(style.opacity * .01 * pose.opacity), width, height,
-                        workspace ? &workspace->view : nullptr);
+                        workspace ? &workspace->view : nullptr, t.id);
     }
 }
 }  // namespace retas::studio

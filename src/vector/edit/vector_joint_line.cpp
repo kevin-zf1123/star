@@ -162,54 +162,48 @@ bool attached(Editor& e, const End& end) {
     const int opposite = end.physical_start ? e.sub(m.subcurves.back()).vertex_b : e.sub(m.subcurves.front()).vertex_a;
     return sq(pos(e, raw), pos(e, opposite)) <= 4096;
 }
-void activate_width(Editor& e, int lc, float factor, bool multiply) {
-    const auto members = e.line(lc).members;
-    for (auto v : members) {
-        e.model(v.model).flags &= ~2u;
-        const auto subs = e.model(v.model).subcurves;
-        for (auto sc : subs) {
-            const auto scales = e.sub(sc).scales;
-            if (scales.empty())
-                for (float t : {0.f, 1.f}) {
-                    const int id = e.create(
-                        e.a.scales, 1,
-                        VectorLineScale{std::bit_cast<std::uint32_t>(factor), std::bit_cast<std::uint32_t>(t)});
-                    e.sub(sc).scales.push_back(id);
-                    e.reference();
-                }
-            else if (multiply)
-                for (auto id : scales) {
-                    auto& n = e.value(e.a.scales, id);
-                    const auto w = std::bit_cast<float>(n.scale_bits);
-                    if (!std::isfinite(w) || w < 0)
-                        throw std::invalid_argument("JointLine invalid width scale");
-                    n.scale_bits = std::bit_cast<std::uint32_t>(f32(binary64(double(factor) * w)));
-                }
-        }
-    }
-}
+// A native line has one base radius. Use the larger basis for both sets
+// of knots, writing the smaller one first in native archive order. A fixed
+// span needs explicit unit keys in a mixed-width line. Never scale dormant
+// data or rewrite a live pressure profile that's already in the right units.
 void match_widths(Editor& e, const End& keep, const End& drop) {
     const float a = std::bit_cast<float>(e.line(keep.line).half_width_bits),
                 b = std::bit_cast<float>(e.line(drop.line).half_width_bits);
     if (!std::isfinite(a) || !std::isfinite(b) || a < 0 || b < 0)
         throw std::invalid_argument("JointLine invalid LC width");
-    if (a > b) {
-        activate_width(e, drop.line, f32(binary64(double(b) / a)), true);
-        activate_width(e, keep.line, 1, false);
-    } else if (a < b) {
-        activate_width(e, keep.line, f32(binary64(double(a) / b)), true);
-        activate_width(e, drop.line, 1, false);
-        e.line(keep.line).half_width_bits = std::bit_cast<std::uint32_t>(b);
-    } else {
-        bool variable{};
-        for (auto id : {keep.line, drop.line})
-            for (auto m : e.line(id).members)
-                variable |= !(e.model(m.model).flags & 2);
-        if (variable) {
-            activate_width(e, keep.line, 1, false);
-            activate_width(e, drop.line, 1, false);
+    if (a == b)
+        return;
+    const auto larger = std::max(a, b);
+    for (int line : {a < b ? keep.line : drop.line, a < b ? drop.line : keep.line}) {
+        const double factor = double(std::bit_cast<float>(e.line(line).half_width_bits)) / larger;
+        for (auto member : e.line(line).members) {
+            auto& model = e.model(member.model);
+            const bool fixed = model.flags & 2;
+            if (!fixed && factor == 1.)
+                continue;
+            model.flags &= ~2u;
+            for (auto id : model.subcurves) {
+                auto& scales = e.sub(id).scales;
+                if (scales.empty()) {
+                    for (float t : {0.f, 1.f}) {
+                        scales.push_back(e.create(
+                            e.a.scales, 1,
+                            VectorLineScale{std::bit_cast<unsigned>(f32(factor)), std::bit_cast<unsigned>(t)}));
+                        e.reference();
+                    }
+                } else {
+                    for (int key : scales) {
+                        auto& node = e.value(e.a.scales, key);
+                        const auto w = fixed ? 1.f : std::bit_cast<float>(node.scale_bits);
+                        if (!std::isfinite(w) || w < 0)
+                            throw std::invalid_argument("JointLine invalid width scale");
+                        node.scale_bits = std::bit_cast<unsigned>(f32(factor * w));
+                    }
+                }
+            }
         }
     }
+    e.line(keep.line).half_width_bits = std::bit_cast<unsigned>(larger);
 }
 void merge(Editor& e, const End& keep, const End& drop, const std::map<int, std::size_t>& planes) {
     match_widths(e, keep, drop);

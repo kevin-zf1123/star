@@ -1,3 +1,9 @@
+STAR 0.6.9
+
+- Drop canvas and video textures on project close. Retire the renderer between jobs and start it again when another project needs work.
+- Reuse each reference video's paper crop when drawing, panning or zooming on a rotated canvas. Changing the source frame or its placement refreshes the crop.
+- Match pressure-adjusted stroke widths at smart joins. Recover tapered ends from the adjacent line body and preserve width variation away from the seam. Joining different brushes on one plane keeps one editable stroke and one brush.
+
 STAR 0.6.8
 
 - Draw curves, lines, polylines and shapes on raster correction and drawing planes. Direct drawing tools follow their configured output and keep the active plane's ink, selection and storage format.

@@ -493,6 +493,8 @@ void App::position_paper(ui::Rect viewport) {
     canvas_view = viewport;
     if (!projected)
         projected_sources.clear();
+    if (!projected && !playback)
+        video_crops.clear();
     const auto placed = place_paper(viewport, width, height, zoom, pan, angle, flip_x, flip_y, orientation_turns);
     paper = placed.paper;
     paper_transform = placed.transform;

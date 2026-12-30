@@ -13773,6 +13773,91 @@ struct Run {
         a.set_compact(false);
         layout();
     }
+    void rotated_footage() {
+        stage = "clip stacked movies once per placement while navigating the canvas";
+        a.load(Project::create(80, 64, 144, 1));
+        const auto previous = a.project_serial;
+        CutSpec spec;
+        spec.width = spec.height = 64;
+        auto cut = Project::create_cut(spec);
+        MediaClip track;
+        track.file = tmp / "wide.mov";
+        track.info = {1., 80, 40, false};
+        track.width = 80;
+        track.height = 40;
+        track.x = -8;
+        track.y = 5;
+        const auto first = cut.media().add(track);
+        track.file = tmp / "second.mov";
+        track.x = -12;
+        const auto second = cut.media().add(track);
+        a.open_project(std::move(cut));
+        auto frame = std::make_shared<media::VideoFrames>();
+        frame->serial = a.project_serial;
+        frame->revision = a.project.media().revision();
+        frame->fps = a.project.frame_rate();
+        frame->frame = a.frame;
+        auto source = [](int tag) {
+            auto image = std::make_shared<ui::Image>(80, 40);
+            image->color_space = 1;
+            for (unsigned i = 0; i < 80 * 40; ++i) {
+                image->rgba[4 * i] = tag;
+                image->rgba[4 * i + 1] = i % 80;
+                image->rgba[4 * i + 3] = 255;
+            }
+            return image;
+        };
+        frame->pictures[first] = source(1);
+        frame->pictures[second] = source(2);
+        a.video_frame = frame;
+        auto paint = [&](double degrees, float scale, P pan, int width = 64) {
+            ui::Frame draws;
+            const ui::Rect view{0, 0, 640, 480};
+            auto pos = place_paper(view, width, 64, scale, pan, degrees, true, false, 0);
+            a.paper = pos.paper;
+            a.paper_transform = pos.transform;
+            ui::Painter painter(draws, view);
+            a.paint_footage(painter, width, 64);
+            std::map<int, ui::Picture> frames;
+            for (auto& d : draws.draws)
+                if (d.image && d.image->height == 40)
+                    frames.emplace(d.image->rgba.front(), d.image);
+            return frames;
+        };
+        auto initial = paint(33, 1, {});
+        require(initial.size() == 2 && initial.at(1)->width == 64 && initial.at(1)->rgba[1] == 8 &&
+                    initial.at(2)->rgba[1] == 12 && initial.at(2)->color_space == 1,
+                "rotated video crops lost their independent source coordinates");
+        require(paint(-18, 1.4f, {12, -20}) == initial,
+                "rotating, panning or zooming re-sampled unchanged video frames");
+        auto next = std::make_shared<media::VideoFrames>(*frame);
+        next->pictures[first] = source(3);
+        a.video_frame = next;
+        auto replaced = paint(7, 1, {});
+        require(replaced.contains(3) && !replaced.contains(1) && replaced.at(2) == initial.at(2),
+                "a new video frame left stale pixels or evicted the other movie");
+        auto moved = *a.project.media().find(first);
+        moved.x = -11;
+        require(a.project.media().update(moved), "could not move the movie");
+        next->revision = a.project.media().revision();
+        auto repositioned = paint(7, 1, {});
+        require(repositioned.at(3)->rgba[1] == 11 && repositioned.at(2) == initial.at(2),
+                "movie placement changed without changing the crop size");
+        auto smaller = paint(12, .9f, {}, 40);
+        require(smaller.at(3)->width == 40 && smaller.at(3)->rgba[4 * 39 + 1] == 50,
+                "paper size did not update the video crop");
+        require(paint(90, 1, {}).at(3) == next->pictures.at(first), "right-angle view resampled the movie");
+        a.video_frame.reset();
+        require(paint(33, 1, {}).empty(), "a removed video was still visible");
+        a.video_frame = next;
+        std::weak_ptr<const ui::Image> held = paint(33, 1, {}).at(2);
+        std::weak_ptr<const media::VideoFrames> decoded = next;
+        next.reset();
+        a.close_cut();
+        require(a.project_serial == previous && held.expired() && decoded.expired(),
+                "closing a second project retained its cropped or decoded videos");
+        a.reset_view();
+    }
     void video_holds() {
         stage = "media timing on held drawing and stale decoder replies";
         CutSpec spec;
@@ -25039,6 +25124,7 @@ struct Run {
         queued_drawing_clipboard();
         deferred_line_highlight();
         line_selection_modes();
+        rotated_footage();
         video_holds();
         playback_defaults();
         evicted_playback();
@@ -25264,6 +25350,7 @@ int main(int argc, char** argv) {
                     r.track_preview_controls();
                     r.dense_timeline();
                     r.projected_canvas();
+                    r.rotated_footage();
                     r.working_paper_pixels();
                     r.track_name_controls();
                     r.light_properties();

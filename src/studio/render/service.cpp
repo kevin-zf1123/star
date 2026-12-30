@@ -34,6 +34,7 @@ struct RenderService::State {
     std::uint64_t epoch{};
     DrawingId running{};
     bool discard_running{};
+    bool release_worker{};
     std::exception_ptr fatal;
     std::jthread coordinator;
     State(std::filesystem::path path, unsigned n)
@@ -60,9 +61,17 @@ struct RenderService::State {
         std::unique_ptr<ipc::Child> child;
         for (;;) {
             std::unique_lock lock(mutex);
-            cv.wait(lock, [&] { return stop.stop_requested() || !pending.empty(); });
+            cv.wait(lock, [&] { return stop.stop_requested() || release_worker || !pending.empty(); });
             if (stop.stop_requested())
                 return;
+            if (release_worker) {
+                // Reap the process on its owning thread, between requests.
+                // An unrelated render may have been in flight at close.
+                release_worker = false;
+                lock.unlock();
+                child.reset();
+                continue;
+            }
             auto job = std::move(pending.front());
             running = job.key.drawing.id;
             discard_running = false;
@@ -204,6 +213,8 @@ void RenderService::discard_pending(const Project& closing) {
     const auto belongs = [&](const auto& item) { return ids.contains(item.key.drawing.id); };
     std::erase_if(s.pending, belongs);
     std::erase_if(s.completed, belongs);
+    s.release_worker = true;
+    s.cv.notify_all();
 }
 namespace {
 PreviewPixel compose_reference(PreviewPixel front, PreviewPixel sample, const ReferenceView& ref) {

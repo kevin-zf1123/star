@@ -713,6 +713,22 @@ void App::close_session() {
     home.remember_drawing(*this);
     auto prior = project_serial;
     reset_document_ui();
+    // These are view resources owned by App, outside the retiring session.
+    // Closing the last project can leave the canvas unpainted indefinitely.
+    projected_canvas.reset();
+    projected_sources.clear();
+    video_frame.reset();
+    pending_video.reset();
+    video_crops.clear();
+    playing_paper.reset();
+    playing_picture.reset();
+    paper_deck.reset();
+    page_faces.clear();
+    layer_tiles.ready.clear();
+    layer_tiles.wanted.clear();
+    stage_cache = {};
+    workspace_cache = {};
+    group_paper_cache.clear();
     detach_reference_views();
     capture_scrolls();
     scene().clear();

@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include "retas/vector_geometry.hpp"
 #include "support.hpp"
 #include "thumbnail.hpp"
@@ -8,6 +10,7 @@
 #include "retas/vector_color_metadata.hpp"
 #include "retas/batch_image_codec.hpp"
 #include "../../src/io/cel/render_input.hpp"
+#include "../../src/studio/process/memory.hpp"
 #include "retas/studio/motion.hpp"
 #include "retas/cel_folder.hpp"
 #include "retas/layer_plane.hpp"
@@ -74,6 +77,21 @@ void closing_during_render(const fs::path& worker) {
     auto result = renderer.wait();
     require(result.key.drawing.id == other.active_id() && result.error.empty() && !renderer.poll(),
             "closing a project delivered its running or queued render, or lost the other project's job");
+}
+void release_renderer(const fs::path& worker) {
+    auto before = process_memory().worker_count;
+    auto first = Project::create(32, 32, 144, 1);
+    auto other = Project::create(32, 32, 144, 1);
+    RenderService renderer(worker, 1);
+    rendered(renderer, first, first.active_id(), {0, 0, 32, 32});
+    if (process_memory().worker_count == before)
+        return;  // In-process rendering has no child to reclaim.
+    renderer.discard_pending(first);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (process_memory().worker_count > before && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(process_memory().worker_count == before, "closed cut retained the idle rendering process");
+    rendered(renderer, other, other.active_id(), {0, 0, 32, 32});
 }
 void drawing_sheet_dpi() {
     auto doc = make_document(79, 55, 32, 150.);
@@ -940,6 +958,7 @@ int main(int argc, char** argv) {
         motion_plane_inks(fs::absolute(argv[1]));
         recurring_motion_sources(fs::absolute(argv[1]));
         closing_during_render(fs::absolute(argv[1]));
+        release_renderer(fs::absolute(argv[1]));
         project_tile_transfer(fs::absolute(argv[1]));
         retained_native_tiles();
         compressed_reference(fs::absolute(argv[1]));

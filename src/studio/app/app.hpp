@@ -1859,7 +1859,7 @@ struct App : ProjectSession {
     bool prepare_placement_preview(PlacementEdit&);
     void publish_placement();
     void paint_placement(ui::Painter&, const ui::Picture&, const Homography&, float opacity, int width, int height,
-                         const PaperPlacement* space = nullptr);
+                         const PaperPlacement* space = nullptr, std::uint64_t video_id = 0);
     bool transform_current() const;
     void poll_transform();
     void accept_transform();
@@ -2614,6 +2614,13 @@ struct App : ProjectSession {
     void mirror(bool);
     std::unique_ptr<media::Player> player;
     std::shared_ptr<const media::VideoFrames> video_frame, pending_video;
+    struct VideoCrop {
+        std::weak_ptr<const ui::Image> source;
+        Homography placement;
+        Rect bounds;
+        ui::Picture texture;
+    };
+    std::map<std::uint64_t, VideoCrop> video_crops;
     std::string media_error;
     struct MediaEditor {
         std::optional<MediaClip> draft;

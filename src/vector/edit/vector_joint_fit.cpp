@@ -3,6 +3,7 @@
 #include <utility>
 #include <vector>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <numeric>
@@ -73,6 +74,98 @@ struct Quadratic {
     }
 };
 
+// Native width keys already include pressure and tip dynamics. Use radii
+// in owner units until both strokes share a line and therefore a base width.
+struct WidthPoint {
+    double distance{}, radius{};
+};
+// Widths and arc lengths use the drawing's 1/16-pixel grid.
+constexpr double width_lookahead = 64. * 16;
+struct WidthProfile {
+    std::vector<WidthPoint> knots;
+    struct Source {
+        int id;
+        double distance, radius;
+    };
+    std::vector<Source> keys;
+    void append(double distance, double radius) {
+        if (!std::isfinite(radius) || radius < 0)
+            throw std::invalid_argument("Invalid join width");
+        if (!knots.empty() && distance <= knots.back().distance) {
+            knots.back().radius = radius;
+            return;
+        }
+        if (knots.size() >= 2 && knots.back().radius == radius && knots[knots.size() - 2].radius == radius)
+            knots.pop_back();
+        knots.push_back({distance, radius});
+    }
+    double at(double distance) const {
+        const auto it = std::ranges::lower_bound(knots, distance, {}, &WidthPoint::distance);
+        if (it == knots.begin())
+            return it->radius;
+        if (it == knots.end())
+            return knots.back().radius;
+        const auto& prev = *(it - 1);
+        return std::lerp(prev.radius, it->radius, (distance - prev.distance) / (it->distance - prev.distance));
+    }
+    // Search in equal arc-length steps from the tip.
+    // Stop at the first steady window or a pronounced drop. A pressure
+    // accent farther along the stroke must not set the width of this join.
+    WidthPoint shoulder(double limit, double reach) const {
+        limit = std::min(limit, knots.back().distance);
+        const auto step = std::min(16., limit / 16.);
+        if (step <= 0)
+            return knots.front();
+        double peak = knots.front().radius;
+        for (int i = 0; (i + 8) * step <= limit; ++i) {
+            // Ignore an isolated pressure spike and require both halves of
+            // the window to have settled, even with a long gradual taper.
+            std::array<double, 9> window;
+            for (std::size_t j = 0; j < window.size(); ++j)
+                window[j] = at((i + j) * step);
+            std::ranges::sort(window);
+            const double median = window[4];
+            if (median < .85 * peak)
+                break;
+            peak = std::max(peak, median);
+            if (window[7] - window[1] <= .075 * median && median > 0)
+                return knots.front().radius < .85 * median ? WidthPoint{(i + 4) * step, median} : knots.front();
+        }
+        // If pressure never settles, keep the local gradient. A point
+        // taper still needs a nonzero connection when both tips end at zero.
+        const auto d = std::min(reach * .5, 4 * step);
+        const auto nearby = at(d);
+        return knots.front().radius < .5 * nearby ? WidthPoint{d, nearby} : knots.front();
+    }
+};
+
+void read_widths(WidthProfile& out, Editor& e, int id, bool forward, const Quadratic& q, double offset, double length,
+                 double base) {
+    const auto& sub = e.sub(id);
+    if ((e.model(sub.model).flags & 2) || sub.scales.empty()) {
+        out.append(offset, base);
+        out.append(offset + length, base);
+        return;
+    }
+    const auto count = sub.scales.size();
+    e.budget.charge(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto key_id = sub.scales[forward ? i : count - 1 - i];
+        const auto& key = e.value(e.a.scales, key_id);
+        const double t = std::bit_cast<float>(key.parameter_bits);
+        const auto u = !i ? 0. : i + 1 == count ? 1. : forward ? t : 1. - t;
+        if (!(u >= 0 && u <= 1))
+            throw std::invalid_argument("Invalid join width parameter");
+        const double d = u == 0 ? 0. : u == 1 ? length : Quadratic{q.a, lerp(q.a, q.c, u), q.at(u)}.length(e.budget);
+        const double radius = base * std::bit_cast<float>(key.scale_bits);
+        out.append(offset + d, radius);
+        if (offset + d <= width_lookahead)
+            out.keys.push_back({key_id, offset + d, radius});
+    }
+    if (count == 1)
+        out.append(offset + length, out.knots.back().radius);
+}
+
 struct Sample {
     Point p;
     double distance;
@@ -80,6 +173,8 @@ struct Sample {
 struct Tail {
     JoinBoundary cut;
     std::vector<Sample> samples;
+    WidthProfile widths;
+    WidthPoint shoulder;
     Point inward;
     double length{};
 
@@ -146,7 +241,7 @@ std::optional<Tail> tail(Editor& e, int line, bool start, double reach, double l
             }
             parts.push_back({id, forward, q, span});
             total += span;
-            if (total >= sufficient) {
+            if (total >= std::max(sufficient, 2 * width_lookahead)) {
                 done = true;
                 break;
             }
@@ -160,6 +255,17 @@ std::optional<Tail> tail(Editor& e, int line, bool start, double reach, double l
     if (reach < 1)
         return {};
     Tail result;
+    const double base = std::bit_cast<float>(e.line(line).half_width_bits);
+    // A short stroke's opposite taper belongs to its other end.
+    const auto limit = std::min(width_lookahead, total * .5);
+    double offset = 0;
+    for (const auto& part : parts) {
+        read_widths(result.widths, e, part.id, part.forward, part.curve, offset, part.length, base);
+        offset += part.length;
+        if (offset >= std::max(reach, limit))
+            break;
+    }
+    result.shoulder = result.widths.shoulder(limit, reach);
     result.samples.push_back({parts.front().curve.a, 0});
     for (const auto& part : parts) {
         const auto& q = part.curve;
@@ -231,33 +337,28 @@ struct Fit {
 
 // Native files store quadratics. Two tangent-matched quadratics meet at
 // the cubic midpoint. Their deviation is bounded by |P'''| / 324.
-void approximate(JoinFit& fit, Point a, Point c, Point d, Point b, double lo, double hi, Budget budget) {
+void approximate(JoinFit& fit, Point a, Point c, Point d, Point b, Budget budget, unsigned depth = 0) {
     budget.charge(8);
     const auto error = norm(b - a + (c - d) * 3.);
-    const auto t = std::midpoint(lo, hi);
     const auto m = lerp(c, d);
     const auto p = lerp(a, c), q = lerp(d, b);
     const auto u = lerp(p, m), v = lerp(m, q), middle = lerp(u, v);
-    if (error > 27. && hi - lo > 1. / 256) {
-        approximate(fit, a, p, u, middle, lo, t, budget);
-        approximate(fit, middle, v, q, b, t, hi, budget);
+    if (error > 27. && depth < 8) {
+        approximate(fit, a, p, u, middle, budget, depth + 1);
+        approximate(fit, middle, v, q, b, budget, depth + 1);
         return;
     }
-    auto arc = [&](Point control, Point end, double parameter) {
+    auto arc = [&](Point control, Point end) {
         const auto start = fit.arcs.empty() ? fit.left.anchor : fit.arcs.back().end;
-        if (snap(end) == start) {
-            if (!fit.arcs.empty())
-                fit.arcs.back().parameter = parameter;
-            return;
-        }
-        fit.arcs.push_back({snap(control), snap(end), parameter});
+        if (snap(end) != start)
+            fit.arcs.push_back({snap(control), snap(end), {}});
     };
     if (error < .5) {
-        arc(middle * 2. - lerp(a, b), b, hi);
+        arc(middle * 2. - lerp(a, b), b);
         return;
     }
-    arc(lerp(a, c, .75), middle, t);
-    arc(lerp(b, d, .75), b, hi);
+    arc(lerp(a, c, .75), middle);
+    arc(lerp(b, d, .75), b);
 }
 
 // A corner has a position in common, but two independent tangents. Fit
@@ -282,9 +383,8 @@ bool corner_join(JoinFit& result, const Tail& left, const Tail& right, Point u, 
     second.collect(right, false, dr, weight);
     auto [c, d] = first.controls();
     auto [e, f] = second.controls();
-    const auto t = dl / (dl + dr);
-    approximate(result, start, c, d, apex, 0, t, budget);
-    approximate(result, apex, e, f, end, t, 1., budget);
+    approximate(result, start, c, d, apex, budget);
+    approximate(result, apex, e, f, end, budget);
     return result.arcs.size() >= 2;
 }
 
@@ -324,6 +424,100 @@ float edge_scale(Editor& e, const JoinBoundary& edge) {
         return 1;
     return std::bit_cast<float>(e.value(e.a.scales, forward ? scales.front() : scales.back()).scale_bits);
 }
+// Carry the two original pressure profiles up to a narrow transition at
+// the seam. The centerline fit may be much longer than this transition.
+WidthProfile side_widths(JoinFit& fit, const Tail& side, double available, double blend) {
+    const auto shoulder = side.shoulder;
+    // A light contact can cut inside a pressure taper. In that case carry
+    // the nearest steady width to the cut, without moving the centerline or
+    // changing any knot beyond the shoulder. Anchor at an existing key so
+    // interpolation never reaches back across a long, sparsely keyed span.
+    if (shoulder.distance > side.length) {
+        const auto& keys = side.widths.keys;
+        auto end = std::ranges::find_if(keys, [&](const auto& k) {
+            return k.distance >= side.length && k.distance <= shoulder.distance + 32 &&
+                   std::abs(k.radius - shoulder.radius) <= .035 * shoulder.radius;
+        });
+        if (end != keys.end()) {
+            for (auto i = keys.begin(); i != end; ++i)
+                if (i->radius < end->radius)
+                    fit.tip_radii.emplace_back(i->id, end->radius);
+            WidthProfile restored;
+            restored.append(0, end->radius);
+            restored.append(available - blend, shoulder.radius);
+            return restored;
+        }
+    }
+    const double inner = available - blend;
+    const double outer = std::max(0., std::min(inner, side.length - shoulder.distance) - blend);
+    WidthProfile out;
+    out.append(0, side.widths.at(side.length));
+    for (auto i = side.widths.knots.rbegin(); i != side.widths.knots.rend(); ++i) {
+        const auto distance = side.length - i->distance;
+        if (distance > 0 && distance < outer)
+            out.append(distance, i->radius);
+    }
+    const auto start = side.widths.at(side.length - outer);
+    out.append(outer, start);
+    out.append(std::min(inner, outer + blend), shoulder.radius);
+    out.append(inner, shoulder.radius);
+    return out;
+}
+
+void fit_widths(JoinFit& fit, const Tail& left, const Tail* right, Budget budget) {
+    // Use the length of the fitted quadratics. The cubic parameter is not
+    // proportional to distance, particularly when the two tips overlap.
+    std::vector<double> lengths;
+    double total = 0;
+    auto start = point(fit.left.anchor);
+    for (const auto& arc : fit.arcs) {
+        Quadratic q{start, point(arc.control), point(arc.end)};
+        total += lengths.emplace_back(q.length(budget));
+        start = q.b;
+    }
+    if (total <= 0)
+        return;
+    const auto a = left.shoulder;
+    const auto b = right ? right->shoulder : a;
+    const auto ratio = std::min(1., total / (left.length + (right ? right->length : 0.)));
+    const auto l = left.length * ratio, r = right ? right->length * ratio : l;
+    // One local line diameter per side, bounded to avoid swallowing short
+    // strokes. Only an identified taper can move the transition farther in.
+    const double blend = std::min({std::clamp(2 * std::max(a.radius, b.radius), 16., 128.), l * .25, r * .25});
+    auto profile = side_widths(fit, left, l, blend);
+    if (right) {
+        auto other = side_widths(fit, *right, r, blend);
+        const auto first = l - blend, last = total - r + blend;
+        for (int i = 1; i < 4; ++i) {
+            const double t = i * .25;
+            profile.append(std::lerp(first, last, t), std::lerp(a.radius, b.radius, t * t * (3 - 2 * t)));
+        }
+        for (auto i = other.knots.rbegin(); i != other.knots.rend(); ++i)
+            profile.append(total - i->distance, i->radius);
+    } else
+        profile.append(total, a.radius);
+
+    double offset = 0;
+    start = point(fit.left.anchor);
+    auto knot = profile.knots.begin();
+    for (std::size_t i = 0; i < fit.arcs.size(); ++i) {
+        auto& arc = fit.arcs[i];
+        Quadratic q{start, point(arc.control), point(arc.end)};
+        const double end = offset + lengths[i];
+        arc.widths.push_back({0, profile.at(offset)});
+        for (; knot != profile.knots.end() && knot->distance < end; ++knot) {
+            if (knot->distance <= offset)
+                continue;
+            const float t = f32(q.parameter_at(knot->distance - offset, budget));
+            if (t > arc.widths.back().parameter && t < 1)
+                arc.widths.push_back({t, knot->radius});
+        }
+        arc.widths.push_back({1, profile.at(end)});
+        start = q.b;
+        offset = end;
+    }
+}
+
 void mark_tail(Editor& e, const Tail& end, JoinPreview* preview) {
     if (!preview)
         return;
@@ -375,11 +569,12 @@ std::optional<JoinFit> fit_to_point(Editor& e, int line, bool start, Grid target
     Fit fit{a, b, u, v};
     fit.collect(*side, true, span, weight);
     const auto [c, d] = fit.controls();
-    JoinFit result{side->cut, {-1, -1, false, 0, target}, {}};
-    approximate(result, a, c, d, b, 0, 1, e.budget);
+    JoinFit result{side->cut, {-1, -1, false, 0, target}, {}, {}};
+    approximate(result, a, c, d, b, e.budget);
     if (result.arcs.empty())
         return {};
     mark_tail(e, *side, preview);
+    fit_widths(result, *side, nullptr, e.budget);
     return result;
 }
 std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int second, bool second_start, double reach,
@@ -393,14 +588,16 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
         return Point{static_cast<double>(v.x), static_cast<double>(v.y)};
     };
     const double gap = first == second ? norm(tip(first, first_start) - tip(second, second_start)) : -1.;
-    auto left = tail(e, first, first_start, reach, gap), right = tail(e, second, second_start, reach, gap);
+    auto left = tail(e, first, first_start, reach, gap);
+    auto right = tail(e, second, second_start, reach, gap);
     if (!left || !right || left->cut.subcurve == right->cut.subcurve)
         return {};
     Fit fit{point(left->cut.anchor), point(right->cut.anchor), left->inward * -1., right->inward};
     if (norm(fit.a - fit.b) < 4)
         return {};
-    JoinFit result{left->cut, right->cut, {}};
-    auto mark = [&] {
+    JoinFit result{left->cut, right->cut, {}, {}};
+    auto finish = [&](JoinFit& joined) {
+        fit_widths(joined, *left, &*right, e.budget);
         mark_tail(e, *left, preview);
         mark_tail(e, *right, preview);
     };
@@ -408,7 +605,7 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     if (dot(u, v) < corner_cosine && norm(u) > .5 && norm(v) > .5) {
         auto corner = result;
         if (corner_join(corner, *left, *right, u, v, endpoint_weight, e.budget)) {
-            mark();
+            finish(corner);
             return corner;
         }
     }
@@ -423,20 +620,29 @@ std::optional<JoinFit> fit_tips(Editor& e, int first, bool first_start, int seco
     fit.collect(*left, true, span, endpoint_weight);
     fit.collect(*right, false, span, endpoint_weight);
     const auto [c, d] = fit.controls();
-    approximate(result, fit.a, c, d, fit.b, 0, 1, e.budget);
+    approximate(result, fit.a, c, d, fit.b, e.budget);
     if (result.arcs.empty())
         return {};
-    mark();
+    finish(result);
     return result;
 }
 
 namespace {
-void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes, int left, int right, float wa,
-                 float wb) {
+void restore_tip_widths(Editor& e, const JoinFit& fit) {
+    const double base = std::bit_cast<float>(e.line(fit.left.line).half_width_bits);
+    if (base > 0)
+        for (auto [key, radius] : fit.tip_radii)
+            e.value(e.a.scales, key).scale_bits = std::bit_cast<unsigned>(f32(radius / base));
+}
+void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes, int left, int right) {
     const auto& a = fit.left;
     const auto& b = fit.right;
     const bool merge = b.line >= 0 && a.line != b.line;
-    const bool fixed = wa == 1 && wb == 1;
+    const double base = std::bit_cast<float>(e.line(a.line).half_width_bits);
+    const float wa = edge_scale(e, a), wb = b.line >= 0 ? edge_scale(e, b) : 1;
+    const bool fixed = wa == 1 && wb == 1 && std::ranges::all_of(fit.arcs, [&](const JoinArc& arc) {
+                           return std::ranges::all_of(arc.widths, [&](auto key) { return key.radius == base; });
+                       });
     VectorModelCurve bridge;
     bridge.line = a.line;
     bridge.targets = bridge.crosspoints = {-1, -1};
@@ -444,26 +650,28 @@ void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
     const int model = e.create(e.a.models, 3, std::move(bridge));
     e.owner.models.push_back(model);
     e.reference();
-    auto width = [wa, wb](double t) {
-        return f32(std::lerp(static_cast<double>(wa), static_cast<double>(wb), t * t * (3 - 2 * t)));
-    };
     int current = left;
-    double last = 0;
     for (const auto& arc : fit.arcs) {
         int next = right;
-        if (arc.parameter < 1) {
+        if (&arc != &fit.arcs.back()) {
             next = e.create(e.a.vertices, 0, VectorVertex{arc.end.x, arc.end.y, {}});
             e.owner.vertices.push_back(next);
             e.reference();
         }
         VectorSubcurve sc{current, next, arc.control.x, arc.control.y, model, {}};
         if (!fixed) {
-            for (float t : {0.f, 1.f}) {
-                const float w = width(t ? arc.parameter : last);
+            for (auto [t, radius] : arc.widths) {
+                // Respect native rounding at both cuts. Only the newly
+                // fitted centerline needs new width keys.
+                float w = base > 0 ? f32(radius / base) : 1.f;
+                if (current == left && t == 0)
+                    w = wa;
+                if (next == right && t == 1 && b.line >= 0)
+                    w = wb;
                 sc.scales.push_back(
                     e.create(e.a.scales, 1, VectorLineScale{std::bit_cast<unsigned>(w), std::bit_cast<unsigned>(t)}));
+                e.reference();
             }
-            e.reference(2);
         }
         const auto id = e.create(e.a.subcurves, 2, std::move(sc));
         e.vertex(current).subcurves.push_back(id);
@@ -471,7 +679,6 @@ void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
         e.model(model).subcurves.push_back(id);
         e.reference(3);
         current = next;
-        last = arc.parameter;
     }
     auto& destination = e.line(a.line).members;
     std::vector<VectorLineMember> tail;
@@ -506,16 +713,17 @@ void bridge_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>
 }  // namespace
 
 void splice_tips(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes) {
+    restore_tip_widths(e, fit);
     const auto left = cut(e, fit.left), right = cut(e, fit.right);
-    bridge_tips(e, fit, planes, left, right, edge_scale(e, fit.left), edge_scale(e, fit.right));
+    bridge_tips(e, fit, planes, left, right);
 }
 void splice_to_point(Editor& e, const JoinFit& fit, const std::map<int, std::size_t>& planes) {
-    const auto tip_width = edge_scale(e, fit.left);
+    restore_tip_widths(e, fit);
     const auto left = cut(e, fit.left);
     const auto target = fit.right.anchor;
     const auto right = e.create(e.a.vertices, 0, VectorVertex{target.x, target.y, {}});
     e.owner.vertices.push_back(right);
     e.reference();
-    bridge_tips(e, fit, planes, left, right, edge_scale(e, fit.left), tip_width);
+    bridge_tips(e, fit, planes, left, right);
 }
 }  // namespace retas::vector_joint_detail

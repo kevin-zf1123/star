@@ -1520,6 +1520,86 @@ void pressure_response() {
     short_tap.push(2., .6);
     require(std::abs(short_tap.value(2.00001) - .6) < 1.e-8, "short taps attenuated by missing history");
 }
+void joined_pressure() {
+    // The two pens have different nominal sizes. The steady part of their
+    // pressure curves produces 4 px and 6 px, with a narrower tip on each.
+    auto diameter = [](const std::vector<brush::NativeStroke>& lines, double x) {
+        auto hit = brush::nearest_span(lines, {16 * x, 16. * 60});
+        require(bool(hit), "missing pressure sample");
+        const auto& line = lines[hit->stroke];
+        const auto& span = line.spans[hit->span];
+        const double base = std::bit_cast<float>(line.half_width_bits) / 8.;
+        if (span.fixed_width)
+            return base;
+        for (std::size_t i = 1; i < span.width.size(); ++i) {
+            const auto& a = span.width[i - 1];
+            const auto& b = span.width[i];
+            const auto from = std::bit_cast<float>(a.parameter_bits), to = std::bit_cast<float>(b.parameter_bits);
+            if (to > from && hit->parameter <= to)
+                return base * std::lerp(std::bit_cast<float>(a.scale_bits), std::bit_cast<float>(b.scale_bits),
+                                        (hit->parameter - from) / (to - from));
+        }
+        throw std::runtime_error("missing joined width interval");
+    };
+    for (auto [direction, taper] : {std::pair{0, 16}, {1, 16}, {2, 16}, {3, 16}, {1, 50}}) {
+        auto p = Project::create(356, 120, 144, 1);
+        auto& doc = *p.active().document;
+        auto draw = [&](int side) {
+            auto style = std::make_shared<brush::Style>();
+            style->size = side ? 24 : 16;
+            auto& channel = style->control(brush::Channel::Size);
+            channel.flags = 16;
+            channel.pressure.points = {{0, 0}, {1, 1}};
+            StrokeOptions pen;
+            pen.tablet = true;
+            pen.tool = Tool::Ink;
+            pen.ink_style = style;
+            pen.ink_title = "Pressure";
+            auto point = [&](int i) {
+                int d = (direction & (1 << side)) ? i : 150 - i;
+                double gain = d < taper ? .08 + .92 * d / taper : (d >= taper + 14 && d <= taper + 22 ? 1.35 : 1.);
+                return VectorBrushStrokeSample{{side ? 178. + d : 170. - d, 60}, .25 * gain};
+            };
+            Gesture g(p, pen, point(0));
+            for (int i = 1; i < 150; ++i)
+                g.feed(point(i));
+            require(g.finish(point(150)), "could not draw pressure-sensitive tips");
+        };
+        draw(0);
+        draw(1);
+        const auto original = geometry(doc);
+        require(original.size() == 2 && std::abs(diameter(original, 161 - taper) - 4) < .1 &&
+                    std::abs(diameter(original, 187 + taper) - 6) < .1 && diameter(original, 169) < 1,
+                "pressure fixture lost its steady widths or taper");
+        for (int reach : {6, 56}) {
+            StrokeOptions edit;
+            edit.tool = Tool::Join;
+            edit.joint.correct_join = edit.joint.allow_different = true;
+            edit.joint.correction_px = reach;
+            edit.joint.gap_px = 14;
+            edit.range_bounds = {163, 52, 24, 16};
+            Gesture g(p, edit, {{165, 60}, 1});
+            require(g.finish({{182, 60}, 1}), "could not fit pressure tips");
+            auto result = geometry(doc);
+            require(result.size() == 1 && std::abs(diameter(result, 174) - 5) < .45,
+                    "smart join used the tapered tip or the nominal pen size");
+            for (int x = 170 - taper; x <= 178 + taper; ++x)
+                require(diameter(result, x) > 3.75 && diameter(result, x) < 6.25,
+                        "a short correction left two pinched ends beside the bridge");
+            for (int x : {50, 112, 152 - taper, 161 - taper, 187 + taper, 196 + taper, 235, 298})
+                require(std::abs(diameter(result, x) - diameter(original, x)) < .08,
+                        "smart join flattened a pressure change outside the seam");
+            require(brush::drawing_strokes(decode_cel(encode_cel(doc.data)).layers.at(doc.data.current_layer),
+                                           doc.data.layers.at(doc.data.current_layer).current_plane) == result,
+                    "joined pressure was lost on save");
+            doc.undo();
+            require(geometry(doc) == original, "pressure join undo");
+            doc.redo();
+            require(geometry(doc) == result, "pressure join redo");
+            doc.undo();
+        }
+    }
+}
 void fitted_joins() {
     auto connect = [](Project& p, double distance, int weight, bool metric, Rect area) {
         StrokeOptions join;
@@ -2635,6 +2715,7 @@ int main(int argc, char** argv) {
         adjust();
         correction_ranges();
         pressure_response();
+        joined_pressure();
         fitted_joins();
         cross_plane_joins();
         point_edits();

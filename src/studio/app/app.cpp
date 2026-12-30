@@ -541,6 +541,7 @@ void App::load(Project incoming, bool recent_position) {
     media_selection = 0;
     media_open = false;
     video_frame.reset();
+    video_crops.clear();
     pending_video.reset();
     media_error.clear();
     motion = false;

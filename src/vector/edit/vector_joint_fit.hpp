@@ -20,11 +20,17 @@ struct JoinBoundary {
 };
 struct JoinArc {
     VectorFaceVertex control, end;
-    double parameter{};
+    struct Width {
+        float parameter;
+        double radius;
+    };
+    std::vector<Width> widths;
 };
 struct JoinFit {
     JoinBoundary left, right;
     std::vector<JoinArc> arcs;
+    // Existing scale keys in a tapered tip that extends past the geometry cut.
+    std::vector<std::pair<int, double>> tip_radii;
 };
 // Distances use the native 1/16-pixel grid. Plan both cuts before touching
 // the graph so a degenerate pair can be skipped without consuming its tips.
